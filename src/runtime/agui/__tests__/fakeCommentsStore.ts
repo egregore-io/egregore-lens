@@ -119,6 +119,43 @@ export function createFakeCommentsStore({
     return thread;
   }
 
+  // As threads.py `_repliers`: who replied, one per way of arriving and
+  // author id, newest first (a suggestion source only; no binding).
+  function repliersOf(thread: StoredThread) {
+    const rows = thread.entries
+      .filter((entry) => entry.author?.type === "agent" && entry.author.id)
+      .sort((a, b) => b.created_at - a.created_at || b.number - a.number);
+    const found = new Map<string, { source: string; author_id: string; author_label: string; last_reply_at: number }>();
+    for (const entry of rows) {
+      const script = entry.source === "local_script"
+        || (entry.source === "relay" && entry.relay?.provider_id === "lens.thread-script" && entry.relay.message_id === entry.id);
+      const how = script ? "local_script" : entry.source;
+      const key = `${how}\u0000${entry.author!.id}`;
+      if (found.has(key)) continue;
+      found.set(key, { source: how, author_id: entry.author!.id!, author_label: entry.author!.label ?? "", last_reply_at: entry.created_at });
+      if (found.size >= 32) break;
+    }
+    return [...found.values()];
+  }
+
+  // As threads.py `_last_sent`: the newest snapshot recipient the bus accepted, any thread.
+  function lastSent() {
+    let best: { recipient: CommentThreadRecipient["recipient"]; label: string; sent_at: number } | null = null;
+    for (const thread of threads.values()) {
+      for (const entry of thread.entries) {
+        for (const snapshot of entry.recipients) {
+          for (const receipt of receipts) {
+            if (receipt.entry_recipient_id !== snapshot.id || receipt.state !== "accepted_by_bus") continue;
+            if (!best || receipt.recorded_at >= best.sent_at) {
+              best = { recipient: clone(snapshot.recipient), label: snapshot.label ?? "", sent_at: receipt.recorded_at };
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
   function changed(thread: StoredThread | null, change: string, extra: Record<string, unknown> = {}) {
     emitFrame("comment_threads_changed", {
       threadId: thread?.id ?? null,
@@ -208,6 +245,7 @@ export function createFakeCommentsStore({
             };
           }),
           threads_before: more && page.length ? refNumber(page[page.length - 1]) : null,
+          last_sent: lastSent(),
         };
         await maybeHold(command);
         return result;
@@ -319,6 +357,7 @@ export function createFakeCommentsStore({
           recipients: clone(
             thread.recipients.filter((recipient) => args.include_removed || recipient.removed_at === null),
           ),
+          repliers: repliersOf(thread),
         };
       }
       case "comments.recipient_add": {

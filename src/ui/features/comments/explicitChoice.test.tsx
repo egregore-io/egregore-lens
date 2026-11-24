@@ -222,6 +222,7 @@ describe("suggestions bind to the exact linked identity", () => {
     const twinA = agent("twin", "a_twin", "link-twin-a");
     const twinB = agent("twin", "a_twin", "link-twin-b", { source: "http://127.0.0.1:4200" });
     const host = delivery({ targets: [TRISHA, BOB, twinA, twinB] });
+    const addsBefore = wire("comments.recipient_add").length;
     panel(host);
     fireEvent.click(await screen.findByRole("button", { name: "Reply to TH-1" }));
     await reply("TH-1", "Hello");
@@ -229,7 +230,7 @@ describe("suggestions bind to the exact linked identity", () => {
     expect(screen.queryByRole("button", { name: /^Add zed to thread/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Add twin to thread \(/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Add a_gone to thread/ })).toBeNull();
-    expect(wire("comments.recipient_add")).toEqual([]);
+    expect(wire("comments.recipient_add")).toHaveLength(addsBefore);
     expect(host.send).not.toHaveBeenCalled();
   });
 
@@ -238,6 +239,7 @@ describe("suggestions bind to the exact linked identity", () => {
     await addCommentRecipient(th.id, identity(TRISHA));
     backend.comments.relayEntry(th.id, { body: "Seen", author: { type: "agent", id: BOB.recipient.targetId, label: "bob" }, providerId: "lens.nexus" });
     const host = delivery();
+    const addsBefore = wire("comments.recipient_add").length;
     const view = panel(host);
     await reply("TH-1", "Hello");
     const chip = await screen.findByRole("button", { name: "Add bob to thread (replied here)" });
@@ -250,7 +252,7 @@ describe("suggestions bind to the exact linked identity", () => {
     );
     fireEvent.click(chip);
     await flush();
-    expect(wire("comments.recipient_add")).toEqual([]);
+    expect(wire("comments.recipient_add")).toHaveLength(addsBefore);
     expect(await members(th.id)).toEqual(["a_trisha"]);
   });
 });
@@ -280,7 +282,7 @@ describe("unknown is never none", () => {
     await removeCommentRecipient(th.id, pm.id);
     panel(delivery({ projectManagerLinkId: RAY.linkId }));
     await reply("TH-1", "Who?");
-    expect(await sendButton("Save comment")).toBeTruthy();
+    expect(await sendButton("Save")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Send TH-1#1 to ray" })).toBeNull();
   });
 

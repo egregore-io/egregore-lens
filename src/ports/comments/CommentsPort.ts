@@ -270,6 +270,31 @@ export type CommentThreadsPageView = {
   /** Newest thread first. */
   threads: CommentThreadPageView[];
   olderThreads: CommentCursor;
+  /** The agent of the newest accepted comment send (any thread): a suggestion only. */
+  lastSent?: CommentLastSentView | null;
+};
+
+/** The agent of the newest accepted comment send: an exact identity, offered, never applied. */
+export type CommentLastSentView = CommentRecipientInput & { label: string; sentAt: number };
+
+/**
+ * An agent that replied on a thread: a SUGGESTION source only (Bob
+ * 2026-11-24). `via` says how its replies arrived: a relay reply was checked
+ * against a current link when it was filed ("verified sender"); a script
+ * reply only names someone ("suggested from reply name"). No identity is
+ * bound, and a reply never makes its author a recipient.
+ */
+export type CommentReplierView = {
+  via: "relay" | "reply_door" | "script";
+  authorId: string;
+  label: string;
+  lastReplyAt: number;
+};
+
+/** A thread's recipients (removed ones included) and who replied on it, in one read. */
+export type CommentRecipientContextView = {
+  recipients: CommentRecipientView[];
+  repliers: CommentReplierView[];
 };
 
 export type CommentEntriesPageView = {
@@ -349,6 +374,8 @@ export interface CommentsPort {
   closeThread(threadId: string): Promise<CommentThreadView>;
   reopenThread(threadId: string): Promise<CommentThreadView>;
   listRecipients(threadId: string): Promise<CommentRecipientView[]>;
+  /** Recipients (removed ones included, so an explicit removal keeps its record) and repliers. */
+  listRecipientContext?(threadId: string): Promise<CommentRecipientContextView>;
   addRecipient(
     threadId: string,
     recipient: CommentRecipientInput,

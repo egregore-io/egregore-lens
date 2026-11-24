@@ -12,7 +12,9 @@ import {
   type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentFileChange,
+  type CommentLastSent,
   type CommentRecipientIdentity,
+  type CommentReplier,
   type CommentSubject,
   type CommentSubjectFilter,
   type CommentThread,
@@ -31,7 +33,9 @@ import {
   type CommentProvenance,
   type CommentReceiptStateView,
   type CommentRecipientInput,
+  type CommentLastSentView,
   type CommentRecipientView,
+  type CommentReplierView,
   type CommentSubjectInput,
   type CommentThreadPageView,
   type CommentThreadView,
@@ -153,6 +157,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
         return {
           threads: result.threads.map(threadPageView),
           olderThreads: result.threads_before,
+          lastSent: lastSentView(result.last_sent),
         };
       }),
     listEntries: (threadId, options = {}) =>
@@ -188,6 +193,14 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
       call(async () =>
         (await runtime.listRecipients(threadId)).recipients.map(recipientView),
       ),
+    listRecipientContext: (threadId) =>
+      call(async () => {
+        const result = await runtime.listRecipients(threadId, { include_removed: true });
+        return {
+          recipients: result.recipients.map(recipientView),
+          repliers: (Array.isArray(result.repliers) ? result.repliers : []).flatMap(replierView),
+        };
+      }),
     addRecipient: (threadId, recipient) =>
       call(async () =>
         recipientView(
@@ -536,6 +549,32 @@ function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecip
     deliveryState: receiptState(recipient.delivery_state),
     message: recipient.message,
   };
+}
+
+const REPLIER_VIA: Record<string, CommentReplierView["via"]> = {
+  relay: "relay",
+  local_reply_door: "reply_door",
+  local_script: "script",
+};
+
+/** A replier as a suggestion source; an unreadable row is dropped. */
+function replierView(replier: CommentReplier): CommentReplierView[] {
+  const via = REPLIER_VIA[replier?.source];
+  if (!via || typeof replier.author_id !== "string" || !replier.author_id || typeof replier.last_reply_at !== "number") return [];
+  return [{
+    via,
+    authorId: replier.author_id,
+    label: typeof replier.author_label === "string" && replier.author_label ? replier.author_label : replier.author_id,
+    lastReplyAt: replier.last_reply_at,
+  }];
+}
+
+/** The last accepted send, only with a complete identity (else no suggestion). */
+function lastSentView(lastSent: CommentLastSent | null | undefined): CommentLastSentView | null {
+  if (!lastSent?.recipient || typeof lastSent.sent_at !== "number") return null;
+  const identity = recipientIdentity(lastSent.recipient);
+  if (!identity.projectId || !identity.kind || !identity.source || !identity.targetId) return null;
+  return { ...identity, label: lastSent.label || identity.targetId, sentAt: lastSent.sent_at };
 }
 
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {

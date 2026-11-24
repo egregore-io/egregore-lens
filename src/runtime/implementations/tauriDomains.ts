@@ -1027,6 +1027,7 @@ export interface CommentThreadPage {
 export interface CommentThreadsListResult {
   threads: CommentThreadPage[];
   threads_before: number | null;
+  last_sent: CommentLastSent | null;
 }
 
 export type CommentEntryPreview = Pick<CommentEntry,
@@ -1043,9 +1044,26 @@ export interface CommentEntriesListResult {
   before: number | null;
 }
 
+/** Who replied on a thread: a suggestion source only (no identity binding). */
+export interface CommentReplier {
+  source: "relay" | "local_reply_door" | "local_script" | string;
+  author_id: string;
+  author_label: string;
+  last_reply_at: number;
+}
+
 export interface CommentRecipientsListResult {
   thread_id: string;
   recipients: CommentThreadRecipient[];
+  /** Newest reply first. */
+  repliers: CommentReplier[];
+}
+
+/** The agent of the newest accepted comment send (any thread): a suggestion only. */
+export interface CommentLastSent {
+  recipient: CommentRecipientIdentity;
+  label: string;
+  sent_at: number;
 }
 
 export interface CommentAppendInput {
@@ -1763,6 +1781,7 @@ export async function listCommentThreads(
   return {
     threads: Array.isArray(result?.threads) ? result.threads : [],
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
+    last_sent: result?.last_sent && typeof result.last_sent === "object" ? result.last_sent : null,
   };
 }
 
@@ -1853,6 +1872,7 @@ export async function listCommentRecipients(
   return {
     thread_id: result?.thread_id ?? thread_id,
     recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+    repliers: Array.isArray(result?.repliers) ? result.repliers : [],
   };
 }
 

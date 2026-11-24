@@ -27,6 +27,8 @@ import {
   SquareTerminal,
   Terminal,
   TriangleAlert,
+  UserMinus,
+  UserPlus,
   UserRound,
   type LucideIcon,
 } from "lucide-react";
@@ -576,8 +578,12 @@ export type CommentDeliveryControls = {
   sendingTo: string | null;
   /** A send's outcome that is not a receipt. */
   notice: CommentDeliveryIssue | null;
-  /** The linked PM and the composer's chosen target, once each. */
-  sendTargets: readonly CommentDeliveryTarget[];
+  /**
+   * Who a saved comment may be sent to from its row, each with its request:
+   * the thread's registered recipients (admitted through their rows), or,
+   * on a thread with no recipient, the default (it registers them).
+   */
+  sendTargets: readonly { target: CommentDeliveryTarget; request: CommentDeliveryRequest }[];
   /** False when the thread is closed or comments are read-only. */
   canAct: boolean;
   onDeliver: (request: CommentDeliveryRequest) => void;
@@ -684,7 +690,7 @@ export function CommentDeliveryNote({
           <FileClock aria-hidden="true" className="lens-comments-mark-icon" />
           <Word>{NOT_SENT_MARKER}</Word>
         </span>
-        {controls?.canAct && controls.sendTargets.map((target) => (
+        {controls?.canAct && controls.sendTargets.map(({ target, request }) => (
           <Button
             key={target.linkId}
             variant="ghost"
@@ -692,7 +698,7 @@ export function CommentDeliveryNote({
             className="lens-comments-delivery-action"
             aria-label={`Send ${entry.alias} to ${target.label}`}
             title={marks ? `Send ${entry.alias} to ${target.label}` : undefined}
-            onClick={() => controls.onDeliver({ kind: "target", target })}
+            onClick={() => controls.onDeliver(request)}
           >
             <Send aria-hidden="true" className="lens-comments-mark-icon" />
             {marks ? (
@@ -851,6 +857,107 @@ export function CommentTargetChecklist({
   );
 }
 
+/** Durable wording of the membership actions (Bob 2026-11-24): they change who later comments go to. */
+export function joinsThreadText(name: string): string {
+  return `${name} will receive later comments on this thread`;
+}
+export function leavesThreadText(name: string): string {
+  return `${name} will no longer receive later comments on this thread`;
+}
+
+/**
+ * An existing thread's recipients for one comment (the explicit-choice cut,
+ * Bob 2026-11-24): tick who of the thread's registered recipients this
+ * comment goes to (a subset changes no membership); "Remove <name> from
+ * thread" and "Add <name> to thread" are separate, durable actions that send
+ * nothing; Save only is always there and changes nothing.
+ */
+export function CommentMembershipChecklist({
+  members,
+  others,
+  value,
+  busy,
+  onChange,
+  onSaveOnly,
+  onAdd,
+  onRemove,
+}: {
+  /** The thread's registered recipients that are linked here. */
+  members: readonly CommentDeliveryTarget[];
+  /** Linked agents not on the thread. */
+  others: readonly CommentDeliveryTarget[];
+  value: readonly string[] | undefined;
+  /** Who the thread goes to is not known yet: no ticking, adding or removing. */
+  busy: boolean;
+  onChange: (linkIds: string[]) => void;
+  onSaveOnly: () => void;
+  onAdd: (target: CommentDeliveryTarget) => void;
+  onRemove: (target: CommentDeliveryTarget) => void;
+}) {
+  const chosen = new Set(value ?? []);
+  return (
+    <div className="lens-comments-target-list" role="group" aria-label={SEND_TO_LABEL}>
+      {members.length === 0 ? <p className="lens-comments-hint">No one is on this thread yet.</p> : null}
+      {members.map((target) => (
+        <div key={target.linkId} className="lens-comments-target-member">
+          <label className="lens-comments-target-option" title={target.label}>
+            <input
+              type="checkbox"
+              aria-label={target.label}
+              checked={chosen.has(target.linkId)}
+              disabled={busy}
+              onChange={(event) => {
+                const next = members
+                  .map((candidate) => candidate.linkId)
+                  .filter((linkId) => (linkId === target.linkId ? event.target.checked : chosen.has(linkId)));
+                onChange(next);
+              }}
+            />
+            <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+            <span>{target.label}</span>
+          </label>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="lens-comments-target-remove"
+            aria-label={`Remove ${target.label} from thread`}
+            title={leavesThreadText(target.label)}
+            disabled={busy}
+            onClick={() => onRemove(target)}
+          >
+            <UserMinus aria-hidden="true" className="lens-comments-mark-icon" />
+          </Button>
+        </div>
+      ))}
+      {others.map((target) => (
+        <Button
+          key={target.linkId}
+          variant="ghost"
+          size="xs"
+          className="lens-comments-target-add"
+          aria-label={`Add ${target.label} to thread`}
+          title={joinsThreadText(target.label)}
+          disabled={busy}
+          onClick={() => onAdd(target)}
+        >
+          <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
+          <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+          <span>{target.label}</span>
+        </Button>
+      ))}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="lens-comments-target-save-only"
+        aria-pressed={value !== undefined && chosen.size === 0}
+        onClick={onSaveOnly}
+      >
+        {SAVE_ONLY_OPTION}
+      </Button>
+    </div>
+  );
+}
+
 /** The recipient control's face: who it goes to (avatars, the first name, +N), or Save only. */
 export function CommentRecipientsFace({ targets }: { targets: readonly CommentDeliveryTarget[] | undefined }) {
   if (targets === undefined) return <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />;
@@ -917,11 +1024,13 @@ export type CommentComposerProps = {
   target?: ReactNode;
   /** A quiet line under the row (why there is no agent to send to). */
   note?: string | null;
+  /** The Send button's hover text (a send that also registers someone says so). */
+  sendTitle?: string;
 };
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note },
+    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, sendTitle },
     ref,
   ) {
     const marks = useCommentMarks();
@@ -956,7 +1065,7 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
             variant={sendText ? "primary" : "default"}
             disabled={!canSend}
             aria-label={sendLabel}
-            title={marks ? sendLabel : undefined}
+            title={sendTitle ?? (marks ? sendLabel : undefined)}
             onClick={onSend}
           >
             {sendMark}

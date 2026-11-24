@@ -177,14 +177,17 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(wire("comments.entry_append")).toEqual([]);
 
     if (override) {
-      fireEvent.change(screen.getByRole("combobox", { name: "Send to" }), { target: { value: TRISHA.linkId } });
-    } else {
-      await act(async () => finish());
+      // Adapted (explicit-choice cut, Bob 2026-11-24): while who the thread
+      // goes to is unknown there is no one to pick, and nothing is sent.
+      expect(screen.getByRole("combobox", { name: "Send to" }).querySelector(`option[value="${TRISHA.linkId}"]`)).toBeNull();
+      fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
+      await flush();
+      expect(wire("comments.entry_append")).toEqual([]);
     }
+    await act(async () => finish());
     fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0][0]).toEqual(override ? TRISHA : BOB);
-    await act(async () => finish());
+    expect(host.send.mock.calls[0][0]).toEqual(BOB);
   });
 
   it("defaults to the linked PM before the assignee and falls back when the PM is unlinked", async () => {
@@ -213,11 +216,14 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const { rerender } = render(<CommentThreads subject={subject} delivery={host} />);
     const picker = (await screen.findByRole("combobox", { name: "Send to" })) as HTMLSelectElement;
     await waitFor(() => expect(picker.value).toBe(BOB.linkId));
+    // Adapted (explicit-choice cut, Bob 2026-11-24): two linked recipients ask
+    // for a choice, and recipients none of which is linked here give Save
+    // only; never the project manager in their place.
     const restoredBob = { ...otherBob, recipient: { ...BOB.recipient, source: "archived-gateway" } };
     rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [TRISHA, restoredBob, BOB] }} />);
-    expect(picker.value).toBe(TRISHA.linkId);
+    expect(picker.value).not.toBe(TRISHA.linkId);
     rerender(<CommentThreads subject={subject} delivery={{ ...host, targets: [TRISHA, otherBob] }} />);
-    expect(picker.value).toBe(TRISHA.linkId);
+    expect(picker.value).toBe("");
   });
 
   it("sends to the picked agent instead of the PM", async () => {
@@ -231,7 +237,10 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(host.send.mock.calls[0][0]).toEqual(BOB);
   });
 
-  it("honors Save only and lets the saved comment go to the PM in one click", async () => {
+  // Adapted (explicit-choice cut, Bob 2026-11-24): a thread with a recipient
+  // offers its saved comment to that recipient through its row; the project
+  // manager is no shortcut there (a send never registers someone new).
+  it("honors Save only and lets the saved comment go to the thread's recipient in one click", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {
       project_id: "p1", kind: BOB.recipient.kind, source: BOB.recipient.source, target_id: BOB.recipient.targetId,
@@ -246,22 +255,23 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     await screen.findByText("Saved as TH-1#1. Not sent to an agent yet.");
     expect(host.send).not.toHaveBeenCalled();
 
-    fireEvent.change(picker, { target: { value: BOB.linkId } });
-    expect(within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to bob" })).toBeTruthy();
-    const send = within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to trisha" });
-    expect(send.textContent).toBe("Send to trisha");
+    const send = within(row("TH-1#1")).getByRole("button", { name: "Send TH-1#1 to bob" });
+    expect(within(row("TH-1#1")).queryByRole("button", { name: "Send TH-1#1 to trisha" })).toBeNull();
+    expect(send.textContent).toBe("Send to bob");
     const saved = within(row("TH-1#1")).getByTitle("Saved here. Not sent to an agent yet.");
     expect(saved.textContent).toBe("not sent");
     expect(saved.querySelector("svg")).not.toBeNull();
     expect(saved.parentElement?.contains(send)).toBe(true);
-    fireEvent.change(picker, { target: { value: "" } });
+    const adds = wire("comments.recipient_add").length;
     fireEvent.click(send);
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0][0]).toEqual(TRISHA);
+    expect(host.send.mock.calls[0][0]).toEqual(BOB);
     expect(wire("comments.entry_admit")).toEqual([
-      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-2", label: "trisha" }] },
+      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "bob" }] },
     ]);
-    expect(picker.value).toBe("");
+    expect(wire("comments.recipient_add")).toHaveLength(adds);
+    // The row's send left the draft's own default as it was.
+    expect(picker.value).toBe(BOB.linkId);
   });
 
   it("shows the target before sending: the exact assignee preselected, Save only first, presence words", async () => {
@@ -391,8 +401,15 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
     render(<CommentThreads subject={subject} delivery={host}/>);
     const draft=await screen.findByRole("textbox",{name:"Comment on TH-1"});
     fireEvent.change(draft,{target:{value:"fixture for selected"}});
-    // Two prior recipients: the C40 default is the project manager, and what the selector shows is what is sent.
-    expect((await screen.findByRole<HTMLSelectElement>("combobox", { name: "Send to" })).value).toBe(TRISHA.linkId);
+    // Adapted (explicit-choice cut, Bob 2026-11-24): two registered recipients
+    // ask for a choice per comment (no group send, no substitute manager);
+    // what the selector shows is what is sent.
+    const selector = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Send to" });
+    await waitFor(() => expect(selector.querySelectorAll("option[value='link-b']").length).toBe(1));
+    fireEvent.keyDown(draft,{key:"Enter",ctrlKey:true});
+    await flush(); await flush();
+    expect(host.send).not.toHaveBeenCalled();
+    fireEvent.change(selector, { target: { value: TRISHA.linkId } });
     await screen.findByRole("button", { name: /to trisha$/ });
     fireEvent.keyDown(draft,{key:"Enter",ctrlKey:true});
     await flush(); await flush();
@@ -442,7 +459,10 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
     expect(new Set(keys).size).toBe(2);
   });
 
-  it("an existing thread shows its recipients on the same control; changing them adds the new one and sends there", async () => {
+  // Adapted (explicit-choice cut, Bob 2026-11-24): a new recipient joins only
+  // through the explicit, durable "Add <name> to thread" (it sends nothing);
+  // the comment then goes to the one ticked for it. Never a hidden add.
+  it("an existing thread shows its recipients on the same control; adding one is explicit, then the comment goes there", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {
       project_id: "p1", kind: BOB.recipient.kind, source: BOB.recipient.source, target_id: BOB.recipient.targetId,
@@ -457,15 +477,19 @@ describe("CommentThreads: the recipient control in the compact panel (file and d
     fireEvent.click(control);
     const group = await screen.findByRole("group", { name: "Send to" });
     expect(checkbox(group, "bob").checked).toBe(true);
-    fireEvent.click(checkbox(group, "bob"));
-    fireEvent.click(checkbox(group, "ray"));
-    fireEvent.keyDown(group, { key: "Escape" });
+    fireEvent.click(within(group).getByRole("button", { name: "Add ray to thread" }));
+    await waitFor(() =>
+      expect(wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id)).toContain("a_ray"));
+    expect(host.send).not.toHaveBeenCalled();
+    const after = await screen.findByRole("group", { name: "Send to" });
+    await waitFor(() => expect(checkbox(after, "ray").disabled).toBe(false));
+    fireEvent.click(checkbox(after, "ray"));
+    fireEvent.keyDown(after, { key: "Escape" });
     const draft = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     fireEvent.change(draft, { target: { value: "Ray, take this" } });
     fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(RAY);
-    expect(wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id)).toContain("a_ray");
   });
 
   it("Save only when nothing is chosen", async () => {
@@ -513,7 +537,8 @@ describe("CommentThreads: an explicit recipient choice is never replaced", () =>
     // The thread exists; its first comment did not save and its text moved to it.
     const reply = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     expect((reply as HTMLTextAreaElement).value).toBe("For Bob only");
-    expect(screen.getByRole("button", { name: /^Change recipient/ }).getAttribute("aria-label")).toBe("Change recipient: bob");
+    // Once its (empty) membership is read, the explicit choice stands for the retry.
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Change recipient/ }).getAttribute("aria-label")).toBe("Change recipient: bob"));
     fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0][0]).toEqual(BOB);

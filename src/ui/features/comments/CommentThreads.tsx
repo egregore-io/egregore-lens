@@ -8,8 +8,8 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { CircleCheck, MessageSquarePlus, Send } from "lucide-react";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
+import { CircleCheck, MessageSquarePlus, Send, UserPlus } from "lucide-react";
+import { Button, Identicon, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type {
   CommentEntryView,
   CommentRecipientInput,
@@ -32,6 +32,7 @@ import {
   CommentComposer,
   CommentDeliveryNote,
   CommentKeptDraft,
+  CommentMembershipChecklist,
   CommentMarksProvider,
   CommentNoticeLine,
   CommentStoreAnnouncer,
@@ -43,6 +44,7 @@ import {
   CommentThreadCard,
   CommentUnavailableLine,
   focusWithRing,
+  joinsThreadText,
   useFocusRequest,
   type ExplainButtonHandle,
 } from "./CommentThreadParts";
@@ -116,6 +118,17 @@ type ComposerTarget = readonly CommentDeliveryTarget[] | undefined;
 
 /** An explicitly chosen agent is no longer linked: the draft waits for a new choice. */
 const CHOOSE_AGAIN = "An agent you chose is no longer linked to this project. Choose who it goes to again.";
+/** Several registered recipients: each comment names who it goes to (no group send by default). */
+const CHOOSE_SEVERAL = "Several agents are on this thread. Choose who this comment goes to.";
+/** Who the thread goes to could not be read: never "no one", so never a default. */
+const UNKNOWN_READ = "Lens could not read who this thread goes to. Save only, or try again.";
+/** The thread's recipients are not linked to this project: no substitute. */
+const NOT_LINKED_HERE = "The agents on this thread are not linked to this project.";
+
+/** One recipient identity as a key. */
+function identityKey(recipient: CommentRecipientInput): string {
+  return [recipient.projectId, recipient.kind, recipient.source, recipient.targetId].join("\u0000");
+}
 
 /** "trisha", "trisha and ray", "trisha, ray and bob". */
 function namesOf(targets: readonly CommentDeliveryTarget[]): string {
@@ -265,102 +278,219 @@ function CommentThreadsPanel({
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
   const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
   const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
-  // Who a draft goes to (C40): the person's explicit choice (one, several, or
-  // none for Save only); else the thread's ONE current recipient; else the
-  // project manager, then the assignee; else Save only. Sending to several
-  // is only ever an explicit choice. Undefined while the defaults are being
-  // read, or while an explicit choice names an agent that is no longer
-  // linked (`staleChoice`): the draft waits for a new choice, never a
-  // substitute and never a subset.
+  // The roster as last rendered: a suggestion pressed later is checked against it.
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  const linkedTarget = (recipient: CommentRecipientInput) =>
+    targets.find((target) => sameRecipient(target.recipient, recipient)) ?? null;
+  /** The thread's registered recipients that are linked here, with their rows. */
+  const membersOf = (entry: CommentThreadState) =>
+    entry.recipients.flatMap((row) => {
+      const target = linkedTarget(row);
+      return target ? [{ target, rowId: row.id }] : [];
+    });
+  /** Removed from this thread and not added back: out of every default on it. */
+  const removedFrom = (entry: CommentThreadState, target: CommentDeliveryTarget) =>
+    entry.removedRecipients.some((row) => sameRecipient(row, target.recipient))
+    && !entry.recipients.some((row) => sameRecipient(row, target.recipient));
+  // Who a draft goes to (C40 as on b2dfeeb7, the explicit-choice cut, Bob
+  // 2026-11-24): the person's explicit choice (on a thread, among its
+  // registered recipients: a subset changes no membership; Save only always);
+  // else the thread's ONE registered recipient; several: a choice, never a
+  // group send or a substitute; none, with membership KNOWN: the project
+  // manager, then the assignee (not removed from it; the send registers them
+  // and says so), else Save only. Unknown or failed membership is never
+  // "none": nothing automatic. A new thread: the choice, else the manager,
+  // then the assignee, else Save only.
+  type Decision = { targets: ComposerTarget; note: string | null; registers: boolean };
+  const decide = (key: string, entry: CommentThreadState | null): Decision => {
+    const choice = choices[key];
+    const waiting: Decision = { targets: undefined, note: null, registers: false };
+    if (choice?.length === 0) return { targets: [], note: null, registers: false };
+    if (deliveryOn && delivery.loading) return waiting;
+    if (!entry) {
+      if (choice) {
+        const picked = targets.filter((target) => choice.includes(target.linkId));
+        return picked.length === choice.length
+          ? { targets: picked, note: null, registers: true }
+          : { targets: undefined, note: CHOOSE_AGAIN, registers: false };
+      }
+      const fallback = projectManager ?? assignee;
+      return fallback ? { targets: [fallback], note: null, registers: true } : { targets: [], note: null, registers: false };
+    }
+    if (entry.recipientsError) return { targets: undefined, note: UNKNOWN_READ, registers: false };
+    if (!entry.recipientsLoaded || !entry.membershipKnown) return waiting;
+    const members = membersOf(entry);
+    // A thread with no recipient (known) is chosen for like a new thread: the
+    // chosen agent becomes its first recipient, and the button says so (Pin
+    // A's saved comment sent to an exactly chosen agent included).
+    if (choice && entry.recipients.length === 0) {
+      const picked = targets.filter((target) => choice.includes(target.linkId));
+      return picked.length === choice.length
+        ? { targets: picked, note: null, registers: true }
+        : { targets: undefined, note: CHOOSE_AGAIN, registers: false };
+    }
+    if (choice) {
+      const picked = members.filter((member) => choice.includes(member.target.linkId)).map((member) => member.target);
+      return picked.length === choice.length
+        ? { targets: picked, note: null, registers: false }
+        : { targets: undefined, note: CHOOSE_AGAIN, registers: false };
+    }
+    if (members.length === 1) return { targets: [members[0]!.target], note: null, registers: false };
+    if (members.length > 1) return { targets: undefined, note: CHOOSE_SEVERAL, registers: false };
+    if (entry.recipients.length > 0) return { targets: [], note: NOT_LINKED_HERE, registers: false };
+    const fallback = [projectManager, assignee].find((target) => target && !removedFrom(entry, target));
+    return fallback ? { targets: [fallback], note: null, registers: true } : { targets: [], note: null, registers: false };
+  };
+  /** link id → thread recipient row, for the thread's registered recipients (sent through their rows). */
+  const registeredOf = (entry: CommentThreadState | null): Record<string, string> =>
+    entry ? Object.fromEntries(membersOf(entry).map((member) => [member.target.linkId, member.rowId])) : {};
+  // Suggestions (Bob 2026-11-24): an Add chip, bound to the exact linked
+  // identity, from authorised source data only: an agent that replied here
+  // (relay or reply door: "replied here"; a script reply only names someone:
+  // "suggested from reply name"), the recipients of the newest other thread
+  // here, and the agent of the last accepted send. Missing, ambiguous (a
+  // namesake) or unlinked: no chip. A chip adds; it never sends.
+  type Suggestion = { target: CommentDeliveryTarget; why: string };
+  const suggestionsOf = (entry: CommentThreadState): Suggestion[] => {
+    if (!entry.membershipKnown || entry.recipientsError) return [];
+    const taken = new Set(membersOf(entry).map((member) => member.target.linkId));
+    const found = new Map<string, Suggestion>();
+    const offer = (target: CommentDeliveryTarget | null | undefined, why: string) => {
+      if (!target || taken.has(target.linkId) || found.has(target.linkId) || removedFrom(entry, target)) return;
+      found.set(target.linkId, { target, why });
+    };
+    for (const replier of entry.repliers) {
+      const matches = replier.via === "script"
+        ? targets.filter((target) => target.label === replier.authorId)
+        : targets.filter((target) => target.recipient.targetId === replier.authorId);
+      if (matches.length === 1) offer(matches[0], replier.via === "script" ? "suggested from reply name" : "replied here");
+    }
+    const other = state.threads.find((candidate) => candidate.thread.id !== entry.thread.id && candidate.membershipKnown);
+    if (other) for (const member of membersOf(other)) offer(member.target, "on another thread here");
+    if (state.lastSent) offer(linkedTarget(state.lastSent), "last sent");
+    return [...found.values()];
+  };
+  const addToThread = (entry: CommentThreadState, target: CommentDeliveryTarget) => {
+    // The exact identity shown: still linked now, or no action (never a namesake).
+    if (!targetsRef.current.some((candidate) => sameRecipient(candidate.recipient, target.recipient))) return;
+    void threads.addToThread(entry.thread.id, target.recipient, target.label);
+  };
   const staleChoice = (key: string): boolean => {
     const choice = choices[key];
     return Boolean(choice?.length && !delivery?.loading
       && choice.some((linkId) => !targets.some((target) => target.linkId === linkId)));
-  };
-  const targetFor = (key: string, entry: CommentThreadState | null): ComposerTarget => {
-    const choice = choices[key];
-    if (choice) {
-      if (choice.length === 0) return [];
-      const picked = targets.filter((target) => choice.includes(target.linkId));
-      return picked.length === choice.length ? picked : undefined;
-    }
-    if (deliveryOn && (delivery.loading || (targets.length > 0 && entry?.recipientsLoaded === false))) {
-      return undefined;
-    }
-    if (entry) {
-      const current = targets.filter((target) =>
-        entry.recipients.some((recipient) => sameRecipient(target.recipient, recipient)),
-      );
-      if (current.length === 1) return current;
-    }
-    const fallback = projectManager ?? assignee;
-    return fallback ? [fallback] : [];
   };
   /** The checklist's ticks: the choice's agents still linked (a stale choice stays editable). */
   const pickerValueFor = (key: string, chosen: ComposerTarget): readonly string[] | undefined => {
     if (staleChoice(key)) return (choices[key] ?? []).filter((linkId) => targets.some((target) => target.linkId === linkId));
     return chosen?.map((target) => target.linkId);
   };
-  const picker = (key: string, chosen: ComposerTarget) => {
+  const picker = (key: string, chosen: ComposerTarget, entry: CommentThreadState | null) => {
     // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
     if (!deliveryOn || (!targets.length && !delivery.loading && !staleChoice(key))) return null;
     const choose = (linkIds: readonly string[]) => setChoices((current) => ({ ...current, [key]: linkIds }));
+    // On a thread with recipients, this comment is for some of them; on a
+    // new thread or one with no recipient, any linked agent (it joins).
+    // While who the thread goes to is not known, there is no one to pick.
+    const members = !entry ? null
+      : !entry.membershipKnown || entry.recipientsError ? []
+        : entry.recipients.length > 0 ? membersOf(entry).map((member) => member.target) : null;
     if (!compact) {
       return (
         <CommentTargetPicker
-          targets={targets}
+          targets={members ?? targets}
           value={chosen === undefined ? undefined : chosen[0]?.linkId ?? ""}
           onChange={(linkId) => choose(linkId ? [linkId] : [])}
         />
       );
     }
     // The compact panel (file and document comments, task discussions): the
-    // control shows who it goes to and opens the same picker as a checklist.
+    // control shows who it goes to and opens the picker as a checklist.
     const who = chosen === undefined ? "" : chosen.length ? namesOf(chosen) : SAVE_ONLY_OPTION;
+    const suggestions = entry ? suggestionsOf(entry) : [];
     return (
-      <Popover>
-        <PopoverTrigger asChild>
+      <>
+        {entry ? suggestions.map(({ target, why }) => (
           <Button
+            key={`${identityKey(target.recipient)}\u0000${why}`}
             variant="ghost"
             size="xs"
-            className="lens-comments-recipient-control"
-            aria-label={who ? `Change recipient: ${who}` : "Change recipient"}
-            title={who ? `${SEND_TO_LABEL} ${who}` : "Change recipient"}
+            className="lens-comments-suggestion"
+            aria-label={`Add ${target.label} to thread (${why})`}
+            title={`${joinsThreadText(target.label)} (${why})`}
+            onClick={() => addToThread(entry, target)}
           >
-            <CommentRecipientsFace targets={chosen} />
+            <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
+            <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+            {marks ? null : <span>{target.label}</span>}
           </Button>
-        </PopoverTrigger>
-        <PopoverContent align="start" aria-label="Change recipient">
-          <CommentTargetChecklist
-            targets={targets}
-            projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
-            value={pickerValueFor(key, chosen)}
-            onChange={choose}
-          />
-        </PopoverContent>
-      </Popover>
+        )) : null}
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="lens-comments-recipient-control"
+              aria-label={who ? `Change recipient: ${who}` : "Change recipient"}
+              title={who ? `${SEND_TO_LABEL} ${who}` : "Change recipient"}
+            >
+              <CommentRecipientsFace targets={chosen} />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" aria-label="Change recipient">
+            {entry && members ? (
+              <CommentMembershipChecklist
+                members={members}
+                others={targets.filter((target) => !members.includes(target))}
+                value={pickerValueFor(key, chosen) ?? (entry.membershipKnown ? [] : undefined)}
+                busy={!entry.membershipKnown || Boolean(entry.recipientsError)}
+                onChange={choose}
+                onSaveOnly={() => choose([])}
+                onAdd={(target) => addToThread(entry, target)}
+                onRemove={(target) => {
+                  const row = entry.recipients.find((recipient) => sameRecipient(recipient, target.recipient));
+                  if (row) void threads.removeFromThread(entry.thread.id, row.id, target.label);
+                }}
+              />
+            ) : (
+              <CommentTargetChecklist
+                targets={targets}
+                projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
+                value={pickerValueFor(key, chosen)}
+                onChange={choose}
+              />
+            )}
+          </PopoverContent>
+        </Popover>
+      </>
     );
   };
-  const composerLabels = (base: string, chosen: ComposerTarget) => {
+  // Names are on the Send button (marks included); a send that also
+  // registers someone says so on hover: it is durable.
+  const composerLabels = (base: string, decision: Decision) => {
+    const chosen = decision.targets;
     const names = chosen?.length ? namesOf(chosen) : null;
-    if (!compact) return { sendLabel: names ? `${base} to ${names}` : base };
+    const sendTitle = names && decision.registers ? `${joinsThreadText(names)}.` : undefined;
+    if (!compact) return { sendLabel: names ? `${base} to ${names}` : base, sendTitle };
     const sendText = names ? `Send to ${names}` : chosen ? "Save comment" : "Send";
     if (marks) {
-      // The action keeps its full name; who it goes to is on the recipient control.
       return {
-        sendText: names ? "Send" : chosen ? "Save" : "Send",
+        sendText: names ? sendText : chosen ? "Save" : "Send",
         sendMark: names ? <Send aria-hidden="true" className="lens-comments-mark-icon" /> : null,
         sendLabel: sendText,
+        sendTitle,
         placeholder: names ? `Comment or ask ${names}` : "Write a comment",
       };
     }
     return {
-      sendText, sendLabel: sendText,
+      sendText, sendLabel: sendText, sendTitle,
       placeholder: names ? `Comment or ask ${names} about this` : "Write a comment",
     };
   };
   const deliveryNote = deliveryOn && !delivery.loading && !targets.length ? delivery.unavailableReason : null;
-  const newTarget = targetFor(newKey, null);
+  const newDecision = decide(newKey, null);
+  const newTarget = newDecision.targets;
 
   const edit = useCallback((key: string, text: string) => {
     setDrafts((current) => editCommentDraft(current, key, text));
@@ -377,15 +507,17 @@ function CommentThreadsPanel({
     setAcks((current) => ({ ...current, [key]: text }));
   };
 
-  const sendTo = async (thread: CommentThreadView, chosen: ComposerTarget) => {
+  const sendTo = async (entry: CommentThreadState, chosen: ComposerTarget) => {
+    const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
     const body = readCommentDraft(drafts, key);
     if (!body.trim() || chosen === undefined) return;
     const intent = sendIntent.capture();
+    // Registered recipients are sent through their rows: a send never changes membership.
     const result = await threads.appendTo(
       thread.id,
       body,
-      chosen.length && delivery ? { targets: chosen, delivery } : undefined,
+      chosen.length && delivery ? { targets: chosen, delivery, registered: registeredOf(entry) } : undefined,
     );
     sendIntent.settle(intent, result);
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
@@ -467,11 +599,21 @@ function CommentThreadsPanel({
   const renderThread = (entry: CommentThreadState, index: number) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
-    const target = targetFor(key, entry);
-    const sendTargets = [
-      ...(projectManager && !target?.includes(projectManager) ? [projectManager] : []),
-      ...(target ?? []),
-    ];
+    const decision = decide(key, entry);
+    const target = decision.targets;
+    // A saved row is sent to the thread's registered recipients through
+    // their rows; on a thread with no recipient (membership known), to the
+    // default (it registers them). Unknown membership offers nothing: no
+    // shortcut on it.
+    const members = entry.membershipKnown && !entry.recipientsError ? membersOf(entry) : null;
+    // No recipient yet: the draft's default or explicit choice (it joins).
+    const firstRecipients = members && entry.recipients.length === 0 ? target ?? [] : [];
+    const sendTargets = members === null ? [] : members.length
+      ? members.map(({ target: member, rowId }) => ({
+          target: member,
+          request: { kind: "retry" as const, threadRecipientId: rowId, label: member.label, displayLabel: member.label },
+        }))
+      : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
     const open = thread.state === "open";
     const active = replyThread?.thread.id === thread.id && !showNewComposer;
     const threadAction = canWrite ? (
@@ -523,7 +665,7 @@ function CommentThreadsPanel({
         <CommentComposer
           ref={focus.register(key)}
           label={`Comment on ${thread.alias}`}
-          {...composerLabels(`Send comment on ${thread.alias}`, target)}
+          {...composerLabels(`Send comment on ${thread.alias}`, decision)}
           value={readCommentDraft(drafts, key)}
           busy={entry.busy !== null || target === undefined}
           acknowledgement={acks[key] ?? null}
@@ -531,14 +673,14 @@ function CommentThreadsPanel({
             if (compact && replyThreads[local] !== thread.id) selectReply(thread.id);
             edit(key, text);
           }}
-          onSend={() => void sendTo(thread, target)}
-          target={picker(key, target)}
-          note={staleChoice(key) ? CHOOSE_AGAIN : deliveryNote}
+          onSend={() => void sendTo(entry, target)}
+          target={picker(key, target, entry)}
+          note={staleChoice(key) ? CHOOSE_AGAIN : decision.note ?? deliveryNote}
         />
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
       ) : null;
-    const canAct = canWrite && open;
+    const canAct = canWrite && open && members !== null;
     const entryDelivery =
       deliveryOn && delivery
         ? (comment: CommentEntryView) => (
@@ -627,7 +769,7 @@ function CommentThreadsPanel({
           <CommentComposer
             ref={focus.register(newKey)}
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
-            {...composerLabels("Send first comment of a new comment thread", newTarget)}
+            {...composerLabels("Send first comment of a new comment thread", newDecision)}
             value={readCommentDraft(drafts, newKey)}
             busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
@@ -636,7 +778,7 @@ function CommentThreadsPanel({
               edit(newKey, text);
             }}
             onSend={() => void sendNew()}
-            target={picker(newKey, newTarget)}
+            target={picker(newKey, newTarget, null)}
             note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
             onCancel={
               visibleThreads.length

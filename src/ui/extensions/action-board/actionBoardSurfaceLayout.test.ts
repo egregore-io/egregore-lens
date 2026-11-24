@@ -21,6 +21,20 @@ describe("Action Board surface layout", () => {
 });
 
 describe("Board columns", () => {
+  it("a column panel's buttons keep one-line labels and wrap as a row (review copy 2026-11-24)", () => {
+    // In an opened empty column "Cancel" broke as "Can cel" beside "Delete anyway".
+    expect(cssRule(".lens-board-column-delete-actions")).toMatch(/flex-wrap:\s*wrap/);
+    expect(cssRule(".lens-board-column-delete-actions > button")).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it("a rename field fits its column: its title can shrink and the field fills it (live check 2026-11-24)", () => {
+    // The title held the input at its natural width (about 14rem), past a
+    // narrow column's edge and over the next column's header.
+    expect(cssRule(".lens-board-kanban-col-title:has(> .lens-board-column-rename)")).toMatch(/min-inline-size:\s*0/);
+    expect(cssRule(".lens-board-kanban-col-title:has(> .lens-board-column-rename)")).toMatch(/flex:\s*1 1 0/);
+    expect(cssRule(".lens-board-column-rename")).toMatch(/inline-size:\s*100%/);
+  });
+
   it("sizes whole-column pages from the widget and exposes the local scrollbar", () => {
     expect(cssRule(".lens-board-column-track")).toContain("display: flex");
     expect(cssRule(".lens-board-column")).toContain("var(--board-column-basis)");

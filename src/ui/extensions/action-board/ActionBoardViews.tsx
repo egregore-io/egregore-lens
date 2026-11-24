@@ -1,5 +1,5 @@
 import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
-import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
+import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, RekindColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
 import { StorySubtasks } from "./BoardStoryParts";
 import { backendRefusalText } from "./actionBoardStore";
 import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
@@ -404,6 +404,7 @@ export function KanbanBoard({
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
       columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
+      expandedId={admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
       trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
       {({ status, items: columnItems, column, label }) => (
         <>
@@ -423,6 +424,7 @@ export function KanbanBoard({
           {column && admin.deleting === column.id ? (
             <DeleteColumnPanel column={column} board={board} count={columnItems.length} admin={board.admin} state={admin} />
           ) : null}
+          {column && editable ? <RekindColumnPanel column={column} board={board} admin={board.admin} state={admin} /> : null}
           <div className="lens-board-kanban-col-body">
             {columnItems.length === 0 ? (
               <div className="lens-board-kanban-empty">

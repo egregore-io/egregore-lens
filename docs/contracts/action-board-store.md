@@ -248,13 +248,23 @@ nothing enumerates other projects' columns for them.
   - the column menu renames in place, sets the kind and the colour, moves
     the column left or right, makes a not-started column the start column,
     and deletes it, asking where its tickets go;
+  - the board's ONLY done-kind column asks first before it is deleted or
+    given another kind ("The only Done column: without it, Mark done is
+    unavailable.", then Delete anyway or Change kind, or Cancel); nothing
+    else is re-kinded or chosen in its place;
   - Add column sits beside the scrolling columns (never past their visible
     edge) at every width and takes a name and a kind;
   - an empty column is drawn as a strip and opens as the drop target while
     a card is dragged over it; a drop there lands whether the pointer is
     held or released at once (columns accept dragenter as well as
     dragover, and a dragleave whose pointer is still inside the column is
-    a move within it).
+    a move within it);
+  - a strip being renamed, or showing its delete or change-kind panel,
+    opens in place the same way (the page's spare width), so its field
+    and panels fit it, never over the next column;
+  - once a dropped card is in its column, that column's page is scrolled
+    into view if the column is out of it (a filled column can fall to the
+    next page at a narrow width).
 - **The global board** keeps the built-in columns. A ticket shows in its own
   id when that is a built-in column of the same kind, else in the built-in
   column of its kind. A drop there moves the ticket to that id when its

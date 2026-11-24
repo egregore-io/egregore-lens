@@ -279,6 +279,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   refresh, a draft and recipient choice per placement, clipped or cut-short
   rows refused, header ranges on their own nested table, wide tables in
   their own scroll box). No schema change.
+- 2026-11-24 — C37 board follow-up (live check of e13366d8).
+  - **Only Done column.** Deleting it or changing its kind asks first (Mark
+    done becomes unavailable); no replacement is chosen.
+  - **Opened strip.** A strip being renamed, or showing its delete or
+    change-kind panel, opens in place and fits it.
+  - **Narrow drop.** The column a card was dropped into stays in view
+    (Chromium check at 480 px).
+  - **Send label.** The comment composer row wraps; Send keeps one line.
 
 - 2026-11-24 — C37 board successor 7 (live check). Both fixes are guarded by
   a Chromium check, tests/browser/board-columns.mjs, at 650 px and 1600 px.

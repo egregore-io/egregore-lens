@@ -21,6 +21,12 @@ describe("Action Board surface layout", () => {
 });
 
 describe("Board columns", () => {
+  it("a column panel's buttons keep one-line labels and wrap as a row (review copy 2026-11-24)", () => {
+    // In an opened empty column "Cancel" broke as "Can cel" beside "Delete anyway".
+    expect(cssRule(".lens-board-column-delete-actions")).toMatch(/flex-wrap:\s*wrap/);
+    expect(cssRule(".lens-board-column-delete-actions > button")).toMatch(/white-space:\s*nowrap/);
+  });
+
   it("a rename field fits its column: its title can shrink and the field fills it (live check 2026-11-24)", () => {
     // The title held the input at its natural width (about 14rem), past a
     // narrow column's edge and over the next column's header.

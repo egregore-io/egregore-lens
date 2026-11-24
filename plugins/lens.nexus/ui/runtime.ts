@@ -2625,6 +2625,20 @@ export class NexusUi {
     }
   }
 
+  /**
+   * The roster of ONE Gateway, read only from that Gateway (`channel_roster`:
+   * the backend's captured client; another connection reads nothing and
+   * throws). For proving a channel sender, never for the ordinary roster.
+   */
+  async channelRoster(
+    gatewayUrl: string,
+  ): Promise<readonly { name: string; kind?: string | null }[]> {
+    const result = await this.ctx.backend.invoke<{
+      members?: readonly { name: string; kind?: string | null }[];
+    }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
+    return Array.isArray(result?.members) ? result.members : [];
+  }
+
   async threadDescription(name: string): Promise<string> {
     try {
       const result = await this.ctx.backend.invoke<{

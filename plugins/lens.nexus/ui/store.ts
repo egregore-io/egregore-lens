@@ -95,14 +95,31 @@ export class NexusStore {
     options: { rosterRead?: boolean } = {},
   ): void {
     let next = { ...this.snapshot, ...patch };
-    if (
-      "status" in patch &&
-      sourceAuthorityKey(patch.status ?? null) !== sourceAuthorityKey(this.snapshot.status)
-    ) {
-      next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
+    if ("status" in patch) {
+      const key = sourceAuthorityKey(patch.status ?? null);
+      // A status already announced (its epoch already begun) is not a second change.
+      if (key !== sourceAuthorityKey(this.snapshot.status) && key !== this.announcedAuthority) {
+        next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
+      }
+      this.announcedAuthority = undefined;
     }
     if (options.rosterRead) next = { ...next, rosterEpoch: next.sourceEpoch ?? 0 };
     this.snapshot = next;
+    for (const listener of this.listeners) listener();
+  }
+
+  // The authority a returned status named, already given its own epoch but
+  // not yet published (it is published with its roster).
+  private announcedAuthority: string | null | undefined = undefined;
+
+  /** A status that names another source or authority begins a new source
+   * epoch at once, retiring the old authority's answers, while the status
+   * itself waits to be published with its own roster. */
+  private announceAuthority(status: NexusStatus): void {
+    const key = sourceAuthorityKey(status);
+    if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
+    this.announcedAuthority = key;
+    this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
   }
 
@@ -248,6 +265,13 @@ export class NexusStore {
       this.commit({ loading: false, status, errors: {} });
       return;
     }
+    // A status that names another source or authority retires the old one at
+    // once (a new source epoch), not after unrelated reads come back. The
+    // status itself is still published only with its own roster.
+    this.announceAuthority(status);
+    // Every read below belongs to the authority this refresh started under; if
+    // it is retired before they return, they prove no roster for the new one.
+    const startedUnder = this.snapshot.sourceEpoch;
     // Bulk /runtimes has no live route (per-agent only) — sessions derive
     // from members (each member row IS an agent session lane).
     const errors: Record<string, string> = {};
@@ -255,6 +279,7 @@ export class NexusStore {
       this.read<{ threads: NexusThread[] }>("threads", errors),
       this.read<{ members: NexusMember[] }>("members", errors),
     ]);
+    const stillCurrent = this.snapshot.sourceEpoch === startedUnder;
     const refreshedMembers = members?.members ?? this.snapshot.members;
     const reconciledMembers = refreshedMembers.map((member) => {
       const live = this.memberLivePatches.get(member.sessionId);
@@ -276,8 +301,9 @@ export class NexusStore {
         avatars: buildAvatars(reconciledMembers),
         errors,
       },
-      // Only this refresh's own members read proves its roster.
-      { rosterRead: members !== null },
+      // Only this refresh's own members read, under the authority still
+      // current, proves its roster: a retired completion proves nothing.
+      { rosterRead: members !== null && stillCurrent },
     );
   }
 

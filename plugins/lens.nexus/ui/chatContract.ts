@@ -72,6 +72,10 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
+  /** This row's exact sender is an agent by a roster read bound to the same
+   * Gateway, in the same source epoch, as the channel history it came from
+   * (set by the conversation; the proof list item answers need). */
+  boundAgent?: boolean;
 };
 
 export type NexusReplyTarget = {
@@ -287,6 +291,7 @@ export function toChatMessage(
               // The producer's own bus id, only when the bus gave one (a row
               // without one keeps the render key above for ordinary quotes).
               ...(row.messageId ? { producerMessageId: row.messageId } : {}),
+              ...(row.boundAgent === true ? { boundAgent: true } : {}),
               summary,
               replies: replyPayload,
             },

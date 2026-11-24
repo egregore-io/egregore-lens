@@ -15,6 +15,7 @@ import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/c
 import { ChatMessageQuotes } from "@/ui/features/chat/quotes/ChatQuoteCards";
 import {
   listItemAnswerProof,
+  listItemRowProof,
   parseQuotedMessage,
 } from "@/ui/features/chat/quotes/chatQuotes";
 import {
@@ -91,11 +92,13 @@ export function ChannelMessageTurn({
   const { quotes, body: visibleContent } = parseQuotedMessage(
     stripNexusAttachmentBlock(content),
   );
-  // An agent's whole post in a channel or DM may offer a reply per list item;
-  // anything unproved renders as before. A proved post always draws through
-  // the reply overrides, which show buttons only while the chat has a chat
-  // bar and a bound source visit, so neither arriving redraws the text.
-  const replyProof = listItemAnswerProof({ role, metadata, streaming });
+  // An agent's whole post in a channel may offer a reply per list item;
+  // anything unproved renders as before. A post that may become answerable
+  // always draws through the reply overrides, which show buttons only once
+  // its sender is proved by the Gateway-bound roster and the chat has a chat
+  // bar and a bound source visit, so none of those arriving redraws the text.
+  const drawProof = listItemRowProof({ role, metadata, streaming });
+  const replyProof = drawProof ? listItemAnswerProof({ role, metadata, streaming }) : null;
   return (
     <div className="nx-channel-row-shell">
       <ChatMessageItem
@@ -125,9 +128,9 @@ export function ChannelMessageTurn({
         <ChatMessageQuotes quotes={quotes} />
         {visibleContent ? (
           <div className="markdown-body u-min-w-0 nxw-markdown">
-            {replyProof ? (
+            {drawProof ? (
               <ListItemReplyScope
-                messageId={replyProof.messageId}
+                messageId={replyProof?.messageId ?? ""}
                 original={content}
                 visible={visibleContent}
               >

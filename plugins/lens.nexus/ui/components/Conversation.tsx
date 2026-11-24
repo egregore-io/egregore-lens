@@ -230,7 +230,13 @@ export function makeConversation(
     // history read was bound to, and the visit that read started in. Answers
     // to list items are bound to it. (DM reads and sends carry no Gateway
     // binding, so DM rows never get one.)
-    const [rowsSource, setRowsSource] = useState<{ gateway: string; visit: number } | null>(null);
+    const [rowsSource, setRowsSource] = useState<{
+      gateway: string;
+      visit: number;
+      /** Senders that map to exactly one member, an agent, in the roster read
+       * bound to the same Gateway in the same epoch as the history. */
+      agents: ReadonlySet<string>;
+    } | null>(null);
     const [loadError, setLoadError] = useState<{
       laneKey: string;
       message: string;
@@ -289,17 +295,13 @@ export function makeConversation(
     // The source visit is the store's own source epoch: the store advances it
     // in the very commit that publishes another Gateway, connection, write
     // authority, operator name or project, or operator identity, so A, B and
-    // back to A are distinct even when nothing paints in between. The roster
-    // proves authors only for the epoch whose own members read produced it.
-    const visitOf = (source: NexusSnapshot) => {
-      const visit = source.sourceEpoch ?? 0;
-      const roster = source.rosterEpoch ?? null;
-      return {
-        visit,
-        gateway: source.status?.connected === true ? source.status.gatewayUrl ?? null : null,
-        rosterProved: roster !== null && roster === visit,
-      };
-    };
+    // back to A are distinct even when nothing paints in between. Senders are
+    // proved by a roster read bound to the same Gateway as the history (not
+    // by the ambient roster), in the same epoch.
+    const visitOf = (source: NexusSnapshot) => ({
+      visit: source.sourceEpoch ?? 0,
+      gateway: source.status?.connected === true ? source.status.gatewayUrl ?? null : null,
+    });
     const currentVisit = visitOf(snapshot);
     // The store's epoch NOW (not as last painted), for reads, clicks and sends.
     const liveVisit = () => visitOf(ui.store.getSnapshot());
@@ -476,10 +478,13 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
-        // A channel is read BOUND to the epoch's Gateway (the backend reads
-        // it only from that Gateway or refuses), and only such a read can
-        // make its rows actionable. A refused bound read falls back to the
-        // ordinary read, whose rows prove no source. DMs read as before.
+        // A channel's history AND its senders' roster are read BOUND to the
+        // epoch's Gateway (the backend serves both only from that Gateway's
+        // captured client, or refuses), and only rows from such reads, in an
+        // epoch still current when they return, can be actionable. A refused
+        // bound history read falls back to the ordinary read, whose rows prove
+        // nothing; a refused roster leaves the bound rows readable, unproved.
+        // DMs read as before.
         const visit = liveVisit();
         const boundTo =
           mode === "thread" && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
@@ -487,25 +492,31 @@ export function makeConversation(
             : null;
         let nextRows: readonly NexusConversationRow[];
         let readBoundTo: string | null = null;
+        let boundRoster: readonly { name: string; kind?: string | null }[] | null = null;
         if (boundTo !== null) {
-          try {
-            nextRows = await ui.conversationRows(mode, target, viewAs, boundTo);
+          const [history, roster] = await Promise.allSettled([
+            ui.conversationRows(mode, target, viewAs, boundTo),
+            ui.channelRoster(boundTo),
+          ]);
+          if (history.status === "fulfilled") {
+            nextRows = history.value;
             readBoundTo = boundTo;
-          } catch (error) {
+            boundRoster = roster.status === "fulfilled" ? roster.value : null;
+          } else {
             if (!isCurrent()) return;
-            if (linkedThreadGateway !== null) throw error;
+            if (linkedThreadGateway !== null) throw history.reason;
             nextRows = await ui.conversationRows(mode, target, viewAs, undefined);
           }
         } else {
           nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined);
         }
         if (!isCurrent()) return;
-        // A read started in an earlier epoch never stamps the shown rows, nor
-        // one whose authors were mapped without this epoch's own roster.
+        // Reads started under an authority the store has since retired never
+        // stamp the shown rows.
         const after = liveVisit();
         const stamped =
-          readBoundTo !== null && after.visit === visit.visit && after.gateway === readBoundTo && after.rosterProved
-            ? { gateway: readBoundTo, visit: visit.visit }
+          readBoundTo !== null && boundRoster !== null && after.visit === visit.visit && after.gateway === readBoundTo
+            ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
             : null;
         setRows(nextRows);
         setRowsSource(stamped);
@@ -560,22 +571,19 @@ export function makeConversation(
     }, [mode, sessionLaneKey, target, ui]);
 
     // Channel rows not stamped in the current epoch (read before the store
-    // knew its Gateway, in an earlier epoch, or before this epoch's own
-    // roster) are read again, bound: once per epoch, and once more when that
-    // epoch's roster arrives. Never a loop. Unstamped rows stay readable.
+    // knew its Gateway, or in an earlier epoch) are read again, bound, once
+    // per epoch: never a loop. Unstamped rows stay readable.
     const rowsLoaded = rows !== null;
     const stampedVisit = rowsSource?.visit ?? null;
     const visitNumber = currentVisit.visit;
     const visitConnected = currentVisit.gateway !== null;
-    const rosterProved = currentVisit.rosterProved;
-    const reReadFor = useRef<string | null>(null);
+    const reReadFor = useRef<number | null>(null);
     useEffect(() => {
       if (mode !== "thread" || !rowsLoaded || !visitConnected || stampedVisit === visitNumber) return;
-      const attempt = `${visitNumber}:${rosterProved}`;
-      if (reReadFor.current === attempt) return;
-      reReadFor.current = attempt;
+      if (reReadFor.current === visitNumber) return;
+      reReadFor.current = visitNumber;
       void load();
-    }, [load, mode, rosterProved, rowsLoaded, stampedVisit, visitConnected, visitNumber]);
+    }, [load, mode, rowsLoaded, stampedVisit, visitConnected, visitNumber]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -690,11 +698,18 @@ export function makeConversation(
       mode === "thread" &&
       source &&
       source.visit === visit.visit &&
-      source.gateway === visit.gateway &&
-      visit.rosterProved
+      source.gateway === visit.gateway
         ? `${source.gateway}#${source.visit}`
         : undefined;
     const sourceKey = keyFor(rowsSource, currentVisit);
+    // A row is offered list item answers only when its exact sender is an
+    // agent by this visit's Gateway-bound roster (and never the operator).
+    const provedRows = useMemo(() => {
+      if (!sourceKey || !rowsSource || rowsSource.agents.size === 0) return transcriptRows;
+      return transcriptRows.map((row) =>
+        !row.mine && rowsSource.agents.has(row.author) ? { ...row, boundAgent: true } : row,
+      );
+    }, [rowsSource, sourceKey, transcriptRows]);
     // The same key from the store's epoch NOW: a tray, a click and a send
     // compare it, so a change React has not painted yet already retires them.
     const rowsSourceRef = useRef(rowsSource);
@@ -719,7 +734,7 @@ export function makeConversation(
           target: displayTarget,
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
-          rows: transcriptRows,
+          rows: provedRows,
           interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
@@ -955,6 +970,7 @@ export function makeConversation(
         contractIdentity,
         target,
         operator,
+        provedRows,
         transcriptRows,
         interactive,
         thread,
@@ -1541,6 +1557,26 @@ export function makeThreadBriefSurface(ui: NexusUi) {
       </div>
     );
   };
+}
+
+/**
+ * The senders a Gateway-bound roster proves to be agents: a name that maps to
+ * exactly one member, whose kind the Gateway reports as "agent". A name held
+ * by two members, a member without a kind, or any other kind proves nothing.
+ * (A claim about this roster on this Gateway now, not about who wrote a
+ * message in the past.)
+ */
+function provedAgents(roster: readonly { name: string; kind?: string | null }[]): ReadonlySet<string> {
+  const byName = new Map<string, { name: string; kind?: string | null }[]>();
+  for (const member of roster) {
+    if (typeof member?.name !== "string" || !member.name) continue;
+    byName.set(member.name, [...(byName.get(member.name) ?? []), member]);
+  }
+  const agents = new Set<string>();
+  for (const [name, members] of byName) {
+    if (members.length === 1 && members[0]!.kind === "agent") agents.add(name);
+  }
+  return agents;
 }
 
 function errorMessage(error: unknown): string {

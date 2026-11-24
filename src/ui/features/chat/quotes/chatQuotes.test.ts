@@ -293,7 +293,7 @@ describe("which rows may offer list item replies", () => {
     metadata: {
       source: "nexus",
       author: { id: "s_trisha", name: "trisha", kind: "agent", harness: "claude" },
-      nexus: { mode: "thread", target: "Nexus", messageId: "m_7c41d2e9", producerMessageId: "m_7c41d2e9" },
+      nexus: { mode: "thread", target: "Nexus", messageId: "m_7c41d2e9", producerMessageId: "m_7c41d2e9", boundAgent: true },
     },
   };
 
@@ -302,9 +302,15 @@ describe("which rows may offer list item replies", () => {
     expect(
       listItemAnswerProof({
         ...agentPost,
-        metadata: { ...agentPost.metadata, nexus: { mode: "dm", target: "trisha", messageId: "m_9", producerMessageId: "m_9" } },
+        metadata: { ...agentPost.metadata, nexus: { mode: "dm", target: "trisha", messageId: "m_9", producerMessageId: "m_9", boundAgent: true } },
       }),
     ).toEqual({ messageId: "m_9" });
+  });
+
+  it("needs the sender proved an agent by a roster bound to the same Gateway, never by the ambient one", () => {
+    const meta = agentPost.metadata;
+    expect(listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, boundAgent: undefined } } })).toBeNull();
+    expect(listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, boundAgent: "yes" } } })).toBeNull();
   });
 
   it("needs the producer's own message id, never a key Lens made up for a row without one", () => {

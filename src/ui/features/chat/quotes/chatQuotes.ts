@@ -150,11 +150,29 @@ const UNPROVED_HARNESS = new Set(["human", "other"]);
  * they would quote. Only what is proved: a whole Nexus post in a channel or
  * a DM (never a live session row, never one still streaming), written by a
  * member who is an agent (a known harness, not a person and not an unknown
- * name), not the operator's own message, and carrying the producer's own
+ * name), not the operator's own message, carrying the producer's own
  * message id (a row without one keeps the key Lens made up for it, which no
- * one else can look up, so it offers nothing).
+ * one else can look up, so it offers nothing), and marked `boundAgent` by its
+ * conversation: its exact sender is an agent by a roster read bound to the
+ * same Gateway, in the same source epoch, as the history it came from.
  */
 export function listItemAnswerProof(row: {
+  role: string;
+  metadata?: Record<string, unknown>;
+  streaming?: boolean;
+}): { messageId: string } | null {
+  const proof = listItemRowProof(row);
+  const nexus = record(record(row.metadata)?.nexus);
+  return proof && nexus?.boundAgent === true ? proof : null;
+}
+
+/**
+ * Everything `listItemAnswerProof` asks except the Gateway-bound sender
+ * proof, which may arrive after the row is first drawn: a row that passes
+ * this is drawn the way it will be drawn once answerable, so the proof
+ * arriving switches its buttons on without redrawing its text.
+ */
+export function listItemRowProof(row: {
   role: string;
   metadata?: Record<string, unknown>;
   streaming?: boolean;

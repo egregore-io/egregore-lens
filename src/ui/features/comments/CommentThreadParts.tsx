@@ -837,9 +837,16 @@ export function CommentTargetChecklist({
           </label>
         );
       })}
-      {value !== undefined && chosen.size === 0 ? (
-        <p className="lens-comments-hint">{SAVE_ONLY_OPTION}</p>
-      ) : null}
+      {/* An explicit Save only (also when no agent is left to tick); it never sends. */}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="lens-comments-target-save-only"
+        aria-pressed={value !== undefined && chosen.size === 0}
+        onClick={() => onChange([])}
+      >
+        {SAVE_ONLY_OPTION}
+      </Button>
     </div>
   );
 }

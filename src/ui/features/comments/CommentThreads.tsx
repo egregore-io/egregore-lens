@@ -295,7 +295,8 @@ function CommentThreadsPanel({
     return chosen?.map((target) => target.linkId);
   };
   const picker = (key: string, chosen: ComposerTarget) => {
-    if (!deliveryOn || (!targets.length && !delivery.loading)) return null;
+    // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
+    if (!deliveryOn || (!targets.length && !delivery.loading && !staleChoice(key))) return null;
     const choose = (linkIds: readonly string[]) => setChoices((current) => ({ ...current, [key]: linkIds }));
     if (!compact) {
       return (
@@ -431,6 +432,11 @@ function CommentThreadsPanel({
       // moves to that thread, where it can be sent again.
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "failed", threadKey));
+      // Its explicit recipients (an explicit Save only included) move with it:
+      // the retry is checked against them again, never given a default.
+      setChoices((current) => (newKey in current
+        ? { ...withoutKey(current, newKey), [threadKey]: current[newKey]! }
+        : current));
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);
     }

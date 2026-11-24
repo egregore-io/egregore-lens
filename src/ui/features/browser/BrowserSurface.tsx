@@ -391,6 +391,13 @@ function BrowserWebView({
   const requestRef = useRef(0);
   // The main-frame address the guest is navigating to or on (did-start, redirect, commit).
   const navigationRef = useRef<string | null>(null);
+  // The current owned load (see `navigate`): its request, whether its own
+  // main-frame navigation has started, and the address it is on now (its
+  // redirects included). A failure of it names that address.
+  const ownedRef = useRef<{ request: number; started: boolean; target: string } | null>(null);
+  // The request a native main-frame failure (did-fail-load) was shown for:
+  // the promise of that same attempt never overwrites it.
+  const nativeFailureRef = useRef<number | null>(null);
   const surfaceId = webviewKey(paneId ?? "browser", tab.id);
   // The guest's binding, fixed when this webview mounts: the page it opened
   // on and that page's scope. Later navigations (links, redirects, Back)
@@ -480,17 +487,23 @@ function BrowserWebView({
         reason: failure.errorDescription || `Error ${failure.errorCode ?? ""}`.trim(),
         url: failure.validatedURL || webview.getURL?.() || tab.source.url,
       });
+      nativeFailureRef.current = requestRef.current;
     };
     const started = () => setLoadFailure(null);
     // A load this tab asks for (a typed same-site address, Try again) owns
     // its result: Electron's loadURL rejects on failure, and a newer or
     // redirected navigation aborts it (-3), which is not a failure. Its
     // result counts only while it is still this guest's current request: a
-    // later load, or a page committing meanwhile, makes an earlier request's
-    // late rejection stale (never shown, never offered for retry).
+    // later load, a page committing meanwhile, or another main-frame
+    // navigation STARTING (a link, a script) makes an earlier request's late
+    // rejection stale (never shown, never offered for retry). Its failure
+    // names the address the attempt is on (after its redirects), and the
+    // native failure of the same attempt, when it came, stands.
     const navigate = (url: string): boolean => {
       if (typeof webview.loadURL !== "function") return false;
       const request = ++requestRef.current;
+      ownedRef.current = { request, started: false, target: url };
+      nativeFailureRef.current = null;
       setLoadFailure(null);
       let pending: unknown;
       try {
@@ -499,9 +512,11 @@ function BrowserWebView({
         pending = Promise.reject(error);
       }
       void Promise.resolve(pending).catch((error: unknown) => {
-        if (request !== requestRef.current) return;
+        if (request !== requestRef.current || nativeFailureRef.current === request) return;
         const failure = loadRejection(error, url);
-        if (failure) setLoadFailure(failure);
+        if (!failure) return;
+        const owned = ownedRef.current;
+        setLoadFailure(owned?.request === request && owned.started ? { ...failure, url: owned.target } : failure);
       });
       return true;
     };
@@ -514,15 +529,32 @@ function BrowserWebView({
       if (page.url) navigationRef.current = page.url;
     };
     // The navigation the guest is on now (started, or redirected to): only a
-    // failure of that address is current.
+    // failure of that address is current. A start is the owned load's own
+    // (the first, of its address) or an independent navigation, which
+    // retires every earlier owned load; a redirect stays inside its attempt.
     const navigating = (event: Event) => {
       const start = event as Event & { url?: string; isMainFrame?: boolean; isInPlace?: boolean };
       if (start.isMainFrame === false || !start.url) return;
       navigationRef.current = start.url;
+      const owned = ownedRef.current;
+      if (owned && owned.request === requestRef.current && !owned.started && sameAddress(start.url, owned.target)) {
+        owned.started = true;
+        owned.target = start.url;
+        return;
+      }
+      requestRef.current += 1;
+      ownedRef.current = null;
+    };
+    const redirected = (event: Event) => {
+      const hop = event as Event & { url?: string; isMainFrame?: boolean };
+      if (hop.isMainFrame === false || !hop.url) return;
+      navigationRef.current = hop.url;
+      const owned = ownedRef.current;
+      if (owned && owned.request === requestRef.current && owned.started) owned.target = hop.url;
     };
     navigators.set(surfaceId, navigate);
     webview.addEventListener("did-start-navigation", navigating);
-    webview.addEventListener("did-redirect-navigation", navigating);
+    webview.addEventListener("did-redirect-navigation", redirected);
     webview.addEventListener("did-navigate", committed);
     webview.addEventListener("did-navigate-in-page", committed);
     webview.addEventListener("did-navigate", commitNavigation);
@@ -534,7 +566,7 @@ function BrowserWebView({
       if (navigators.get(surfaceId) === navigate) navigators.delete(surfaceId);
       unregisterBrowserWebview(surfaceId, webview);
       webview.removeEventListener("did-start-navigation", navigating);
-      webview.removeEventListener("did-redirect-navigation", navigating);
+      webview.removeEventListener("did-redirect-navigation", redirected);
       webview.removeEventListener("did-navigate-in-page", committed);
       webview.removeEventListener("did-navigate", committed);
       webview.removeEventListener("did-navigate", commitNavigation);
@@ -651,6 +683,16 @@ function loadRejection(error: unknown, url: string): { reason: string; url: stri
   const code = typeof fields.code === "string" ? fields.code : /\b(ERR_[A-Z_]+)\b/.exec(message)?.[1] ?? null;
   if (code === "ERR_ABORTED" || fields.errno === -3 || /\(-3\)/.test(message)) return null;
   return { reason: code ?? message, url: typeof fields.url === "string" && fields.url ? fields.url : url };
+}
+
+/** The same address, written either way (`https://a.test` and `https://a.test/`). */
+function sameAddress(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
 }
 
 function registerBrowserWebview(id: string, webview: BrowserWebviewElement) {

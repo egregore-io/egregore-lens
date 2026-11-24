@@ -389,12 +389,15 @@ the same verbs):
   - **The coding panel.** Its ticket completion goes to the done-kind
     column, resolved before any side effect. Right before the board write it
     checks again that the ticket is still in that project and that the column
-    is still of the done kind; otherwise the board is not written. Its
-    task_list mirror (add, complete, best-effort removal) is the base
-    behaviour and is NOT part of this contract: parsing the real scaffold
-    result and visit-fencing the panel's status are a separate story. It
-    never retries an add. Each ticket's board is its own scope ("" for a
-    ticket with no project).
+    is still of the done kind; otherwise the board is not written. The panel's
+    own view can be stale, so the write ASSERTS that project too
+    (`expected_project_id`, below): a ticket another window already moved is
+    refused by the store, and the panel says it moved. Its task_list mirror
+    (add, complete, best-effort removal) is the base behaviour and is NOT
+    part of this contract: parsing the real scaffold result and
+    visit-fencing the panel's status are a separate story. It never retries
+    an add. Each ticket's board is its own scope ("" for a ticket with no
+    project).
   - **The plan-comment sync.** It creates and reopens in the board's fallback
     column, closes into its done-kind column, skips a ticket already
     done-kind, and writes nothing when the columns are not read. It writes
@@ -402,7 +405,10 @@ the same verbs):
     project or visit is gone, and every update ASSERTS its project: the
     store checks `expected_project_id` inside its write transaction (below),
     so a ticket moved after the sync's read is refused there, and that reads
-    as "moved", not a failure.
+    as "moved", not a failure. What it writes (or whether it writes at all:
+    reopen, refresh, close, skip; the fallback and done-kind columns) is
+    decided from the LATEST ticket and the columns' kinds after its FINAL
+    await, never carried over from an earlier read.
   - **Readers.** Rings and dots draw the KIND: a built-in id keeps its own
     stage only while its column keeps the built-in's kind. Waiting and
     dropped are read by kind too, never by the literal ids `blocked` or

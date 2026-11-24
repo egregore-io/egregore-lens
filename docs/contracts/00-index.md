@@ -169,6 +169,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board successor 5 (Bob held b252755b).
+  - **Plan-comment sync.** What to write (reopen, refresh, close or skip,
+    and into which column) is decided from the latest ticket and the
+    columns' kinds after its final await.
+  - **Coding panel.** Its board write carries the expected project, so a
+    ticket another window moved is refused by the store.
+  - **Not yet asserted in the store.** The other project-scoped board writes
+    are listed in the pin. They still check the project only in the renderer,
+    at dispatch.
+
 - 2026-11-24 — C37 board successor 4 (Bob held 4eff5aec).
   - **Expected project.** `projects.action_item_update` takes an optional
     `expected_project_id`, checked inside the write transaction before any

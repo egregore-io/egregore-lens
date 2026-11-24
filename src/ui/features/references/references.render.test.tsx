@@ -41,16 +41,24 @@ describe("ordinary mentions link", () => {
     expect(root.textContent).toContain("T-22 plus");
     expect(ticketButtons(root)).toEqual(["T-22"]);
   });
+
+  it("a document links a code span that is exactly a file path; chat keeps it literal", async () => {
+    const doc = await rendered("Read `/home/earl/x/plan.md` first.", { referencePathsInCode: true });
+    expect(doc.querySelector("a code")?.textContent).toBe("/home/earl/x/plan.md");
+    cleanup();
+    const chat = await rendered("Read `/home/earl/x/plan.md` first.");
+    expect(chat.querySelector("a code")).toBeNull();
+  });
 });
 
-describe("URLs, links and code keep their source bytes", () => {
+describe.each([["streamed blocks", {}], ["settled (static)", { mode: "static" as const }]])("URLs, links and code keep their source bytes: %s", (_label, modeProps) => {
   it("a bare URL or an angle-bracket autolink containing a ticket token is unchanged", async () => {
     const root = await rendered([
       "See https://example.org/issues/T-23 for details.",
       "Bare https://example.test/tasks/T-24",
       "Angle <https://example.test/tasks/T-25> and www.example.test/T-26 too.",
       "Schemeless example.test/tasks/T-27 and a mail ops@T-28.example.test.",
-    ].join("\n\n"));
+    ].join("\n\n"), modeProps);
     expect(hrefs(root)).toEqual(expect.arrayContaining([
       "https://example.org/issues/T-23",
       "https://example.test/tasks/T-24",
@@ -62,23 +70,6 @@ describe("URLs, links and code keep their source bytes", () => {
     expect(ticketButtons(root)).toEqual([]);
   });
 
-  it("existing inline and reference-style links (destination and text) are left entirely alone", async () => {
-    const root = await rendered([
-      "Inline [T-12](https://example.org/spec) and [see T-13 here](https://example.org/x).",
-      "Reference [T-14][spec] and collapsed [T-15][].",
-      "[spec]: https://example.org/spec-ref",
-      "[T-15]: https://example.org/t15",
-    ].join("\n\n"));
-    expect(hrefs(root)).toEqual([
-      "https://example.org/spec",
-      "https://example.org/x",
-      "https://example.org/spec-ref",
-      "https://example.org/t15",
-    ]);
-    expect([...root.querySelectorAll("a[href]")].map((a) => a.textContent)).toEqual(["T-12", "see T-13 here", "T-14", "T-15"]);
-    expect(ticketButtons(root)).toEqual([]);
-  });
-
   it("fenced, four-backtick, indented and blockquoted code shows its source, not generated Markdown", async () => {
     const root = await rendered([
       "```\nT-40 in a fence\n```",
@@ -86,7 +77,7 @@ describe("URLs, links and code keep their source bytes", () => {
       "    T-31 in indented code",
       "> ```\n> T-30 in quoted code\n> ```",
       "> quoted prose, then\n>\n>     T-32 quoted indented code",
-    ].join("\n\n"));
+    ].join("\n\n"), modeProps);
     const code = [...root.querySelectorAll("pre, code")].map((node) => node.textContent ?? "").join("\n");
     for (const token of ["T-40 in a fence", "T-42 after a literal three-backtick line", "T-31 in indented code", "T-30 in quoted code", "T-32 quoted indented code"]) {
       expect(code).toContain(token);
@@ -100,16 +91,44 @@ describe("URLs, links and code keep their source bytes", () => {
     const root = await rendered([
       "![T-50 alt](https://example.org/T-51.png)",
       'Raw <a href="https://example.org/T-52" title="T-53">T-54</a> and <code>T-55</code> here.',
-    ].join("\n\n"));
+    ].join("\n\n"), modeProps);
     expect(root.innerHTML).not.toContain("lens-ref");
     expect(ticketButtons(root)).toEqual([]);
   });
 
   it("a ticket token inside a file path is part of the path", async () => {
-    const root = await rendered("Open /home/earl/T-23/notes.md now, and `/home/earl/T-24/x.md` too.");
+    const root = await rendered("Open /home/earl/T-23/notes.md now, and `/home/earl/T-24/x.md` too.", modeProps);
     expect(ticketButtons(root)).toEqual([]);
     expect(root.textContent).toContain("/home/earl/T-23/notes.md");
     expect(root.textContent).toContain("/home/earl/T-24/x.md");
+  });
+});
+
+describe("existing links, inline and reference-style", () => {
+  const linksSource = [
+    "Inline [T-12](https://example.org/spec) and [see T-13 here](https://example.org/x).",
+    "Reference [T-14][spec] and collapsed [T-15][].",
+    "[spec]: https://example.org/spec-ref",
+    "[T-15]: https://example.org/t15",
+  ].join("\n\n");
+
+  it("settled rows (one parse): destination and text are left entirely alone", async () => {
+    const root = await rendered(linksSource, { mode: "static" });
+    expect(hrefs(root)).toEqual([
+      "https://example.org/spec",
+      "https://example.org/x",
+      "https://example.org/spec-ref",
+      "https://example.org/t15",
+    ]);
+    expect([...root.querySelectorAll("a[href]")].map((a) => a.textContent)).toEqual(["T-12", "see T-13 here", "T-14", "T-15"]);
+    expect(ticketButtons(root)).toEqual([]);
+  });
+
+  it("streamed blocks (the definition in another block): the reference-style source stays as written, not a ticket", async () => {
+    const root = await rendered(linksSource);
+    expect(hrefs(root)).toEqual(["https://example.org/spec", "https://example.org/x"]);
+    expect(root.textContent).toContain("Reference [T-14][spec] and collapsed [T-15][].");
+    expect(ticketButtons(root)).toEqual([]);
   });
 });
 

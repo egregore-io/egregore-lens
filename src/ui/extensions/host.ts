@@ -77,7 +77,6 @@ export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink"
 // References in text, recognised and resolved in one place (one registry of kinds;
 // tickets and paths built in), and the clickable forms every surface uses.
 export {
-  linkifyReferences,
   referenceFor,
   referenceFromHref,
   type Reference,

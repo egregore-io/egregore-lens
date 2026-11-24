@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   describeReference,
-  linkifyReferences,
   openReference,
+  REFERENCE_LINK_LIMIT,
   referenceFor,
   referenceFromHref,
   registerReferenceKind,
+  scanReferences,
+  type ReferenceKind,
 } from "./references";
+
+const texts = (text: string, limit?: number) => scanReferences(text, limit).map((span) => text.slice(span.start, span.end));
 
 describe("references", () => {
   it("recognises a ticket or an absolute file path as a whole token", () => {
@@ -19,31 +23,36 @@ describe("references", () => {
     }
   });
 
-  it("links tickets in prose and code spans that are exactly one reference", () => {
-    const md = "See T-24 and `T-7`, also `/home/earl/x/plan.md` and `/home/earl/x/a.md b`.";
-    expect(linkifyReferences(md)).toBe(
-      "See [T-24](#lens-ref:ticket:T-24) and [`T-7`](#lens-ref:ticket:T-7), also [`/home/earl/x/plan.md`](/home/earl/x/plan.md) and `/home/earl/x/a.md b`.",
-    );
+  it("finds tickets in prose, not in other kinds, word parts, URLs, paths, addresses or file names", () => {
+    expect(texts("See T-24, (T-7) and T-11. Blocked by T-12: waiting.")).toEqual(["T-24", "T-7", "T-11", "T-12"]);
+    expect(texts("TR-5 TH-6 D-7 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/earl/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
   });
 
-  it("leaves fenced code, existing links, autolinks, other kinds and word parts alone", () => {
-    const md = [
-      "[T-3](https://example.com) <https://example.com/T-4> TR-5 TH-6 D-7 AT-T-8 T-9a",
-      "```",
-      "T-10 in code",
-      "```",
-      "T-11.",
-    ].join("\n");
-    expect(linkifyReferences(md)).toBe([
-      "[T-3](https://example.com) <https://example.com/T-4> TR-5 TH-6 D-7 AT-T-8 T-9a",
-      "```",
-      "T-10 in code",
-      "```",
-      "[T-11](#lens-ref:ticket:T-11).",
-    ].join("\n"));
+  it("stops at its limit, whatever the kinds return, without spreading them into one call", () => {
+    const body = "T-1 ".repeat(131072);
+    expect(scanReferences(body)).toHaveLength(REFERENCE_LINK_LIMIT);
+    expect(scanReferences(body, 3)).toHaveLength(3);
+    const greedy: ReferenceKind = {
+      id: "demo.greedy",
+      exact: (token) => (token === "#g" ? { kind: "demo.greedy", text: "#g", value: "g" } : null),
+      // Ignores the limit on purpose.
+      scan: (text) => [...text.matchAll(/#g/g)].map((match) => ({
+        start: match.index ?? 0, end: (match.index ?? 0) + 2, ref: { kind: "demo.greedy", text: "#g", value: "g" },
+      })),
+    };
+    const remove = registerReferenceKind(greedy);
+    try {
+      const mixed = "#g T-1 ".repeat(200000);
+      const spans = scanReferences(mixed);
+      expect(spans.length).toBeLessThanOrEqual(REFERENCE_LINK_LIMIT);
+      // In order, and nothing skipped before the last one kept.
+      expect(spans.slice(0, 4).map((span) => span.ref.text)).toEqual(["#g", "T-1", "#g", "T-1"]);
+    } finally {
+      remove();
+    }
   });
 
-  it("a registered kind links, reads back and opens through the one registry; removed, it is plain text again", () => {
+  it("a registered kind is found, reads back and opens through the one registry; removed, it is plain text again", () => {
     const opened: string[] = [];
     const remove = registerReferenceKind({
       id: "demo.agent",
@@ -55,9 +64,7 @@ describe("references", () => {
       open: (ref) => { opened.push(ref.value); },
       describe: () => "alpha, online",
     });
-    expect(linkifyReferences("ask @alpha about T-2")).toBe(
-      "ask [@alpha](#lens-ref:demo.agent:%40alpha) about [T-2](#lens-ref:ticket:T-2)",
-    );
+    expect(scanReferences("ask @alpha about T-2").map((span) => span.ref.kind)).toEqual(["demo.agent", "ticket"]);
     const ref = referenceFromHref("#lens-ref:demo.agent:%40alpha")!;
     expect(ref).toEqual({ kind: "demo.agent", text: "@alpha", value: "alpha" });
     expect(openReference(ref, {})).toBe(true);
@@ -67,27 +74,9 @@ describe("references", () => {
     expect(() => registerReferenceKind({ id: "demo.agent", exact: () => null })).toThrow(/already registered/);
     expect(() => registerReferenceKind({ id: "bad id!", exact: () => null })).toThrow(/Invalid/);
     remove();
-    expect(linkifyReferences("ask @alpha about T-2")).toBe("ask @alpha about [T-2](#lens-ref:ticket:T-2)");
+    expect(texts("ask @alpha about T-2")).toEqual(["T-2"]);
     expect(referenceFromHref("#lens-ref:demo.agent:%40alpha")).toBeNull();
     expect(referenceFromHref("#lens-ref:nobody:x")).toBeNull();
-  });
-
-  it("linkifies a 4,000-message chat quickly, and a re-render of the same text costs a lookup", () => {
-    const messages = Array.from({ length: 4000 }, (_, index) => [
-      `Row ${index}: picked up T-${(index % 90) + 1}, see /home/earl/Projects/lens/src/file${index}.ts:${index + 1}.`,
-      index % 7 === 0 ? "```ts\nconst T = 1; // T-5 stays code\n```" : "Plain prose with `code` and a [link](https://example.com).",
-      "A longer paragraph ".repeat(index % 5 === 0 ? 40 : 4),
-    ].join("\n"));
-    const started = performance.now();
-    for (const message of messages) linkifyReferences(message);
-    const first = performance.now() - started;
-    const again = performance.now();
-    for (const message of messages) linkifyReferences(message);
-    const second = performance.now() - again;
-    // Generous bounds for a loaded CI machine; the measured values are reported by the lane.
-    expect(first).toBeLessThan(1500);
-    expect(second).toBeLessThan(first);
-    console.info(`[references] 4000 messages: first ${first.toFixed(1)} ms, cached ${second.toFixed(1)} ms`);
   });
 
   it("reads a rendered link back as its reference", () => {

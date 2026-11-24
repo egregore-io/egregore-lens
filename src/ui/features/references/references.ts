@@ -4,7 +4,8 @@
 // core registers tickets and paths here; an owner (a plugin, through its
 // declared door) registers its own kinds with `registerReferenceKind`. Every
 // surface (agent chats, channels, comment threads, board text, documents)
-// links through `linkifyReferences` / `ReferenceText` and opens through
+// links through `remarkReferences` (on the parsed Markdown tree, never the
+// source string) or `ReferenceText` (plain text), and opens through
 // `openReference`; nothing else in the app carries its own pattern.
 import {
   isLinkableLocalPath,
@@ -35,8 +36,11 @@ export type ReferenceKind = {
   id: string;
   /** The whole token (a code span, a header value) is one reference of this kind. */
   exact(token: string): Reference | null;
-  /** References of this kind inside prose. A kind another renderer already links in prose has none. */
-  scan?(text: string): ReferenceSpan[];
+  /**
+   * References of this kind inside prose, in order; it may stop after `limit`
+   * (only that many are used). A kind another renderer already links in prose has none.
+   */
+  scan?(text: string, limit: number): ReferenceSpan[];
   /** The Markdown link target written for it (default: the `#lens-ref:` form). */
   href?(ref: Reference): string;
   /** Open it (in a tab of its own, never replacing the view). False: could not. */
@@ -63,12 +67,14 @@ const ticketKind: ReferenceKind = {
     const text = token.trim();
     return TICKET_ALIAS.test(text) ? { kind: "ticket", text, value: text, alias: text } : null;
   },
-  scan(text) {
-    return [...text.matchAll(TICKET_IN_TEXT)].map((match) => ({
-      start: match.index ?? 0,
-      end: (match.index ?? 0) + match[0].length,
-      ref: { kind: "ticket", text: match[0], value: match[0], alias: match[0] },
-    }));
+  scan(text, limit) {
+    const spans: ReferenceSpan[] = [];
+    for (const match of text.matchAll(TICKET_IN_TEXT)) {
+      if (spans.length >= limit) break;
+      const start = match.index ?? 0;
+      spans.push({ start, end: start + match[0].length, ref: { kind: "ticket", text: match[0], value: match[0], alias: match[0] } });
+    }
+    return spans;
   },
 };
 
@@ -184,89 +190,141 @@ export function describeReference(ref: Reference): string | null {
   return kinds.get(ref.kind)?.describe?.(ref) ?? null;
 }
 
-/** The references in plain prose, in order, never overlapping. */
-export function scanReferences(text: string): ReferenceSpan[] {
+/**
+ * At most this many references become links in one text (one plain text, one
+ * rendered Markdown block). The work stops there; the rest stays plain text,
+ * never dropped.
+ */
+export const REFERENCE_LINK_LIMIT = 500;
+
+// How far a word is followed either side of a reference to see whether it is
+// part of a URL, a path or an address (bounded, so a huge word costs little).
+const WORD_REACH = 2048;
+const WORD_EDGE = /[\s()[\]{}<>"'`]/;
+
+/** True when the span sits inside a URL, a file path, an e-mail or a file name. */
+function insideWord(text: string, start: number, end: number): boolean {
+  // Link-shaped source the renderer did not resolve here (`[T-1][spec]`, `[T-1](`): left as written.
+  if (text[start - 1] === "[" && /^\]\s?[[(]/.test(text.slice(end, end + 3))) return true;
+  let from = start;
+  while (from > 0 && start - from < WORD_REACH && !WORD_EDGE.test(text[from - 1])) from -= 1;
+  let to = end;
+  while (to < text.length && to - end < WORD_REACH && !WORD_EDGE.test(text[to])) to += 1;
+  const word = text.slice(from, to);
+  // A slash (URL, path), an address's `x@`; a leading `@` (a mention) is fine.
+  if (/[/\\]|\w@/.test(word) || /^www\./i.test(word)) return true;
+  // A file name or a host (`T-1.md`, `T-1.example.test`), not a sentence's full stop.
+  return /^\.\w/.test(text.slice(end, end + 2)) || /\w\.$/.test(text.slice(Math.max(0, start - 2), start));
+}
+
+/**
+ * The references in plain prose, in order, never overlapping, at most
+ * `limit`. A reference inside a URL, a path or an address is part of that
+ * word, not a reference.
+ */
+export function scanReferences(text: string, limit = REFERENCE_LINK_LIMIT): ReferenceSpan[] {
+  if (limit <= 0 || !text) return [];
   const spans: ReferenceSpan[] = [];
+  // A kind that stopped at the limit has not looked past its last span: nothing after it is known.
+  let horizon = Infinity;
   for (const kind of kinds.values()) {
-    if (kind.scan) spans.push(...kind.scan(text));
+    if (!kind.scan) continue;
+    const found = kind.scan(text, limit);
+    const count = Math.min(found.length, limit);
+    for (let index = 0; index < count; index += 1) spans.push(found[index]);
+    if (found.length >= limit && count > 0) horizon = Math.min(horizon, found[count - 1].end);
   }
   spans.sort((a, b) => a.start - b.start || b.end - a.end);
   const kept: ReferenceSpan[] = [];
   let at = 0;
   for (const span of spans) {
-    if (span.start < at) continue;
+    if (kept.length >= limit || span.end > horizon) break;
+    if (span.start < at || insideWord(text, span.start, span.end)) continue;
     kept.push(span);
     at = span.end;
   }
   return kept;
 }
 
-function escapeDestination(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
-}
-
-const FENCE = /^\s*(```+|~~~+)/;
-// Spans left as written: code spans, links and images, autolinks and inline HTML.
-const PROTECTED = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!?\[[^\]\n]*\]\([^)\n]*\)|<[^>\n]+>/g;
-
-function linkProse(text: string): string {
-  let out = "";
-  let at = 0;
-  for (const span of scanReferences(text)) {
-    out += text.slice(at, span.start) + `[${span.ref.text}](${escapeDestination(hrefForReference(span.ref))})`;
-    at = span.end;
-  }
-  return out + text.slice(at);
-}
-
-export type LinkifyOptions = {
+export type ReferenceMarkdownOptions = {
   /** A code span that is exactly a file path becomes a link (documents); chat keeps it literal. */
   pathsInCode?: boolean;
+  /** Links per rendered block (default REFERENCE_LINK_LIMIT). */
+  limit?: number;
 };
 
-function linkLine(line: string, options: LinkifyOptions): string {
-  let out = "";
-  let at = 0;
-  PROTECTED.lastIndex = 0;
-  for (const match of line.matchAll(PROTECTED)) {
-    const start = match.index ?? 0;
-    out += linkProse(line.slice(at, start));
-    const ticks = match[1];
-    let ref = ticks ? referenceFor(match[2].trim()) : null;
-    if (ref?.kind === "path" && options.pathsInCode === false) ref = null;
-    // A code span that is exactly one reference becomes that link, still code.
-    out += ref ? `[${match[0]}](${escapeDestination(hrefForReference(ref))})` : match[0];
-    at = start + match[0].length;
-  }
-  return out + linkProse(line.slice(at));
+// The parsed Markdown (mdast), as much of it as this needs.
+type MdNode = { type: string; value?: string; url?: string; title?: string | null; children?: MdNode[] };
+
+// Never looked into: links (inline, reference-style and autolinks, whose text
+// is the URL), images, definitions, code of every kind, math and raw HTML.
+const OPAQUE = new Set([
+  "link", "linkReference", "image", "imageReference", "definition", "footnoteReference",
+  "code", "inlineCode", "html", "math", "inlineMath", "yaml", "toml",
+]);
+// Raw inline HTML whose content is a link or code: what follows its open tag stays as written.
+const RAW_OPEN = /^<(a|code|pre|kbd|samp|script|style|textarea|svg|math)(?=[\s>/])/i;
+const RAW_CLOSE = /^<\/(a|code|pre|kbd|samp|script|style|textarea|svg|math)\s*>/i;
+
+function linkNode(ref: Reference, children: MdNode[]): MdNode {
+  return { type: "link", url: hrefForReference(ref), title: null, children };
 }
 
-// Linkifying the same text again (a re-render, a long chat) costs a lookup.
-const linked = new Map<string, { revision: number; markdown: string }>();
-const LINKED_MAX = 5000;
+function linkChildren(parent: MdNode, budget: { left: number }, options: ReferenceMarkdownOptions): void {
+  const children = parent.children;
+  if (!children?.length) return;
+  const next: MdNode[] = [];
+  let raw = 0;
+  for (const child of children) {
+    if (budget.left <= 0 || raw > 0) {
+      if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
+      next.push(child);
+      continue;
+    }
+    if (child.type === "text" && child.value) {
+      let at = 0;
+      for (const span of scanReferences(child.value, budget.left)) {
+        if (span.start > at) next.push({ type: "text", value: child.value.slice(at, span.start) });
+        next.push(linkNode(span.ref, [{ type: "text", value: child.value.slice(span.start, span.end) }]));
+        budget.left -= 1;
+        at = span.end;
+      }
+      next.push(at === 0 ? child : { type: "text", value: child.value.slice(at) });
+      continue;
+    }
+    if (child.type === "inlineCode") {
+      // The intended exception: a code span that is exactly one reference is that link, still code.
+      const ref = referenceFor(child.value ?? "");
+      if (ref && (ref.kind !== "path" || options.pathsInCode !== false)) {
+        next.push(linkNode(ref, [child]));
+        budget.left -= 1;
+      } else {
+        next.push(child);
+      }
+      continue;
+    }
+    if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
+    else if (!OPAQUE.has(child.type)) linkChildren(child, budget, options);
+    next.push(child);
+  }
+  if (next.length !== children.length || next.some((node, index) => node !== children[index])) parent.children = next;
+}
+
+// Inline HTML arrives one tag per node: an open tag deepens, its close tag ends it.
+function rawDepth(depth: number, html: string): number {
+  const tag = html.trim();
+  if (RAW_CLOSE.test(tag)) return Math.max(0, depth - 1);
+  return RAW_OPEN.test(tag) && !tag.endsWith("/>") ? depth + 1 : depth;
+}
 
 /**
- * The Markdown with every reference made a link: references in prose, and
- * code spans that are exactly one reference. Fenced code, existing links,
- * autolinks and inline HTML are left as written.
+ * A remark plugin (runs after GFM, on the parsed tree): references in prose
+ * text become links, and a code span that is exactly one reference becomes
+ * that link. Source bytes are never rewritten: URLs, autolinks, existing
+ * links, code, images, math and raw HTML are left as parsed.
  */
-export function linkifyReferences(markdown: string, options: LinkifyOptions = {}): string {
-  const key = options.pathsInCode === false ? `\u0000${markdown}` : markdown;
-  const cached = linked.get(key);
-  if (cached && cached.revision === revision) return cached.markdown;
-  let inFence = false;
-  const result = markdown
-    .split(/(\r?\n)/)
-    .map((part) => {
-      if (part === "\n" || part === "\r\n") return part;
-      if (FENCE.test(part)) {
-        inFence = !inFence;
-        return part;
-      }
-      return inFence ? part : linkLine(part, options);
-    })
-    .join("");
-  if (linked.size >= LINKED_MAX) linked.delete(linked.keys().next().value!);
-  linked.set(key, { revision, markdown: result });
-  return result;
+export function remarkReferences(options: ReferenceMarkdownOptions = {}) {
+  return (tree: MdNode) => {
+    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT }, options);
+  };
 }

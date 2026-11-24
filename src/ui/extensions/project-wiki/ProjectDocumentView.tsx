@@ -16,7 +16,6 @@ import {
   AssistantMarkdown,
   MarkdownPathLink,
   createActionItem,
-  linkifyReferences,
   referenceFor,
   referenceFromHref,
   listActionItems,
@@ -256,7 +255,8 @@ export function ProjectDocumentView({
             onMouseUp={captureSelection}
           >
             <AssistantMarkdown
-              content={linkifyReferences(markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title)))}
+              content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
+              referencePathsInCode
               components={{
                 a({ href, children, node, ...rest }) {
                   void node;

@@ -1,10 +1,10 @@
-import { type ComponentProps, useMemo, useSyncExternalStore } from "react";
-import { Streamdown } from "streamdown";
+import { type ComponentProps, useSyncExternalStore } from "react";
+import { defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceLink } from "@/ui/features/references/ReferenceLink";
 import {
-  linkifyReferences,
   referenceFromHref,
   referenceKindsRevision,
+  remarkReferences,
   subscribeReferenceKinds,
 } from "@/ui/features/references/references";
 import { ChatCodeBlock } from "./ChatCodeBlock";
@@ -35,6 +35,18 @@ export type StreamdownMarkdownProps = {
   parseIncompleteMarkdown?: boolean;
   /** Wraps each rendered section (the Files reader maps them to source lines). */
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
+  /** A code span that is exactly a file path links (documents). Chat keeps it literal. */
+  referencePathsInCode?: boolean;
+};
+
+type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
+
+// References are found on the parsed tree, after GFM: prose text and exact
+// code spans only, so the source bytes of URLs, links and code never change.
+// Stable lists, so Streamdown's per-block memo holds.
+const REMARK_PLUGINS: Record<"chat" | "document", RemarkPlugins> = {
+  chat: [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: false }]] as RemarkPlugins,
+  document: [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins,
 };
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
@@ -66,21 +78,19 @@ export default function StreamdownMarkdown({
   plugins,
   parseIncompleteMarkdown,
   BlockComponent,
+  referencePathsInCode,
 }: StreamdownMarkdownProps) {
-  // References (tickets and registered kinds) become links once per text and
-  // per registry change; paths are linked first, so their links are kept.
+  const markdownContent = linkifyBareLocalFilePaths(content);
+  // Streamdown's memo does not compare plugins: a change of registered kinds
+  // (rare: a plugin activating) renders the text afresh.
   const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
-  const markdownContent = useMemo(
-    // Chat keeps a path inside a code span literal (a ticket there still links).
-    () => linkifyReferences(linkifyBareLocalFilePaths(content), { pathsInCode: false }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [content, kindsRevision],
-  );
   return (
     <Streamdown
+      key={kindsRevision}
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
       plugins={plugins}
+      remarkPlugins={REMARK_PLUGINS[referencePathsInCode ? "document" : "chat"]}
       {...(mode === undefined ? {} : { mode })}
       {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
       {...(BlockComponent ? { BlockComponent } : {})}

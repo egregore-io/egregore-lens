@@ -676,7 +676,9 @@ def test_queued_saves_of_one_page_keep_their_order(home: Path) -> None:
     runner = enrolled(nh, home)
     lock = fx.hold_index_lock(home)
     assert save(nh, home, "plans/a.md", "first A\n", "act-a", runner).state == "pending"
-    assert save(nh, home, "plans/a.md", "then B\n", "act-b", runner).state == "pending"
+    base_b = nh.save_base(home, "plans/a.md", runner=runner)
+    assert [(action, digest) for action, _seq, digest in base_b.queued] == [("act-a", fx.payload_sha256("first A\n"))]
+    assert save(nh, home, "plans/a.md", "then B\n", "act-b", runner, base=base_b).state == "pending"
     lock.unlink()
     assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded", "recorded"]
     assert fx.blobs_for(home, "plans/a.md")[:2] == [b"then B\n", b"first A\n"]
@@ -843,20 +845,30 @@ def _crash_after_ref_update(nh: Any, home: Path, runner: Any, action_id: str = "
 
 
 @NOT_BUILT
-def test_crash_before_the_ref_update_leaves_the_lock_and_waits(home: Path) -> None:
+@pytest.mark.parametrize("point", ["after:commit-tree", "before:update-ref"])
+def test_crash_before_evidence_waits_and_crash_after_evidence_stays_unknown(home: Path, point: str) -> None:
     nh = door()
     runner = enrolled(nh, home)
     tip, count = fx.branch_tip(home), fx.commit_count(home)
+    where, sub = point.split(":")
+    crashing = fx.crash_after(runner, sub) if where == "after" else fx.crash_before(runner, sub)
     with pytest.raises(fx.SimulatedCrash):
-        save(nh, home, "plans/a.md", "# Plan A\n\nnever published\n", "act-before", fx.crash_before(runner, "update-ref"))
+        save(nh, home, "plans/a.md", "# Plan A\n\nnever published\n", "act-crash-early", crashing)
     lock = home / fx.GIT_DIR / "index.lock"
+    restarted = nh.GitRunner(home)
+    if point == "after:commit-tree":
+        assert not lock.exists(), "the lock was never taken"
+        assert [o.state for o in nh.capture_pending(home, runner=restarted)] == ["recorded"]
+        return
     fingerprint = fx.lock_fingerprint(lock)
-    outcomes = nh.capture_pending(home, runner=nh.GitRunner(home))
-    assert [o.state for o in outcomes] == ["pending"] and "index.lock" in outcomes[0].reason
+    outcomes = nh.capture_pending(home, runner=restarted)
+    assert [o.state for o in outcomes] in ([], ["unknown"])
+    page = nh.history(home, "plans/a.md", runner=restarted)
+    assert [(p.action_id, p.state) for p in page.pending] == [("act-crash-early", "unknown")]
     assert fx.lock_fingerprint(lock) == fingerprint, "left alone, even though Lens wrote it"
-    assert (fx.branch_tip(home), fx.commit_count(home)) == (tip, count)
     lock.unlink()  # a person removes it
-    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded"]
+    assert all(o.state != "recorded" for o in nh.capture_pending(home, runner=restarted)), "never retried"
+    assert (fx.branch_tip(home), fx.commit_count(home)) == (tip, count), "evidence kept, nothing published"
 
 
 @NOT_BUILT
@@ -1010,12 +1022,17 @@ def test_commit_failure_keeps_the_saved_page_and_reports_capture_failed(home: Pa
     tip, index = fx.branch_tip(home), fx.index_digest(home)
     failing = fx.failing_at(runner, step, lambda: nh.GitFailed("injected failure"))
     outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved\n", "act-fail-1", failing)
-    assert outcome.state == "failed" and "injected failure" in outcome.reason
+    # commit-tree failing is a known failure; an update-ref error with the old tip read back proves nothing
+    expected = {"commit-tree": "failed", "update-ref": "unknown"}[step]
+    assert outcome.state == expected and outcome.reason
     assert (home / "plans" / "a.md").read_text() == "# Plan A\n\nsaved\n"
     assert (fx.branch_tip(home), fx.index_digest(home)) == (tip, index)
     assert not (home / fx.GIT_DIR / "index.lock").exists(), "Lens removed only the lock it held"
     page = nh.history(home, "plans/a.md", runner=runner)
-    assert [(p.action_id, p.state) for p in page.pending] == [("act-fail-1", "failed")]
+    assert [(p.action_id, p.state) for p in page.pending] == [("act-fail-1", expected)]
+    if expected == "unknown":
+        assert [o.state for o in nh.capture_pending(home, runner=runner)] in ([], ["unknown"]), "never retried"
+        assert fx.branch_tip(home) == tip
 
 
 @NOT_BUILT
@@ -1077,7 +1094,7 @@ def test_capture_never_raises_and_a_failed_queue_write_is_not_queued(home: Path,
     runner = enrolled(nh, home)
     failing = fx.failing_at(runner, step, lambda: nh.GitFailed("injected failure"))
     outcome = save(nh, home, "docs/b.md", "# Doc B\n\nsaved\n", f"act-{step}", failing)
-    assert outcome.state in {"failed", "pending"}
+    assert outcome.state in {"failed", "pending", "unknown"}
     queue = home / fx.GIT_DIR / "lens" / "queue"
     (queue / ".tmp-left-by-a-crash").write_bytes(b'{"seq": 1, "half": ')
     page = nh.history(home, "docs/b.md", runner=runner)
@@ -1356,3 +1373,125 @@ def test_staged_changes_are_reported_against_the_checkout_apart_from_divergence(
     assert state.staged_paths == ["docs/b.md"], "against HEAD, the actual checkout"
     assert state.differs_from_history == ["plans/a.md"], "divergence reported on its own"
     assert fx.tree_snapshot(home) == before
+
+
+# --- Bob's hold at e051ac72: stop without mutation when nothing is proved ------------------
+
+
+def test_fixture_lost_result_after_a_reset_and_a_sentinel(home: Path) -> None:
+    first = fx.init_repository(home)
+    second = fx.plumbing_commit(home, "plans/a.md", "second\n", "second", update_ref=False)
+
+    class Real:
+        def run(self, subcommand: str, *args: str, **kwargs: Any) -> bytes:
+            fx.home_git(home, subcommand, *args)
+            return b""
+
+    lost = fx.lost_result_after_reset(Real(), home, lambda: RuntimeError("reply lost"))
+    with pytest.raises(RuntimeError, match="reply lost"):
+        lost.run("update-ref", "-m", "move", fx.BRANCH_REF, second, first)
+    assert fx.branch_tip(home) == first, "moved and moved back: the read-back shows the old tip"
+    reflog = fx.home_git(home, "reflog", "show", "--format=%H", fx.BRANCH_REF)
+    assert second in reflog.split(), "the move did happen"
+    fresh = fx.make_home(home.parent.parent.parent / "sentinel")
+    sentinel = fx.sentinel_after(Real(), fresh, "rev-parse")
+    sentinel.after("rev-parse", ())
+    assert (fresh / fx.GIT_DIR).is_dir() and not any((fresh / fx.GIT_DIR).iterdir())
+
+
+@NOT_BUILT
+def test_a_lost_ref_update_result_reset_to_old_stays_unknown(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    tip, index, count = fx.branch_tip(home), fx.index_digest(home), fx.commit_count(home)
+    lost = fx.lost_result_after_reset(runner, home, lambda: nh.GitFailed("reply lost"))
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nmoved, then moved back\n", "act-reset", lost)
+    assert outcome.state == "unknown", "seeing the old tip is not proof the move failed"
+    assert (fx.branch_tip(home), fx.index_digest(home)) == (tip, index), "nothing touched"
+    assert not (home / fx.GIT_DIR / "index.lock").exists(), "only its own held lock removed"
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] in ([], ["unknown"]), "never retried"
+    assert fx.commit_count(home) == count
+    page = nh.history(home, "plans/a.md", runner=runner)
+    assert [(p.action_id, p.state) for p in page.pending] == [("act-reset", "unknown")], "evidence kept"
+
+
+@NOT_BUILT
+def test_finish_needs_proved_continuity_not_an_equal_entry(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    made = _crash_after_ref_update(nh, home, runner, "act-yzy")
+    saved = fx.blob_at(home, made, "plans/a.md").decode()
+    (home / fx.GIT_DIR / "index.lock").unlink()
+    fx.plumbing_commit(home, "plans/a.md", "Z, in between\n", "someone changes it")
+    back = fx.plumbing_commit(home, "plans/a.md", saved, "someone changes it back")
+    assert fx.blob_id_at(home, back, "plans/a.md") == fx.blob_id_at(home, made, "plans/a.md"), "Y, Z, Y: equal entry"
+    rows = fx.index_listing(home)
+    outcome = nh.finish_partial(home, "act-yzy", confirmed=True, runner=runner)
+    assert outcome.state == "partial", "two later commits changed the page: continuity unproved"
+    assert fx.index_listing(home) == rows and fx.branch_tip(home) == back
+
+
+@NOT_BUILT
+def test_a_rewound_main_makes_order_unproved(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    older = fx.branch_tip(home)
+    newer = fx.outside_commit(home, "docs/b.md", "# Doc B\n\nanother page\n")
+    base = nh.save_base(home, "plans/a.md", runner=runner)
+    assert base.tip == newer
+    fx.rewind_main(home, older)  # main moved back behind the base: the range base..main is empty
+    outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved on the newer tip\n", "act-rewound", runner, base=base)
+    assert outcome.state == "pending" and "order unproved" in outcome.reason
+    assert fx.branch_tip(home) == older, "nothing published on a rewound main"
+
+
+@NOT_BUILT
+def test_a_reused_action_id_for_a_different_save_is_rejected(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    first = save(nh, home, "plans/a.md", "# Plan A\n\nthe real save\n", "act-once-only", runner)
+    assert first.state == "recorded"
+    count = fx.commit_count(home)
+    reused = save(nh, home, "plans/a.md", "# Plan A\n\na different save, same action id\n", "act-once-only", runner)
+    assert reused.state == "not_queued" and "different save" in reused.reason
+    assert fx.commit_count(home) == count
+    lock = fx.hold_index_lock(home)
+    assert save(nh, home, "docs/b.md", "# Doc B\n\nqueued\n", "act-queued", runner).state == "pending"
+    clash = save(nh, home, "docs/b.md", "# Doc B\n\nother bytes\n", "act-queued", runner)
+    assert clash.state == "not_queued" and "different save" in clash.reason
+    lock.unlink()
+    assert [o.state for o in nh.capture_pending(home, runner=runner)] == ["recorded"]
+    assert fx.blob_at(home, fx.branch_tip(home), "docs/b.md") == b"# Doc B\n\nqueued\n"
+
+
+@NOT_BUILT
+def test_an_ignore_rule_added_while_queued_wins_on_retry(home: Path) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    lock = fx.hold_index_lock(home)
+    assert save(nh, home, "plans/a.md", "# Plan A\n\nqueued, then ignored\n", "act-ignored-later", runner).state == "pending"
+    assert save(nh, home, "docs/b.md", "# Doc B\n\nqueued, still tracked\n", "act-still-tracked", runner).state == "pending"
+    fx.write_outside(home / "plans" / ".gitignore", "a.md\n")
+    lock.unlink()
+    outcomes = {o.state for o in nh.capture_pending(home, runner=runner)}
+    assert outcomes == {"not_tracked", "recorded"}
+    assert b"# Plan A\n\nqueued, then ignored\n" not in fx.blobs_for(home, "plans/a.md"), "never written into history"
+    assert fx.blob_at(home, fx.branch_tip(home), "docs/b.md") == b"# Doc B\n\nqueued, still tracked\n"
+
+
+@NOT_BUILT
+@pytest.mark.parametrize("action", ["set_up", "enroll"])
+def test_publication_never_replaces_a_git_folder_that_appears(home: Path, action: str) -> None:
+    nh = door()
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    last_step = "symbolic-ref" if action == "set_up" else "update-ref"
+    appearing = fx.sentinel_after(runner, home, last_step)
+    if action == "set_up":
+        result = nh.set_up_new(home, runner=appearing)
+    else:
+        result = nh.enroll(home, digest=approval.digest, confirmed=True, runner=appearing)
+    assert result.status == "refused" and "appeared at .git" in result.reason
+    sentinel = home / fx.GIT_DIR
+    assert sentinel.is_dir() and not any(sentinel.iterdir()), "what appeared is left exactly as it was"
+    assert not list(home.glob(".git.lens-tmp-*")), "Lens removed only its own temporary folder"

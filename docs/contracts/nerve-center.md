@@ -1,9 +1,11 @@
 # Nerve Center: local document history (Story 1)
 
 Status: ⚪ DRAFT, proposed as C45 for review. Bob held ratification at
-562f0085 and at 2fc128fe; this revision answers the second hold with a
-smaller promise (PM direction): where Lens cannot prove something, it
-reports `pending` or `unknown` and does nothing automatic. No
+562f0085 and at 2fc128fe; he accepted the smaller promise of e051ac72 (PM
+direction: where Lens cannot prove something, it reports `pending` or
+`unknown` and does nothing automatic) and held it for corrections only,
+which this revision makes: stopping without mutation whenever nothing is
+proved. No
 implementation exists; the fixtures and expected-fail tests listed in
 "Required fixtures" come first.
 Owner: Projects (trisha). Reviewer: Bob. Date: 2026-11-24.
@@ -114,17 +116,19 @@ class SaveBase:                # save_base(home, rel_path): read-only, taken BEF
     eligible: bool
     tip: str | None            # the history branch's commit (None when unborn)
     entry: tuple[str, str] | None   # the page's tree entry at tip
-    queued: list[str]          # action ids of this page's queued saves at that moment
+    queued: list[tuple[str, int, str]]   # this page's queued saves then: (action id, queue seq, SHA-256 or "deletion")
     source: Literal["git", "ledger", "none"]   # ledger: git was unavailable
 
 CaptureState = Literal[
-    "recorded",       # a commit holds exactly these bytes (or this deletion) for the page, and the index agrees
+    "recorded",       # HISTORICAL fact: a commit reachable from main, made by this capture (ledger), holds exactly
+                      # these bytes (or this deletion) for the page; git's index is reported separately
     "pending",        # queued; waiting on a stated condition; capture_pending retries it
     "failed",         # a known failure (git said no); queued; capture_pending retries it
-    "partial",        # the commit is known to be in history; the index still holds the older page
-    "unknown",        # whether the commit was published is not known; nothing automatic; finish_partial reconciles
+    "partial",        # recorded in history, but this capture's own index update did not finish: the index
+                      # still holds the older page as a staged reversal; finished only on request
+    "unknown",        # whether the commit was published is not proved; evidence kept; never retried automatically
     "held",           # saved while the checkout was not eligible; kept; never published by Lens
-    "not_queued",     # the queue could not be written: page saved, nothing to retry
+    "not_queued",     # nothing queued (queue unwritable, or an action id reused for a different save): nothing to retry
     "not_enrolled",
     "not_tracked",
 ]
@@ -344,7 +348,15 @@ both:
    repository id, `lens/branch`, the ignore block; for enrollment, one
    baseline commit of exactly the inventoried pages (their bytes must still
    match the inventory) and an index holding exactly those pages;
-4. publish with one rename of the sibling to `<home>/.git`.
+4. publish with one atomic no-replace rename of the sibling to `<home>/.git`
+   (`renameat2` with `RENAME_NOREPLACE`). If anything has appeared at
+   `<home>/.git` since step 2, even an empty folder, the rename fails:
+   refused, "something appeared at .git during set-up; nothing was
+   published"; what appeared is left untouched, and Lens removes the
+   temporary sibling it created in this run. On a host or filesystem
+   without a no-replace rename, set-up and enrollment are refused before
+   anything is built: "this system cannot publish the repository without
+   risking replacing something".
 
 Set-up makes no commit and no index; the branch is unborn until the first
 capture. Enrollment additionally requires a fresh inventory whose digest
@@ -376,22 +388,35 @@ of this page's saves already queued. Without git it takes the tip and entry
 from the last commit Lens's ledger holds for the page (`source="ledger"`);
 with neither, `source="none"`.
 
-A save's **order is proved** when every commit that changed the page after
-the base's tip is a commit Lens's ledger records for one of the base's
-queued actions. Then the save was made on the version now at the tip. In
-every other case (no base, `source="none"`, a commit by anyone else to the
-page, or a save that was published but queued after this one's base was
-taken), order is not proved: Lens publishes nothing and reports `pending`,
-"order unproved: the page changed in history after this save was begun". So
-an older save never lands on top of a newer one, whatever order the capture
+A save's **order is proved** only when both hold, on every attempt:
+
+1. the base's tip is an ancestor of the current `main` (`merge-base
+   --is-ancestor`), or the base saw `main` unborn; a `main` rewound behind
+   the base or replaced by other history is not proof, even when the range
+   between them looks empty;
+2. every commit in `<base tip>..main` that changed the page is a commit
+   Lens's ledger records for one of the base's queued saves, matching its
+   action id, queue sequence AND payload digest.
+
+Then the save was made on the version now at the tip. In every other case
+(no base, `source="none"`, a rewind, a replacement, a commit by anyone else
+to the page, a save published but queued after this one's base was taken),
+order is not proved: Lens publishes nothing and reports `pending`, "order
+unproved: the page changed in history after this save was begun". So an
+older save never lands on top of a newer one, whatever order the capture
 calls arrive in.
+
+An action id names one save only. `capture_save` rejects, writing nothing,
+an action id already queued or in the ledger for a different path or
+payload: `not_queued`, "this action id already names a different save".
 
 ### 5.2 The queue
 
 `capture_save(home, rel_path, content, action_id, saved_at_ms, writer, base)`:
 
 1. Not enrolled: `not_enrolled`. Not tracked, or `ignored_by_git`:
-   `not_tracked`. Nothing written.
+   `not_tracked`. Nothing written. (Both are checked again on every attempt,
+   5.3 and 5.4.3.)
 2. An action id already in Lens's ledger with the same repository, ref,
    path and bytes, its commit reachable from `main`: return the original
    receipt (`recorded`, that commit). Commit text is never consulted.
@@ -411,8 +436,14 @@ calls arrive in.
 
 ### 5.3 Preconditions, checked without the git lock
 
-The first that fails leaves the entry `pending` with its reason and changes
-nothing in the repository: the publication exclusion (`flock` on
+Checked on EVERY attempt, the first and every retry and rebuild. The page
+must still be tracked and not ignored by git: if a person has since added an
+ignore rule for it, or it has become a link, the current exclusion wins: the
+entry ends `not_tracked` with its reason, is moved to `held/`, and its bytes
+are never written into history. Entries in `unknown` or `partial` are never
+attempted again. Otherwise the first check that fails leaves the entry
+`pending` with its reason and changes nothing in the repository: the
+publication exclusion (`flock` on
 `.git/lens`, without waiting; "another Lens process is publishing in this
 project"); git available; an eligible checkout ("another branch is checked
 out: <name>", "HEAD is detached", "a merge is in progress", and so on); no
@@ -437,8 +468,9 @@ page has a change staged in git", index and `HEAD` untouched.
 3. **Re-check under the lock**: checkout identity unchanged since step 1
    (same `HEAD` target, same branch commit, same operation state, same
    repository identity), so a switch to a branch at the same tip is caught;
-   order still proved; the page's full index entry still satisfies the
-   staged-change rule. On any difference Lens removes its own lock (the one
+   the page still tracked and not ignored; order still proved (ancestry
+   included); the page's full index entry still satisfies the staged-change
+   rule. On any difference Lens removes its own lock (the one
    it holds open) and returns to 5.3.
 4. **Prepare and record evidence**: copy `.git/index` (or an empty index) to
    `ops/<op>.index`, change only the page's row, write the copy's bytes into
@@ -451,12 +483,12 @@ page has a change staged in git", index and `HEAD` untouched.
    (at most three) repeats 5.3 in full, including order and the
    staged-change rule, so a same-page commit that arrived meanwhile stops
    it. If the result is lost (an error that is not that refusal, a timeout),
-   Lens reads the branch once: the new commit means the move happened
-   (continue); the old tip means it did not, a known failure (remove its
-   own lock and evidence, `failed` with git's error); anything else is
-   `unknown`, the evidence kept, the
-   lock it created removed only if its open descriptor still names the
-   file at that path.
+   Lens reads the branch once. The new commit proves the move happened
+   (continue to step 6). Anything else, the old tip included, proves
+   nothing (the branch may have moved and been moved back by plumbing): the
+   capture is `unknown`, its evidence is kept, it is never retried
+   automatically, the index is not touched, and Lens removes only the lock
+   it holds open, and only if the path still names that file.
 6. **Publish the index**: if the file at `.git/index.lock` is still the one
    Lens holds open (same device and inode), rename it over `.git/index` and
    sync the folder; otherwise Lens touches nothing and the capture is
@@ -484,22 +516,28 @@ next capture, the state report and the history view show:
 | Dies after | Left behind | Reported |
 |---|---|---|
 | 1 build | queue entry; unreachable objects | `pending`, retried normally |
-| 2 to 4, ref not moved | queue entry; maybe evidence; `index.lock` | `pending`, "git is busy: index.lock is held (an interrupted capture may have left it)"; once a person removes the lock, retried normally |
-| 5, ref moved | evidence; `index.lock`; the old page still in `.git/index`, reading as a staged reversal | `partial`, "committed as <commit>; git's index still holds the earlier version of this page" |
-| 6 | evidence | `partial` until reconciled by `finish_partial` |
+| 2 or 3, no evidence yet | queue entry; `index.lock` | `pending`, "git is busy: index.lock is held (an interrupted capture may have left it)"; once a person removes the lock, retried normally |
+| 4 or 5, evidence written, the commit not reachable from `main` | evidence; maybe `index.lock` | `unknown`: the move may have happened and been undone; kept, never retried automatically |
+| 5, the commit reachable from `main` | evidence; `index.lock`; the old page still in `.git/index`, reading as a staged reversal | `partial`, "committed as <commit>; git's index still holds the earlier version of this page" |
+| 6 | evidence | `partial` until `finish_partial` |
 
 `finish_partial(home, action_id, confirmed=True)` is the only way to
 complete one, and does nothing unless, under the publication exclusion and
 a NEWLY created `index.lock` (so any stale lock has first been removed by a
 person), all of these hold: the evidence names this repository identity and
-`refs/heads/main`; its commit is reachable from `main`; the checkout is
-eligible; the page's entry at the tip is still the commit's entry (no newer
-same-page commit); and the page's full index entry is exactly the evidence's
-old entry. Then it changes only that row, publishes the index, closes as in
-step 7 and returns `recorded`. If the page's index entry is the new entry,
-or something newer a person staged, it changes nothing and closes as
-`recorded`. In any other case it returns the current state with its reason
-and changes nothing. `confirmed=False` changes nothing.
+`refs/heads/main`; its commit is an ancestor of `main`; the checkout is
+eligible; historical continuity is proved, meaning no commit after it
+changed the page (`log <commit>..main -- <page>` is empty; an equal entry at
+the tip is not enough, since Y, Z, Y gives the same entry after two later
+commits); and the page's full index entry is exactly the evidence's old
+entry. Then it changes only that row, publishes the index, closes as in step
+7 and returns `recorded`. If the page's index entry is the new entry, or
+something newer a person staged, it changes nothing, keeps that staging and
+returns `recorded` (the historical fact), with the reason "your staged
+change to this page was kept". If continuity cannot be proved, or any other
+condition fails, it returns `partial` or `unknown` with the reason and
+changes nothing. `confirmed=False` changes nothing. `unknown` captures are
+reported only; Story 1 does not resolve them.
 
 ### 5.6 Commit content
 
@@ -609,6 +647,8 @@ take no lock and never retry, recover or publish.
   names it. It never removes, renames or publishes any other lock, including
   one whose bytes match its own evidence, and never waits on a lock
   indefinitely.
+- **Publication of a new repository** is one `renameat2` with
+  `RENAME_NOREPLACE`; never a plain rename that could replace something.
 - **Exclusion.** Capture, finish and the observer run only under the
   `.git/lens` publication exclusion; set-up and enrollment only under the
   home's. Each is taken without waiting; a held one leaves the work
@@ -685,7 +725,8 @@ and adds section 9's for the home's own `.git` only.
 ## 14. Invariants
 
 - **I1** Only the tracking set is recorded; pages ignored by git (tracked or
-  not) and pages through a link are not.
+  not) and pages through a link are not, checked on every attempt, so an
+  ignore rule added while a save is queued wins.
 - **I2** Reads write nothing, take no lock and never retry, recover or
   publish.
 - **I3** Lens never removes, renames or publishes a lock it did not create
@@ -696,7 +737,8 @@ and adds section 9's for the home's own `.git` only.
   matching a fresh inventory; baseline labelled `unknown`; `git status`
   quiet after.
 - **I6** An existing repository Lens did not create, a parent repository, a
-  link on the way or a leftover sibling: refused, everything byte-identical.
+  link on the way or a leftover sibling: refused, everything byte-identical;
+  publication never replaces anything that appears at `.git`.
 - **I7** A staged change to another page stays staged and out of the
   commit; other rows copied unchanged.
 - **I8** A staged change to the same page, mode-only included, defers the
@@ -711,17 +753,21 @@ and adds section 9's for the home's own `.git` only.
 - **I13** Captures run without hooks, unsigned, with an explicit identity,
   and keep a page's mode.
 - **I14** Index prepared and evidence recorded before the ref moves; an
-  interrupted capture is reported `partial` or `unknown` and finished only
-  by a confirmed, conditional request under a newly valid lock.
+  interrupted capture is reported `partial` or `unknown`; only `partial`
+  with proved historical continuity is finished, by a confirmed request
+  under a newly valid lock; `recorded` is the historical fact.
 - **I15** A paused publisher, before or after its ref update, is never
   finished, unlocked or overtaken by another Lens process.
-- **I16** A lost `update-ref` result is reconciled from the branch, or
-  `unknown`; it is never treated as a refusal that discards evidence.
+- **I16** A lost `update-ref` result counts as moved only when the branch
+  reads the new commit; anything else, the old tip included, is `unknown`,
+  evidence kept, never retried automatically.
 - **I17** Without git the page is kept, the capture pending, no version
   claimed.
 - **I18** Order is bound at save: an older save never lands over a newer
-  version, whatever order captures arrive in or rebuilds happen; unproved
-  order publishes nothing.
+  version, whatever order captures arrive in or rebuilds happen; the base
+  must be an ancestor of `main` and predecessors are bound by action,
+  sequence and payload digest; unproved order publishes nothing; a reused
+  action id is rejected.
 - **I19** Retry evidence is Lens's ledger, bound to repository, ref, path,
   action, bytes and commit; a repeated action returns its original receipt;
   commit text is never evidence.
@@ -759,9 +805,12 @@ exclusion and paused before or after its ref update.
 | Fixture | Self-test (green now) | Rule tests |
 |---|---|---|
 | paused publishers in a second process | `test_fixture_paused_publisher_pauses_and_resumes` | `test_a_publisher_paused_before_its_ref_update_excludes_every_other`, `test_a_publisher_paused_after_its_ref_update_is_never_finished_by_another` (I15) |
-| crash before and after the ref moved | `test_fixture_runner_wrappers_fail_crash_and_move_the_tip`, `test_fixture_crash_before_and_lost_result_wrappers` | `test_crash_before_the_ref_update_leaves_the_lock_and_waits`, `test_crash_after_the_ref_update_is_partial_and_left_alone`, `test_finishing_is_explicit_and_conditional`, `test_finish_never_repairs_over_a_newer_same_page_commit` (I14) |
-| a lost `update-ref` result | `test_fixture_crash_before_and_lost_result_wrappers` | `test_a_lost_ref_update_result_is_reconciled_not_discarded` (I16) |
+| crash before and after the ref moved; Y, Z, Y on the page | `test_fixture_runner_wrappers_fail_crash_and_move_the_tip`, `test_fixture_crash_before_and_lost_result_wrappers` | `test_crash_before_evidence_waits_and_crash_after_evidence_stays_unknown`, `test_crash_after_the_ref_update_is_partial_and_left_alone`, `test_finishing_is_explicit_and_conditional`, `test_finish_never_repairs_over_a_newer_same_page_commit`, `test_finish_needs_proved_continuity_not_an_equal_entry` (I14) |
+| a lost `update-ref` result, read back new, or moved and reset to old | `test_fixture_crash_before_and_lost_result_wrappers`, `test_fixture_lost_result_after_a_reset_and_a_sentinel` | `test_a_lost_ref_update_result_is_reconciled_not_discarded`, `test_a_lost_ref_update_result_reset_to_old_stays_unknown` (I16) |
 | reverse arrival of two saves | (save_base) | `test_reverse_arrival_never_puts_an_older_save_on_top` (I18) |
+| `main` rewound behind a base; a reused action id | `test_fixture_outside_commit_is_on_the_branch` | `test_a_rewound_main_makes_order_unproved`, `test_a_reused_action_id_for_a_different_save_is_rejected` (I18) |
+| an ignore rule added while a save is queued | `test_fixture_locks_block_git`, `test_fixture_page_ignored_by_git` | `test_an_ignore_rule_added_while_queued_wins_on_retry` (I1) |
+| a folder appearing at `.git` just before publication | `test_fixture_lost_result_after_a_reset_and_a_sentinel` | `test_publication_never_replaces_a_git_folder_that_appears` (I6) |
 | an outside same-page commit during rebuild | `test_fixture_runner_wrappers_fail_crash_and_move_the_tip` | `test_an_outside_same_page_commit_during_rebuild_publishes_nothing` (I18) |
 | queued saves of one page | `test_fixture_locks_block_git` | `test_queued_saves_of_one_page_keep_their_order` (I18) |
 | more than 200 commits on the target page | `test_fixture_many_intervening_commits` | `test_a_repeated_action_returns_its_original_receipt_after_250_commits` (I19) |

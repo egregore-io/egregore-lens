@@ -881,3 +881,45 @@ def start_paused_publisher(
         cwd=str(work),
     )
     return PausedPublisher(process=process, signals=signals)
+
+
+# --- Bob's hold at e051ac72 ----------------------------------------------------------
+
+
+def lost_result_after_reset(runner: Any, home: Path, exc_factory: Callable[[], BaseException]) -> InterceptingRunner:
+    """update-ref moves main old -> new; independent plumbing moves it new -> old; the reply is lost.
+
+    The read-back then shows the OLD tip although the move happened.
+    """
+    fired: list[bool] = []
+
+    def after(sub: str, args: tuple[str, ...]) -> None:
+        if sub == "update-ref" and not fired:
+            fired.append(True)
+            new, old = args[-2], args[-1]
+            if old and set(old) != {"0"}:
+                home_git(home, "update-ref", BRANCH_REF, old, new)
+            raise exc_factory()
+
+    return InterceptingRunner(runner, after=after)
+
+
+def sentinel_after(runner: Any, home: Path, subcommand: str) -> InterceptingRunner:
+    """Right after the named step (the last git step before publication), an empty .git folder appears."""
+    fired: list[bool] = []
+
+    def after(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == subcommand and not fired:
+            fired.append(True)
+            (home / GIT_DIR).mkdir()
+
+    return InterceptingRunner(runner, after=after)
+
+
+def rewind_main(home: Path, to: str) -> None:
+    """Someone moves main back to an older commit with plumbing."""
+    home_git(home, "update-ref", BRANCH_REF, to)
+
+
+def payload_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

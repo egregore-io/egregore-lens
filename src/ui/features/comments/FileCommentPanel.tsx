@@ -23,6 +23,7 @@ import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { codeLineRefusal } from "./codeLineComments";
 import {
   blockKey,
   blockName,
@@ -53,21 +54,26 @@ export type FileCommentPanelProps = {
    * (the host's active project, whose agents `delivery` offers).
    */
   projectId?: string | null;
+  /** The saved file's text: an exact placement is checked against it before a new thread. */
+  contents?: string | null;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
 };
 
-export function FileCommentPanel({ focus, marks, port, delivery, projectId, onClose, onFocus }: FileCommentPanelProps) {
-  const { block, blocks, placement, path } = focus;
+export function FileCommentPanel({ focus, marks, port, delivery, projectId, contents, onClose, onFocus }: FileCommentPanelProps) {
+  const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
     () => (projectId ? { kind: "file", path, placement, projectId } : { kind: "file", path, placement }),
     [path, placement, projectId],
   );
+  // The thread it was opened on is shown by its identity, wherever its
+  // comment sits now; the others by where their comments are.
   const inBlock = useCallback(
-    (thread: CommentThreadView) => threadInBlock(thread, block, blocks),
-    [block, blocks],
+    (thread: CommentThreadView) => thread.alias === threadAlias || threadInBlock(thread, block, blocks),
+    [block, blocks, threadAlias],
   );
+  const newThreadBlocked = focus.exact && typeof contents === "string" ? codeLineRefusal(contents, placement) : null;
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
@@ -139,6 +145,7 @@ export function FileCommentPanel({ focus, marks, port, delivery, projectId, onCl
         threadFilter={inBlock}
         scope={`${blockKey(block)}${placement.quote ? `#${placement.quote}` : ""}`}
         initialThreadRef={focus.threadAlias}
+        newThreadBlocked={newThreadBlocked}
         label={`Comments on ${lines}`}
       />
     </aside>

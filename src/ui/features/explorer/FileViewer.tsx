@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Code2, Eye, FileText, History, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
@@ -26,8 +26,10 @@ import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
 import {
+  CODE_LINE_REFUSALS,
   codeLineFocus,
   codeLineThreads,
+  syncedCodeLineFocus,
   FileCommentMarks,
   type FileReaderComments,
 } from "@/ui/features/comments/fileReader";
@@ -146,24 +148,48 @@ export function FileViewer({
     !versionPreview && fileComments && displayedFile && fileComments.path === displayedFile.path
       ? fileComments
       : null;
-  const lineThreads = useMemo(
-    () => (lineCommentHost ? codeLineThreads(lineCommentHost.marks) : undefined),
-    [lineCommentHost],
+  // Comments are placed on the saved file only: while the draft differs from
+  // it, starting one is off (Save first); marks still follow the draft and
+  // open their threads where those are in the saved file.
+  const hostMarks = lineCommentHost?.marks;
+  const unsaved = fileEditing.dirty;
+  const lineComments = useMemo(
+    () => (hostMarks
+      ? { threads: codeLineThreads(hostMarks), blocked: unsaved ? CODE_LINE_REFUSALS.unsaved : null }
+      : undefined),
+    [hostMarks, unsaved],
   );
+  const lineCommentKind = fileType === "code" ? "code" : "block";
   const codeLineComments = lineCommentHost && displayedFile
     ? {
-        lineThreads,
-        onLineRangeComment: (range: { start: number; end: number }, threadAlias?: string) =>
+        lineComments,
+        onLineRangeComment: (range: { start: number; end: number }, threadAlias?: string) => {
+          if (!threadAlias && fileEditing.dirty) return;
           lineCommentHost.onFocus(codeLineFocus({
             path: lineCommentHost.path,
-            contents: fileEditing.editing ? fileEditing.draft : displayedFile.contents,
+            contents: displayedFile.contents,
             range,
             marks: lineCommentHost.marks,
-            kind: fileType === "code" ? "code" : "block",
+            kind: lineCommentKind,
             ...(threadAlias ? { threadAlias } : {}),
-          })),
+          }));
+        },
       }
     : {};
+  // In the code view (source mode), a thread asked for elsewhere (the change
+  // log) opens at its lines, and an open thread's panel follows its thread.
+  const sourceShown = activeMode === "source";
+  const hostFocus = lineCommentHost?.focus ?? null;
+  const hostPath = lineCommentHost?.path ?? null;
+  const hostOnFocus = lineCommentHost?.onFocus;
+  const savedContents = lineCommentHost ? displayedFile?.contents : undefined;
+  useEffect(() => {
+    if (!sourceShown || !hostPath || !hostOnFocus || !hostMarks || savedContents === undefined) return;
+    const next = syncedCodeLineFocus({
+      focus: hostFocus, path: hostPath, contents: savedContents, marks: hostMarks, kind: lineCommentKind,
+    });
+    if (next) hostOnFocus(next);
+  }, [hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, sourceShown]);
 
   const setActiveViewMode = (mode: FileViewMode) => {
     if (!displayedFile) return;

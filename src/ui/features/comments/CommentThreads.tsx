@@ -90,6 +90,11 @@ export type CommentThreadsProps = {
    * apart for parts of one subject (one section of a file), without a remount.
    */
   scope?: string;
+  /**
+   * The host refuses a new thread here now (the reason is the composer's
+   * hint; Save stays off). Replies to existing threads are unaffected.
+   */
+  newThreadBlocked?: string | null;
 };
 
 // undefined while initial reads are pending, null for Save only.
@@ -121,6 +126,7 @@ function CommentThreadsPanel({
   initialThreadRef,
   threadFilter,
   scope,
+  newThreadBlocked = null,
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -311,7 +317,8 @@ function CommentThreadsPanel({
 
   const sendNew = async () => {
     const body = readCommentDraft(drafts, newKey);
-    if (!body.trim() || newTarget === undefined) return;
+    // The host's refusal as of this render: checked again at the moment of saving.
+    if (!body.trim() || newTarget === undefined || newThreadBlocked) return;
     const intent = sendIntent.capture();
     const result = await threads.startThread(body, newTarget && delivery ? { target: newTarget, delivery } : undefined);
     sendIntent.settle(intent, result);
@@ -515,7 +522,7 @@ function CommentThreadsPanel({
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...composerLabels("Send first comment of a new comment thread", newTarget)}
             value={readCommentDraft(drafts, newKey)}
-            busy={state.openingThread || newTarget === undefined}
+            busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked)}
             acknowledgement={null}
             onChange={(text) => {
               if (compact) setComposingNew(local);
@@ -523,7 +530,7 @@ function CommentThreadsPanel({
             }}
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
-            note={deliveryNote}
+            note={newThreadBlocked || deliveryNote}
             onCancel={
               visibleThreads.length
                 ? () => setComposingNew((current) => (current === local ? null : current))

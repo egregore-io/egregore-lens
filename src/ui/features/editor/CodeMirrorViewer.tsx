@@ -20,7 +20,7 @@ import { lensCodeTheme, lensHighlightStyle } from "./core/theme";
 import { editorFeatures } from "./features";
 import { editorFindEnabled, editorMenuEnabled } from "./features/defaults";
 import { EditorContextMenu } from "./features/menu";
-import { setLineThreads, type LineRange, type LineThread } from "./features/lineComments";
+import { setLineComments, type LineComments, type LineRange } from "./features/lineComments";
 
 export default function CodeMirrorViewer({
   contents,
@@ -29,7 +29,7 @@ export default function CodeMirrorViewer({
   onCursorChange,
   onSave,
   path,
-  lineThreads,
+  lineComments,
   onLineRangeComment,
 }: {
   contents: string;
@@ -38,8 +38,8 @@ export default function CodeMirrorViewer({
   onCursorChange?: (position: { line: number; column: number }) => void;
   onSave?: (contents: string) => void;
   path: string;
-  /** Comment threads drawn on their lines in the gutter. */
-  lineThreads?: readonly LineThread[];
+  /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
+  lineComments?: LineComments;
   /** Comments on line ranges from the gutter: off while absent. */
   onLineRangeComment?: (range: LineRange, threadAlias?: string) => void;
 }) {
@@ -196,7 +196,7 @@ export default function CodeMirrorViewer({
     try {
       view.dispatch({
         changes: { from: change.from, to: change.to, insert: Text.of(change.insert.split("\n")) },
-        annotations: Transaction.addToHistory.of(false),
+        annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)],
       });
     } finally {
       applyingExternalContentRef.current = false;
@@ -207,8 +207,8 @@ export default function CodeMirrorViewer({
 
   // Threads go in as data; the view is never remounted for them.
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: setLineThreads.of(lineThreads ?? []) });
-  }, [language, lineThreads, path]);
+    viewRef.current?.dispatch({ effects: setLineComments.of(lineComments ?? null) });
+  }, [language, lineComments, path]);
 
   useEffect(() => {
     viewRef.current?.dispatch({

@@ -3,8 +3,21 @@
 // instead of a rendered block. Where a comment is now (`thread.location`,
 // relocated by the backend's file observation: placed, edited or drifted)
 // is what the gutter draws; nothing here reads a file.
-import type { CommentFileBlockKind } from "@/ports/comments/CommentsPort";
-import { blockPlacement, lineLabel, sourceLines, type FileCommentFocus, type SourceBlock } from "./fileComments";
+//
+// A new comment's anchor is the exact text of its lines in the SAVED file,
+// never an unsaved draft, never shortened and never invented: lines that
+// cannot be stored as they are (blank, too long, control characters) get no
+// anchor and a reason instead, and the placement is checked against the
+// saved file again before a thread is saved. The anchor is a hint for
+// finding the lines again, not proof of a revision.
+import type { CommentFileBlockKind, CommentFilePlacement } from "@/ports/comments/CommentsPort";
+import {
+  ANCHOR_MAX_CHARS,
+  lineLabel,
+  sourceLines,
+  type FileCommentFocus,
+  type SourceBlock,
+} from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
 /** A thread as the code view's gutter draws it (1-based inclusive lines). */
@@ -16,6 +29,51 @@ export type CodeLineThread = {
   drift?: "edited" | "drifted";
   label: string;
 };
+
+/** Why a new comment cannot be placed on these lines (hover and spoken text). */
+export const CODE_LINE_REFUSALS = {
+  unsaved: "Save the file to comment on its lines",
+  blank: "Blank lines cannot hold a comment. Choose lines with text.",
+  lineTooLong: `This line is longer than ${ANCHOR_MAX_CHARS} characters and cannot hold a comment.`,
+  tooManyLines: `These lines are longer than ${ANCHOR_MAX_CHARS} characters together. Choose fewer lines.`,
+  unstorable: "These lines hold control characters a comment cannot store. Choose other lines.",
+  changed: "The file changed under these lines. Choose them again.",
+} as const;
+
+// Newline and tab are the only control characters an anchor may hold.
+// eslint-disable-next-line no-control-regex
+const UNSTORABLE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+
+function linesText(lines: readonly string[], start: number, end: number): string | null {
+  if (start < 1 || end < start || end > lines.length) return null;
+  return lines.slice(start - 1, end).join("\n");
+}
+
+function storableRefusal(text: string, single: boolean): string | null {
+  if (!text.trim()) return CODE_LINE_REFUSALS.blank;
+  if (text.length > ANCHOR_MAX_CHARS) return single ? CODE_LINE_REFUSALS.lineTooLong : CODE_LINE_REFUSALS.tooManyLines;
+  if (UNSTORABLE.test(text)) return CODE_LINE_REFUSALS.unstorable;
+  return null;
+}
+
+/** The chosen lines as a placement: their exact text, or no anchor when it cannot be stored. */
+export function exactLinesPlacement(lines: readonly string[], block: SourceBlock): CommentFilePlacement {
+  const text = linesText(lines, block.start, block.end) ?? "";
+  const storable = storableRefusal(text, block.start === block.end) === null;
+  return { startLine: block.start, endLine: block.end, block: block.kind, anchor: storable ? text : "" };
+}
+
+/**
+ * Why a new thread cannot be saved on this exact placement now, against the
+ * saved file's `contents` (null: it can). Checked when the panel shows and
+ * again when the comment is saved.
+ */
+export function codeLineRefusal(contents: string, placement: CommentFilePlacement): string | null {
+  const text = linesText(sourceLines(contents), placement.startLine, placement.endLine);
+  if (text === null) return CODE_LINE_REFUSALS.changed;
+  return storableRefusal(text, placement.startLine === placement.endLine)
+    ?? (text === placement.anchor ? null : CODE_LINE_REFUSALS.changed);
+}
 
 export function codeLineThreads(marks: readonly FileCommentMark[]): CodeLineThread[] {
   const threads: CodeLineThread[] = [];
@@ -40,11 +98,17 @@ export function codeLineThreads(marks: readonly FileCommentMark[]): CodeLineThre
   return threads;
 }
 
+function locationOf(marks: readonly FileCommentMark[], alias: string) {
+  return marks.find((mark) => mark.thread.alias === alias)?.thread.location ?? null;
+}
+
 /**
- * The panel for a chosen line range: the range is the "block" a new comment
- * is placed on (its lines' text is the anchor), and each existing thread's
- * range is a block of its own, so the panel shows exactly the threads whose
- * comment now starts inside the chosen lines.
+ * The panel for chosen lines, or for one thread (`threadAlias`). A thread is
+ * opened by its identity, at the lines where its comment is now in the saved
+ * file; the coordinates it was clicked at (an unsaved draft may have moved
+ * its mark) are not used. A chosen range is the "block" a new comment is
+ * placed on, and each other thread's range is a block of its own, so the
+ * panel shows the threads whose comment starts inside the chosen lines.
  */
 export function codeLineFocus({
   path,
@@ -55,15 +119,18 @@ export function codeLineFocus({
   threadAlias,
 }: {
   path: string;
+  /** The saved file. */
   contents: string;
   range: { start: number; end: number };
   marks: readonly FileCommentMark[];
   kind?: CommentFileBlockKind;
   threadAlias?: string;
 }): Extract<FileCommentFocus, { kind: "place" }> {
+  const located = threadAlias ? locationOf(marks, threadAlias) : null;
+  const wanted = located ? { start: located.startLine, end: located.endLine } : range;
   const lines = sourceLines(contents);
-  const end = Math.min(Math.max(range.end, range.start), Math.max(lines.length, 1));
-  const start = Math.min(Math.max(range.start, 1), end);
+  const end = Math.min(Math.max(wanted.end, wanted.start), Math.max(lines.length, 1));
+  const start = Math.min(Math.max(wanted.start, 1), end);
   const block: SourceBlock = { start, end, kind };
   const others: SourceBlock[] = [];
   for (const thread of codeLineThreads(marks)) {
@@ -77,7 +144,43 @@ export function codeLineFocus({
     path,
     block,
     blocks: [block, ...others],
-    placement: blockPlacement(lines, block),
+    placement: exactLinesPlacement(lines, block),
+    exact: true,
     ...(threadAlias ? { threadAlias } : {}),
   };
+}
+
+/**
+ * The code view keeps its panel on the right thread (null: leave it). A
+ * request for a thread (from the change log) opens at that thread's lines;
+ * a panel opened on a thread follows it when the backend relocates it. A new
+ * placement (no thread yet) is never moved: it is refused if it went stale.
+ */
+export function syncedCodeLineFocus({
+  focus,
+  path,
+  contents,
+  marks,
+  kind,
+}: {
+  focus: FileCommentFocus | null;
+  path: string;
+  contents: string;
+  marks: readonly FileCommentMark[];
+  kind: CommentFileBlockKind;
+}): FileCommentFocus | null {
+  if (!focus || focus.path !== path) return null;
+  if (focus.kind === "thread") {
+    if (!locationOf(marks, focus.threadAlias)) return null;
+    return codeLineFocus({ path, contents, range: { start: 1, end: 1 }, marks, kind, threadAlias: focus.threadAlias });
+  }
+  if (focus.kind !== "place" || !focus.exact || !focus.threadAlias) return null;
+  const location = locationOf(marks, focus.threadAlias);
+  if (!location) return null;
+  const next = codeLineFocus({ path, contents, range: focus.block, marks, kind, threadAlias: focus.threadAlias });
+  const same = next.block.start === focus.block.start && next.block.end === focus.block.end
+    && next.placement.anchor === focus.placement.anchor
+    && next.blocks.length === focus.blocks.length
+    && next.blocks.every((block, index) => block.start === focus.blocks[index]!.start && block.end === focus.blocks[index]!.end);
+  return same ? null : next;
 }

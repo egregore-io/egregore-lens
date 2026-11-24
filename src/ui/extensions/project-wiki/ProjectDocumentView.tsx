@@ -16,6 +16,7 @@ import {
   AssistantMarkdown,
   MarkdownPathLink,
   createActionItem,
+  linkifyReferences,
   referenceFor,
   referenceFromHref,
   listActionItems,
@@ -194,7 +195,7 @@ export function ProjectDocumentView({
             // The related line names tickets, paths and documents.
             const reference = referenceFor(value);
             if (reference?.kind === "ticket") {
-              return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
+              return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{value}</TicketLink>;
             }
             if (reference?.kind === "path") {
               return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
@@ -255,8 +256,7 @@ export function ProjectDocumentView({
             onMouseUp={captureSelection}
           >
             <AssistantMarkdown
-              content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
-              referencePathsInCode
+              content={linkifyReferences(markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title)))}
               components={{
                 a({ href, children, node, ...rest }) {
                   void node;
@@ -266,7 +266,7 @@ export function ProjectDocumentView({
                     // a web link in the browser (the renderer's own link).
                     const reference = referenceFromHref(href);
                     if (reference?.kind === "ticket") {
-                      return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{children}</TicketLink>;
+                      return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{children}</TicketLink>;
                     }
                     return <MarkdownPathLink href={href} {...rest}>{children}</MarkdownPathLink>;
                   }

@@ -16,7 +16,6 @@ import {
 } from "@/ui/design/primitives";
 import {
   CommentThreads,
-  ReferenceText,
   useProjectCommentDelivery,
   type CommentSubjectInput,
   type ProjectMeta,
@@ -655,7 +654,7 @@ export function ActionDetail({
               </section>
             </>
           ) : stored.description ? (
-            <p className="lens-board-detail-description"><ReferenceText text={stored.description} /></p>
+            <p className="lens-board-detail-description">{stored.description}</p>
           ) : null}
           <div hidden={editing}>
             <CommentThreads

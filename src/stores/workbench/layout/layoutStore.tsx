@@ -554,11 +554,6 @@ export function LayoutStoreProvider({
   );
 }
 
-/** The layout port, or null outside a LayoutStoreProvider (a surface that only sometimes opens tabs). */
-export function useLayoutPortOptional(): LayoutPort | null {
-  return useContext(LayoutPortContext);
-}
-
 export function useLayoutPort(): LayoutPort {
   const value = useContext(LayoutPortContext);
   if (!value) {

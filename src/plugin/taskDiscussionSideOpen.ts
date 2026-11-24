@@ -28,12 +28,12 @@ const ACTION_BOARD_TASK_SURFACE_ID = "action-board-task";
  */
 export function useOpenTaskTab(): (taskRef: string) => void {
   const layout = useLayoutPort();
-  return useCallback((taskRef: string) => openTaskTab(layout, taskRef), [layout]);
-}
-
-/** The same door without a hook (a reference opened from any surface that has the layout). */
-export function openTaskTab(layout: LayoutPort, taskRef: string): void {
-  openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef });
+  return useCallback(
+    (taskRef: string) => {
+      openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef });
+    },
+    [layout],
+  );
 }
 
 export function openTaskDiscussionSide(

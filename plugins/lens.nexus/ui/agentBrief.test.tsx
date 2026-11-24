@@ -14,6 +14,7 @@ import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 import { makeConversation, makeSideChat } from "./components/Conversation";
+import { makeNexusPane } from "./components/NexusPane";
 import type { SurfaceRenderProps } from "./plugin-api";
 
 afterEach(() => {
@@ -21,18 +22,21 @@ afterEach(() => {
 });
 
 describe("AgentBrief", () => {
-  it("mounts without local PACT events and exposes unavailable artifact queries", async () => {
-    const { ui, invoke } = await fakeUi({ artifactResponses: [new Error("Artifact groups unavailable: Gateway resource is not defined")] });
+  it("mounts without local PACT events and handles unavailable artifact queries without popping an error toast", async () => {
+    const { ui, invoke } = await fakeUi({ artifactResponses: [new Error("Artifact groups unavailable in Gateway recording mode")] });
     const subscribe = ui.ctx.events.on.bind(ui.ctx.events);
     const on = vi.spyOn(ui.ctx.events, "on").mockImplementation((stream, handler) => {
       if (stream === "pact") throw new Error("events:pact capability is not declared");
       return subscribe(stream, handler);
     });
     render(<AgentBrief ui={ui} name="hugo" />);
-    await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledWith(
-      "nexus.session_artifacts(hugo)", expect.objectContaining({ message: expect.stringContaining("Artifact groups unavailable") }),
-    ));
-    expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "hugo", limit: 200 });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("session_artifacts", { name: "hugo", limit: 200 }),
+    );
+    await act(async () => {});
+    expect(ui.ctx.fail).not.toHaveBeenCalled();
+    expect(screen.getByText("Not reported.")).toBeTruthy();
+    expect(screen.queryByText("No earlier artifacts.")).toBeNull();
     expect(on.mock.calls.some(([stream]) => stream === "pact")).toBe(false);
     ui.dispose();
   });
@@ -640,6 +644,41 @@ describe("AgentBrief", () => {
       },
       { title: "hugo — shared terminal", placement: "split" },
     );
+  });
+
+  it("shows Not reported instead of Nothing running and No earlier artifacts when Gateway has no feeds", async () => {
+    const { ui } = await fakeUi();
+    render(
+      <AgentBrief
+        ui={ui}
+        name="hugo"
+        authority={{ agentId: "a_hugo", sessionId: "s_hugo" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+
+    expect(screen.getByText("Not reported.")).toBeTruthy();
+    expect(screen.queryByText("No earlier artifacts.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Tasks/ }));
+    expect(screen.getAllByText("Not reported.")).toHaveLength(2);
+    expect(screen.queryByText("Nothing running.")).toBeNull();
+    ui.dispose();
+  });
+
+  it("passes exact authority from NexusPane so opening a member brief neither calls session_artifacts nor pops an error toast", async () => {
+    const { ui, invoke } = await fakeUi({
+      artifactResponses: [new Error("Artifact groups unavailable in Gateway recording mode")],
+    });
+    const NexusPane = makeNexusPane(ui);
+    render(<NexusPane />);
+
+    fireEvent.click(screen.getByRole("button", { name: /hugo/ }));
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    await act(async () => {});
+    expect(invoke.mock.calls.filter(([verb]) => verb === "session_artifacts")).toEqual([]);
+    expect(ui.ctx.fail).not.toHaveBeenCalled();
+    ui.dispose();
   });
 });
 

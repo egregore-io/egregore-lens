@@ -22,15 +22,33 @@ describe("telemetry brief projection", () => {
     telemetry.usage.observation.totalTokens = 0;
     expect(buildTelemetrySummary(telemetry).rows.find((r) => r.id === "usage")?.summary).toBe(`0 tokens · ${label}`);
   });
-  it("labels remaining context, cumulative usage and provider/account quota separately", () => {
+  it("labels remaining context, cumulative usage and provider/account quota separately with a consistent used-capacity meter", () => {
     const rows = buildTelemetrySummary(native()).rows;
     expect(rows.map((r) => r.id)).toEqual(["context", "usage", "quota"]);
     expect(rows[0]?.summary).toBe("75% remaining · native");
-    expect(rows[0]?.meter).toEqual({ value: 75, max: 100, label: "Remaining context · native" });
+    expect(rows[0]?.meter).toEqual({ value: 25, max: 100, label: "Used context · native" });
     expect(rows[1]?.summary).toBe("120 tokens · session cumulative");
     expect(rows[2]?.summary).toContain("10.5% used");
+    expect(rows[2]?.meter).toEqual({ value: 10.5, max: 100, label: "Used allowance · day" });
     expect(rows[2]?.details).toContainEqual({ label: "Account", value: "non-secret/account" });
     expect(rows[0]?.details).toContainEqual({ label: "Used", value: "250 tokens · estimated · native/context-estimator" });
+  });
+
+  it("maps remaining-only and used-only harnesses onto the same used-capacity meter scale", () => {
+    const remainingHarness = native();
+    if (remainingHarness.context.status !== "observed") throw new Error("fixture");
+    remainingHarness.context.observation.remainingPercent = { value: 15, provenance: "estimated" };
+    delete remainingHarness.context.observation.usedPercent;
+
+    const usedHarness = native();
+    if (usedHarness.context.status !== "observed") throw new Error("fixture");
+    delete usedHarness.context.observation.remainingPercent;
+    usedHarness.context.observation.usedPercent = { value: 85, provenance: "estimated" };
+
+    const meterA = buildTelemetrySummary(remainingHarness).rows.find((r) => r.id === "context")?.meter;
+    const meterB = buildTelemetrySummary(usedHarness).rows.find((r) => r.id === "context")?.meter;
+    expect(meterA).toEqual({ value: 85, max: 100, label: "Used context · estimated" });
+    expect(meterB).toEqual({ value: 85, max: 100, label: "Used context · estimated" });
   });
   it("does not sum overlapping counters or infer remaining context", () => {
     const telemetry = native();

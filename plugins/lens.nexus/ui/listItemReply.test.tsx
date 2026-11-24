@@ -1,0 +1,399 @@
+// @vitest-environment jsdom
+// Answering an agent's list item by item, through the whole real stack: the
+// activated plugin, its Conversation surface, ChatPanel, the virtualized
+// transcript, ChannelMessageTurn with the real Markdown renderer, the quote
+// tray and the real composer. Only the backend is fake; every assertion on
+// what was sent reads the bytes the plugin handed to backend.invoke.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentType } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { PluginContext, SurfaceRender } from "./plugin-api";
+import plugin from "./index";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+const AT = Date.UTC(2026, 10, 24, 8, 21, 40);
+const HEADER = "> Quoting trisha in #Nexus, 2026-11-24 08:21 UTC, message m_7c41d2e9:";
+const OLD_HEADER = "> Quoting trisha in #Nexus, 2026-11-24 07:05 UTC, message m_old:";
+const LIST = [
+  "Three options for the build:",
+  "",
+  "1. Ship the fix now",
+  "2. Hold for Bob",
+  "3. Revert the references merge",
+].join("\n");
+const OLD_LIST = ["Earlier options:", "", "1. Ship the fix now", "2. Something else"].join("\n");
+
+type Entry = { messageId: string; from: string; when: number; summary: null; body: string };
+const entry = (messageId: string, from: string, when: number, body: string): Entry => ({
+  messageId,
+  from,
+  when,
+  summary: null,
+  body,
+});
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((accept, decline) => {
+    resolve = accept;
+    reject = decline;
+  });
+  return { promise, resolve, reject };
+}
+
+type Conversation = ComponentType<{ params: Record<string, unknown>; active: boolean; updateParams(): void }>;
+
+async function harness(options: {
+  threads?: Record<string, Entry[]>;
+  dms?: Record<string, Entry[]>;
+  post?: (args: Record<string, unknown>) => Promise<unknown>;
+} = {}) {
+  const threads = options.threads ?? { Nexus: [entry("m_7c41d2e9", "trisha", AT, LIST)] };
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+    switch (verb) {
+      case "status":
+        return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://gateway" };
+      case "members":
+        return {
+          members: [
+            { name: "trisha", agentId: "a_trisha", sessionId: "s_trisha", agent: "claude", presence: "online" },
+            { name: "faye", agentId: "a_faye", sessionId: "s_faye", agent: "codex", presence: "online" },
+          ],
+        };
+      case "threads":
+        return {
+          threads: Object.keys(threads).map((name) => ({ name, members: ["Earl Tan", "trisha", "faye"], lastAt: AT })),
+        };
+      case "thread_history":
+        return { entries: threads[String(args?.name)] ?? [] };
+      case "thread_metadata":
+        return { metadata: {} };
+      case "dm_history":
+        return { entries: options.dms?.[String(args?.name)] ?? [] };
+      case "post":
+      case "dm":
+        return options.post ? options.post(args ?? {}) : { ok: true };
+      default:
+        return {};
+    }
+  });
+  const surfaces = new Map<string, SurfaceRender>();
+  const ctx = {
+    manifest: { id: "lens.nexus", version: "0.0.1" },
+    backend: { invoke },
+    surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
+    commands: { bind: vi.fn() },
+    rail: { bind: vi.fn() },
+    projectIntegrations: { bind: vi.fn() },
+    plugins: { bind: vi.fn() },
+    nav: { openSurface: vi.fn() },
+    events: { on: () => () => {} },
+    storage: {
+      get: (key: string, fallback: unknown) => (key === "identity" ? { name: "Earl Tan" } : fallback),
+      set: vi.fn(),
+    },
+    chatPlane: createChatPlaneContract(),
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  await plugin.activate(ctx);
+  const Surface = surfaces.get("nexus-conversation") as unknown as Conversation;
+  return { Surface, invoke };
+}
+
+function sent(invoke: ReturnType<typeof vi.fn>, verb: "post" | "dm") {
+  return invoke.mock.calls.filter(([name]) => name === verb).map(([, args]) => args as Record<string, unknown>);
+}
+
+async function rowWith(text: string, scope: ReturnType<typeof within> | typeof screen = screen): Promise<HTMLElement> {
+  const words = await scope.findByText(text);
+  const row = words.closest<HTMLElement>("[data-chat-row-id]");
+  if (!row) throw new Error(`no transcript row holds ${text}`);
+  return row;
+}
+
+async function itemButtons(row: HTMLElement): Promise<HTMLButtonElement[]> {
+  return (await within(row).findAllByRole("button", { name: /^Reply to item / })) as HTMLButtonElement[];
+}
+
+function answers(scope: ReturnType<typeof within> | typeof screen = screen): HTMLTextAreaElement[] {
+  return scope.queryAllByRole("textbox", { name: /^Your reply to / }) as HTMLTextAreaElement[];
+}
+
+function answerFor(label: string, scope: ReturnType<typeof within> | typeof screen = screen): HTMLTextAreaElement {
+  return scope.getByRole("textbox", { name: `Your reply to ${label}` }) as HTMLTextAreaElement;
+}
+
+function sendButton(scope: ReturnType<typeof within> | typeof screen = screen): HTMLButtonElement {
+  return scope.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+}
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  plugin.deactivate?.();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe("answering an agent's list item by item", () => {
+  it("posts one message with each answer under its item, in source order, through the ordinary Send", async () => {
+    const { Surface, invoke } = await harness();
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [first, , third] = await itemButtons(await rowWith("Three options for the build:"));
+    third!.focus();
+    expect(document.activeElement).toBe(third);
+    fireEvent.click(third!);
+    await waitFor(() => expect(document.activeElement).toBe(answerFor("3. Revert the references merge")));
+    fireEvent.click(first!);
+    await waitFor(() => expect(document.activeElement).toBe(answerFor("1. Ship the fix now")));
+    expect(answers().map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Your reply to 1. Ship the fix now",
+      "Your reply to 3. Revert the references merge",
+    ]);
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "yes, today" } });
+    expect(sendButton().disabled).toBe(false);
+    fireEvent.change(answerFor("3. Revert the references merge"), { target: { value: "no, keep it held" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]).toEqual({
+      thread: "Nexus",
+      message: [HEADER, "> 1. Ship the fix now", "", "yes, today", "", HEADER, "> 3. Revert the references merge", "", "no, keep it held"].join("\n"),
+    });
+    await waitFor(() => expect(answers()).toEqual([]));
+    expect(sendButton().disabled).toBe(true);
+  });
+
+  it("keeps Send off for quote chips or blank rows alone; Enter moves on, Shift+Enter and IME keep typing", async () => {
+    const { Surface, invoke } = await harness({
+      threads: {
+        Nexus: [entry("m_note", "faye", AT - 60_000, "Plain note from faye"), entry("m_7c41d2e9", "trisha", AT, LIST)],
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const composer = (await screen.findByPlaceholderText("Message # Nexus…")) as HTMLTextAreaElement;
+    fireEvent.contextMenu(await screen.findByText("Plain note from faye"), { button: 2, clientX: 20, clientY: 20 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote message" }));
+    await screen.findByRole("list", { name: "Quotes" });
+    expect(sendButton().disabled).toBe(true);
+    const [, second, third] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(second!);
+    fireEvent.click(third!);
+    const box = answerFor("2. Hold for Bob");
+    await waitFor(() => expect(document.activeElement).toBe(answerFor("3. Revert the references merge")));
+    expect(sendButton().disabled).toBe(true);
+    box.focus();
+    expect(fireEvent.keyDown(box, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "Enter", isComposing: true })).toBe(true);
+    expect(fireEvent.keyDown(box, { key: "Enter", keyCode: 229 })).toBe(true);
+    expect(document.activeElement).toBe(box);
+    expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(answerFor("3. Revert the references merge")));
+    fireEvent.keyDown(answerFor("3. Revert the references merge"), { key: "Enter" });
+    await waitFor(() => expect(document.activeElement).toBe(composer));
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(sent(invoke, "post")).toEqual([]);
+    fireEvent.change(box, { target: { value: "line one\nline two" } });
+    expect(sendButton().disabled).toBe(false);
+    fireEvent.keyDown(composer, { key: "Enter", shiftKey: true });
+    expect(sent(invoke, "post")).toEqual([]);
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]!.message).toBe(
+      [
+        "> Quoting faye in #Nexus, 2026-11-24 08:20 UTC, message m_note:",
+        "> Plain note from faye",
+        "",
+        HEADER,
+        "> 2. Hold for Bob",
+        "",
+        "line one\nline two",
+      ].join("\n"),
+    );
+    // The unanswered row stays, unsent; the chip and the answered row went.
+    await waitFor(() => expect(answers().map((item) => item.getAttribute("aria-label"))).toEqual([
+      "Your reply to 3. Revert the references merge",
+    ]));
+    expect(screen.queryByRole("list", { name: "Quotes" })).toBeNull();
+  });
+
+  it("keeps every answer after a refusal, retries the same bytes once however often Send is pressed, and never clips", async () => {
+    let attempt = 0;
+    const gate = deferred();
+    const { Surface, invoke } = await harness({
+      post: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error("The Gateway refused the message: it exceeds the size limit");
+        await gate.promise;
+        return { ok: true };
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const composer = (await screen.findByPlaceholderText("Message # Nexus…")) as HTMLTextAreaElement;
+    const [first] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);
+    const long = `${"a long answer ".repeat(6_000)}and the end`;
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: long } });
+    fireEvent.change(composer, { target: { value: "and one more thing" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(attempt).toBe(1));
+    await waitFor(() => expect(composer.value).toBe("and one more thing"));
+    expect(answerFor("1. Ship the fix now").value).toBe(long);
+    expect(sendButton().disabled).toBe(false);
+    fireEvent.click(sendButton());
+    fireEvent.click(sendButton());
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(attempt).toBe(2));
+    expect(sent(invoke, "post")).toHaveLength(2);
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(answers()).toEqual([]));
+    const [refused, accepted] = sent(invoke, "post");
+    expect(accepted!.message).toBe(refused!.message);
+    expect(accepted!.message).toBe(`${HEADER}\n> 1. Ship the fix now\n\n${long}\n\nand one more thing`);
+    expect(sent(invoke, "post")).toHaveLength(2);
+  });
+
+  it("clears only the row versions it sent: an answer edited in flight and unanswered rows stay", async () => {
+    const gate = deferred();
+    const { Surface, invoke } = await harness({ post: async () => gate.promise.then(() => ({ ok: true })) });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    for (const button of await itemButtons(await rowWith("Three options for the build:"))) fireEvent.click(button);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "first answer" } });
+    fireEvent.change(answerFor("3. Revert the references merge"), { target: { value: "third answer" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "first answer, revised" } });
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(answers().map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Your reply to 1. Ship the fix now",
+      "Your reply to 2. Hold for Bob",
+    ]));
+    expect(answerFor("1. Ship the fix now").value).toBe("first answer, revised");
+    expect(sent(invoke, "post")[0]!.message).toBe(
+      [HEADER, "> 1. Ship the fix now", "", "first answer", "", HEADER, "> 3. Revert the references merge", "", "third answer"].join("\n"),
+    );
+  });
+
+  it("tells identical item text apart by message and source, ordered by transcript then source", async () => {
+    const { Surface, invoke } = await harness({
+      threads: {
+        Nexus: [entry("m_old", "trisha", Date.UTC(2026, 10, 24, 7, 5), OLD_LIST), entry("m_7c41d2e9", "trisha", AT, LIST)],
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [newer] = await itemButtons(await rowWith("Three options for the build:"));
+    const [older] = await itemButtons(await rowWith("Earlier options:"));
+    fireEvent.click(newer!);
+    fireEvent.click(older!);
+    fireEvent.click(older!);
+    const boxes = answers();
+    expect(boxes).toHaveLength(2);
+    await waitFor(() => expect(document.activeElement).toBe(boxes[0]));
+    fireEvent.change(boxes[0]!, { target: { value: "older one" } });
+    fireEvent.change(boxes[1]!, { target: { value: "newer one" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]!.message).toBe(
+      [OLD_HEADER, "> 1. Ship the fix now", "", "older one", "", HEADER, "> 1. Ship the fix now", "", "newer one"].join("\n"),
+    );
+  });
+
+  it("offers nothing on his own posts, unknown authors, an ask-user card, blockquoted lists, or a pane with no chat bar", async () => {
+    const ask = JSON.stringify({
+      type: "ask-user",
+      source: "trisha",
+      payload: { id: "ask_lists", questions: [{ id: "q", header: "Pick", question: "Which one?", options: [{ label: "1. first" }, { label: "- second" }] }] },
+    });
+    const { Surface } = await harness({
+      threads: {
+        Nexus: [
+          entry("m_mine", "Earl Tan", AT - 4_000, "My own list:\n\n1. mine\n2. also mine"),
+          entry("m_ghost", "ghost", AT - 3_000, "Unknown list:\n\n- one\n- two"),
+          entry("m_ask", "trisha", AT - 2_000, ask),
+          entry("m_quoted", "trisha", AT - 1_000, "Quoting a list:\n\n> - inside a quote\n> - also inside"),
+          entry("m_7c41d2e9", "trisha", AT, LIST),
+        ],
+      },
+      dms: { trisha: [entry("m_dm", "trisha", AT, LIST)] },
+    });
+    const view = render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
+    for (const text of ["My own list:", "Unknown list:", "Quoting a list:"]) {
+      expect(within(await rowWith(text)).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+    }
+    await screen.findByRole("region", { name: "Pinned interactive elements" });
+    expect(screen.getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
+    view.unmount();
+    render(<Surface params={{ mode: "dm", target: "trisha", viewAs: "hugo" }} active updateParams={() => {}} />);
+    await screen.findByText("Three options for the build:");
+    await waitFor(() => expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0));
+    expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+  });
+
+  it("answers a DM post the same way, sent as that DM", async () => {
+    const { Surface, invoke } = await harness({ dms: { trisha: [entry("m_dm", "trisha", AT, LIST)] } });
+    render(<Surface params={{ mode: "dm", target: "trisha" }} active updateParams={() => {}} />);
+    const [, second] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(second!);
+    fireEvent.change(answerFor("2. Hold for Bob"), { target: { value: "hold" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
+    expect(sent(invoke, "dm")[0]).toEqual({
+      name: "trisha",
+      message: "> Quoting trisha in DM with trisha, 2026-11-24 08:21 UTC, message m_dm:\n> 2. Hold for Bob\n\nhold",
+    });
+  });
+
+  it("keeps panes apart: another pane's Send stays off, and a send finishing after a switch touches nothing there", async () => {
+    const gate = deferred();
+    const { Surface, invoke } = await harness({
+      threads: {
+        Nexus: [entry("m_7c41d2e9", "trisha", AT, LIST)],
+        Other: [entry("m_other", "faye", AT, "Other options:\n\n- keep\n- drop")],
+      },
+      post: async () => gate.promise.then(() => ({ ok: true })),
+    });
+    const view = render(
+      <>
+        <section aria-label="pane one"><Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} /></section>
+        <section aria-label="pane two"><Surface params={{ mode: "thread", target: "Other" }} active={false} updateParams={() => {}} /></section>
+      </>,
+    );
+    const one = within(screen.getByRole("region", { name: "pane one" }));
+    const two = within(screen.getByRole("region", { name: "pane two" }));
+    const [first] = await itemButtons(await rowWith("Three options for the build:", one));
+    await rowWith("Other options:", two);
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now", one), { target: { value: "go" } });
+    expect(sendButton(one).disabled).toBe(false);
+    expect(sendButton(two).disabled).toBe(true);
+    expect(answers(two)).toEqual([]);
+    fireEvent.click(sendButton(one));
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    // The first pane switches channel while its post is still in flight.
+    view.rerender(
+      <>
+        <section aria-label="pane one"><Surface params={{ mode: "thread", target: "Other" }} active updateParams={() => {}} /></section>
+        <section aria-label="pane two"><Surface params={{ mode: "thread", target: "Other" }} active={false} updateParams={() => {}} /></section>
+      </>,
+    );
+    const [keep] = await itemButtons(await rowWith("Other options:", one));
+    fireEvent.click(keep!);
+    fireEvent.change(answerFor("- keep", one), { target: { value: "keep it" } });
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]!.thread).toBe("Nexus");
+    expect(answerFor("- keep", one).value).toBe("keep it");
+    expect(sendButton(one).disabled).toBe(false);
+    expect(answers(two)).toEqual([]);
+    expect(sendButton(two).disabled).toBe(true);
+  });
+});

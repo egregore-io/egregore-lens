@@ -169,6 +169,22 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C40 explicit-choice successor (Bob held 9371267e).
+  - A first send that adds someone is a visible "Add <name> to thread and
+    send" (composer, new thread, saved row). The manager or assignee is
+    offered only when removals are known.
+  - Registered rows are counted before linked filtering. A pick is bound to
+    its identity and its registered row. Unknown is never "No one is on this
+    thread", and the composer keeps Save only.
+  - The full panel reaches the shared audience controls; Save only works in
+    either view with no delivery host.
+  - ONE authority runs from the click through open, append, admission,
+    dispatch and receipt, with the membership revalidated before the first
+    registration or admission.
+  - A several-recipient Retry keeps its rows; a failed receipt write reads
+    Receipt unavailable per recipient.
+  - A replier chip keeps the identity it was first shown for.
+
 - 2026-11-24 — C39/C40 explicit choice (Bob's three boundaries): the
   automatic default stays C40's (the thread's one recipient; none known:
   the manager, then the assignee, else Save only; several: a choice per

@@ -78,12 +78,13 @@ export type FileCommentFocus =
       /**
        * The placement's own identity in the rendered document, made when a
        * person picks it: drafts and recipient choices are kept by it. It is
-       * carried to new lines only by proof (its exact text, in the same kind
-       * of section, where the unchanged lines around an edit put it, or found
-       * once); `proved: false` keeps the placement as chosen and refuses a
-       * new thread until the person chooses again.
+       * carried to new lines only by proof (its full text, in the same kind
+       * of rendered section, where the unchanged lines around an edit put
+       * it). `proved: false` keeps the placement as chosen and refuses a new
+       * thread until the person chooses again; `provedOn` is the document it
+       * was proved on, and any other document shown refuses it too.
        */
-      choice?: { id: string; proved: boolean };
+      choice?: { id: string; proved: boolean; provedOn: string };
       /**
        * Opened on these threads (a range's Open comments): the panel shows
        * exactly this set, by identity, wherever their comments are now.

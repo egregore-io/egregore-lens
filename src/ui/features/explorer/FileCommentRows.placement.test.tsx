@@ -22,6 +22,7 @@ import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/Co
 import {
   CODE_LINE_REFUSALS,
   FileCommentMarks,
+  forgetFileCommentChoices,
   FileCommentPanel,
   useFileComments,
   type FileCommentFocus,
@@ -155,6 +156,8 @@ afterEach(async () => {
   cleanup();
   await settle();
   observers.clear();
+  // The window keeps picks per file; each test starts as a new window.
+  forgetFileCommentChoices();
   vi.unstubAllGlobals();
   delete window.lensElectron;
   vi.restoreAllMocks();
@@ -221,7 +224,10 @@ describe("the placement a person chose", () => {
     view.rerender(<Reader contents={moved}/>);
     await screen.findByText("Here"); await remeasure(); await settle();
     fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true});
-    await settle(); expect(opened().map(c=>c.args.subject)).toMatchObject([{startLine:5,endLine:7,block:"table"}]);
+    // Inverted under the smaller rule (no lineage inferred): first and last lines changed, so nothing
+    // around the edit proves the table moved; it is not followed, nothing opens, and the panel asks again.
+    await settle(); expect(opened().map(c=>c.args.subject)).toEqual([]);
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
   });
   it("review: a quote containing only a table still opens a header range on the table", async () => {
     const doc = ["> | Key | Value |", "> | --- | --- |", "> | Apple | Red |", "> | Pear | Green |"].join("\n");

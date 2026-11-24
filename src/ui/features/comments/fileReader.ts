@@ -13,6 +13,7 @@ export {
   type CodeLineThread,
 } from "./codeLineComments";
 export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks";
+export { forgetFileCommentChoices } from "./fileCommentChoices";
 export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel";
 export { useFileComments, type FileCommentMark, type FileCommentsState } from "./useFileComments";
 export {

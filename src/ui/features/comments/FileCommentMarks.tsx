@@ -35,9 +35,10 @@ import {
   type ReactNode,
 } from "react";
 import { CircleCheck, MessageCircle, MessageSquarePlus, PencilLine, TriangleAlert } from "lucide-react";
-import type { CommentFileBlockKind, CommentFilePlacement } from "@/ports/comments/CommentsPort";
+import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
 import { exactLinesPlacement } from "./codeLineComments";
+import { choiceStore, keepChoice, lineMap, type Choice, type Span } from "./fileCommentChoices";
 import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights";
 import {
   SOURCE_BLOCK_SELECTOR,
@@ -47,7 +48,6 @@ import {
   SOURCE_START_ATTRIBUTE,
   SOURCE_TABLE_END_ATTRIBUTE,
   SOURCE_TABLE_START_ATTRIBUTE,
-  anchorText,
   blockForLine,
   blockKey,
   blockPlacement,
@@ -63,8 +63,6 @@ import {
 } from "./fileComments";
 import type { FileCommentMark } from "./useFileComments";
 
-type Span = { start: number; end: number };
-
 /**
  * A rendered section with where it sits in the document. A table row, and a
  * table inside a quote or a list, also name their section's key (`parent`);
@@ -73,25 +71,6 @@ type Span = { start: number; end: number };
 type MeasuredBlock = SourceBlock & { key: string; top: number; height: number; parent?: string };
 
 type PlaceFocus = Extract<FileCommentFocus, { kind: "place" }>;
-
-/** A placement's identity: made when a person picks it, carried only by proof. */
-type Choice = {
-  id: string;
-  /** Exact rows of one table, a whole section (a block, or a table in a quote or a list), or words in a block. */
-  kind: "rows" | "section" | "words";
-  /** The kind it is stored with: "table" for rows, else its section's. */
-  stored: CommentFileBlockKind;
-  /** A whole table inside a quote or a list. */
-  inner?: boolean;
-  start: number;
-  end: number;
-  /** What proves it: the rows' exact text, the section's anchor, or the words' lines. */
-  text: string;
-  quote?: string;
-  /** The rows' table, by its source lines, where last proved. */
-  table?: Span;
-  proved: boolean;
-};
 
 /**
  * Selected words inside one section (a block, or one table row), or a
@@ -114,9 +93,6 @@ export const PENDING_HIGHLIGHT = "lens-file-comment-pending";
 
 /** Space kept between two margin controls. */
 const CONTROL_GAP = 2;
-
-/** Identities are unique in this window, across margins and files. */
-let lastChoice = 0;
 
 function sourceElement(node: Node, content: Element): Element | null {
   const element = node instanceof Element ? node : node.parentElement;
@@ -185,25 +161,6 @@ function sameLayout(a: readonly MeasuredBlock[], b: readonly MeasuredBlock[]): b
 function exactText(lines: readonly string[], start: number, end: number): string | null {
   if (start < 1 || end < start || end > lines.length) return null;
   return lines.slice(start - 1, end).join("\n");
-}
-
-/**
- * Where each line of `before` is in `after`: lines in the unchanged run at
- * the start or at the end keep their place (shifted by the edit between);
- * lines inside the edited middle have none.
- */
-function lineMap(before: readonly string[], after: readonly string[]): (line: number) => number | null {
-  let head = 0;
-  const most = Math.min(before.length, after.length);
-  while (head < most && before[head] === after[head]) head += 1;
-  let tail = 0;
-  while (tail < most - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail += 1;
-  return (line) => {
-    const index = line - 1;
-    if (index < head) return line;
-    if (index >= before.length - tail) return line + after.length - before.length;
-    return null;
-  };
 }
 
 export type FileCommentMarksProps = {
@@ -365,27 +322,15 @@ export function FileCommentMarks({
 
   // --- Choices: a placement's identity and its proof -----------------------
 
-  const choices = useRef(new Map<string, Choice>());
-  const choicesPath = useRef(path);
-  if (choicesPath.current !== path) {
-    choicesPath.current = path;
-    choices.current = new Map();
-  }
-  // The text the choices were last proved against.
-  const provedOn = useRef<readonly string[] | null>(null);
+  // This file's picks, kept across the margin being unmounted and mounted
+  // again (a view switch) within the window.
+  const store = useMemo(() => choiceStore(path), [path]);
 
   /** The section a whole-section choice is, now. */
   const sectionAt = useCallback((choice: Pick<Choice, "stored" | "inner" | "start" | "end">) => layout.find((entry) => (
     !entry.row && entry.start === choice.start && entry.end === choice.end
       && (choice.inner ? entry.inner === true : !entry.inner && entry.kind === choice.stored)
   )) ?? null, [layout]);
-
-  /** The text of a choice of this kind on these lines. */
-  const textOf = useCallback((choice: Pick<Choice, "kind" | "stored">, start: number, end: number): string | null => {
-    if (choice.kind === "rows") return exactText(lines, start, end);
-    if (choice.kind === "words") return end <= lines.length ? anchorText(lines, start, end) : null;
-    return end <= lines.length ? blockPlacement(lines, { start, end, kind: choice.stored }).anchor : null;
-  }, [lines]);
 
   /**
    * The rendered structure that makes these lines this kind of choice: a
@@ -403,78 +348,65 @@ export function FileCommentMarks({
     return holder ? {} : null;
   }, [layout, rowsBetween, sectionAt]);
 
-  /** Every place this choice's text stands in the right structure now. */
-  const placesOf = useCallback((choice: Choice): Span[] => {
-    const height = choice.text.split("\n").length;
-    const found: Span[] = [];
-    const consider = (start: number, end: number) => {
-      if (textOf(choice, start, end) === choice.text && structureAt(choice, start, end)) found.push({ start, end });
-    };
-    if (choice.kind === "rows") {
-      for (const entry of layout) if (entry.row) consider(entry.start, entry.start + height - 1);
-    } else if (choice.kind === "section") {
-      for (const entry of layout) if (!entry.row) consider(entry.start, entry.end);
-    } else {
-      for (const entry of layout) {
-        if (entry.parent || entry.kind !== choice.stored) continue;
-        for (let start = entry.start; start + height - 1 <= entry.end; start += 1) consider(start, start + height - 1);
-      }
-    }
-    return found;
-  }, [layout, structureAt, textOf]);
-
-  /** Carry every choice to where proof puts it, or mark it unproved. */
+  /**
+   * Carry every choice by proof only: the unchanged lines around an edit
+   * put its lines somewhere, and its full text is there. Anything less loses
+   * it for good (no search for its text, no guess between twins); a lost
+   * choice comes back only through a new pick. Its rendered structure is
+   * judged on a measured document: while that is missing (a fence around a
+   * table) it is not proved, and proved again once that same place is rows.
+   */
   const prove = useCallback(() => {
-    const before = provedOn.current;
+    const before = store.provedOn;
     const map = before && before !== lines ? lineMap(before, lines) : null;
-    provedOn.current = lines;
-    for (const choice of choices.current.values()) {
+    store.provedOn = lines;
+    for (const choice of store.choices.values()) {
+      if (choice.lost) continue;
       let start = choice.start;
       let end = choice.end;
-      let mapped = true;
       if (map) {
         const from = map(choice.start);
         const to = map(choice.end);
-        mapped = from !== null && to !== null && to - from === choice.end - choice.start;
-        if (mapped && from !== null && to !== null) {
-          start = from;
-          end = to;
+        if (from === null || to === null || to - from !== choice.end - choice.start) {
+          Object.assign(choice, { proved: false, lost: true });
+          continue;
         }
+        start = from;
+        end = to;
       }
-      if (mapped && textOf(choice, start, end) === choice.text) {
-        // Its text is where the unchanged lines put it: proved while it is that kind of section there.
-        const structure = structureAt(choice, start, end);
-        Object.assign(choice, { start, end, proved: structure !== null }, structure?.table ? { table: structure.table } : {});
+      if (exactText(lines, start, end) !== choice.evidence) {
+        Object.assign(choice, { proved: false, lost: true });
         continue;
       }
-      const places = placesOf(choice);
-      if (places.length === 1) {
-        const structure = structureAt(choice, places[0].start, places[0].end);
-        Object.assign(choice, { ...places[0], proved: true }, structure?.table ? { table: structure.table } : {});
-      } else {
-        choice.proved = false;
-      }
+      choice.start = start;
+      choice.end = end;
+      if (!layout.length) continue;
+      const structure = structureAt(choice, start, end);
+      choice.proved = structure !== null;
+      if (structure?.table) choice.table = structure.table;
     }
-  }, [lines, placesOf, structureAt, textOf]);
+  }, [layout.length, lines, store, structureAt]);
 
   /**
    * The identity of what a person picks now: the same placement already
-   * chosen (same kind, lines, text and words), or an unproved one with this
-   * very text chosen again (the person's own proof), else a new one.
+   * held (same kind, lines, full text and words); else the one lost pick of
+   * that very text, brought back by this explicit pick (several: none); else
+   * a new one. Never two old picks for one place.
    */
-  const choose = useCallback((picked: Omit<Choice, "id" | "proved">): Choice => {
-    let again: Choice | null = null;
-    for (const choice of choices.current.values()) {
+  const choose = useCallback((picked: Omit<Choice, "id" | "proved" | "lost">): Choice => {
+    const lost: Choice[] = [];
+    for (const choice of store.choices.values()) {
       if (choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
-        || choice.text !== picked.text || (choice.quote ?? "") !== (picked.quote ?? "")) continue;
-      if (choice.proved && choice.start === picked.start && choice.end === picked.end) return choice;
-      if (!choice.proved) again = choice;
+        || choice.evidence !== picked.evidence || (choice.quote ?? "") !== (picked.quote ?? "")) continue;
+      if (choice.lost) {
+        lost.push(choice);
+        continue;
+      }
+      if (choice.start === picked.start && choice.end === picked.end) return Object.assign(choice, picked, { proved: true });
     }
-    if (again) return Object.assign(again, picked, { proved: true });
-    const made: Choice = { ...picked, id: `choice-${++lastChoice}`, proved: true };
-    choices.current.set(made.id, made);
-    return made;
-  }, []);
+    if (lost.length === 1) return Object.assign(lost[0], picked, { proved: true, lost: false });
+    return keepChoice(store, { ...picked, proved: true });
+  }, [store]);
 
   /** The exact lines of rows: their full saved text, or no anchor when it cannot be stored whole. */
   const rowsPlacement = useCallback(
@@ -484,7 +416,7 @@ export function FileCommentMarks({
 
   /** The panel on a choice: where it shows now and what a new thread there is placed on. */
   const focusFor = useCallback((choice: Choice, threadAlias?: string): PlaceFocus | null => {
-    const mark = { id: choice.id, proved: choice.proved };
+    const mark = { provedOn: contents, id: choice.id, proved: choice.proved };
     if (choice.kind === "rows") {
       const rows = rowsBetween(choice.start, choice.end);
       const shown = rows && (choice.quote ? spanOf(rows[0]) : sectionForRows(rows));
@@ -500,35 +432,40 @@ export function FileCommentMarks({
     const holder = blockForLine(layout.filter((entry) => !entry.parent), choice.start);
     if (!holder) return null;
     const placement: CommentFilePlacement = {
-      startLine: choice.start, endLine: choice.end, block: choice.stored, anchor: choice.text,
+      startLine: choice.start, endLine: choice.end, block: choice.stored, anchor: choice.anchor ?? choice.evidence,
       ...(choice.quote ? { quote: choice.quote } : {}),
     };
     return { kind: "place", path, block: spanOf(holder), blocks, placement, choice: mark, threadAlias };
-  }, [blocks, layout, lines, path, rowsBetween, rowsPlacement, sectionAt, sectionForRows]);
+  }, [blocks, contents, layout, lines, path, rowsBetween, rowsPlacement, sectionAt, sectionForRows]);
 
   /** The choice a section's own mark or add mark stands for. */
-  const choiceOf = useCallback((section: MeasuredBlock): Choice => (section.row
-    ? choose({
-      kind: "rows", stored: "table", start: section.start, end: section.end,
-      text: exactText(lines, section.start, section.end) ?? "", ...(section.table ? { table: section.table } : {}),
-    })
-    : choose({
-      kind: "section", stored: section.kind, ...(section.inner ? { inner: true } : {}),
-      start: section.start, end: section.end, text: blockPlacement(lines, section).anchor,
-    })), [choose, lines]);
+  const choiceOf = useCallback((section: MeasuredBlock): Choice => {
+    const evidence = exactText(lines, section.start, section.end) ?? "";
+    return section.row
+      ? choose({
+        kind: "rows", stored: "table", start: section.start, end: section.end, evidence,
+        ...(section.table ? { table: section.table } : {}),
+      })
+      : choose({
+        kind: "section", stored: section.kind, ...(section.inner ? { inner: true } : {}),
+        start: section.start, end: section.end, evidence,
+      });
+  }, [choose, lines]);
 
   // After the text changed, keep the open panel on the same thing: the thread
   // it was opened on, else its choice where proof carries it (else kept as
-  // chosen, unproved, for the panel to ask again).
+  // chosen, unproved, for the panel to ask again). The code view's exact
+  // lines are left as they are: no view switch turns them into something
+  // else, and none grants a placement it could not prove.
   const focusRef = useRef(focus);
   focusRef.current = focus;
   useEffect(() => {
-    if (!layout.length) return;
     prove();
     const current = focusRef.current;
     if (!current || current.path !== path) return;
     const locate = (alias: string) => marks.find((mark) => mark.thread.alias === alias)?.thread.location ?? null;
     if (current.kind === "thread") {
+      if (!layout.length) return;
       // Another view (the change log) asked for a thread: open its section.
       const location = locate(current.threadAlias);
       const home = location ? threadHome(layout, location) : null;
@@ -536,18 +473,19 @@ export function FileCommentMarks({
       if (next) onFocus(next);
       return;
     }
-    if (current.kind !== "place") return;
+    if (current.kind !== "place" || !current.choice) return;
     const sameBlocks = current.blocks.length === blocks.length
       && current.blocks.every((entry, index) => sameSection(entry, blocks[index]));
-    const thread = current.threadAlias ? locate(current.threadAlias) : null;
+    const thread = current.threadAlias && layout.length ? locate(current.threadAlias) : null;
     const { exact: _exact, rendered: _rendered, choice: _choice, ...rest } = current;
     if (thread) {
       // Opened on a thread: shown where it is now; a new thread there is that section's own choice.
       const home = threadHome(layout, thread);
       const next = home ? focusFor(choiceOf(home), current.threadAlias) : null;
       if (!next) return;
-      if (sameBlocks && sameSection(next.block, current.block) && current.choice?.id === next.choice?.id
-        && current.choice?.proved === next.choice?.proved && samePlacement(next.placement, current.placement)) return;
+      if (sameBlocks && sameSection(next.block, current.block) && current.choice.id === next.choice?.id
+        && current.choice.proved === next.choice?.proved && current.choice.provedOn === next.choice?.provedOn
+        && samePlacement(next.placement, current.placement)) return;
       onFocus({
         ...rest, ...next,
         ...(current.threadAliases ? { threadAliases: current.threadAliases } : {}),
@@ -555,37 +493,20 @@ export function FileCommentMarks({
       });
       return;
     }
-    const choice = current.choice ? choices.current.get(current.choice.id) : undefined;
-    if (current.choice && choice) {
-      const next = choice.proved ? focusFor(choice) : null;
-      if (next) {
-        if (sameBlocks && sameSection(next.block, current.block) && current.choice.proved
-          && samePlacement(next.placement, current.placement)) return;
-        onFocus({ ...rest, ...next, ...(current.intent ? { intent: current.intent } : {}) });
-        return;
-      }
-      // Not proved: kept as chosen; the panel asks to choose again.
-      if (sameBlocks && current.choice.proved === false) return;
-      onFocus({ ...current, blocks, choice: { id: choice.id, proved: false } });
+    const choice = store.choices.get(current.choice.id);
+    // Not measured yet: a held choice waits for its document.
+    if (choice && !choice.lost && !layout.length) return;
+    const next = choice?.proved ? focusFor(choice) : null;
+    if (next) {
+      if (sameBlocks && sameSection(next.block, current.block) && current.choice.proved
+        && samePlacement(next.placement, current.placement) && current.choice.provedOn === contents) return;
+      onFocus({ ...rest, ...next, ...(current.intent ? { intent: current.intent } : {}) });
       return;
     }
-    if (current.choice) return;
-    // A focus without an identity (the code view's exact lines): take it as
-    // the person's pick of the same rows, or of the section with its text.
-    const { startLine, endLine } = current.placement;
-    const rows = rowsBetween(startLine, endLine);
-    const exactRows = current.exact && rows && rows[0].start === startLine && rows[rows.length - 1].end === endLine
-      && exactText(lines, startLine, endLine) === current.placement.anchor;
-    const section = exactRows
-      ? null
-      : layout.find((entry) => !entry.row && sameSection(entry, current.block))
-        ?? layout.find((entry) => !entry.row && blockPlacement(lines, entry).anchor === current.placement.anchor);
-    const picked = exactRows && rows
-      ? choose({ kind: "rows", stored: "table", start: startLine, end: endLine, text: current.placement.anchor, ...(rows[0].table ? { table: rows[0].table } : {}) })
-      : section ? choiceOf(section) : null;
-    const next = picked ? focusFor(picked) : null;
-    if (next) onFocus({ ...rest, ...next, ...(current.intent ? { intent: current.intent } : {}) });
-  }, [blocks, choiceOf, choose, focusFor, layout, lines, marks, onFocus, path, prove, rowsBetween]);
+    // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
+    if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
+    onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
+  }, [blocks, choiceOf, contents, focusFor, layout.length, layout, marks, onFocus, path, prove, store]);
 
   const open = (section: MeasuredBlock, threadAlias?: string) => {
     const next = focusFor(choiceOf(section), threadAlias);
@@ -603,7 +524,7 @@ export function FileCommentMarks({
     const start = rows[0].start;
     const end = rows[rows.length - 1].end;
     const picked = choose({
-      kind: "rows", stored: "table", start, end, text: exactText(lines, start, end) ?? "",
+      kind: "rows", stored: "table", start, end, evidence: exactText(lines, start, end) ?? "",
       ...(rows[0].table ? { table: rows[0].table } : {}),
     });
     const next = focusFor(picked);
@@ -751,7 +672,7 @@ export function FileCommentMarks({
       const quoted = selectionPlacement(lines, selection.block, selection.text).quote;
       const picked = choose({
         kind: "rows", stored: "table", start: selection.block.start, end: selection.block.end,
-        text: exactText(lines, selection.block.start, selection.block.end) ?? "",
+        evidence: exactText(lines, selection.block.start, selection.block.end) ?? "",
         ...(quoted ? { quote: quoted } : {}), ...(row?.table ? { table: row.table } : {}),
       });
       const next = focusFor(picked);
@@ -761,7 +682,8 @@ export function FileCommentMarks({
       const picked = placement.quote
         ? choose({
           kind: "words", stored: placement.block, start: placement.startLine, end: placement.endLine,
-          text: placement.anchor, quote: placement.quote,
+          evidence: exactText(lines, placement.startLine, placement.endLine) ?? "", anchor: placement.anchor,
+          quote: placement.quote,
         })
         : null;
       const next = picked ? focusFor(picked) : null;

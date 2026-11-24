@@ -711,14 +711,25 @@ this window.", "No agent is linked to this project yet."
   text, and lines too long to store whole, or the line a cut-short preview
   ends inside, are refused with the draft kept. Each placement picked in the
   rendered view has an identity of its own (`choice`: exact rows, a whole
-  section or words in a block, with the text that proves it), and drafts
-  and recipient choices are kept by it, never by line numbers, so exact rows
-  and a whole section stay apart on the same lines. A refresh carries a
-  choice only by proof: its exact text, in the same kind of rendered section
-  (for rows, a complete run of rows of one actual table), where the
-  unchanged lines around the edit put it, or found once; otherwise it stays
-  as chosen, unproved, and the panel refuses a new thread until the person
-  chooses again (choosing the same text again takes its draft back). At
+  section or words in a block, with the full source text of its lines as its
+  evidence, kept apart from the stored anchor, which may be cut), and drafts
+  and recipient choices are kept by it: by that one occurrence, never by
+  line numbers or by identical text, so exact rows and a whole section stay
+  apart on the same lines. Choices are kept per file for the window, so a
+  view switch within a visit keeps them while the panel stays. A refresh
+  moves a choice only where the unchanged lines at the start and at the end
+  of an edit put it, and only when its full text is there; where both put
+  it in different places (an inserted twin beside it) or neither does (its
+  lines were edited), it is lost: nothing searches for its text or guesses
+  between twins, and no later look proves it again. A lost choice comes
+  back only through the person's own pick of its text when it is the one
+  lost choice of that text (several: none), and never two old choices onto
+  one place. While its rendered structure is missing (a table put in a
+  fence) it is not proved. Unproved, lost or unknown, it stays as chosen and
+  the panel refuses a new thread until the person chooses again; a choice
+  proved on another document than the one shown (a change while the margin
+  was away) is refused too. The code view's exact lines are not converted on
+  entering the rendered view: they keep their draft and their own checks. At
   save the placement taken at the click must still be the same, proved
   choice when the check ends, and for rendered rows the fresh read must be
   the very document shown; otherwise nothing is opened and the draft stays. Words selected inside one block show a Comment button

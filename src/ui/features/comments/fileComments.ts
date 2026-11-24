@@ -15,6 +15,7 @@ import type {
   CommentFilePlacement,
   CommentThreadView,
 } from "@/ports/comments/CommentsPort";
+import type { ChoiceStore } from "./fileCommentChoices";
 
 export const SOURCE_START_ATTRIBUTE = "data-source-start";
 export const SOURCE_END_ATTRIBUTE = "data-source-end";
@@ -85,6 +86,12 @@ export type FileCommentFocus =
        * was proved on, and any other document shown refuses it too.
        */
       choice?: { id: string; proved: boolean; provedOn: string };
+      /**
+       * This reader's picks for this visit of the file (opaque, kept by the
+       * margin): carried by the host's focus, above the view switch, so they
+       * outlive the margin being unmounted and end with the visit.
+       */
+      choices?: ChoiceStore;
       /**
        * Opened on these threads (a range's Open comments): the panel shows
        * exactly this set, by identity, wherever their comments are now.

@@ -715,12 +715,17 @@ this window.", "No agent is linked to this project yet."
   evidence, kept apart from the stored anchor, which may be cut), and drafts
   and recipient choices are kept by it: by that one occurrence, never by
   line numbers or by identical text, so exact rows and a whole section stay
-  apart on the same lines. Choices are kept per file for the window, so a
-  view switch within a visit keeps them while the panel stays. A refresh
-  moves a choice only where the unchanged lines at the start and at the end
-  of an edit put it, and only when its full text is there; where both put
-  it in different places (an inserted twin beside it) or neither does (its
-  lines were edited), it is lost: nothing searches for its text or guesses
+  apart on the same lines. Choices belong to one reader's visit of the
+  file: its host's focus carries them, above the view switch, so a view
+  switch keeps them while the panel stays, two readers of one file never
+  share or retire each other's, they end with the visit, and a new comments
+  owner (port) retires them. A refresh moves a choice only where the
+  unchanged lines at the start and at the end of an edit put it, taken both
+  ways (the longest unchanged start, and the longest unchanged end), and
+  only when its full text is there; where the two put it in different
+  places (an inserted or removed twin beside it: one survivor proves
+  neither original) or neither does (its lines were edited), it is lost:
+  nothing searches for its text or guesses
   between twins, and no later look proves it again. A lost choice comes
   back only through the person's own pick of its text when it is the one
   lost choice of that text (several: none), and never two old choices onto

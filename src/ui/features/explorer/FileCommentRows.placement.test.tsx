@@ -22,7 +22,6 @@ import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/Co
 import {
   CODE_LINE_REFUSALS,
   FileCommentMarks,
-  forgetFileCommentChoices,
   FileCommentPanel,
   useFileComments,
   type FileCommentFocus,
@@ -159,8 +158,6 @@ afterEach(async () => {
   cleanup();
   await settle();
   observers.clear();
-  // The window keeps picks per file; each test starts as a new window.
-  forgetFileCommentChoices();
   vi.unstubAllGlobals();
   delete window.lensElectron;
   vi.restoreAllMocks();

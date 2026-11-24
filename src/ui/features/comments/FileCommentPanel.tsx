@@ -3,7 +3,7 @@
 // component, plus a line for each comment whose text moved on. Delivery is
 // the host's.
 import "./file-comments.css";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Code2,
   FileText,
@@ -79,9 +79,22 @@ function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolea
     && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
 }
 
-/** A rendered placement's identity still holds: proved, and on the document shown (no identity: nothing to hold). */
-function held(choice: FileCommentPanelProps["focus"]["choice"], shown: string | null | undefined): boolean {
-  return !choice || (choice.proved && (typeof shown !== "string" || choice.provedOn === shown));
+/**
+ * A rendered placement's identity still holds: proved, on the document
+ * shown, still kept (and proved) by this reader's visit, under the comments
+ * owner the visit began with. No identity: nothing to hold.
+ */
+function held(
+  focus: FileCommentPanelProps["focus"],
+  shown: string | null | undefined,
+  port: CommentsPort | null | undefined,
+): boolean {
+  const { choice, choices } = focus;
+  if (!choice) return true;
+  if (!choice.proved || (typeof shown === "string" && choice.provedOn !== shown)) return false;
+  const kept = choices?.choices.get(choice.id);
+  if (!choices || !kept || kept.lost || !kept.proved) return false;
+  return choices.owner === undefined || choices.owner === (port ?? null);
 }
 
 /** The placement's first and last lines are rows of one rendered table (by its source lines). */
@@ -119,7 +132,23 @@ export function FileCommentPanel({
   // was proved on another document than the one shown now (a change while the
   // margin was away), or rendered rows that are no longer a complete run of
   // one table's rows, wait for the person to choose again.
-  const unproved = held(focus.choice, contents) ? null : CODE_LINE_REFUSALS.changed;
+  const unproved = held(focus, contents, port) ? null : CODE_LINE_REFUSALS.changed;
+  // Another comments owner (a new port) ends this visit's proof: this
+  // reader's picks are retired, and only a new pick holds again.
+  const [, retired] = useState(0);
+  useEffect(() => {
+    const store = focus.choices;
+    if (!store) return;
+    const owner = port ?? null;
+    if (store.owner === undefined) {
+      store.owner = owner;
+    } else if (store.owner !== owner) {
+      store.choices.clear();
+      store.provedOn = null;
+      store.owner = owner;
+      retired((count) => count + 1);
+    }
+  }, [focus.choices, port]);
   const notRows = focus.rendered && !rowsOfOneTable(blocks, placement) ? CODE_LINE_REFUSALS.changed : null;
   const newThreadBlocked = unproved || (focus.exact
     ? sourceBlocked || notRows || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
@@ -130,8 +159,8 @@ export function FileCommentPanel({
     [focus],
   );
   // What the panel shows now, for a check that outlives the render it began in.
-  const latest = useRef({ focus, contents, cut: Boolean(truncated) });
-  latest.current = { focus, contents, cut: Boolean(truncated) };
+  const latest = useRef({ focus, contents, port, cut: Boolean(truncated) });
+  latest.current = { focus, contents, port, cut: Boolean(truncated) };
   // At save: the placement is taken at the click and must still be the same
   // one, still proved, when the check ends; exact lines are checked against
   // a fresh read of the file, which for rendered rows must be the very
@@ -140,7 +169,7 @@ export function FileCommentPanel({
     () => ((focus.exact && readSaved) || focus.choice
       ? async () => {
           const taken = latest.current.focus;
-          if (!held(taken.choice, latest.current.contents)) return CODE_LINE_REFUSALS.changed;
+          if (!held(taken, latest.current.contents, latest.current.port)) return CODE_LINE_REFUSALS.changed;
           let saved: { contents: string; truncated: boolean } | null = null;
           if (taken.exact) {
             if (!readSaved) return CODE_LINE_REFUSALS.unreadable;
@@ -151,7 +180,7 @@ export function FileCommentPanel({
             }
           }
           const now = latest.current;
-          const same = now.focus.choice?.id === taken.choice?.id && held(now.focus.choice, now.contents)
+          const same = now.focus.choice?.id === taken.choice?.id && held(now.focus, now.contents, now.port)
             && samePlacement(now.focus.placement, taken.placement);
           if (!same) return CODE_LINE_REFUSALS.changed;
           if (!taken.exact) return null;

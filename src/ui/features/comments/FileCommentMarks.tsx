@@ -38,7 +38,7 @@ import { CircleCheck, MessageCircle, MessageSquarePlus, PencilLine, TriangleAler
 import type { CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
 import { exactLinesPlacement } from "./codeLineComments";
-import { choiceStore, keepChoice, lineMap, type Choice, type Span } from "./fileCommentChoices";
+import { keepChoice, lineMap, newChoiceStore, type Choice, type ChoiceStore, type Span } from "./fileCommentChoices";
 import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights";
 import {
   SOURCE_BLOCK_SELECTOR,
@@ -322,9 +322,15 @@ export function FileCommentMarks({
 
   // --- Choices: a placement's identity and its proof -----------------------
 
-  // This file's picks, kept across the margin being unmounted and mounted
-  // again (a view switch) within the window.
-  const store = useMemo(() => choiceStore(path), [path]);
+  // This reader's picks for this visit of the file. Its host's focus carries
+  // them (above the view switch), so a margin mounted again takes them back
+  // from there; before any pick they are this margin's own.
+  const own = useRef<{ path: string; store: ChoiceStore } | null>(null);
+  const carried = focus?.kind === "place" && focus.path === path ? focus.choices : undefined;
+  if (!own.current || own.current.path !== path || (carried && own.current.store !== carried)) {
+    own.current = { path, store: carried ?? newChoiceStore() };
+  }
+  const store = own.current.store;
 
   /** The section a whole-section choice is, now. */
   const sectionAt = useCallback((choice: Pick<Choice, "stored" | "inner" | "start" | "end">) => layout.find((entry) => (
@@ -422,12 +428,17 @@ export function FileCommentMarks({
       const shown = rows && (choice.quote ? spanOf(rows[0]) : sectionForRows(rows));
       if (!shown) return null;
       const placement = { ...rowsPlacement(choice.start, choice.end), ...(choice.quote ? { quote: choice.quote } : {}) };
-      return { kind: "place", path, block: shown, blocks, placement, exact: true, rendered: true, choice: mark, threadAlias };
+      return {
+        kind: "place", path, block: shown, blocks, placement, exact: true, rendered: true, choice: mark, choices: store, threadAlias,
+      };
     }
     if (choice.kind === "section") {
       const section = sectionAt(choice);
       if (!section) return null;
-      return { kind: "place", path, block: spanOf(section), blocks, placement: blockPlacement(lines, section), choice: mark, threadAlias };
+      return {
+        kind: "place", path, block: spanOf(section), blocks, placement: blockPlacement(lines, section),
+        choice: mark, choices: store, threadAlias,
+      };
     }
     const holder = blockForLine(layout.filter((entry) => !entry.parent), choice.start);
     if (!holder) return null;
@@ -435,8 +446,8 @@ export function FileCommentMarks({
       startLine: choice.start, endLine: choice.end, block: choice.stored, anchor: choice.anchor ?? choice.evidence,
       ...(choice.quote ? { quote: choice.quote } : {}),
     };
-    return { kind: "place", path, block: spanOf(holder), blocks, placement, choice: mark, threadAlias };
-  }, [blocks, contents, layout, lines, path, rowsBetween, rowsPlacement, sectionAt, sectionForRows]);
+    return { kind: "place", path, block: spanOf(holder), blocks, placement, choice: mark, choices: store, threadAlias };
+  }, [blocks, contents, layout, lines, path, rowsBetween, rowsPlacement, sectionAt, sectionForRows, store]);
 
   /** The choice a section's own mark or add mark stands for. */
   const choiceOf = useCallback((section: MeasuredBlock): Choice => {

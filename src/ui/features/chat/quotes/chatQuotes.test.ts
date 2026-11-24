@@ -167,6 +167,14 @@ describe("quote from a transcript row", () => {
       where: { kind: "comment-thread", id: "T-4/TH-2" },
       messageId: "row-1",
     });
+    const decision = messageRow({
+      metadata: { decisionDiscussion: { decisionRef: "D-7", threadRef: "TH-3", sender: "fink" }, laneOwner: "fink" },
+    });
+    expect(quoteFromRow(decision, { text: "hi" })).toMatchObject({
+      author: "fink",
+      where: { kind: "comment-thread", id: "D-7/TH-3" },
+      messageId: "row-1",
+    });
   });
 
   it("falls back to the lane owner, the agent label, or the role for a 1:1 chat", () => {
@@ -331,6 +339,9 @@ describe("which rows may offer list item replies", () => {
       { ...agentPost, metadata: { ...meta, author: { ...meta.author, harness: "other" } } },
       { ...agentPost, metadata: { ...meta, author: { ...meta.author, harness: undefined } } },
       { ...agentPost, metadata: { ...meta, projection: "live-aggregate" } },
+      // A comment tile is answered in its comment thread, never as list items.
+      { ...agentPost, metadata: { ...meta, taskDiscussion: { taskRef: "T-4", threadRef: "TH-2", sender: "trisha" } } },
+      { ...agentPost, metadata: { ...meta, decisionDiscussion: { decisionRef: "D-7", threadRef: "TH-3", sender: "trisha" } } },
       { ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, mode: "session" } } },
       { ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, messageId: "" } } },
       { ...agentPost, metadata: { ...meta, source: "pact" } },

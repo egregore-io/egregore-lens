@@ -73,6 +73,8 @@ export function useOpenDecisionsReader(): OpenDecisionsReader | null {
 export type DecisionWriter = Readonly<{
   answer(id: string, expectedRevision: number, answer: ActionDecisionAnswerInput): Promise<ActionDecisionWriteResult>;
   reopen(id: string, expectedRevision: number): Promise<ActionDecisionWriteResult>;
+  /** Take an open decision off the board (C43 withdraw); reopen puts it back. */
+  withdraw(id: string, expectedRevision: number): Promise<ActionDecisionWriteResult>;
   listDecided(scope: Readonly<{ projectId: string | null }>, limit: number): Promise<ActionDecisionsListResult>;
 }>;
 
@@ -83,6 +85,7 @@ export function useDecisionWriter(): DecisionWriter | null {
       !actionItems ||
       typeof actionItems.answerDecision !== "function" ||
       typeof actionItems.reopenDecision !== "function" ||
+      typeof actionItems.withdrawDecision !== "function" ||
       typeof actionItems.listDecisions !== "function"
     ) {
       return null;
@@ -91,6 +94,7 @@ export function useDecisionWriter(): DecisionWriter | null {
       answer: (id: string, expectedRevision: number, answer: ActionDecisionAnswerInput) =>
         actionItems.answerDecision(id, expectedRevision, answer),
       reopen: (id: string, expectedRevision: number) => actionItems.reopenDecision(id, expectedRevision),
+      withdraw: (id: string, expectedRevision: number) => actionItems.withdrawDecision(id, expectedRevision),
       listDecided: (scope: Readonly<{ projectId: string | null }>, limit: number) =>
         actionItems.listDecisions(
           scope.projectId === null

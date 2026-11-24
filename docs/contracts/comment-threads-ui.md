@@ -701,6 +701,44 @@ this window.", "No agent is linked to this project yet."
   Mounting it in an extension means adding `DecisionDiscussion` (and, if
   needed, `type DecisionDiscussionProps`) to the comments door in `host.ts`
   and to the exact list in `commentsBoundary.test.ts`.
+- Decision note sender: `useDecisionNoteSender({decisionId, decisionRef,
+  projectId, delivery})` (`useDecisionNoteSender.ts`, exported from
+  `@/ui/features/comments` with `DecisionNoteSender`,
+  `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
+  recipientLabel, send(text)}` for a host with its own note box ("Send to
+  <agent>"). It is the panel's first comment and Send, through the same
+  shared paths: `defaultRecipients` (the default rule above, on the
+  decision's most recent open thread, else as for a new thread) and
+  `runDelivery` (explicit recipient, frozen admission, provider send with
+  key `lens-comment:<snapshot>`, receipt), which the panel's own send calls.
+  `ready` is false until the discussion and the delivery's defaults are
+  read (a failed read stays not ready, never "nobody"); `recipientLabel` is
+  the default's name, null for nobody. `send` captures the decision, shown
+  project and recipient at call time, re-reads the discussion, and refuses
+  with nothing written when not ready, when the default is no longer the one
+  shown, or when the open is refused (another project's or a gone decision,
+  re-checked in the open's transaction); else it reuses the most recent open
+  thread or opens one, appends the note and sends it. Results: `{ok: true,
+  threadRef}` only for a recorded `accepted_by_bus` (or an earlier accepted
+  admission); `{ok: false, saved: true, message}` for a saved note not sent
+  (the provider's reason, or no recipient: "Saved as TH-n#m. Not sent to an
+  agent…"); `{ok: false, saved: false, message}` when nothing was saved
+  (`useDecisionNoteSender.test.tsx`).
+- Decision comments in the Nexus chat: a `message-thread` envelope of type
+  `decision` with id `D-<n>/TH-<m>` draws as the task's comment tile (same
+  glyph, "comment" lane, sender, `D-<n> · TH-<m>` tag, Markdown body, no
+  commands shown). Its `D-<n>` button ("Open decision D-<n>, comment thread
+  TH-<m> in a side tab") opens the Action Board's `action-board-decision`
+  right-panel tab (`{decisionRef, threadRef}`, restorable): the decision read
+  by `projects.lookupRef`, its threads in the `discussion` presentation with
+  the requested thread expanded and a live composer, delivery from the
+  decision's own project; an unknown decision says "Decision D-<n> is
+  unavailable.", any other address "Decision discussion unavailable.". The
+  row carries `metadata.decisionDiscussion` (never `taskDiscussion`), is
+  quoted "in comment thread D-<n>/TH-<m>" and offers no list item replies.
+  A decision type with a task id, a task type with a decision id, another
+  type, an extra field or a malformed envelope stays plain text
+  (`decisionDiscussionTile.test.tsx`, `ActionBoardDecisionSurface.test.tsx`).
 - The door: bundled extensions reach the panel only through the extension
   host boundary module `src/ui/extensions/host.ts`, which re-exports by name
   `CommentThreads`, `TaskDiscussionSummaries`, `TaskDiscussionMark` and the public types `CommentThreadsProps`,
@@ -831,9 +869,8 @@ this window.", "No agent is linked to this project yet."
 ## Known limits
 
 - The decision Discuss is not mounted by any surface in this slice (the
-  Projects Decisions tab mounts it next); the Nexus chat tile does not yet
-  open a decision discussion from a `type: "decision"` envelope, which it
-  renders as ordinary text. Its running-app and real-agent checks are pending.
+  Projects Decisions tab mounts it next). Its running-app and real-agent
+  checks are pending.
 
 - The mounted thread, board marks and compact tile have jsdom coverage.
   The outgoing Nexus message was verified live before the command fields

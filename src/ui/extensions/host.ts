@@ -130,6 +130,7 @@ export {
   DecisionDiscussion,
   TaskDiscussionMark,
   TaskDiscussionSummaries,
+  useDecisionNoteSender,
   type CommentRange,
   type CommentSubjectInput,
   type CommentThreadsProps,

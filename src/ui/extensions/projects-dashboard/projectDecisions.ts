@@ -52,11 +52,34 @@ export type NeedsYouView =
 
 /** What the user gave as the answer: one of the stored options, or their own words. */
 export type DecisionAnswer =
-  | Readonly<{ kind: "option"; key: string }>
-  | Readonly<{ kind: "text"; text: string }>;
+  | Readonly<{ kind: "option"; key: string; note?: string }>
+  | Readonly<{ kind: "text"; text: string }>
+  /** The stored recommended option, with nothing picked. */
+  | Readonly<{ kind: "approve"; note?: string }>;
+
+/**
+ * Where a decision's notes go (the agent who is asked about it), supplied by
+ * the dashboard host per decision. `recipientLabel` null: nobody to send to.
+ * `send` reports honestly: sent, or saved here but not sent, or refused.
+ */
+export type DecisionNoteSender = Readonly<{
+  recipientLabel: string | null;
+  send(text: string): Promise<
+    Readonly<{ ok: true; threadRef: string }> | Readonly<{ ok: false; message: string; saved: boolean }>
+  >;
+}>;
+
+/** A hook the host passes down (always the same function), called once per open decision card. */
+export type UseDecisionNoteSender = (decision: AdmittedDecision) => DecisionNoteSender | null;
 
 /** The result of one answer or reopen, in words the row can show. */
-export type DecisionWriteOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; message: string }>;
+export type DecisionWriteOutcome =
+  /** `revision`: the stored revision after the write, when the store returned it. */
+  | Readonly<{ ok: true; revision?: number }>
+  | Readonly<{ ok: false; message: string }>;
+
+/** What a reopen needs: the decision and the revision it is at. */
+export type DecisionAtRevision = Readonly<{ id: string; ref: string; revision: number }>;
 
 /** Decided rows read for the Decisions tab (C43 allows 1..100 per page). */
 export const DECIDED_PAGE_SIZE = 100;

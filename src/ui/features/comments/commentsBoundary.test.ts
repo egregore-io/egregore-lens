@@ -52,6 +52,7 @@ describe("core comments boundary", () => {
       "DecisionDiscussion",
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
+      "useDecisionNoteSender",
       "type CommentRange",
       "type CommentSubjectInput",
       "type CommentThreadsProps",

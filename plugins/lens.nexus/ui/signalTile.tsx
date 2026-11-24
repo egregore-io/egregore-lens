@@ -7,7 +7,7 @@
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import type { ReactNode } from "react";
-import { parseTaskDiscussion, type TaskDiscussionMessage } from "./messageThread";
+import { isDecisionDiscussion, parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
@@ -95,15 +95,23 @@ function SignalSummary({ sender, children }: { sender: string; children: ReactNo
 }
 
 type OpenTaskTab = (taskRef: string, threadRef: string) => void;
+type OpenDecisionTab = (decisionRef: string, threadRef: string) => void;
 
-function DiscussionTile({ sender, message, openTask, layoutWidth }: {
+/** A task's or a decision's comment: one tile, each opening its own discussion. */
+function DiscussionTile({ sender, message, openTask, openDecision, layoutWidth }: {
   sender: string;
-  message: TaskDiscussionMessage;
+  message: DiscussionMessage;
   openTask?: OpenTaskTab;
+  openDecision?: OpenDecisionTab;
   layoutWidth?: number;
 }) {
-  const { taskRef, threadRef, content } = message;
-  const label = `Open task ${taskRef}, comment thread ${threadRef} in a side tab`;
+  const { threadRef, content } = message;
+  const decision = isDecisionDiscussion(message);
+  const subjectRef = decision ? message.decisionRef : message.taskRef;
+  const open = decision
+    ? openDecision && (() => openDecision(message.decisionRef, threadRef))
+    : openTask && (() => openTask(message.taskRef, threadRef));
+  const label = `Open ${decision ? "decision" : "task"} ${subjectRef}, comment thread ${threadRef} in a side tab`;
   return (
     <SignalTileShell
       tone="post"
@@ -115,7 +123,7 @@ function DiscussionTile({ sender, message, openTask, layoutWidth }: {
       }
       tag={
         <>
-          {openTask ? (
+          {open ? (
             <button
               type="button"
               className="nx-signal-lane-link"
@@ -123,12 +131,12 @@ function DiscussionTile({ sender, message, openTask, layoutWidth }: {
               title={label}
               onClick={(event) => {
                 event.stopPropagation();
-                openTask(taskRef, threadRef);
+                open();
               }}
             >
-              {taskRef}
+              {subjectRef}
             </button>
-          ) : taskRef}
+          ) : subjectRef}
           {" · "}{threadRef}
         </>
       }
@@ -146,8 +154,10 @@ function SignalTile({
   laneOwner,
   openSideChat,
   openTask,
+  openDecision,
 }: {
   openTask?: OpenTaskTab;
+  openDecision?: OpenDecisionTab;
   block: NexusBlock;
   when: string | null;
   layoutWidth?: number;
@@ -160,7 +170,15 @@ function SignalTile({
 }) {
   const discussion = parseTaskDiscussion(block.body);
   if (discussion) {
-    return <DiscussionTile sender={block.from} message={discussion} openTask={openTask} layoutWidth={layoutWidth} />;
+    return (
+      <DiscussionTile
+        sender={block.from}
+        message={discussion}
+        openTask={openTask}
+        openDecision={openDecision}
+        layoutWidth={layoutWidth}
+      />
+    );
   }
   // Collapsed by default (Earl, 2026-11-22): the head names the sender.
   // The shell (glyph, head toggle, caret button, body) is shared with the
@@ -230,6 +248,29 @@ function SignalTile({
   );
 }
 
+/** The comment a projected row carries (chatContract's `taskDiscussion` or `decisionDiscussion`). */
+function discussionOf(
+  metadata: SpecialChatRowRendererProps["metadata"],
+  content: string,
+): { sender: string; message: DiscussionMessage } | null {
+  const text = (record: object, key: string) => {
+    const value = (record as Record<string, unknown>)[key];
+    return typeof value === "string" ? value : null;
+  };
+  for (const [key, refKey] of [["taskDiscussion", "taskRef"], ["decisionDiscussion", "decisionRef"]] as const) {
+    const value = metadata?.[key];
+    if (!value || typeof value !== "object") continue;
+    const ref = text(value, refKey);
+    const threadRef = text(value, "threadRef");
+    if (!ref || !threadRef) continue;
+    const message: DiscussionMessage = refKey === "taskRef"
+      ? { taskRef: ref, threadRef, content }
+      : { decisionRef: ref, threadRef, content };
+    return { sender: text(value, "sender") ?? "?", message };
+  }
+  return null;
+}
+
 export function makeNexusSignalTurn(
   openSideChat?: (
     mode: "thread" | "session" | "dm",
@@ -237,6 +278,7 @@ export function makeNexusSignalTurn(
     me?: string,
   ) => void,
   openTask?: OpenTaskTab,
+  openDecision?: OpenDecisionTab,
 ) {
   return function NexusSignalTurn({
     content,
@@ -244,19 +286,15 @@ export function makeNexusSignalTurn(
     timestamp,
     metadata,
   }: SpecialChatRowRendererProps) {
-    const discussion = metadata?.taskDiscussion;
-    if (
-      discussion && typeof discussion === "object" &&
-      "taskRef" in discussion && typeof discussion.taskRef === "string" &&
-      "threadRef" in discussion && typeof discussion.threadRef === "string"
-    ) {
-      const sender = "sender" in discussion && typeof discussion.sender === "string" ? discussion.sender : "?";
+    const discussion = discussionOf(metadata, content);
+    if (discussion) {
       return (
         <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-signal">
           <DiscussionTile
-            sender={sender}
-            message={{ taskRef: discussion.taskRef, threadRef: discussion.threadRef, content }}
+            sender={discussion.sender}
+            message={discussion.message}
             openTask={openTask}
+            openDecision={openDecision}
             layoutWidth={layoutWidth}
           />
         </div>
@@ -290,6 +328,7 @@ export function makeNexusSignalTurn(
               laneOwner={laneOwner}
               openSideChat={openSideChat}
               openTask={openTask}
+              openDecision={openDecision}
             />
           ),
         )}

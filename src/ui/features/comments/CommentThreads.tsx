@@ -50,6 +50,7 @@ import { CommentThreadsBoundary } from "./commentThreadsBoundary";
 import { markTaskDiscussionSeen } from "./taskDiscussionSeen";
 import { useInitialCommentThread } from "./TaskDiscussionMark";
 import {
+  defaultRecipients,
   sameRecipient,
   useCommentThreads,
   type CommentThreadState,
@@ -264,7 +265,6 @@ function CommentThreadsPanel({
     delivery?.targets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
   const projectManager = targets.find((target) => target.linkId === delivery?.projectManagerLinkId);
-  const assignee = targets.find((target) => target.linkId === delivery?.assigneeLinkId);
   // Who a draft goes to (C40): the person's explicit choice (one, several, or
   // none for Save only); else the thread's ONE current recipient; else the
   // project manager, then the assignee; else Save only. Sending to several
@@ -284,17 +284,7 @@ function CommentThreadsPanel({
       const picked = targets.filter((target) => choice.includes(target.linkId));
       return picked.length === choice.length ? picked : undefined;
     }
-    if (deliveryOn && (delivery.loading || (targets.length > 0 && entry?.recipientsLoaded === false))) {
-      return undefined;
-    }
-    if (entry) {
-      const current = targets.filter((target) =>
-        entry.recipients.some((recipient) => sameRecipient(target.recipient, recipient)),
-      );
-      if (current.length === 1) return current;
-    }
-    const fallback = projectManager ?? assignee;
-    return fallback ? [fallback] : [];
+    return defaultRecipients(deliveryOn ? delivery : null, entry);
   };
   /** The checklist's ticks: the choice's agents still linked (a stale choice stays editable). */
   const pickerValueFor = (key: string, chosen: ComposerTarget): readonly string[] | undefined => {

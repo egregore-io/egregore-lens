@@ -148,6 +148,49 @@ afterEach(async () => {
 });
 
 describe("Bob's decisive sequence", () => {
+  it("EA3: a stale pre-registration read may not durably add Ray",async()=>{
+    const th=await savedThread(),host=delivery({projectManagerLinkId:RAY.linkId});
+    const port=createRuntimeCommentsPort(domainCommentsRuntime())!;
+    let arm=false,held=0,release!:()=>void;const gate=new Promise<void>(r=>release=r);
+    const read=port.listRecipientContext!.bind(port);
+    panel(host,{...port,listRecipientContext:async(...args)=>{const result=await read(...args);if(arm){held++;await gate}return result}});
+    await reply("TH-1","PM only if thread remains empty");const b=await sendButton("Add ray to thread and send");
+    arm=true;fireEvent.click(b);await waitFor(()=>expect(held).toBeGreaterThan(0));await flush();await flush();
+    await act(async()=>{await addCommentRecipient(th.id,identity(BOB))});await flush();
+    arm=false;await act(async()=>release());await flush();await flush();
+    expect({members:(await members(th.id)).sort(),admits:wire("comments.entry_admit").length,sends:host.send.mock.calls.length})
+      .toEqual({members:["a_bob"],admits:0,sends:0});
+  });
+  it("EA3: a roster unlink during a saved reply's append cannot register the unlinked target",async()=>{
+    const th=await savedThread(),host=delivery({projectManagerLinkId:RAY.linkId});
+    const port=createRuntimeCommentsPort(domainCommentsRuntime())!;
+    let held=false,release!:()=>void;const gate=new Promise<void>(r=>release=r);
+    const adapter={...port,appendComment:async(...args:Parameters<typeof port.appendComment>)=>{const saved=await port.appendComment(...args);held=true;await gate;return saved}};
+    const {rerender}=panel(host,adapter);await reply("TH-1","Ask PM");fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(()=>expect(held).toBe(true));
+    rerender(<Bridge><CommentThreads subject={subject} delivery={delivery({targets:[BOB],projectManagerLinkId:BOB.linkId})} port={adapter} presentation="discussion" marks /></Bridge>);
+    await flush();release();await flush();await flush();
+    expect({members:await members(th.id),adds:wire("comments.recipient_add").length,sends:host.send.mock.calls.length}).toEqual({members:[],adds:0,sends:0});
+  });
+  it("EA3: a superseded membership snapshot cannot authorize admission",async()=>{
+    const th=await savedThread(),host=delivery({projectManagerLinkId:RAY.linkId});
+    const port=createRuntimeCommentsPort(domainCommentsRuntime())!;
+    let armed=false,held=0,release!:()=>void;
+    const gate=new Promise<void>(r=>release=r);
+    const boundAdd=port.addRecipient.bind(port),read=port.listRecipientContext!.bind(port);
+    panel(host,{...port,
+      addRecipient:async(...args)=>{const r=await boundAdd(...args);armed=true;return r},
+      listRecipientContext:async(...args)=>{const snapshot=await read(...args);if(armed){held++;await gate}return snapshot;}
+    });
+    await reply("TH-1","Read the membership at admission");
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(()=>expect(held).toBeGreaterThan(0)); await flush();await flush();
+    await act(async()=>{await addCommentRecipient(th.id,identity(BOB))});
+    await flush();await flush();
+    await act(async()=>release());await flush();await flush();
+    expect({members:(await members(th.id)).sort(),admits:wire("comments.entry_admit").length,sends:host.send.mock.calls.length})
+      .toEqual({members:["a_bob","a_ray"],admits:0,sends:0});
+  });
   it("a reply never subscribes; Add and Remove change membership and never send; a subset changes nothing", async () => {
     const th = await savedThread();
     await addCommentRecipient(th.id, identity(TRISHA));

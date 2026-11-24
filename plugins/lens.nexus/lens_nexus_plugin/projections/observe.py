@@ -467,6 +467,13 @@ class ObserveReader:
                 tool_id = tool.get("id") if isinstance(tool, dict) else None
                 if isinstance(tool_id, str) and tool_id in self._open_tool_arg_chunks:
                     tool["args"] = "".join(self._open_tool_arg_chunks[tool_id])
+                if (
+                    row_id
+                    and row_id in getattr(self, "_settled_messages", ())
+                    and row_id not in getattr(self, "_open_messages", ())
+                    and row_id not in self._open_message_chunks
+                ):
+                    snapshot["settled"] = True
                 if snapshot.get("tool") or snapshot.get("text"):
                     rows.append(snapshot)
             return rows[-limit:]

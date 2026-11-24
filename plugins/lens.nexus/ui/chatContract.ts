@@ -70,6 +70,8 @@ export type NexusConversationRow = {
     lastAt: number | null;
   } | null;
   tool?: NexusObserveToolCall | null;
+  /** Affirmative exact-version settlement for static Markdown parsing only. */
+  markdownSettled?: boolean;
 };
 
 export type NexusReplyTarget = {
@@ -246,8 +248,12 @@ export function toChatMessage(
     timestamp: row.when,
     metadata:
       mode === "session"
-        ? { source: "nexus", laneOwner: laneOwner ?? null,
-            ...(row.projection ? { projection: row.projection } : {}) }
+        ? {
+            source: "nexus",
+            laneOwner: laneOwner ?? null,
+            ...(row.projection ? { projection: row.projection } : {}),
+            ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+          }
         : {
             author: {
               id: row.sessionId ?? row.author,

@@ -1,6 +1,9 @@
 import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { useMemo, useRef, useState } from "react";
-import { AssistantMarkdown } from "./xmlRenderers";
+import {
+  AssistantMarkdown,
+  isPositivelySettledMarkdown,
+} from "./xmlRenderers";
 import { formatDuration } from "@/ui/design/utils/duration";
 
 import { PRODUCT_NAME } from "@/lib/branding";
@@ -15,11 +18,13 @@ const OPAQUE_REASONING_COPY = [
 export function ProviderReasoningTurn({
   content,
   layoutWidth,
+  metadata,
   streaming = false,
   reasoningDurationMs = null,
 }: {
   content: string;
   layoutWidth?: number;
+  metadata?: Record<string, unknown>;
   streaming?: boolean;
   reasoningDurationMs?: number | null;
 }) {
@@ -81,7 +86,18 @@ export function ProviderReasoningTurn({
             same line collapses it again. */}
         {expanded ? (
           <div className="markdown-body u-min-w-0 lens-render-md lens-render-reasoning-muted">
-            <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+            <AssistantMarkdown
+              content={content}
+              layoutWidth={layoutWidth}
+              mode={
+                !streaming && isPositivelySettledMarkdown(metadata)
+                  ? "static"
+                  : undefined
+              }
+              parseIncompleteMarkdown={
+                streaming || !isPositivelySettledMarkdown(metadata)
+              }
+            />
           </div>
         ) : null}
       </div>

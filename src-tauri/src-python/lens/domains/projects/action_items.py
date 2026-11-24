@@ -220,6 +220,81 @@ def _resolve_update_track(
     return requested
 
 
+def _requested_parent_id(value: Any) -> str | None:
+    """A ``parent_id`` from a caller: ``None``/empty means no parent (standalone)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RuntimeError("invalid parent_id")
+    parent_id = value.strip()
+    if not parent_id:
+        return None
+    if len(parent_id) > ID_MAX or has_control_character(parent_id):
+        raise RuntimeError("invalid parent_id")
+    return parent_id
+
+
+def _subtask_count(conn: Any, item_id: str) -> int:
+    (count,) = conn.execute("SELECT COUNT(*) FROM action_items WHERE parent_id = ?", (item_id,)).fetchone()
+    return int(count)
+
+
+def _require_story(conn: Any, item_id: str, project_id: str, parent_id: str) -> None:
+    """One level: the parent is an existing ticket of the same project that is
+    not itself a subtask, and the ticket is not itself a story with subtasks."""
+    if parent_id == item_id:
+        raise RuntimeError("a ticket cannot be its own subtask")
+    row = conn.execute("SELECT project_id, parent_id FROM action_items WHERE id = ?", (parent_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"parent ticket not found: {parent_id}")
+    if str(row[0] or "") != project_id:
+        raise RuntimeError("a subtask belongs to a story of the same project")
+    if row[1]:
+        raise RuntimeError("subtasks have one level: that ticket is itself a subtask")
+    if _subtask_count(conn, item_id):
+        raise RuntimeError("a story that has subtasks cannot become a subtask")
+
+
+def _parent_after_update(
+    conn: Any,
+    previous: dict[str, Any],
+    patch: dict[str, Any],
+    item: dict[str, Any],
+) -> dict[str, Any]:
+    """Set the item's parent after an update; returns the event additions.
+
+    A ``parent_id`` equal to the stored one is an echo and is never
+    re-validated (a stored edge is never rewritten by an unrelated edit). A
+    story with subtasks cannot move to another project; a subtask that moves
+    is detached unless the same write names a valid parent there.
+    """
+    old_parent = previous.get("parent_id") or None
+    old_project = str(previous.get("egregoreProjectId") or "")
+    new_project = str(item.get("egregoreProjectId") or "")
+    supplied = "parent_id" in patch
+    requested = _requested_parent_id(patch.get("parent_id")) if supplied else old_parent
+    is_request = supplied and requested != old_parent
+    moved = new_project != old_project
+    if moved and _subtask_count(conn, item["id"]):
+        raise RuntimeError("a story with subtasks stays in its project: move or detach its subtasks first")
+    if is_request and requested is not None:
+        _require_story(conn, item["id"], new_project, requested)
+        parent = requested
+    elif is_request:
+        parent = None
+    elif moved and old_parent is not None:
+        parent = None
+    else:
+        parent = old_parent
+    item["parent_id"] = parent
+    if parent == old_parent:
+        return {}
+    change: dict[str, Any] = {"parentId": parent, "previousParentId": old_parent}
+    if moved and not is_request:
+        change["detached"] = True
+    return {"parentChanged": change}
+
+
 def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
     """Make every item of a track track-less, in the caller's transaction."""
     rows = conn.execute(
@@ -369,10 +444,14 @@ async def action_item_create_impl(
     the scope's fallback column.
     """
     track_id = _requested_track_id(body.item.trackId)
+    parent_id = _requested_parent_id(body.item.parent_id)
     requested_status = body.item.status
     item = _action_item_json(body.item)
     item["trackId"] = track_id
+    item["parent_id"] = parent_id
     with _write_transaction() as conn:
+        if parent_id is not None:
+            _require_story(conn, item["id"], item["egregoreProjectId"], parent_id)
         columns = ColumnsCache(conn)
         scope = columns.get(item_scope(item))
         item["status"] = scope.require(requested_status) if requested_status else scope.fallback_id
@@ -451,6 +530,7 @@ async def action_item_update_impl(
         item = _normalize_action_item_dict({**previous, **patch})
         columns = ColumnsCache(conn)
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
+        parent_report = _parent_after_update(conn, previous, patch, item)
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
@@ -462,6 +542,7 @@ async def action_item_update_impl(
             "updated": True,
             **_track_change_payload(previous.get("trackId"), item["trackId"]),
             **status_report,
+            **parent_report,
         },
     )
     return served
@@ -517,6 +598,9 @@ async def action_item_delete_impl(
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
+        # No implicit cascade: a story's subtasks are detached or moved first.
+        if _subtask_count(conn, action_id):
+            raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")
         threads_deleted = _delete_task_threads(conn, action_id, body.delete_threads)
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
     payload: dict[str, Any] = {"id": action_id, "deleted": True}

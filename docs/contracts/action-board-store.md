@@ -209,6 +209,37 @@ nothing enumerates other projects' columns for them.
   set only an existing column of the item's board; anything else starts in
   the board's start column.
 
+## Stories and subtasks
+
+A board card is a user story; the slices it is delivered in are its
+subtasks. The one discriminator is `parent_id` (in `item_json` and the SQL
+`parent_id` mirror), one level deep. Checked in code inside every write
+transaction (create, update, delete; the board, the assistant and agents use
+the same verbs):
+
+- **The parent.** It is an existing ticket of the same project (both with no
+  project is the same scope). It is never the ticket itself and never itself
+  a subtask. A ticket that has subtasks never becomes one, so there is no
+  cycle and no grandchild.
+- **An unchanged `parent_id` is an echo.** It is never re-validated, and an
+  unrelated edit never rewrites a stored edge (a legacy edge that breaks the
+  rules stays as stored until a write changes it).
+- **Moves.** A story with subtasks cannot move to another project; its
+  subtasks are moved or detached first. A subtask moved to another project
+  is detached, unless the same write names a valid parent there. The update
+  event reports `parentChanged {parentId, previousParentId, detached?}`.
+- **Delete.** A story with subtasks cannot be deleted until they are
+  detached or moved. There is no implicit cascade. T-refs, ids, decisions and
+  comment threads are untouched.
+- **No empty-story state.** A childless top-level ticket is simply
+  standalone, with Add subtask available. Progress is derived for display:
+  done out of not-dropped subtasks. It reads "all dropped" when every
+  subtask is dropped, and shows nothing without subtasks. It never completes
+  the story or grants execution.
+- **Counting.** Totals count stories and standalone tickets, never subtasks
+  as well. A subtask appears in Needs-you only through the explicit
+  human-wait signal (`metadata.waiting_on = "user"`).
+
 ## Comment threads on tasks
 
 Discussions about a task are core [comment threads](./comment-threads.md)

@@ -100,6 +100,11 @@ export function FileCommentPanel({
   const newThreadBlocked = focus.exact
     ? sourceBlocked || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
     : null;
+  // Each action (a new focus object) decides the composer: Comment opens it, Open closes it.
+  const composeRequest = useMemo(
+    () => (focus.intent ? { create: focus.intent === "create" } : null),
+    [focus],
+  );
   // At save: the exact lines against a fresh read of the file.
   const checkBeforeNew = useMemo(
     () => (focus.exact && readSaved
@@ -189,7 +194,7 @@ export function FileCommentPanel({
         initialThreadRef={focus.threadAlias}
         newThreadBlocked={newThreadBlocked}
         checkBeforeNew={checkBeforeNew}
-        startNewThread={focus.intent === "create"}
+        composeRequest={composeRequest}
         label={`Comments on ${lines}`}
       />
     </aside>

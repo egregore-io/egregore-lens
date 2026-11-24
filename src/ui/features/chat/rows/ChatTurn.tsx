@@ -31,6 +31,7 @@ import { parseQuotedMessage, type ParsedChatQuote } from "../quotes/chatQuotes";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -207,7 +208,18 @@ function ChatTurnImpl({
 
 
 
-export const ChatTurn = memo(ChatTurnImpl);
+// One chat row is one reference budget, shared by every Markdown instance
+// inside it (its notices, quotes and body): the first REFERENCE_LINK_LIMIT
+// references in document order are live, the rest plain text.
+function ChatTurnRow(props: Props) {
+  return (
+    <ReferenceBudget>
+      <ChatTurnImpl {...props} />
+    </ReferenceBudget>
+  );
+}
+
+export const ChatTurn = memo(ChatTurnRow);
 
 function ForkSigil({ className = "" }: { className?: string }) {
   return (

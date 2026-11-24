@@ -1,9 +1,11 @@
-import { type ComponentProps, useMemo, useSyncExternalStore } from "react";
+import { type ComponentProps, useEffect, useState, useSyncExternalStore } from "react";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
+import { useLensRuntimeOptional } from "@/runtime";
+import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceLink } from "@/ui/features/references/ReferenceLink";
 import {
-  REFERENCE_LINK_LIMIT,
-  referenceCandidateCount,
+  HOME_PATH_HREF,
+  referenceMark,
   referenceFromHref,
   referenceKindsRevision,
   remarkReferences,
@@ -16,13 +18,46 @@ import {
   MarkdownPathLink,
 } from "./MarkdownPathLink";
 
-/** A link: a reference (a ticket, a registered kind) opens through its kind; a path or URL as before. */
-function ReferenceAwareLink(props: ComponentProps<typeof MarkdownPathLink>) {
-  const reference = referenceFromHref(props.href);
-  if (reference && reference.kind !== "path") {
-    return <ReferenceLink reference={reference}>{props.children}</ReferenceLink>;
-  }
+type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
+
+/**
+ * A link: one the references plugin made counts in its row's budget (live
+ * while granted, else its plain text); an author's own link is as before.
+ */
+function ReferenceAwareLink(props: AnchorProps) {
+  if (referenceMark(props.title)) return <BudgetedReference {...props} />;
   return <MarkdownPathLink {...props} />;
+}
+
+function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorProps) {
+  const [live, place] = useReferenceSlot<HTMLSpanElement>();
+  void _mark;
+  if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
+  const reference = referenceFromHref(href);
+  let link;
+  if (reference && reference.kind !== "path") link = <ReferenceLink reference={reference}>{children}</ReferenceLink>;
+  else if (href?.startsWith(HOME_PATH_HREF)) link = <HomePathLink path={href.slice(HOME_PATH_HREF.length)}>{children}</HomePathLink>;
+  else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
+  return <span ref={place} className="lens-ref-slot">{link}</span>;
+}
+
+// The user's home, read once through the runtime, for `~/` paths.
+let home: Promise<string | null> | null = null;
+
+/** A `~/` path opens as the absolute path under the user's home; plain until that is known. */
+function HomePathLink({ path, children }: { path: string; children: AnchorProps["children"] }) {
+  const runtime = useLensRuntimeOptional();
+  const [root, setRoot] = useState<string | null>(null);
+  useEffect(() => {
+    const read = runtime?.workspace?.getUserHomePath;
+    if (!read) return;
+    let live = true;
+    home ??= read().catch(() => null);
+    void home.then((value) => { if (live) setRoot(value ? value.replace(/\/+$/, "") : null); });
+    return () => { live = false; };
+  }, [runtime]);
+  if (!root) return <>{children}</>;
+  return <MarkdownPathLink href={`${root}/${path}`}>{children}</MarkdownPathLink>;
 }
 
 export type AssistantMarkdownComponents =
@@ -37,7 +72,7 @@ export type StreamdownMarkdownProps = {
   parseIncompleteMarkdown?: boolean;
   /** Wraps each rendered section (the Files reader maps them to source lines). */
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
-  /** A code span that is exactly a file path links (documents). Chat keeps it literal. */
+  /** Kept for callers; a code span that is exactly a path links everywhere now. */
   referencePathsInCode?: boolean;
 };
 
@@ -45,15 +80,9 @@ type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugin
 
 // References are found on the parsed tree, after GFM: prose text and exact
 // code spans only, so the source bytes of URLs, links and code never change.
-// Stable lists, so Streamdown's per-block memo holds.
-const REMARK_PLUGINS: Record<"chat" | "document", RemarkPlugins> = {
-  chat: [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: false }]] as RemarkPlugins,
-  document: [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins,
-};
-const PLAIN_PLUGINS = [...Object.values(defaultRemarkPlugins)] as RemarkPlugins;
-
-// One parse of the whole text: its one reference budget is the message's.
-const ONE_BLOCK = (markdown: string) => [markdown];
+// A stable list, so Streamdown's per-block memo holds. The cap is not here:
+// it is the row's budget, at the output (ReferenceBudget).
+const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
   a: ReferenceAwareLink,
@@ -84,37 +113,26 @@ export default function StreamdownMarkdown({
   plugins,
   parseIncompleteMarkdown,
   BlockComponent,
-  referencePathsInCode,
 }: StreamdownMarkdownProps) {
   const markdownContent = linkifyBareLocalFilePaths(content);
   // Streamdown's memo does not compare plugins: a change of registered kinds
   // (rare: a plugin activating) renders the text afresh.
   const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
-  // The reference bound is per MESSAGE. Streamed and unsettled rows parse
-  // block by block, each with its own budget, so a text that could link more
-  // than the bound in total (an upper-bound count, before any parse) is
-  // parsed as one block: the first REFERENCE_LINK_LIMIT references link,
-  // live, unattested or settled alike, and the rest stays plain text. A
-  // source-mapped reader (BlockComponent) keeps its blocks and links none.
-  const overBound = useMemo(
-    () => referenceCandidateCount(markdownContent) > REFERENCE_LINK_LIMIT,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [markdownContent, kindsRevision],
-  );
-  const remarkPlugins = overBound && BlockComponent ? PLAIN_PLUGINS : REMARK_PLUGINS[referencePathsInCode ? "document" : "chat"];
+  // Inside a chat row this opens nothing (the row's budget holds); alone, it is this text's budget.
   return (
-    <Streamdown
-      key={`${kindsRevision}:${overBound ? "whole" : "blocks"}`}
-      components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
-      controls={false}
-      plugins={plugins}
-      remarkPlugins={remarkPlugins}
-      {...(overBound && !BlockComponent ? { parseMarkdownIntoBlocksFn: ONE_BLOCK } : {})}
-      {...(mode === undefined ? {} : { mode })}
-      {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
-      {...(BlockComponent ? { BlockComponent } : {})}
-    >
-      {markdownContent}
-    </Streamdown>
+    <ReferenceBudget>
+      <Streamdown
+        key={kindsRevision}
+        components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
+        controls={false}
+        plugins={plugins}
+        remarkPlugins={REMARK_PLUGINS}
+        {...(mode === undefined ? {} : { mode })}
+        {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
+        {...(BlockComponent ? { BlockComponent } : {})}
+      >
+        {markdownContent}
+      </Streamdown>
+    </ReferenceBudget>
   );
 }

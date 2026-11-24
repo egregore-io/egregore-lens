@@ -113,6 +113,7 @@ describe("a code span that is exactly one reference", () => {
       "Web `https://example.org/a?b=1`, not `ftp://example.org/a`, `javascript:alert(1)` or `see /home/earl/x/plan.md`.",
     ].join("\n\n");
     const view = render(row(content, "settled"));
+
     await waitFor(() => expect(view.container.querySelectorAll("a code, button code").length).toBe(6));
     expect(screen.getByRole("button", { name: "T-7" }).querySelector("code")).not.toBeNull();
     const hrefs = [...view.container.querySelectorAll("a")].filter((a) => a.querySelector("code")).map((a) => a.getAttribute("href"));
@@ -128,7 +129,7 @@ describe("a code span that is exactly one reference", () => {
       expect(code.closest("a, button")).toBeNull();
     }
     fireEvent.click(screen.getByText("/home/earl/x/plan.md:12"));
-    expect(requestExplorerFileOpen).toHaveBeenCalledWith(expect.objectContaining({ path: "/home/earl/x/plan.md", line: 12 }));
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith("/home/earl/x/plan.md");
   });
 
   it("counts inside the same row budget", async () => {

@@ -18,6 +18,7 @@ import {
   createActionItem,
   referenceFor,
   referenceFromHref,
+  referenceMark,
   listActionItems,
   surfaceUserActionError,
   updateActionItem,
@@ -258,7 +259,7 @@ export function ProjectDocumentView({
               content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
               referencePathsInCode
               components={{
-                a({ href, children, node, ...rest }) {
+                a({ href, children, node, title, ...rest }) {
                   void node;
                   const target = wikiHrefTarget(href);
                   if (!target) {
@@ -268,7 +269,8 @@ export function ProjectDocumentView({
                     if (reference?.kind === "ticket") {
                       return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{children}</TicketLink>;
                     }
-                    return <MarkdownPathLink href={href} {...rest}>{children}</MarkdownPathLink>;
+                    // A reference link's mark (its title) is never shown.
+                    return <MarkdownPathLink href={href} {...rest} title={referenceMark(title) ? undefined : title}>{children}</MarkdownPathLink>;
                   }
                   const resolved = lookup.has(target);
                   return (

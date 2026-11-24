@@ -6,7 +6,7 @@
 // on the table. jsdom has no layout: positions come from a set 30 px per
 // source line, read from the elements' own source attributes.
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentThreadView } from "@/ports/comments/CommentsPort";
 import {
@@ -120,6 +120,26 @@ function select(start: Text, startOffset: number, end: Text, endOffset: number, 
 }
 
 describe("comments on table rows", () => {
+  it("review: an unrelated paragraph appearing cannot grow my header-to-first-row draft into a whole-table comment", async () => {
+    let measured = ()=>{};
+    vi.stubGlobal("ResizeObserver", class { constructor(callback:()=>void){measured=callback} observe(){} disconnect(){} unobserve(){} });
+    const placed = vi.fn();
+    function Live({md}:{md:string}) {
+      const [focus,setFocus] = useState<FileCommentFocus|null>(null);
+      return <FileCommentMarks path={PATH} contents={md} marks={[]} focus={focus} onFocus={next=>{placed(next);setFocus(next);}}>
+        <SourceMappedMarkdown markdown={md}/>
+      </FileCommentMarks>;
+    }
+    const pane = render(<Live md={DOC}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Comment on this header row (L3)"}));
+    fireEvent.click(screen.getByRole("button",{name:"Comment on this row (L5)"}),{shiftKey:true});
+    expect(placed.mock.lastCall![0].placement).toEqual(placeOn(3,5));
+    pane.rerender(<Live md={DOC+"\n\nUnrelated note"}/>);
+    await screen.findByText("Unrelated note");
+    act(()=>measured());
+    vi.unstubAllGlobals();
+    expect(placed.mock.lastCall![0].placement).toEqual(placeOn(3,5));
+  });
   it("gives the header row and every body row its own comment control, never the delimiter, and keeps the table's", async () => {
     render(<Reader />);
     expect(await screen.findByRole("button", { name: "Comment on this header row (L3)" })).toBeTruthy();

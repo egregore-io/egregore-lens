@@ -65,3 +65,40 @@ describe("threads on table rows", () => {
     expect(homes(thread(1, 1))).toEqual([HEADING]);
   });
 });
+
+describe("tables inside a quote are sections of their own", () => {
+  // > | A | B |      3: first table's header row
+  // > | - | - |
+  // > | 1 | 2 |      5
+  // >
+  // > Between.       7
+  // >
+  // > | C | D |      9: second table's header row
+  // > | - | - |
+  // > | 3 | 4 |      11
+  const QUOTE: SourceBlock = { start: 3, end: 11, kind: "blockquote" };
+  const FIRST: SourceBlock = { start: 3, end: 5, kind: "table", inner: true };
+  const SECOND: SourceBlock = { start: 9, end: 11, kind: "table", inner: true };
+  const NESTED = [
+    HEADING, QUOTE,
+    FIRST, { start: 3, end: 3, kind: "table", row: "header" }, { start: 5, end: 5, kind: "table", row: "body" },
+    SECOND, { start: 9, end: 9, kind: "table", row: "header" }, { start: 11, end: 11, kind: "table", row: "body" },
+  ] satisfies SourceBlock[];
+  const homesIn = (subject: CommentThreadView) => NESTED.filter((block) => threadInBlock(subject, block, NESTED));
+
+  it("a range from a table's header row is that table's, not the quote's", () => {
+    expect(homesIn(thread(3, 5))).toEqual([FIRST]);
+    expect(homesIn(thread(9, 10))).toEqual([SECOND]);
+    expect(homesIn(thread(9, 11))).toEqual([SECOND]);
+  });
+
+  it("a comment over the whole quote stays the quote's, also when the quote starts with a table", () => {
+    expect(homesIn(thread(3, 11))).toEqual([QUOTE]);
+    expect(homesIn(thread(7, 7))).toEqual([QUOTE]);
+  });
+
+  it("rows stay their own", () => {
+    expect(homesIn(thread(11, 11))).toEqual([NESTED[7]]);
+    expect(homesIn(thread(3, 3))).toEqual([NESTED[3]]);
+  });
+});

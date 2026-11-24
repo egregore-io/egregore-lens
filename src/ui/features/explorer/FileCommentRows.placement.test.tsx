@@ -1,0 +1,339 @@
+// @vitest-environment jsdom
+// Row and range comments through the whole reader: the source-mapped
+// Markdown inside the real margin, the real panel beside it, the real comments
+// port and file-comment watch (only the backend behind `window.lensElectron`
+// is fake). What a person chose is what a new thread is opened on: a refresh
+// never widens it, a draft and a recipient choice belong to that placement,
+// and lines that cannot be stored whole, or no longer hold their text, refuse
+// a new thread and keep the draft.
+import { useMemo, useState } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import * as domain from "@/runtime/implementations/tauriDomains";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+  domainCommentsRuntime,
+} from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import {
+  CODE_LINE_REFUSALS,
+  FileCommentMarks,
+  FileCommentPanel,
+  useFileComments,
+  type FileCommentFocus,
+} from "@/ui/features/comments/fileReader";
+import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
+
+const backend = createFakeActionItemsBackend();
+const PATH = "/repo/docs/plan.md";
+const DOC = [
+  "# Plan", // 1
+  "",
+  "| Step | Owner |", // 3: header row
+  "| ---- | ----- |", // 4
+  "| Build | Ada |", // 5
+  "| Test | Grace |", // 6
+  "| Ship | Linus |", // 7
+  "",
+  "Done.", // 9
+].join("\n");
+
+const lineText = (text: string, start: number, end: number) => text.split("\n").slice(start - 1, end).join("\n");
+
+const TRISHA: CommentDeliveryTarget = {
+  linkId: "link-t",
+  label: "trisha",
+  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_trisha" },
+  state: "online",
+};
+const BOB: CommentDeliveryTarget = {
+  linkId: "link-b",
+  label: "bob",
+  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_bob" },
+  state: "online",
+};
+
+type ReaderProps = {
+  contents: string;
+  truncated?: boolean;
+  delivery?: CommentDelivery | null;
+  initial?: FileCommentFocus | null;
+  onFocus?: (focus: FileCommentFocus) => void;
+};
+
+/** The reader's host as useFileReaderComments wires it: margin, panel and watch over one port. */
+function Reader({ contents, truncated = false, delivery = null, initial = null, onFocus }: ReaderProps) {
+  const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), []);
+  const comments = useFileComments(port, PATH);
+  const [focus, setFocus] = useState<FileCommentFocus | null>(initial);
+  const focusOn = (next: FileCommentFocus) => {
+    onFocus?.(next);
+    setFocus(next);
+  };
+  return (
+    <>
+      <FileCommentMarks path={PATH} contents={contents} marks={comments.marks} focus={focus} onFocus={focusOn}>
+        <SourceMappedMarkdown markdown={contents} />
+      </FileCommentMarks>
+      {focus?.kind === "place" ? (
+        <FileCommentPanel
+          focus={focus}
+          marks={comments.marks}
+          port={port}
+          delivery={delivery}
+          contents={contents}
+          truncated={truncated}
+          readSaved={async () => ({ contents, truncated })}
+          onClose={() => setFocus(null)}
+          onFocus={focusOn}
+        />
+      ) : null}
+    </>
+  );
+}
+
+const opened = () => backend.state.calls.filter((call) => call.command === "comments.thread_open");
+const composer = () => screen.findByRole("textbox", { name: "Start a comment thread" }) as Promise<HTMLTextAreaElement>;
+const save = () => screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement;
+const settle = () => act(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+async function chooseRows(first: string, last: string) {
+  fireEvent.click(await screen.findByRole("button", { name: first }));
+  fireEvent.click(screen.getByRole("button", { name: last }), { shiftKey: true });
+}
+
+async function fileThread(startLine: number, endLine: number, contents: string, body: string) {
+  const thread = await domain.openCommentThread({
+    kind: "file", v: 1, path: PATH, startLine, endLine, block: "table", anchor: lineText(contents, startLine, endLine),
+  });
+  await domain.appendComment(thread.id, { kind: "note", body });
+  return thread;
+}
+
+// The margin measures again when the document's size changes (a ResizeObserver
+// in the app); the renderer may draw new text after the margin's first look.
+const observers = new Set<() => void>();
+const remeasure = () => act(async () => {
+  for (const measure of observers) measure();
+});
+
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.stubGlobal("ResizeObserver", class {
+    private readonly callback: () => void;
+    constructor(callback: () => void) {
+      this.callback = callback;
+      observers.add(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      observers.delete(this.callback);
+    }
+  });
+  backend.reset();
+  backend.install();
+  installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+});
+
+afterEach(async () => {
+  backend.comments.reset();
+  cleanup();
+  await settle();
+  observers.clear();
+  vi.unstubAllGlobals();
+  delete window.lensElectron;
+  vi.restoreAllMocks();
+});
+
+describe("the placement a person chose", () => {
+  it("is what a new thread is opened on, after the document re-renders", async () => {
+    const view = render(<Reader contents={DOC} />);
+    await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
+    view.rerender(<Reader contents={`${DOC}\n\nUnrelated note`} />);
+    await screen.findByText("Unrelated note");
+    await remeasure();
+    fireEvent.change(await composer(), { target: { value: "Header to Build" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toEqual({
+      kind: "file", v: 1, path: PATH, startLine: 3, endLine: 5, block: "table", anchor: lineText(DOC, 3, 5),
+    });
+  });
+
+  it("keeps its own draft and recipient choice, and coming back to it restores both", async () => {
+    const delivery: CommentDelivery = {
+      targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId, assigneeLinkId: null, unavailableReason: null,
+    } as CommentDelivery;
+    render(<Reader contents={DOC} delivery={delivery} />);
+    await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
+    fireEvent.change(await composer(), { target: { value: "For 3–5 only" } });
+    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
+    const group = await screen.findByRole("group", { name: "Send to" });
+    fireEvent.click(within(group).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "bob" }));
+    fireEvent.keyDown(group, { key: "Escape" });
+    expect(await screen.findByRole("button", { name: "Send to bob" })).toBeTruthy();
+
+    // The whole table is another placement: its own empty draft, the default recipient.
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this table (L3–7)" }));
+    expect((await composer()).value).toBe("");
+    expect(await screen.findByRole("button", { name: "Send to trisha" })).toBeTruthy();
+
+    await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
+    expect((await composer()).value).toBe("For 3–5 only");
+    expect(await screen.findByRole("button", { name: "Send to bob" })).toBeTruthy();
+  });
+
+  it("follows its rows when their text moved and is found once", async () => {
+    const onFocus = vi.fn();
+    const view = render(<Reader contents={DOC} onFocus={onFocus} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    const moved = DOC.replace("# Plan\n", "# Plan\n\nAn intro.\n");
+    view.rerender(<Reader contents={moved} onFocus={onFocus} />);
+    await screen.findByText("An intro.");
+    await remeasure();
+    fireEvent.change(await composer(), { target: { value: "Who tests?" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({ startLine: 8, endLine: 8, anchor: "| Test | Grace |" });
+  });
+
+  it("keeps the text and asks to choose again when its rows changed or became ambiguous, never widening", async () => {
+    const onFocus = vi.fn();
+    const view = render(<Reader contents={DOC} onFocus={onFocus} />);
+    await chooseRows("Comment on this row (L5)", "Comment on this row (L6)");
+    fireEvent.change(await composer(), { target: { value: "Check these" } });
+    const changed = DOC.replace("| Build | Ada |", "| Build | Ada Lovelace |");
+    view.rerender(<Reader contents={changed} onFocus={onFocus} />);
+    await screen.findByText("Ada Lovelace");
+    await remeasure();
+    const kept = onFocus.mock.lastCall![0] as Extract<FileCommentFocus, { kind: "place" }>;
+    expect(kept.placement).toEqual({ startLine: 5, endLine: 6, block: "table", anchor: lineText(DOC, 5, 6) });
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    expect((await composer()).value).toBe("Check these");
+
+    // A row of the same text appearing twice is no place to guess.
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    const twice = DOC.replace("| Build | Ada |", "| Test | Grace |\n| Build | Ada |");
+    view.rerender(<Reader contents={twice} onFocus={onFocus} />);
+    await waitFor(() => expect(screen.getAllByText("Grace")).toHaveLength(2));
+    await remeasure();
+    expect((onFocus.mock.lastCall![0] as Extract<FileCommentFocus, { kind: "place" }>).placement)
+      .toMatchObject({ startLine: 6, endLine: 6, anchor: "| Test | Grace |" });
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+  });
+});
+
+describe("tables inside a quote", () => {
+  const QUOTE = [
+    "# Plan", // 1
+    "",
+    "> | A | B |", // 3: first table
+    "> | - | - |",
+    "> | 1 | 2 |", // 5
+    ">",
+    "> Between the tables.", // 7
+    ">",
+    "> | C | D |", // 9: second table
+    "> | - | - |",
+    "> | 3 | 4 |", // 11
+    "",
+  ].join("\n");
+
+  it("show each table's header-range threads on that table and its whole-quote threads on the quote", async () => {
+    await fileThread(3, 5, QUOTE, "First table, header to row");
+    await fileThread(9, 10, QUOTE, "Second table, header range");
+    await fileThread(3, 11, QUOTE, "The whole quote");
+    render(<Reader contents={QUOTE} />);
+    const first = await screen.findByRole("button", { name: /^1 comment on this table \(L3–5\)/ });
+    const second = screen.getByRole("button", { name: /^1 comment on this table \(L9–11\)/ });
+    const quote = screen.getByRole("button", { name: /^1 comment on this quote \(L3–11\)/ });
+    const panelText = async () => {
+      const panel = await screen.findByRole("complementary", { name: "File comments" });
+      await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(1));
+      return panel.textContent ?? "";
+    };
+    fireEvent.click(second);
+    expect(await panelText()).toContain("Second table, header range");
+    fireEvent.click(first);
+    expect(await panelText()).toContain("First table, header to row");
+    fireEvent.click(quote);
+    expect(await panelText()).toContain("The whole quote");
+  });
+
+  it("opens a range from the second table's header row on that table, and reopens its thread there", async () => {
+    const onFocus = vi.fn();
+    const view = render(<Reader contents={QUOTE} onFocus={onFocus} />);
+    await chooseRows("Comment on this header row (L9)", "Comment on this row (L11)");
+    expect(onFocus.mock.lastCall![0]).toEqual(expect.objectContaining({
+      block: { start: 9, end: 11, kind: "table", inner: true },
+      placement: { startLine: 9, endLine: 11, block: "table", anchor: lineText(QUOTE, 9, 11) },
+    }));
+    view.unmount();
+
+    const thread = await fileThread(9, 11, QUOTE, "On the second table");
+    await fileThread(3, 5, QUOTE, "On the first table");
+    render(<Reader contents={QUOTE} onFocus={onFocus} initial={{ kind: "thread", path: PATH, threadAlias: thread.ref }} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(1));
+    expect(panel.textContent).toContain("On the second table");
+    expect(onFocus.mock.lastCall![0]).toEqual(expect.objectContaining({ block: { start: 9, end: 11, kind: "table", inner: true } }));
+  });
+});
+
+describe("rows that cannot be stored whole", () => {
+  async function refusedOn(row: string, reason: string) {
+    fireEvent.click(await screen.findByRole("button", { name: row }));
+    fireEvent.change(await composer(), { target: { value: "Keep me" } });
+    expect(screen.getByRole("img", { name: reason })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    expect((await composer()).value).toBe("Keep me");
+  }
+
+  it("refuses a row longer than an anchor holds, keeping the draft", async () => {
+    const long = DOC.replace("| Test | Grace |", `| Test | ${"g".repeat(5001)} |`);
+    render(<Reader contents={long} />);
+    await refusedOn("Comment on this row (L6)", CODE_LINE_REFUSALS.lineTooLong);
+  });
+
+  it("refuses rows that together exceed an anchor, and takes each of them alone", async () => {
+    const wide = DOC.replace("| Build | Ada |", `| Build | ${"a".repeat(3000)} |`)
+      .replace("| Test | Grace |", `| Test | ${"g".repeat(3000)} |`);
+    render(<Reader contents={wide} />);
+    await chooseRows("Comment on this row (L5)", "Comment on this row (L6)");
+    fireEvent.change(await composer(), { target: { value: "Both" } });
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.tooManyLines })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L5)" }));
+    fireEvent.change(await composer(), { target: { value: "Build alone" } });
+    expect(save().disabled).toBe(false);
+  });
+
+  it("refuses the row a cut-short preview ends inside, and takes the complete row before it", async () => {
+    // The file was read cut short partway through its last row.
+    const cut = `${lineText(DOC, 1, 6)}\n| Ship | Lin`;
+    render(<Reader contents={cut} truncated />);
+    await refusedOn("Comment on this row (L7)", CODE_LINE_REFUSALS.truncated);
+    await chooseRows("Comment on this row (L6)", "Comment on this row (L7)");
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.truncated })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "Grace tests" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({ startLine: 6, endLine: 6, anchor: "| Test | Grace |" });
+  });
+});

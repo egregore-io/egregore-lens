@@ -109,11 +109,8 @@ export function BrowserSurface({
     if (!normalized) return;
     const current = readBrowserSurfaceState(surfaceContract.instanceState);
     if (activeTab) {
-      const webview = window.lensBrowserWebviews?.[webviewKey(paneId, activeTab.id)];
-      if (webview?.loadURL && sameOrigin(activeTab.source.url, normalized)) {
-        webview.loadURL(normalized);
-        return;
-      }
+      const navigate = navigators.get(webviewKey(paneId, activeTab.id));
+      if (navigate && sameOrigin(activeTab.source.url, normalized) && navigate(normalized)) return;
       replaceBrowserTab(activeTab.id, freshBrowserTab(normalized, current.tabs), true);
       return;
     }
@@ -391,13 +388,21 @@ function BrowserWebView({
   const [loadFailure, setLoadFailure] = useState<{ reason: string; url: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const surfaceId = webviewKey(paneId ?? "browser", tab.id);
-  // The page this webview opened on. Later navigations happen inside it (the
-  // guest keeps its history and session) and are committed to the tab for
-  // the address bar and the next mount; they never re-bind the guest or
-  // touch `src`, which would load the page again in a new webview.
-  const [sourceUrl] = useState(tab.source.url);
-  const allowlistScope = tab.contentType === "live" ? "browser:live" : "browser:url";
-  const agentDrivable = tab.capabilities.agentDrivable;
+  // The guest's binding, fixed when this webview mounts: the page it opened
+  // on and that page's scope. Later navigations (links, redirects, Back)
+  // happen inside the guest, keeping its history and its session (the
+  // partition of the site it OPENED on, also for a followed page on another
+  // site), and are committed to the tab for the address bar. They never
+  // re-bind the guest (that loaded the opening page again, in a loop on a
+  // redirect into another scope) and never widen it to the destination's
+  // scope. Reopening the tab (a remount) opens the committed page directly,
+  // with its own scope and its own site's session.
+  const [binding] = useState(() => ({
+    sourceUrl: tab.source.url,
+    allowlistScope: tab.contentType === "live" ? "browser:live" : "browser:url",
+    agentDrivable: tab.capabilities.agentDrivable,
+  }));
+  const { sourceUrl, allowlistScope, agentDrivable } = binding;
 
   useEffect(() => {
     let cancelled = false;
@@ -442,7 +447,7 @@ function BrowserWebView({
       cancelled = true;
       if (resolved) release(resolved);
     };
-  }, [surfaceId, sourceUrl, allowlistScope, agentDrivable, attempt]);
+  }, [surfaceId, binding, attempt]);
 
   useEffect(() => {
     const webview = ref.current;
@@ -469,12 +474,32 @@ function BrowserWebView({
       });
     };
     const started = () => setLoadFailure(null);
+    // A load this tab asks for (a typed same-site address, Try again) owns
+    // its result: Electron's loadURL rejects on failure, and a newer or
+    // redirected navigation aborts it (-3), which is not a failure.
+    const navigate = (url: string): boolean => {
+      if (typeof webview.loadURL !== "function") return false;
+      setLoadFailure(null);
+      let pending: unknown;
+      try {
+        pending = webview.loadURL(url);
+      } catch (error) {
+        pending = Promise.reject(error);
+      }
+      void Promise.resolve(pending).catch((error: unknown) => {
+        const failure = loadRejection(error, url);
+        if (failure) setLoadFailure(failure);
+      });
+      return true;
+    };
+    navigators.set(surfaceId, navigate);
     webview.addEventListener("did-navigate", commitNavigation);
     webview.addEventListener("did-navigate-in-page", commitNavigation);
     webview.addEventListener("page-title-updated", commitNavigation);
     webview.addEventListener("did-fail-load", failed);
     webview.addEventListener("did-start-loading", started);
     return () => {
+      if (navigators.get(surfaceId) === navigate) navigators.delete(surfaceId);
       unregisterBrowserWebview(surfaceId, webview);
       webview.removeEventListener("did-navigate", commitNavigation);
       webview.removeEventListener("did-navigate-in-page", commitNavigation);
@@ -527,7 +552,14 @@ function BrowserWebView({
           <strong>Page did not load</strong>
           <span title={loadFailure.url}>{loadFailure.reason}</span>
           <span className="browser-load-failure-actions">
-            <Button onClick={() => ref.current?.reload?.()} type="button" variant="ghost">
+            <Button
+              onClick={() => {
+                // Retry the address that failed (reload would repeat the last page that committed).
+                if (!navigators.get(surfaceId)?.(loadFailure.url)) ref.current?.reload?.();
+              }}
+              type="button"
+              variant="ghost"
+            >
               Try again
             </Button>
             {httpFallback ? (
@@ -570,6 +602,21 @@ function isValidUrlInput(value: string): boolean {
   return normalizeBrowserUrl(value) != null;
 }
 
+/** Each mounted webview's owned load, by `<pane id>:<tab id>` (false: it cannot load an address). */
+const navigators = new Map<string, (url: string) => boolean>();
+
+/**
+ * A rejected loadURL as a failure to show, or null when the load was only
+ * aborted or superseded (ERR_ABORTED, -3: a redirect or a newer navigation).
+ */
+function loadRejection(error: unknown, url: string): { reason: string; url: string } | null {
+  const fields = (error && typeof error === "object" ? error : {}) as { code?: unknown; errno?: unknown; message?: unknown; url?: unknown };
+  const message = typeof fields.message === "string" ? fields.message : String(error);
+  const code = typeof fields.code === "string" ? fields.code : /\b(ERR_[A-Z_]+)\b/.exec(message)?.[1] ?? null;
+  if (code === "ERR_ABORTED" || fields.errno === -3 || /\(-3\)/.test(message)) return null;
+  return { reason: code ?? message, url: typeof fields.url === "string" && fields.url ? fields.url : url };
+}
+
 function registerBrowserWebview(id: string, webview: BrowserWebviewElement) {
   window.lensBrowserWebviews = {
     ...(window.lensBrowserWebviews ?? {}),
@@ -589,6 +636,6 @@ type BrowserWebviewElement = HTMLElement & {
   getURL?: () => string;
   goBack?: () => void;
   goForward?: () => void;
-  loadURL?: (url: string) => void;
+  loadURL?: (url: string) => Promise<void>;
   reload?: () => void;
 };

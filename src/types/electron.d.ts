@@ -104,7 +104,8 @@ declare global {
     lensBrowserWebviews?: Record<string, {
       goBack?: () => void;
       goForward?: () => void;
-      loadURL?: (url: string) => void;
+      /** Electron resolves when the load finishes and rejects when it fails or is aborted. */
+      loadURL?: (url: string) => Promise<void>;
       reload?: () => void;
     }>;
   }

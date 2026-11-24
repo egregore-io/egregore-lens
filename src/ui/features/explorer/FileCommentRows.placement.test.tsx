@@ -58,6 +58,7 @@ const BOB: CommentDeliveryTarget = {
 };
 
 type ReaderProps = {
+  marginKey?: string;
   readSaved?: () => Promise<{contents: string; truncated: boolean}>;
   contents: string;
   /** The saved file was read cut short (its last line is incomplete). */
@@ -72,7 +73,7 @@ type Saved = Awaited<ReturnType<NonNullable<ReaderProps["readSaved"]>>>;
 const fresh = (text: string): Saved => ({ contents: text, truncated: false });
 
 /** The reader's host as useFileReaderComments wires it: margin, panel and watch over one port. */
-function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus, readSaved }: ReaderProps) {
+function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus, readSaved, marginKey }: ReaderProps) {
   const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), []);
   const comments = useFileComments(port, PATH);
   const [focus, setFocus] = useState<FileCommentFocus | null>(initial);
@@ -84,9 +85,9 @@ function Reader({ contents, cutShort = false, delivery = null, initial = null, o
   const saved = { contents, truncated: cutShort };
   return (
     <>
-      <FileCommentMarks path={PATH} contents={contents} marks={comments.marks} focus={focus} onFocus={focusOn}>
+      {marginKey !== "source" && <FileCommentMarks key={marginKey} path={PATH} contents={contents} marks={comments.marks} focus={focus} onFocus={focusOn}>
         <SourceMappedMarkdown markdown={contents} />
-      </FileCommentMarks>
+      </FileCommentMarks>}
       {focus?.kind === "place" ? (
         <FileCommentPanel
           focus={focus}
@@ -160,6 +161,68 @@ afterEach(async () => {
 });
 
 describe("the placement a person chose", () => {
+  it("probe: adjacent duplicate must refuse ambiguous save", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "Only original Grace" } });
+    const changed = DOC.replace("| Test | Grace |", "| Test | Grace |\n| Test | Grace |");
+    view.rerender(<Reader contents={changed} />);
+    await waitFor(() => expect(screen.getAllByText("Grace")).toHaveLength(2));
+    await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle(); expect(opened().map(c=>c.args.subject)).toEqual([]);
+  });
+  it("probe: unmapped duplicate at old coordinate stays unproved", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "Only original Grace" } });
+    const changed = DOC.replace("# Plan", "# Different").replace("| Ship | Linus |", "| Test | Grace |").replace("Done.", "Other ending.");
+    view.rerender(<Reader contents={changed} />);
+    await waitFor(() => expect(screen.getAllByText("Grace")).toHaveLength(2));
+    await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle(); expect(opened().map(c=>c.args.subject)).toEqual([]);
+  });
+  it("probe: section changes outside storage limit are not exact match", async () => {
+    const doc = 'a'.repeat(5200)+' old tail';
+    const view = render(<Reader contents={doc}/>);
+    fireEvent.click(await screen.findByRole("button",{name:/Comment on this .*L1\)/}));
+    fireEvent.change(await composer(),{target:{value:"old tail"}});
+    view.rerender(<Reader contents={doc.replace('old tail','other tail')} />);
+    await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true});
+    await settle(); expect(opened().length).toBe(0);
+  });
+  it("probe: code exact focus is not widened on switch to rendered view", async () => {
+    const long = 'a'.repeat(5001);
+    const initial: FileCommentFocus = {kind:"place",path:PATH, exact:true,block:{kind:"block",start:1,end:1}, blocks:[],placement:{startLine:1,endLine:1,block:"block",anchor:""}};
+    render(<Reader contents={long} initial={initial}/>);
+    await settle(); await remeasure();
+    fireEvent.change(await composer(),{target:{value:"can't store"}});
+    fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true});
+    await settle(); expect(opened().length).toBe(0);
+  });
+  it("probe: no section after empty document", async () => {
+    const view = render(<Reader contents={DOC}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Comment on this table (L3–7)"}));
+    fireEvent.change(await composer(),{target:{value:"old table"}});
+    view.rerender(<Reader contents=""/>);
+    await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true});
+    await settle(); expect(opened().length).toBe(0);
+  });
+  it("probe: exact pick of one whole section moves to the unique matching coextensive inner table", async () => {
+    const quoted = "> | A | B |\n> | - | - |\n> | 1 | 2 |";
+    const doc = "# Start\n\n"+quoted+"\n\nDone.";
+    const view = render(<Reader contents={doc}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Comment on this table (L3–5)"}));
+    fireEvent.change(await composer(),{target:{value:"the table"}});
+    const moved = "# Other\n\nHere\n\n"+quoted+"\n\nOther.";
+    view.rerender(<Reader contents={moved}/>);
+    await screen.findByText("Here"); await remeasure(); await settle();
+    fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true});
+    await settle(); expect(opened().map(c=>c.args.subject)).toMatchObject([{startLine:5,endLine:7,block:"table"}]);
+  });
   it("review: a quote containing only a table still opens a header range on the table", async () => {
     const doc = ["> | Key | Value |", "> | --- | --- |", "> | Apple | Red |", "> | Pear | Green |"].join("\n");
     const onFocus = vi.fn();
@@ -365,6 +428,59 @@ describe("rows that cannot be stored whole", () => {
 });
 
 describe("a placement's own identity", () => {
+  it("Bob probe: a source-mode draft is not discarded on switching to preview", async () => {
+    const block = {start:1, end:1, kind:"block" as const};
+    const initial = {kind:"place" as const, path:PATH, block, blocks:[block], exact:true, intent:"create" as const, placement:{block:"block" as const, startLine:1, endLine:1, anchor:"# Plan"}};
+    const host = delivery();
+    const view = render(<Reader contents={DOC} marginKey="source" initial={initial} delivery={host}/>);
+    fireEvent.change(await composer(), {target:{value:"The heading"}});
+    await chooseBob();
+    view.rerender(<Reader contents={DOC} delivery={host}/>);
+    await remeasure(); await settle();
+    expect.soft((await composer()).value).toBe("The heading");
+    expect(screen.queryByRole("button", {name:"Send to bob"})).not.toBeNull();
+  });
+  it("Bob probe: two distinct drafts on identical rows do not both collapse onto the survivor", async () => {
+    const twin = DOC.replace("| Ship | Linus |", "| Ship | Linus |\n| Test | Grace |");
+    const host = delivery();
+    const view = render(<Reader contents={twin} delivery={host}/>);
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target:{value:"first Grace"}});
+    await chooseBob();
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L8)"}));
+    fireEvent.change(await composer(), {target:{value:"second Grace"}});
+    const after = twin.replace("| Test | Grace |\n", "");
+    view.rerender(<Reader contents={after} delivery={host}/>);
+    await remeasure(); await settle();
+    expect((await composer()).value).toBe("second Grace");
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L7)"}));
+    expect.soft((await composer()).value).toBe("second Grace");
+    expect(screen.queryByRole("button", {name:"Send to trisha"})).not.toBeNull();
+  });
+  it("Bob probe: remounting the margin must not let a stale table proof save into a fence", async () => {
+    const view = render(<Reader contents={DOC} marginKey="first"/>);
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target:{value:"For a row, not a code sample"}});
+    const fenced = DOC.replace("# Plan\n\n", "# Plan\n```md\n");
+    view.rerender(<Reader contents={fenced} marginKey="second"/>);
+    await remeasure(); await settle();
+    expect(screen.queryByRole("button", {name:"Comment on this row (L6)"})).toBeNull();
+    fireEvent.click(save());
+    await settle();
+    expect(opened()).toHaveLength(0);
+  });
+  it("Bob probe: toggling Preview -> Source -> Preview retains the selected recipient and draft", async () => {
+    const host = delivery();
+    const view = render(<Reader contents={DOC} marginKey="first" delivery={host}/>);
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target:{value:"For Grace"}});
+    await chooseBob();
+    view.rerender(<Reader contents={DOC} marginKey="second" delivery={host}/>);
+    await remeasure(); await settle();
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
+    expect.soft((await composer()).value).toBe("For Grace");
+    expect(screen.queryByRole("button", {name:"Send to bob"})).not.toBeNull();
+  });
   const delivery = (): CommentDelivery => ({
     targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId, assigneeLinkId: null, unavailableReason: null,
     send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
@@ -510,6 +626,59 @@ describe("a placement's own identity", () => {
     expect(opened()).toEqual([]);
     expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
     expect((await composer()).value).toBe("Grace tests");
+  });
+
+  it("gives a lost pick's draft back on an explicit pick of its text only when that pick is the one lost pick of that text", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "only Grace" } });
+    // First and last lines both changed: nothing around the edit proves where the row went.
+    const changed = DOC.replace("# Plan", "# Renamed").replace("Done.", "Finished.");
+    view.rerender(<Reader contents={changed} />);
+    await screen.findByText("Finished.");
+    await remeasure();
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    expect((await composer()).value).toBe("only Grace");
+    // A re-measure alone never proves it again.
+    await remeasure();
+    await settle();
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    // The person picks that row again: the one lost pick of this text comes back with its draft.
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    expect((await composer()).value).toBe("only Grace");
+    expect(save().disabled).toBe(false);
+  });
+
+  it("gives no draft back when two lost picks have the re-picked text", async () => {
+    const twin = DOC.replace("| Ship | Linus |", "| Ship | Linus |\n| Test | Grace |");
+    const view = render(<Reader contents={twin} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "first Grace" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L8)" }));
+    fireEvent.change(await composer(), { target: { value: "second Grace" } });
+    const changed = twin.replace("# Plan", "# Renamed").replace("Done.", "Finished.");
+    view.rerender(<Reader contents={changed} />);
+    await screen.findByText("Finished.");
+    await remeasure();
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    expect((await composer()).value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L8)" }));
+    expect((await composer()).value).toBe("");
+  });
+
+  it("does not save on an old proof while the reader shows the source and the file changed", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "row note" } });
+    // The margin is gone (source view) and the table is now inside a code fence; line 6 reads the same.
+    const fenced = DOC.replace("# Plan\n\n", "# Plan\n```md\n");
+    view.rerender(<Reader contents={fenced} marginKey="source" />);
+    await settle();
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    expect((await composer()).value).toBe("row note");
   });
 });
 

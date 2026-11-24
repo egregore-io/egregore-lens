@@ -188,9 +188,10 @@ describe("useDecisionNoteSender", () => {
     const decision = seed();
     backend.comments.hold("comments.threads_list");
     const host = delivery();
-    const view = renderHook((props: DecisionNoteSenderInput) => useDecisionNoteSender(props), {
-      initialProps: { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host },
-    });
+    const initialProps: DecisionNoteSenderInput = {
+      decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host,
+    };
+    const view = renderHook((props: DecisionNoteSenderInput) => useDecisionNoteSender(props), { initialProps });
     expect(view.result.current.ready).toBe(false);
     let early: Awaited<ReturnType<ReturnType<typeof useDecisionNoteSender>["send"]>> | undefined;
     await act(async () => {

@@ -84,14 +84,18 @@ export function ReferenceText({ text }: { text: string }) {
   let at = 0;
   for (const match of text.matchAll(CODE_SPAN)) {
     const start = match.index ?? 0;
-    const exact = left > 0 ? codeSpanReference(match[1]) : null;
+    const exact = codeSpanReference(match[1]);
     if (!exact || exact.url.startsWith(HOME_PATH_HREF)) continue;
+    // The prose before it spends the budget first: one budget, in document order.
     prose(at, start);
     const code = <code>{match[1]}</code>;
-    parts.push(exact.ref && exact.ref.kind !== "path"
-      ? <ReferenceLink key={`c${start}`} reference={exact.ref}>{code}</ReferenceLink>
-      : <MarkdownPathLink key={`c${start}`} href={exact.url}>{code}</MarkdownPathLink>);
-    left -= 1;
+    if (left <= 0) parts.push(<Fragment key={`c${start}`}>{code}</Fragment>);
+    else {
+      parts.push(exact.ref && exact.ref.kind !== "path"
+        ? <ReferenceLink key={`c${start}`} reference={exact.ref}>{code}</ReferenceLink>
+        : <MarkdownPathLink key={`c${start}`} href={exact.url}>{code}</MarkdownPathLink>);
+      left -= 1;
+    }
     at = start + match[0].length;
   }
   prose(at, text.length);

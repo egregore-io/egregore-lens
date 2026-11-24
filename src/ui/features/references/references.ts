@@ -278,7 +278,13 @@ const RAW_CLOSE = /^<\/(a|code|pre|kbd|samp|script|style|textarea|svg|math)\s*>/
  * title, which the Markdown sanitizer keeps (a data attribute it drops). The
  * renderer reads and removes it; it is never shown.
  */
-export const REFERENCE_TITLE = "lens-reference:";
+// A nonce made when this module loads: an author cannot write it, so an
+// authored title is never taken as proof that a link was generated.
+const MARK_NONCE =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+export const REFERENCE_TITLE = `lens-reference:${MARK_NONCE}:`;
 
 /** The kind a marked link carries, or null for an author's own link. */
 export function referenceMark(title: unknown): string | null {

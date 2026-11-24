@@ -1,4 +1,4 @@
-import { type ComponentProps, useEffect, useState, useSyncExternalStore } from "react";
+import { type ComponentProps, type ComponentType, createElement, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
 import { useLensRuntimeOptional } from "@/runtime";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
@@ -29,6 +29,22 @@ function ReferenceAwareLink(props: AnchorProps) {
   return <MarkdownPathLink {...props} />;
 }
 
+// A caller's own link renderer (the concierge, the wiki) gets the author's
+// links only: a generated reference is handled BEFORE it, in the budget.
+const withGenerated = new WeakMap<object, ComponentType<AnchorProps>>();
+
+function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<AnchorProps> {
+  let wrapped = withGenerated.get(caller);
+  if (!wrapped) {
+    wrapped = function CallerLinkAfterReferences(props: AnchorProps) {
+      if (referenceMark(props.title)) return <BudgetedReference {...props} />;
+      return createElement(caller, props);
+    };
+    withGenerated.set(caller, wrapped);
+  }
+  return wrapped;
+}
+
 function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
   void _mark;
@@ -41,18 +57,25 @@ function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorPr
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
 
-// The user's home, read once through the runtime, for `~/` paths.
-let home: Promise<string | null> | null = null;
+// The user's home, read once PER RUNTIME (a replaced runtime reads its own), for `~/` paths.
+const homes = new WeakMap<object, Promise<string | null>>();
 
 /** A `~/` path opens as the absolute path under the user's home; plain until that is known. */
 function HomePathLink({ path, children }: { path: string; children: AnchorProps["children"] }) {
   const runtime = useLensRuntimeOptional();
   const [root, setRoot] = useState<string | null>(null);
   useEffect(() => {
+    // Plain until THIS runtime answers; plain when it cannot.
+    setRoot(null);
     const read = runtime?.workspace?.getUserHomePath;
     if (!read) return;
     let live = true;
-    home ??= read().catch(() => null);
+    const workspace = runtime!.workspace as object;
+    let home = homes.get(workspace);
+    if (!home) {
+      home = read().catch(() => null);
+      homes.set(workspace, home);
+    }
     void home.then((value) => { if (live) setRoot(value ? value.replace(/\/+$/, "") : null); });
     return () => { live = false; };
   }, [runtime]);
@@ -115,6 +138,14 @@ export default function StreamdownMarkdown({
   BlockComponent,
 }: StreamdownMarkdownProps) {
   const markdownContent = linkifyBareLocalFilePaths(content);
+  const merged = useMemo(() => {
+    const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
+    return {
+      ...DEFAULT_MD_COMPONENTS,
+      ...components,
+      a: caller && typeof caller !== "string" ? generatedFirst(caller) : ReferenceAwareLink,
+    } as AssistantMarkdownComponents;
+  }, [components]);
   // Streamdown's memo does not compare plugins: a change of registered kinds
   // (rare: a plugin activating) renders the text afresh.
   const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
@@ -123,7 +154,7 @@ export default function StreamdownMarkdown({
     <ReferenceBudget>
       <Streamdown
         key={kindsRevision}
-        components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
+        components={merged}
         controls={false}
         plugins={plugins}
         remarkPlugins={REMARK_PLUGINS}

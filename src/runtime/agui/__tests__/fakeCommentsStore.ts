@@ -629,6 +629,10 @@ export function createFakeCommentsStore({
       door.listening = false;
       door.reason = reason;
     },
+    /** Announce a committed change, as the backend would after a write made elsewhere. */
+    notify(threadId: string, change: string) {
+      changed(requireThread("test.notify", threadId), change);
+    },
     /** Refuse every comments command, as a comment store refused at open. */
     refuse(reason: string) {
       refusal.reason = reason;

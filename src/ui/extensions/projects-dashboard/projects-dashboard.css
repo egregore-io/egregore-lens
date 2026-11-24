@@ -574,6 +574,13 @@
     gap: var(--lens-space-2);
   }
 
+  /* The shared ref and age marks carry grid areas of the compact row; here they flow. */
+  .lens-decision-card-head > .lens-projects-decision-ref,
+  .lens-decision-card-head > .lens-projects-decision-age {
+    grid-area: auto;
+    justify-self: auto;
+  }
+
   .lens-decision-card-title {
     margin: 0;
     color: var(--lens-text-primary);

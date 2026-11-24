@@ -4,6 +4,16 @@
 import { beforeEach, expect, it } from "vitest";
 import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
 import { statusStage } from "./ActionBoardShared";
+import { normalizeActionItem } from "./actionBoardModel";
+import { knownItemKind } from "@/stores/actionColumns/actionColumns";
+
+it("review: a local missing status uses the project's fallback, not a re-kinded todo", () => {
+  const base = builtInColumns("p1");
+  __actionColumnsTest.publish({ ...base, fallback_id: "backlog", columns: base.columns.map(c =>
+    c.id === "todo" ? { ...c, kind: "done" } : c.id === "backlog" ? { ...c, kind: "not_started" } : c) });
+  const item = normalizeActionItem({id:"a1", title:"Missing", egregoreProjectId:"p1"})!;
+  expect(knownItemKind(item)).toBe("not_started");
+});
 
 beforeEach(() => __actionColumnsTest.reset());
 

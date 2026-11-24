@@ -51,6 +51,13 @@ beforeEach(() => {
 });
 
 describe("plan-comment sync by column kind", () => {
+  it("review: a wiki ticket moved to another project never receives its old project's completion", async () => {
+    __actionColumnsTest.publish(shippedBoard());
+    __actionColumnsTest.publish(builtInActionColumns("p2"));
+    host.items = [{ ...existing("todo"), egregoreProjectId:"p2" }];
+    await syncPlanCommentActionItem({ doc, openCount: 0, projectId:"p1", live:()=>true });
+    expect(host.update).not.toHaveBeenCalled();
+  });
   it("closes into the board's done-kind column, never the literal done", async () => {
     __actionColumnsTest.publish(shippedBoard());
     host.items = [existing("todo")];

@@ -111,6 +111,37 @@ describe("Bob session successor independent controls", () => {
 });
 
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
+it("independent: delete acknowledgement after same-id recreate preserves the newer create", async () => {
+  const {deleteActionBoardItem,createActionBoardItem,readActionBoardItems}=await import("@/ui/extensions/action-board/actionBoardStore");
+  let ack!:()=>void;
+  const del=vi.fn(async(id:string)=>{backend.table.delete(id);await new Promise<void>(r=>ack=r)});
+  installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),delete:del as never},comments:domainCommentsRuntime()}));
+  const pending=deleteActionBoardItem("a1");
+  await createActionBoardItem(item("a1",{title:"Replacement"}));
+  expect(readActionBoardItems().find(i=>i.id==="a1")?.title).toBe("Replacement");
+  ack();
+  await pending;
+  expect(backend.table.get("a1")?.title).toBe("Replacement");
+  expect(readActionBoardItems().find(i=>i.id==="a1")?.title).toBe("Replacement");
+});
+it("independent: stale delete acknowledgement from A1 is ignored on A2", async () => {
+  const {deleteActionBoardItem,currentBoardVisit,readActionBoardItems}=await import("@/ui/extensions/action-board/actionBoardStore");
+  let ack!:()=>void;
+  const del=vi.fn(async(id:string)=>{backend.table.delete(id);await new Promise<void>(r=>ack=r)});
+  const a=createTestRuntime({actionItems:{...domainActionItemsRuntime(),delete:del as never},comments:domainCommentsRuntime()});
+  installLensRuntime(a);
+  const pending=deleteActionBoardItem("a1",{},currentBoardVisit()!);
+  installLensRuntime(createTestRuntime());
+  installLensRuntime(a);
+  backend.table.set("a1",item("a1",{title:"Current A2"}));
+  // Model an independent writer to the projection; no subsequent store write.
+  const {createExtensionStorage}=await import("@/ui/extensions/host");
+  createExtensionStorage("action-board").writeJson("items:cache:v2",[backend.table.get("a1")]);
+  expect(readActionBoardItems().find(i=>i.id==="a1")?.title).toBe("Current A2");
+  ack();
+  await pending;
+  expect(readActionBoardItems().find(i=>i.id==="a1")?.title).toBe("Current A2");
+});
 it("witness: a dashboard completion from A1 cannot cache into A2 after reinstalling the same runtime", async () => {
   const {readActionBoardItems} = await import("@/ui/extensions/action-board/actionBoardStore");
   const {registerActionBoardDashboardWidget} = await import("@/ui/extensions/action-board/ActionBoardDashboardWidget");
@@ -128,6 +159,7 @@ it("witness: a dashboard completion from A1 cannot cache into A2 after reinstall
   act(()=>{installLensRuntime(createTestRuntime());installLensRuntime(a);});
   await act(async()=>answer(item("a1",{title:"private A1 reply",status:"done"})));
   expect(readActionBoardItems().some(i=>i.title === "private A1 reply")).toBe(false);
+  expect((screen.getByRole("checkbox",{name:'Mark "Wire it" done'}) as HTMLInputElement).checked).toBe(false);
 });
 it("witness: the delete fence does not suppress new writes after legitimate same-id recreation", async () => {
   const {deleteActionBoardItem, createActionBoardItem, updateActionBoardItem, readActionBoardItems} = await import("@/ui/extensions/action-board/actionBoardStore");

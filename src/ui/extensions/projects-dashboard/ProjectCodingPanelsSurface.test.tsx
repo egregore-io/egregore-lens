@@ -426,5 +426,45 @@ describe("ProjectCodingPanelsSurface", () => {
       expect(screen.getByText(/task_list/).textContent).toMatch(/removed/);
       expect(host.updateActionItem).not.toHaveBeenCalled();
     });
+    it("independent: a refused resolved rollback never claims the entry removed", async () => {
+      host.__actionColumnsTest.publish(host.builtInActionColumns("p1"));
+      const invokeScaffold=vi.fn(async ({operation}:{operation:string})=>operation==="add"?{message:"Added t9: First ticket"}:{success:false,message:"locked"});
+      mount([ticket("t1","First ticket")],invokeScaffold);
+      await screen.findByText("First ticket");
+      act(()=>screen.getByText("First ticket").closest("label")!.querySelector("input")!.click());
+      await waitFor(()=>expect(screen.getByText(/task_list entry/)).toBeTruthy());
+      expect(screen.getByText(/task_list entry/).textContent).not.toMatch(/was removed again/);
+    });
+    it("independent: source moves a ticket P1 to P2 during add; the old checkbox must not mark P2 done", async () => {
+      host.__actionColumnsTest.publish(host.builtInActionColumns("p1"));
+      let release!:()=>void;
+      let notify!:()=>void;
+      let snapshot=[ticket("t1","First ticket")];
+      const gate=new Promise<void>(r=>release=r);
+      const invokeScaffold=vi.fn(async({operation}:{operation:string})=>{if(operation==="add"){await gate;return {message:"Added t9: First ticket"}}return {success:true}});
+      projectIntegrations.push(actionBoardSource({getSnapshot:()=>snapshot,subscribe:(f:()=>void)=>{notify=f;return ()=>{}},refresh:async()=>snapshot}));
+      const contract=codingContract();
+      contract.capabilities.scaffold.invokeScaffold=invokeScaffold as never;
+      render(<ProjectCodingPanelsSurface chat={null} contract={contract as any} extension={{id:"lens.projects"} as any} pane={{params:{projectId:"p1",sessionId:"s1"}} as any} surface={{id:"project-coding-panels"} as any} updateParams={vi.fn()}/>);
+      await screen.findByText("First ticket");
+      act(()=>screen.getByText("First ticket").closest("label")!.querySelector("input")!.click());
+      await waitFor(()=>expect(invokeScaffold).toHaveBeenCalled());
+      act(()=>{snapshot=[{...snapshot[0]!,egregoreProjectId:"p2"}];notify()});
+      expect(screen.queryByText("First ticket")).toBeNull();
+      await act(async()=>release());
+      expect(host.updateActionItem).not.toHaveBeenCalled();
+    });
+    it("independent: a session-linked No project ticket reads the unscoped board", async () => {
+      const {createTestRuntime}=await import("@/runtime/implementations/testRuntime");
+      const {installLensRuntime}=await import("@/runtime/LensRuntimeProvider");
+      const ai=createTestRuntime().actionItems;
+      const listColumns=vi.fn(async(s:string)=>host.builtInActionColumns(s));
+      installLensRuntime(createTestRuntime({actionItems:{...ai,listColumns}}));
+      const snapshot=[{...ticket("t1","Loose ticket"),egregoreProjectId:""}];
+      mount(snapshot,vi.fn());
+      await screen.findByText("Loose ticket");
+      await waitFor(()=>expect(listColumns).toHaveBeenCalled());
+      expect(listColumns.mock.calls.map(([s])=>s)).toContain("");
+    });
   });
 });

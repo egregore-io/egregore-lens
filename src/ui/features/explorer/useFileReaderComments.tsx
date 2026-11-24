@@ -103,6 +103,14 @@ export function useFileReaderComments({
     setSourceBlocked(null);
   }, [path]);
   const close = useCallback(() => setFocus(null), []);
+  // A fresh read of the saved file (also refreshing what the reader shows).
+  const readSaved = useCallback(async () => {
+    if (!path) return null;
+    const read = (await refreshFile(path)) as Partial<WorkspaceFileReadResult> | null | undefined;
+    return read && read.path === path && typeof read.contents === "string" && read.binary !== true
+      ? { contents: read.contents, truncated: read.truncated === true }
+      : null;
+  }, [path, refreshFile]);
   const margin = useMemo<FileReaderComments | null>(
     () => (path ? { path, marks: comments.marks, focus, onFocus: setFocus, onSourceBlock: setSourceBlocked } : null),
     [comments.marks, focus, path],
@@ -124,6 +132,7 @@ export function useFileReaderComments({
       contents={file?.contents ?? null}
       truncated={file?.truncated === true}
       sourceBlocked={sourceBlocked}
+      readSaved={readSaved}
       onClose={close}
       onFocus={setFocus}
     />

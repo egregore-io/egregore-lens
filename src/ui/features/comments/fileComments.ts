@@ -44,6 +44,13 @@ export type FileCommentFocus =
        * still holds that text there.
        */
       exact?: boolean;
+      /**
+       * Opened on these threads (a range's Open comments): the panel shows
+       * exactly this set, by identity, wherever their comments are now.
+       */
+      threadAliases?: readonly string[];
+      /** What the action that opened it asked for: a new comment, or the threads there. */
+      intent?: "create" | "open";
     }
   | { kind: "changes"; path: string; changeAlias?: string }
   /** Open this thread's block (resolved by the margin, which knows the blocks). */

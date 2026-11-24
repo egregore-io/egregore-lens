@@ -69,6 +69,17 @@ describe("code line comments", () => {
   });
 });
 
+describe("open and create intents", () => {
+  it("opening several threads spans their saved lines and keeps their identities; creating says so", () => {
+    const marks = [mark("TH-1", { startLine: 2, endLine: 2 }), mark("TH-3", { startLine: 6, endLine: 7 })];
+    const open = codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 1, end: 9 }, marks, threadAliases: ["TH-1", "TH-3"] });
+    expect(open).toMatchObject({ intent: "open", threadAlias: "TH-1", threadAliases: ["TH-1", "TH-3"], block: { start: 2, end: 7 } });
+    const create = codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 4, end: 4 }, marks });
+    expect(create.intent).toBe("create");
+    expect(create.threadAliases).toBeUndefined();
+  });
+});
+
 describe("a truthful anchor", () => {
   it("keeps a leading blank line, so an unchanged file does not move the comment", () => {
     const placement = codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 3, end: 4 }, marks: [] }).placement;

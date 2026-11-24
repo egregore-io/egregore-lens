@@ -97,6 +97,13 @@ export type CommentThreadsProps = {
    * hint; Save stays off). Replies to existing threads are unaffected.
    */
   newThreadBlocked?: string | null;
+  /**
+   * Checked when a new thread is saved, before anything is written (a fresh
+   * read of what it is about): a reason refuses, keeping the draft.
+   */
+  checkBeforeNew?: () => Promise<string | null>;
+  /** The panel was opened to write a new comment: its composer opens at once. */
+  startNewThread?: boolean;
 };
 
 // undefined while initial reads are pending, [] for Save only.
@@ -138,6 +145,8 @@ function CommentThreadsPanel({
   threadFilter,
   scope,
   newThreadBlocked = null,
+  checkBeforeNew,
+  startNewThread = false,
 }: CommentThreadsProps) {
   const runtimePort = useRuntimeCommentsPort();
   const port = givenPort === undefined ? runtimePort : givenPort;
@@ -179,6 +188,9 @@ function CommentThreadsPanel({
   const canPage = storeRefused === null;
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(local, null);
+  // What the panel is on now, for an answer that arrives after an await.
+  const latestRef = useRef({ owner, newKey, blocked: newThreadBlocked });
+  latestRef.current = { owner, newKey, blocked: newThreadBlocked };
   const taskId = compact && subject.kind === "task" ? subject.taskId : null;
   const contextThreadId = useInitialCommentThread(taskId);
   const requestedThread = initialThreadRef ?? contextThreadId;
@@ -190,9 +202,16 @@ function CommentThreadsPanel({
   const replyThread = selectedId || requestedThread
     ? visibleThreads.find((entry) => entry.thread.id === selectedId)
     : visibleThreads.find((entry) => entry.thread.state === "open");
+  // Opened to write a new comment: its composer opens at once, also beside existing threads.
+  useEffect(() => {
+    if (startNewThread) setComposingNew(local);
+  }, [local, startNewThread]);
   const showNewComposer =
     canWrite &&
     (composingNew === local || (state.phase === "ready" && !state.loadError && visibleThreads.length === 0));
+  // The save-time check of a new thread: in progress, and its last refusal for this draft.
+  const [checkingNew, setCheckingNew] = useState(false);
+  const [newRefusal, setNewRefusal] = useState<{ key: string; reason: string } | null>(null);
 
   // A project row can point past the first page of this task's discussions.
   const { loadOlderThreads } = threads;
@@ -370,7 +389,27 @@ function CommentThreadsPanel({
   const sendNew = async () => {
     const body = readCommentDraft(drafts, newKey);
     // The host's refusal as of this render: checked again at the moment of saving.
-    if (!body.trim() || newTarget === undefined || newThreadBlocked) return;
+    if (!body.trim() || newTarget === undefined || newThreadBlocked || checkingNew) return;
+    if (checkBeforeNew) {
+      // A fresh check of what the thread is about, before anything is written.
+      // Its answer counts only if the panel is still on the same owner and
+      // selection when it arrives; either way the draft stays until saved.
+      const ownerAtStart = owner;
+      const keyAtStart = newKey;
+      setCheckingNew(true);
+      let reason: string | null;
+      try {
+        reason = await checkBeforeNew();
+      } catch {
+        reason = "Lens could not check what this comment is about. Try again.";
+      } finally {
+        setCheckingNew(false);
+      }
+      const now = latestRef.current;
+      if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return;
+      setNewRefusal(reason ? { key: keyAtStart, reason } : null);
+      if (reason) return;
+    }
     const intent = sendIntent.capture();
     const result = await threads.startThread(body, newTarget.length && delivery ? { targets: newTarget, delivery } : undefined);
     sendIntent.settle(intent, result);
@@ -577,7 +616,7 @@ function CommentThreadsPanel({
             label={visibleThreads.length ? "First comment of a new comment thread" : "Start a comment thread"}
             {...composerLabels("Send first comment of a new comment thread", newTarget)}
             value={readCommentDraft(drafts, newKey)}
-            busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked)}
+            busy={state.openingThread || newTarget === undefined || Boolean(newThreadBlocked) || checkingNew}
             acknowledgement={null}
             onChange={(text) => {
               if (compact) setComposingNew(local);
@@ -585,7 +624,7 @@ function CommentThreadsPanel({
             }}
             onSend={() => void sendNew()}
             target={picker(newKey, newTarget)}
-            note={newThreadBlocked || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
+            note={newThreadBlocked || (newRefusal?.key === newKey ? newRefusal.reason : null) || (staleChoice(newKey) ? CHOOSE_AGAIN : deliveryNote)}
             onCancel={
               visibleThreads.length
                 ? () => setComposingNew((current) => (current === local ? null : current))

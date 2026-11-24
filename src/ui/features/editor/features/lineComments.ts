@@ -69,8 +69,8 @@ export type LineComments = { threads: readonly LineThread[]; blocked?: string | 
 export type LineCommentOptions = {
   /** False while the host offers no comments here: the feature stays inert. */
   enabled: () => boolean;
-  /** Start a thread on `range`, or open a thread by its alias. */
-  onLineRangeComment: (range: LineRange, threadAlias?: string) => void;
+  /** Start a new thread on `range` (no aliases), or open these threads by identity. */
+  onLineRangeComment: (range: LineRange, threadAliases?: readonly string[]) => void;
 };
 
 /** The chosen lines as anchor and head (anchor is where the click started). */
@@ -304,7 +304,7 @@ class LineThreadMarker extends GutterMarker {
     mark.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      view.state.facet(lineCommentOptions)?.onLineRangeComment({ start: first.start, end: first.end }, first.alias);
+      view.state.facet(lineCommentOptions)?.onLineRangeComment({ start: first.start, end: first.end }, this.threads.map((thread) => thread.alias));
     });
     box.append(mark);
     return box;
@@ -466,7 +466,7 @@ function commentControl(
       "cm-lens-line-comment-open",
       `Open comments on ${lines}, ${count}`,
       first.drift === "drifted" ? ICON_DRIFT : ICON_THREAD,
-      () => options()?.onLineRangeComment(range, first.alias),
+      () => options()?.onLineRangeComment(range, threads.map((thread) => thread.alias)),
     ));
   } else {
     const slot = document.createElement("span");

@@ -23,7 +23,7 @@ import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
-import { codeLineRefusal } from "./codeLineComments";
+import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
   blockKey,
   blockName,
@@ -63,13 +63,19 @@ export type FileCommentPanelProps = {
    * thread on exact lines waits, even in a panel opened before.
    */
   sourceBlocked?: string | null;
+  /**
+   * A fresh read of the saved file (the exact lines are checked against it
+   * when a new comment is saved, not against what was shown); null or a
+   * failure is unreadable.
+   */
+  readSaved?: () => Promise<{ contents: string; truncated: boolean } | null>;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
 };
 
 export function FileCommentPanel({
-  focus, marks, port, delivery, projectId, contents, truncated, sourceBlocked, onClose, onFocus,
+  focus, marks, port, delivery, projectId, contents, truncated, sourceBlocked, readSaved, onClose, onFocus,
 }: FileCommentPanelProps) {
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
@@ -79,18 +85,37 @@ export function FileCommentPanel({
   // The thread it was opened on is shown by its identity, wherever its
   // comment sits now. Exact lines show the threads that start in them, and
   // only those; a rendered block shows the threads whose section it is.
+  const opened = focus.threadAliases;
   const inBlock = useCallback(
     (thread: CommentThreadView) => {
+      // Opened on a set of threads: exactly that set, by identity.
+      if (opened?.length) return opened.includes(thread.alias);
       if (thread.alias === threadAlias) return true;
       if (!focus.exact) return threadInBlock(thread, block, blocks);
       const location = thread.location;
       return Boolean(location && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
     },
-    [block, blocks, focus.exact, path, threadAlias],
+    [block, blocks, focus.exact, opened, path, threadAlias],
   );
   const newThreadBlocked = focus.exact
     ? sourceBlocked || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
     : null;
+  // At save: the exact lines against a fresh read of the file.
+  const checkBeforeNew = useMemo(
+    () => (focus.exact && readSaved
+      ? async () => {
+          let saved: { contents: string; truncated: boolean } | null;
+          try {
+            saved = await readSaved();
+          } catch {
+            saved = null;
+          }
+          if (!saved) return CODE_LINE_REFUSALS.unreadable;
+          return codeLineRefusal(saved.contents, placement, { truncated: saved.truncated });
+        }
+      : undefined),
+    [focus.exact, placement, readSaved],
+  );
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
@@ -163,6 +188,8 @@ export function FileCommentPanel({
         scope={`${blockKey(block)}${placement.quote ? `#${placement.quote}` : ""}`}
         initialThreadRef={focus.threadAlias}
         newThreadBlocked={newThreadBlocked}
+        checkBeforeNew={checkBeforeNew}
+        startNewThread={focus.intent === "create"}
         label={`Comments on ${lines}`}
       />
     </aside>

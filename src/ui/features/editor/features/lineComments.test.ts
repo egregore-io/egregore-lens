@@ -125,7 +125,7 @@ describe("the comment control and thread marks", () => {
     expect(marks.map((mark) => mark.getAttribute("aria-label"))).toEqual(["1 comment on L2–3", "drifted"]);
     expect(marks[1]!.dataset).toMatchObject({ state: "resolved", drift: "drifted" });
     marks[0]!.click();
-    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 2, end: 3 }, "TH-1");
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 2, end: 3 }, ["TH-1"]);
   });
 
   it("keeps marks and the choice on their text when lines are inserted above", () => {
@@ -273,7 +273,7 @@ describe("when comments are off or blocked", () => {
     expect(lineCommentsBlocked(view.state)).toBe("Save the file to comment on its lines");
     expect(onLineRangeComment).not.toHaveBeenCalled();
     view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-mark")!.click();
-    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 2, end: 3 }, "TH-1");
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 2, end: 3 }, ["TH-1"]);
 
     view.dispatch({ effects: setLineComments.of({ threads: [thread({})], blocked: null }) });
     view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!.click();
@@ -311,7 +311,7 @@ describe("keyboard and assistive technology", () => {
       for (const button of hidden.querySelectorAll<HTMLElement>("button, [tabindex]")) expect(button.tabIndex).toBe(-1);
     }
     open.click();
-    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 }, "TH-1");
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 }, ["TH-1"]);
     add.click();
     expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 });
     add.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -331,10 +331,24 @@ describe("keyboard and assistive technology", () => {
     const add = view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!;
     expect(add.getAttribute("aria-disabled")).toBe("true");
     open.click();
-    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 5, end: 5 }, "TH-1");
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 5, end: 5 }, ["TH-1"]);
     // The gutter mark itself is not covered: the control's row leaves its slot to it.
     const tip = add.closest<HTMLElement>(".cm-lens-line-comment-tip")!;
     expect(getComputedStyle(tip).pointerEvents).toBe("none");
+  });
+
+  it("Open comments on a range opens every thread it names, by identity", () => {
+    const { view, onLineRangeComment } = mount();
+    view.dispatch({
+      effects: [
+        setLineThreads.of([thread({ start: 1, end: 1, alias: "TH-1" }), thread({ start: 3, end: 3, alias: "TH-3" })]),
+        setLineChoice.of({ anchor: 1, head: 3 }),
+      ],
+    });
+    const open = view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-open")!;
+    expect(open.getAttribute("aria-label")).toBe("Open comments on lines 1 to 3, 2 comment threads");
+    open.click();
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 1, end: 3 }, ["TH-1", "TH-3"]);
   });
 
   it("the control sits at the choice's head (its visible end), also for a backward selection", () => {

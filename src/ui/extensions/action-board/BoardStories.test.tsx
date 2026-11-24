@@ -55,7 +55,7 @@ describe("story cards", () => {
     const input = within(card).getByRole("textbox", { name: "Subtask title" });
     fireEvent.change(input, { target: { value: "First slice" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(onCreateSubtask).toHaveBeenCalledWith(expect.objectContaining({ id: "solo" }), "First slice");
+    expect(onCreateSubtask).toHaveBeenCalledWith(expect.objectContaining({ id: "solo" }), "First slice", expect.objectContaining({ target: "solo" })); // adapted: the intent taken when the field opened
   });
 
   it("the list view shows stories and standalone rows only", () => {
@@ -79,7 +79,7 @@ describe("stories in the default list", () => {
     const input = within(row as HTMLElement).getByRole("textbox", { name: "Subtask title" });
     fireEvent.change(input, { target: { value: "Slice four" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(onCreateSubtask).toHaveBeenCalledWith(expect.objectContaining({ id: "story" }), "Slice four");
+    expect(onCreateSubtask).toHaveBeenCalledWith(expect.objectContaining({ id: "story" }), "Slice four", expect.objectContaining({ target: "story" })); // adapted: the intent taken when the field opened
   });
 
   it("a search that matches only a subtask shows its story with that subtask revealed", () => {

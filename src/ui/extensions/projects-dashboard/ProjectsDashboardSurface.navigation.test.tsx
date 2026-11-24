@@ -77,6 +77,8 @@ vi.mock("@/runtime", () => ({
   // The Action Board card view's detail reads through its store, which takes
   // the runtime when there is one.
   useLensRuntimeOptional: () => null,
+  // No runtime is ever installed here: one visit (the board gesture intent reads it).
+  lensRuntimeVisit: () => 0,
 }));
 
 vi.mock("@/ui/design/primitives", async (importOriginal) => ({
@@ -133,6 +135,14 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     firstActionColumnOfKind: original.firstActionColumnOfKind,
     isActionItemDropped: original.isActionItemDropped,
     __actionColumnsTest: original.__actionColumnsTest,
+    // The board gesture intent and dispatch are real (board feature successor).
+    BoardGestureRefused: original.BoardGestureRefused,
+    NO_DONE_COLUMN: original.NO_DONE_COLUMN,
+    boardIntentCurrent: original.boardIntentCurrent,
+    captureBoardIntent: original.captureBoardIntent,
+    dispatchBoardGesture: original.dispatchBoardGesture,
+    doneColumnOf: original.doneColumnOf,
+    reportBoardGesture: original.reportBoardGesture,
     CommentThreads,
     TaskDiscussionMark,
     TaskDiscussionSummaries,

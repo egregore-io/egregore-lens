@@ -26,6 +26,15 @@ vi.mock("@/ui/design/primitives", () => ({
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   isActionItemDone: (await importOriginal<typeof import("@/ui/extensions/host")>()).isActionItemDone,
   isActionItemOpen: (await importOriginal<typeof import("@/ui/extensions/host")>()).isActionItemOpen,
+  // The board gesture intent and the done-kind resolution are real (board feature successor).
+  NO_DONE_COLUMN: (await importOriginal<typeof import("@/ui/extensions/host")>()).NO_DONE_COLUMN,
+  boardIntentCurrent: (await importOriginal<typeof import("@/ui/extensions/host")>()).boardIntentCurrent,
+  captureBoardIntent: (await importOriginal<typeof import("@/ui/extensions/host")>()).captureBoardIntent,
+  dispatchBoardGesture: (await importOriginal<typeof import("@/ui/extensions/host")>()).dispatchBoardGesture,
+  doneColumnOf: (await importOriginal<typeof import("@/ui/extensions/host")>()).doneColumnOf,
+  useActionColumnScopes: (await importOriginal<typeof import("@/ui/extensions/host")>()).useActionColumnScopes,
+  __actionColumnsTest: (await importOriginal<typeof import("@/ui/extensions/host")>()).__actionColumnsTest,
+  builtInActionColumns: (await importOriginal<typeof import("@/ui/extensions/host")>()).builtInActionColumns,
   addProjectPlanComment: vi.fn(),
   createExtensionStorage: () => ({
     readText: () => "repo-1",
@@ -45,6 +54,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   updateActionItem: vi.fn(),
 }));
 
+import * as host from "@/ui/extensions/host";
 import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
 
 function codingContract() {
@@ -80,6 +90,7 @@ describe("ProjectCodingPanelsSurface", () => {
     mockGetProject.mockReset();
     mockListActionItems.mockReset();
     mockProjectGitChanges.mockReset();
+    vi.mocked(host.updateActionItem).mockReset();
     mockGetProject.mockResolvedValue({
       id: "p1",
       name: "Project",
@@ -298,5 +309,55 @@ describe("ProjectCodingPanelsSurface", () => {
     expect(await screen.findByText("No assigned tickets or active plan steps.")).toBeTruthy();
     expect(screen.queryByText(/Could not load action items/)).toBeNull();
     expect(mockListActionItems).not.toHaveBeenCalled();
+  });
+
+  // Lane controls (board feature successor): completing a ticket here goes to
+  // its board's done-KIND column, resolved BEFORE the task_list mirror.
+  describe("completing a session ticket", () => {
+    async function completeFirst(columns: ReturnType<typeof host.builtInActionColumns> | null) {
+      if (columns) host.__actionColumnsTest.publish(columns);
+      else host.__actionColumnsTest.reset();
+      const snapshot = [ticket("t1", "First ticket")];
+      projectIntegrations.push(actionBoardSource({ getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: async () => snapshot }));
+      const contract = codingContract();
+      const invokeScaffold = vi.fn(async ({ operation }: { operation: string }) =>
+        operation === "add" ? { message: "Added t9: First ticket" } : { success: true });
+      contract.capabilities.scaffold.invokeScaffold = invokeScaffold as never;
+      render(
+        <ProjectCodingPanelsSurface
+          chat={null}
+          contract={contract as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+          surface={{ id: "project-coding-panels" } as any}
+          updateParams={vi.fn()}
+        />,
+      );
+      await screen.findByText("First ticket");
+      const box = screen.getByText("First ticket").closest("label")!.querySelector("input")!;
+      act(() => box.click());
+      return invokeScaffold;
+    }
+
+    it("writes the board's done-kind column (a re-kinded board: shipped, not the literal done)", async () => {
+      const result = host.builtInActionColumns("p1");
+      const invokeScaffold = await completeFirst({
+        ...result,
+        columns: result.columns.flatMap((column) => column.id !== "done"
+          ? [column]
+          : [{ ...column, kind: "active" as const }, { ...column, id: "shipped", name: "Shipped" }]),
+      });
+      await waitFor(() => expect(host.updateActionItem).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(host.updateActionItem).mock.calls[0]![0]).toBe("t1");
+      expect(vi.mocked(host.updateActionItem).mock.calls[0]![1]).toMatchObject({ status: "shipped" });
+      expect(invokeScaffold).toHaveBeenCalled();
+    });
+
+    it("with no done-kind column read, refuses before mirroring anything and says why", async () => {
+      const invokeScaffold = await completeFirst(null);
+      expect(await screen.findByText(host.NO_DONE_COLUMN)).toBeTruthy();
+      expect(invokeScaffold).not.toHaveBeenCalled();
+      expect(host.updateActionItem).not.toHaveBeenCalled();
+    });
   });
 });

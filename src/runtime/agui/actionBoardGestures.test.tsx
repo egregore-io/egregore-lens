@@ -9,8 +9,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
-import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
-import { ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { resetProjectTabBoardScopesForTest, writeSelectedActionId } from "@/ui/extensions/action-board/actionBoardStore";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { ActionBoardDetailSurface, ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { KanbanBoard } from "@/ui/extensions/action-board/ActionBoardViews";
 import { __actionColumnsTest, builtInColumns } from "@/ui/extensions/action-board/actionBoardColumns";
 import { installLensRuntime } from "../LensRuntimeProvider";
@@ -186,5 +187,53 @@ describe("column administration across scopes (positive)", () => {
     fireEvent.click(within(screen.getByRole("group", { name: "Delete In Progress" })).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(del).toHaveBeenCalled());
     expect(del.mock.calls.map((call) => call.slice(0, 2))).toEqual([["p2", "in_progress"]]);
+  });
+});
+
+describe("the task detail's writes carry the detail as displayed", () => {
+  function Detail() {
+    useGlobalAguiBridge();
+    return <ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} />;
+  }
+
+  async function openStatusMenu() {
+    writeSelectedActionId("a1");
+    render(<Detail />);
+    const status = await screen.findByRole("button", { name: /^Change status/ });
+    fireEvent.keyDown(status, { key: "Enter" });
+    return screen.findByRole("menuitem", { name: "Done" });
+  }
+
+  it("a status change displayed on A and chosen after B is installed writes nowhere", async () => {
+    const done = await openStatusMenu();
+    const updateB = vi.fn(async (id: string) => item(id));
+    act(() => {
+      install({ update: updateB });
+      fireEvent.click(done);
+    });
+    await flush();
+    expect(updateB).not.toHaveBeenCalled();
+    expect(backend.state.updateCalls).toEqual([]);
+  });
+
+  it("a status change on the same visit is saved (positive control)", async () => {
+    fireEvent.click(await openStatusMenu());
+    await waitFor(() => expect(backend.state.updateCalls.at(-1)).toEqual({ id: "a1", patch: { status: "done" } }));
+  });
+
+  it("Delete displayed on A and pressed after B is installed deletes nothing on B", async () => {
+    writeSelectedActionId("a1");
+    render(<Detail />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("tab", { name: "More" }));
+    const remove = await screen.findByRole("button", { name: "Delete" });
+    const deleteB = vi.fn(async () => undefined);
+    act(() => {
+      install({ delete: deleteB });
+      fireEvent.click(remove);
+    });
+    await flush();
+    expect(deleteB).not.toHaveBeenCalled();
+    expect(backend.table.has("a1")).toBe(true);
   });
 });

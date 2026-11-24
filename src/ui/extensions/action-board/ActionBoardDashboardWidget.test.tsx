@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentType } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ExtensionHost,
   PersistedActionItem,
@@ -93,6 +93,9 @@ function renderWidget(actions: PersistedActionItem[]) {
 }
 
 describe("Action Board dashboard widget", () => {
+  // Adapted (lane): these existing tests read p1's board as the built-ins
+  // (done is the done kind); Bob's test above published a re-kinded board.
+  beforeEach(() => __actionColumnsTest.publish(builtInColumns("p1")));
   it("uses the stored status label even while an action waits on the user", () => {
     const item = { ...action({ status: "in_progress" }), metadata: { waiting_on: "user" } };
     renderWidget([item]);

@@ -24,6 +24,7 @@ import type {
   ProjectMeta,
 } from "../../implementations/tauriDomains";
 import { createFakeCommentsStore } from "./fakeCommentsStore";
+import { builtInColumns } from "@/stores/actionColumns/actionColumns";
 
 /** As lens/domains/projects/action_decisions.py (C43). */
 const DECISION_BOUNDS = {
@@ -569,6 +570,12 @@ export function createFakeActionItemsBackend() {
   async function invoke(command: string, args: Record<string, unknown>) {
     state.calls.push({ command, args: clone(args) });
     switch (command) {
+      // As action_columns.py for a scope nobody customised: the seven built-in
+      // columns, Todo as the start column (the board's columns are then read,
+      // so "done" resolves to the scope's done-kind column).
+      case "projects.action_columns_list": {
+        return builtInColumns(typeof args.project_scope === "string" ? args.project_scope : "");
+      }
       case "projects.list_projects": {
         state.projectListCalls += 1;
         const listed = [...projectMeta.values()].map(clone);

@@ -180,7 +180,7 @@ it("independent: Projects outline reports a refused Mark done",async()=>{
 it("independent: delayed move cannot reinsert a subsequently deleted ticket on same visit", async () => {
   const {deleteActionBoardItem} = await import("@/ui/extensions/action-board/actionBoardStore");
   let answer!: (row:PersistedActionItem)=>void;
-  const update=vi.fn((id:string,patch:any)=>new Promise<PersistedActionItem>(r=>answer=r));
+  const update=vi.fn((_id:string,_patch:any)=>new Promise<PersistedActionItem>(r=>answer=r));
   const remove=vi.fn(async (id:string) => {backend.table.delete(id);});
   const ai={...domainActionItemsRuntime(),update,delete: remove,remove};
   installLensRuntime(createTestRuntime({actionItems:ai as any,comments:domainCommentsRuntime()}));
@@ -195,7 +195,7 @@ it("independent: delayed move cannot reinsert a subsequently deleted ticket on s
 });
 it("independent: A's delayed refusal is not displayed on B",async()=>{
   let refuse!: (error:Error)=>void;
-  const update=vi.fn(()=>new Promise((r,j)=>refuse=j));
+  const update=vi.fn(()=>new Promise((_r,j)=>refuse=j));
   installLensRuntime(createTestRuntime({actionItems:{...domainActionItemsRuntime(),update:update as any},comments:domainCommentsRuntime()}));
   const board=render(<GlobalBoard initial={{view:"list",projectId:"p1",project:"Project One"}}/>);
   await flush();

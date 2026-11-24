@@ -265,13 +265,16 @@ const LEGACY_STATUS: Record<string, ActionStatus> = {
 
 /**
  * The status as served: the backend serves a column id of the ticket's scope
- * (an unknown or legacy stored value already reads as one), so any id is
- * kept. A legacy alias (older local rows, before they reach the store) reads
- * as its column; a missing value reads as `todo`.
+ * (an unknown or legacy stored value already reads as one), so the id is
+ * kept exactly as served. A legacy alias (older local rows, before they reach
+ * the store) reads as its column. A missing or unrecognised value stays as
+ * it is (missing: ""): the scope's columns resolve it (an id the board lacks
+ * reads as the board's fallback column), never an invented `todo` (Bob
+ * 2026-11-24: with todo re-kinded done, an invented todo reads as DONE).
  */
 export function normalizeActionStatus(value: unknown): ActionStatus {
-  const id = typeof value === "string" ? value.trim() : "";
-  return LEGACY_STATUS[id] ?? (id || "todo");
+  if (typeof value !== "string") return "";
+  return LEGACY_STATUS[value] ?? value;
 }
 
 export function normalizeAssignee(value: unknown): ActionAssignee {

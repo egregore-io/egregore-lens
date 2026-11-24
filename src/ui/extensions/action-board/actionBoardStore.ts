@@ -559,7 +559,9 @@ export async function deleteActionBoardItem(
 ): Promise<void> {
   // A delete bound to a visit is sent only from that visit, through its door.
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
-  const owner = visit?.door ?? currentBoardOwner();
+  // Applied only on the exact visit it was SENT on (given, or current at the send).
+  const sentOn = visit ?? currentBoardVisit();
+  const owner = sentOn?.door ?? currentBoardOwner();
   // The delete takes its place in the item's write order: it supersedes every
   // write sent BEFORE it (a late move reply never puts the ticket back), and
   // nothing sent after it (a genuine same-id recreation and its edits apply;
@@ -569,12 +571,15 @@ export async function deleteActionBoardItem(
   try {
     if (visit) await visit.door.delete(id, options);
     else await deleteActionItem(id, options);
-    if (owner) {
-      const applied = ledger(writesApplied, owner);
-      applied.set(id, Math.max(applied.get(id) ?? 0, order));
-    }
-    // Only the owner it was sent to, still current, drops it from the cache.
-    if (currentBoardOwner() !== owner) return;
+    if (!owner) return;
+    // Its reply counts only on its own visit and only if no LATER write of
+    // the item was applied meanwhile: then (and only then) its place in the
+    // order is recorded and the row leaves the cache. A stale reply (A1 on
+    // A2, or after a same-id recreation) changes nothing.
+    if (!isBoardVisitCurrent(sentOn)) return;
+    const applied = ledger(writesApplied, owner);
+    if (order <= (applied.get(id) ?? 0)) return;
+    applied.set(id, order);
     try {
       localRevision += 1;
       writeCachedItems(readCachedItems().filter((item) => item.id !== id));

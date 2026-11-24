@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -190,7 +191,10 @@ export function ProjectCodingPanelsSurface({
   // Every ticket's board is read BEFORE the open filter (a ticket whose column
   // turns out open is never hidden for good), and the filter runs again when
   // a column's kind arrives: whether a ticket is open is its column's KIND.
-  useActionColumnScopes(actionItems.map((item) => item.egregoreProjectId || projectId || ""));
+  useActionColumnScopes(actionItems.map((item) => item.egregoreProjectId || ""));
+  // The tickets as they are NOW: a completion resolves its ticket against them after each await.
+  const actionItemsRef = useRef(actionItems);
+  actionItemsRef.current = actionItems;
   const columnsRevision = useActionColumnsRevision();
   const sessionActionItems = useMemo(
     () => codingSessionActionItems(actionItems, sessionId, projectId),
@@ -560,19 +564,29 @@ export function ProjectCodingPanelsSurface({
       if (!boardIntentCurrent(intent)) return;
       setTaskBusy(item.id);
       setTaskError("");
-      /** The owner is the same and `doneTo` is still the board's done-kind column. */
-      const holds = () => boardIntentCurrent(intent) && doneColumnOf(scope) === doneTo;
+      // After every await: the ticket is still on this panel in the project it
+      // was checked in (resolved NOW, not from the row as rendered), and doneTo
+      // is still its board's done-kind column.
+      const MOVED_AWAY = "This task moved to another project while it was being completed: it was not marked done.";
       const REKINDED = `${NO_DONE_COLUMN} (The board's done column changed while this was being completed.)`;
+      const currentScopeOf = () => {
+        const now = actionItemsRef.current.find((candidate) => candidate.id === item.id);
+        return now ? now.egregoreProjectId || "" : null;
+      };
+      const stillHolds = () => {
+        if (currentScopeOf() !== scope) throw new Error(MOVED_AWAY);
+        if (doneColumnOf(scope) !== doneTo) throw new Error(REKINDED);
+      };
       let mirrored = "";
       let mirrorCompleted = false;
       try {
         mirrored = await addScaffoldTask(item.title, item.acceptance_criteria || item.description);
         if (!boardIntentCurrent(intent)) return;
-        if (!holds()) throw new Error(REKINDED);
+        stillHolds();
         await completeScaffoldTask(mirrored);
         mirrorCompleted = true;
         if (!boardIntentCurrent(intent)) return;
-        if (!holds()) throw new Error(REKINDED);
+        stillHolds();
         await dispatchBoardGesture(intent, () => updateActionItem(item.id, {
           status: doneTo,
           completedAt: Date.now(),
@@ -582,7 +596,10 @@ export function ProjectCodingPanelsSurface({
             completed_from: "project-coding",
             completed_session_id: sessionId,
           },
-        }), { writable: () => (doneColumnOf(scope) === doneTo ? null : REKINDED) });
+        }), {
+          writable: () => (doneColumnOf(scope) === doneTo ? null : REKINDED),
+          currentScope: currentScopeOf,
+        });
         if (!boardIntentCurrent(intent)) return;
         setTaskRefreshToken((current) => current + 1);
       } catch (error) {
@@ -590,11 +607,19 @@ export function ProjectCodingPanelsSurface({
         if (!boardIntentCurrent(intent)) return;
         let mirror = "";
         if (mirrored) {
+          // The removal's OUTCOME decides what is said, not only whether it threw:
+          // a resolved refusal ({success: false}) or an unreadable answer is no rollback.
+          const stays = `stays ${mirrorCompleted ? "completed" : "pending"}`;
           try {
-            await invokeScaffold("task_list", "remove", { id: mirrored });
-            mirror = ` Its task_list entry ${mirrored} was removed again.`;
-          } catch {
-            mirror = ` Its task_list entry ${mirrored} could not be removed and stays ${mirrorCompleted ? "completed" : "pending"}.`;
+            const removed = await invokeScaffold("task_list", "remove", { id: mirrored });
+            const confirmed = Boolean(removed && typeof removed === "object" && (removed as { success?: unknown }).success === true);
+            mirror = codingScaffoldResultFailed(removed)
+              ? ` Its task_list entry ${mirrored} could not be removed (${scaffoldResultMessage(removed, "refused")}) and ${stays}.`
+              : confirmed
+                ? ` Its task_list entry ${mirrored} was removed again.`
+                : ` Lens could not confirm that its task_list entry ${mirrored} was removed; it may still be ${mirrorCompleted ? "completed" : "pending"}.`;
+          } catch (removal) {
+            mirror = ` Its task_list entry ${mirrored} may not have been removed (${errorMessage(removal, "no answer")}); it may still be ${mirrorCompleted ? "completed" : "pending"}.`;
           }
           if (!boardIntentCurrent(intent)) return;
         }

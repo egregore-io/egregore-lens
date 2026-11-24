@@ -1,4 +1,5 @@
 import {
+  boardIntentCurrent,
   captureBoardIntent,
   countedActionItems,
   dispatchBoardGesture,
@@ -55,9 +56,14 @@ function ActionsWidget({
 }: ProjectDashboardWidgetRenderProps) {
   // Completions are marked locally so the row strikes through at once; the
   // store write then reaches the dashboard's actions prop, which drops it.
+  // The mark is keyed by the visit the check was made on (shown only on that
+  // visit), and cleared when that visit's write settles on another visit or
+  // is refused: after A1 to B to A2 the A2 row is unticked and usable again.
   const [completedIds, setCompletedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const shownVisit = captureBoardIntent("", "").visit;
+  const markOf = (visit: number, id: string) => `${visit}\u0000${id}`;
   // Every scope shown is read: "done" is each ticket's board's done-KIND column.
   useActionColumnScopes(actions.map(itemScope));
   // The checkbox carries the row's displayed intent. "Done" is resolved
@@ -74,16 +80,18 @@ function ActionsWidget({
       setRefusal(NO_DONE_COLUMN);
       return;
     }
+    const mark = markOf(intent.visit, item.id);
     const restore = () => setCompletedIds((current) => {
       const next = new Set(current);
-      next.delete(item.id);
+      next.delete(mark);
       return next;
     });
-    setCompletedIds((current) => new Set(current).add(item.id));
+    setCompletedIds((current) => new Set(current).add(mark));
     // The store binds the write to the visit it is sent on (inside the
-    // dispatch: the check's own visit), so an A1 reply never caches into A2.
+    // dispatch: the check's own visit), so an A1 reply never caches into A2;
+    // a reply that settles after Lens moved on clears the mark too.
     const pending = dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { status: doneTo }));
-    pending.catch(restore);
+    pending.then(() => { if (!boardIntentCurrent(intent)) restore(); }, restore);
     reportBoardGesture(intent, pending, setRefusal, refusalWords);
   };
   const openExtensionSurface = useOpenExtensionSurface();
@@ -115,7 +123,7 @@ function ActionsWidget({
   const actionRow = (item: PersistedActionItem) => (
     <ActionRow
       key={item.id}
-      completed={completedIds.has(item.id)}
+      completed={completedIds.has(markOf(shownVisit, item.id))}
       item={item}
       onComplete={completeAction}
       onOpen={openDetail}

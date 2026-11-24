@@ -35,7 +35,8 @@ describe("action item track normalisation", () => {
     const { trackId, ref, ...rest } = normalizeActionItem(legacy) as ActionItem;
     expect(trackId).toBeNull();
     expect(ref).toBeNull();
-    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row" });
+    // Adapted (board successor 3, Bob ruling (a)): a missing status stays missing (""), never an invented "todo".
+    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "" });
   });
 });
 

@@ -125,7 +125,9 @@ export type PlanCommentSyncResult =
   /** The board's columns are not read, or it has no column of the needed kind: nothing written. */
   | "unavailable"
   /** The project or visit it started on is gone: nothing written. */
-  | "stopped";
+  | "stopped"
+  /** The ticket now belongs to another project: nothing written. */
+  | "moved";
 
 /**
  * Keep a plan's "reply to N plan comments" ticket on its project's board
@@ -159,6 +161,10 @@ export async function syncPlanCommentActionItem({
   if (actionColumnsState(projectId) !== "loaded") return "unavailable";
   const fallback = actionColumnsFor(projectId).fallback_id;
   const existing = items.find((item) => item.id === actionId);
+  // The ticket's CURRENT project is checked before any patch: a ticket moved
+  // to another project gets no write from this one (no completion with this
+  // board's columns and no text), even with identical column ids.
+  if (existing && (existing.egregoreProjectId || "") !== projectId) return "moved";
   const done = existing ? actionItemKind(existing) === "done" : false;
   if (openCount > 0) {
     const next = buildPlanCommentActionItem({ doc, openCount, projectId, status: fallback });

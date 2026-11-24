@@ -923,3 +923,54 @@ def rewind_main(home: Path, to: str) -> None:
 
 def payload_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# --- Bob's hold at 234b95f0 ----------------------------------------------------------
+
+
+def _tree_with(home: Path, parent: str, changes: dict[str, str]) -> str:
+    index = home / GIT_DIR / "fixture-index"
+    env = {"GIT_INDEX_FILE": str(index)}
+    try:
+        home_git(home, "read-tree", parent, extra_env=env)
+        for path, text in changes.items():
+            blob = home_git(home, "hash-object", "-w", "--stdin", input=text.encode("utf-8"))
+            home_git(home, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", extra_env=env)
+        return home_git(home, "write-tree", extra_env=env)
+    finally:
+        index.unlink(missing_ok=True)
+
+
+def _commit(home: Path, tree: str, parents: list[str], message: str) -> str:
+    args = [arg for parent in parents for arg in ("-p", parent)]
+    return home_git(
+        home, "commit-tree", tree, *args, "-m", message,
+        extra_env={"GIT_AUTHOR_NAME": NEON[0], "GIT_AUTHOR_EMAIL": NEON[1]},
+    )
+
+
+def merge_hiding_a_change(home: Path, page: str = "plans/a.md", other: str = "docs/b.md") -> dict[str, str]:
+    """From the current tip (page = Y): main changes page to Z; a side branch keeps Y and changes
+    another page; a merge takes the side's tree, so page is Y again. `git log <tip>..main -- page`
+    then prints nothing although the main line went Y, Z, Y. main is moved to the merge; the real
+    index is not touched."""
+    base = branch_tip(home) or ""
+    z = _commit(home, _tree_with(home, base, {page: "# Z, changed on main\n"}), [base], "main changes the page")
+    side_tree = _tree_with(home, base, {other: "# a side branch change\n"})
+    s = _commit(home, side_tree, [base], "the side keeps the page")
+    m = _commit(home, side_tree, [z, s], "the merge takes the side's version")
+    home_git(home, "update-ref", BRANCH_REF, m, base)
+    return {"base": base, "z": z, "side": s, "merge": m}
+
+
+def failing_at_call(runner: Any, subcommand: str, nth: int, exc_factory: Callable[[], BaseException]) -> InterceptingRunner:
+    """Fail only the nth call of the named step (1-based)."""
+    seen: list[int] = [0]
+
+    def before(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == subcommand:
+            seen[0] += 1
+            if seen[0] == nth:
+                raise exc_factory()
+
+    return InterceptingRunner(runner, before=before)

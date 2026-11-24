@@ -170,6 +170,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45, two corrections Bob asked for at 234b95f0: a merge
+  anywhere in the range declines the continuity and order proofs (a
+  path log follows one side of a merge), and a failed traversal is not
+  an empty range; the ledger and the operation evidence keep the queue
+  sequence, so a predecessor stays provable after its queue entry is
+  closed.
+
 - 2026-11-24 — C45 corrections after Bob accepted the smaller Story 1 and
   held e051ac72: a lost `update-ref` reply counts as moved only when the
   branch reads the new commit (old read back is `unknown`, kept, never

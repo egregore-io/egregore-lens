@@ -216,6 +216,19 @@ class HistoryDiff:
     added: int
     removed: int
     truncated: bool
+
+class LedgerEntry:             # one line of .git/lens/ledger.jsonl, read back by ledger(home)
+    repository: str
+    ref: str
+    commit: str
+    parent: str | None
+    path: str
+    action_id: str
+    seq: int                   # the queue sequence allocated to this save, kept after the queue entry is gone
+    sha256: str                # of the bytes, or "deletion"
+    mode: str
+    writer: str
+    saved_at: int
 ```
 
 Functions: `classify(home, rel_path)`, `GitRunner(home, *, path_env=None)`,
@@ -227,7 +240,8 @@ Functions: `classify(home, rel_path)`, `GitRunner(home, *, path_env=None)`,
 `finish_partial(home, action_id, *, confirmed, runner)`,
 `observe(home, *, now_ms, runner, read_page=None)`,
 `history(home, rel_path, *, runner, limit=50, before=None)`,
-`diff(home, rel_path, commit, *, runner)`. Errors: `ForbiddenGitCommand`,
+`diff(home, rel_path, commit, *, runner)`, `ledger(home)` (read-only; the
+ledger's lines in order). Errors: `ForbiddenGitCommand`,
 `GitFailed`, `HistoryRefused`. Only `Exception` subclasses become outcomes;
 a process that dies (simulated by a `BaseException`) leaves its evidence.
 
@@ -394,9 +408,16 @@ A save's **order is proved** only when both hold, on every attempt:
    --is-ancestor`), or the base saw `main` unborn; a `main` rewound behind
    the base or replaced by other history is not proof, even when the range
    between them looks empty;
-2. every commit in `<base tip>..main` that changed the page is a commit
+2. the range `<base tip>..main` contains no merge commit (`rev-list
+   --merges <base tip>..main` prints nothing); a merge anywhere in the
+   range declines the proof, since a path log follows only one side of a
+   merge (Y, then Z on `main`, then a merge that takes a side branch's Y
+   leaves the path log empty); a traversal that fails or times out is not
+   an empty range;
+3. every commit in `<base tip>..main` that changed the page is a commit
    Lens's ledger records for one of the base's queued saves, matching its
-   action id, queue sequence AND payload digest.
+   action id, queue sequence AND payload digest (the ledger keeps the
+   sequence after the queue entry is gone).
 
 Then the save was made on the version now at the tip. In every other case
 (no base, `source="none"`, a rewind, a replacement, a commit by anyone else
@@ -475,8 +496,9 @@ page has a change staged in git", index and `HEAD` untouched.
 4. **Prepare and record evidence**: copy `.git/index` (or an empty index) to
    `ops/<op>.index`, change only the page's row, write the copy's bytes into
    the held lock and sync. Then write `ops/<op>.json` durably: repository
-   identity, ref, old tip, new commit, path, action, old and new index
-   entry, the bytes' SHA-256 or deletion, the base, phase `prepared`.
+   identity, ref, old tip, new commit, path, action, queue sequence, old
+   and new index entry, the bytes' SHA-256 or deletion, the base, phase
+   `prepared`.
 5. **Move the ref**: `update-ref -m "lens: capture <path>" refs/heads/main
    <new> <old>`. If git reports that the old value did not match, the ref
    did not move: Lens removes its own lock and evidence, and on rebuild
@@ -497,8 +519,9 @@ page has a change staged in git", index and `HEAD` untouched.
    `unknown`, "HEAD changed during capture; check git status" (plumbing
    that rewrites `HEAD` without the index lock is not excluded). Otherwise
    append the commit to `ledger.jsonl` (repository identity, ref, commit,
-   parent, path, action, SHA-256 or deletion, mode, writer, `saved_at_ms`),
-   remove the queue entry and the evidence, and return `recorded`.
+   parent, path, action, queue sequence, SHA-256 or deletion, mode, writer,
+   `saved_at_ms`), synced, BEFORE removing the queue entry and the evidence,
+   and return `recorded`.
 
 The index lock stops git commands that take it (staging, committing,
 checking out, switching, merging) between steps 2 and 6. It does not stop
@@ -526,12 +549,16 @@ complete one, and does nothing unless, under the publication exclusion and
 a NEWLY created `index.lock` (so any stale lock has first been removed by a
 person), all of these hold: the evidence names this repository identity and
 `refs/heads/main`; its commit is an ancestor of `main`; the checkout is
-eligible; historical continuity is proved, meaning no commit after it
-changed the page (`log <commit>..main -- <page>` is empty; an equal entry at
-the tip is not enough, since Y, Z, Y gives the same entry after two later
-commits); and the page's full index entry is exactly the evidence's old
-entry. Then it changes only that row, publishes the index, closes as in step
-7 and returns `recorded`. If the page's index entry is the new entry, or
+eligible; historical continuity is proved, meaning the range
+`<commit>..main` contains no merge (`rev-list --merges` prints nothing) and
+no commit in it changed the page (`log <commit>..main -- <page>` prints
+nothing); an equal entry at the tip is not enough (Y, Z, Y), a merge in the
+range declines the proof (a merge taking a side branch's Y hides Z from the
+path log), and a traversal that fails or times out proves nothing; and the
+page's full index entry is exactly the evidence's old entry. Then it
+changes only that row, publishes the index, closes as in step 7 (the ledger
+line carries the queue sequence from the evidence) and returns
+`recorded`. If the page's index entry is the new entry, or
 something newer a person staged, it changes nothing, keeps that staging and
 returns `recorded` (the historical fact), with the reason "your staged
 change to this page was kept". If continuity cannot be proved, or any other
@@ -591,7 +618,8 @@ restore is an outside change like any other.
 
 `history`, `diff`, `repository_state`, `inventory` and `save_base` are
 read-only. They run only `rev-parse`, `symbolic-ref -q HEAD`, `log` (one
-path, on `main`), `merge-base --is-ancestor`, `cat-file -e`, `cat-file -t`,
+path, on `main`), `rev-list --merges <a>..<b>`, `merge-base --is-ancestor`,
+`cat-file -e`, `cat-file -t`,
 `cat-file -s`, `ls-tree <commit> -- <path>`, `ls-files -s -- <paths>`,
 `check-ignore --no-index -- <paths>`, `diff-files --name-only -- <paths>`,
 `diff-index --cached --name-only HEAD --`, `diff --name-only <a> <b> --
@@ -765,9 +793,10 @@ and adds section 9's for the home's own `.git` only.
   claimed.
 - **I18** Order is bound at save: an older save never lands over a newer
   version, whatever order captures arrive in or rebuilds happen; the base
-  must be an ancestor of `main` and predecessors are bound by action,
-  sequence and payload digest; unproved order publishes nothing; a reused
-  action id is rejected.
+  must be an ancestor of `main`, the range must hold no merge, and
+  predecessors are bound by action, sequence and payload digest, the
+  sequence kept in the ledger after close; unproved order publishes
+  nothing; a reused action id is rejected.
 - **I19** Retry evidence is Lens's ledger, bound to repository, ref, path,
   action, bytes and commit; a repeated action returns its original receipt;
   commit text is never evidence.
@@ -805,6 +834,8 @@ exclusion and paused before or after its ref update.
 | Fixture | Self-test (green now) | Rule tests |
 |---|---|---|
 | paused publishers in a second process | `test_fixture_paused_publisher_pauses_and_resumes` | `test_a_publisher_paused_before_its_ref_update_excludes_every_other`, `test_a_publisher_paused_after_its_ref_update_is_never_finished_by_another` (I15) |
+| a merge on `main` that restores the side's Y | `test_fixture_merge_hiding_a_change_from_the_path_log` | `test_a_merge_in_the_range_declines_the_continuity_proof` (I14, I18) |
+| the queue sequence after close | `test_fixture_locks_block_git` | `test_the_ledger_keeps_the_queue_sequence_after_close` (I18) |
 | crash before and after the ref moved; Y, Z, Y on the page | `test_fixture_runner_wrappers_fail_crash_and_move_the_tip`, `test_fixture_crash_before_and_lost_result_wrappers` | `test_crash_before_evidence_waits_and_crash_after_evidence_stays_unknown`, `test_crash_after_the_ref_update_is_partial_and_left_alone`, `test_finishing_is_explicit_and_conditional`, `test_finish_never_repairs_over_a_newer_same_page_commit`, `test_finish_needs_proved_continuity_not_an_equal_entry` (I14) |
 | a lost `update-ref` result, read back new, or moved and reset to old | `test_fixture_crash_before_and_lost_result_wrappers`, `test_fixture_lost_result_after_a_reset_and_a_sentinel` | `test_a_lost_ref_update_result_is_reconciled_not_discarded`, `test_a_lost_ref_update_result_reset_to_old_stays_unknown` (I16) |
 | reverse arrival of two saves | (save_base) | `test_reverse_arrival_never_puts_an_older_save_on_top` (I18) |

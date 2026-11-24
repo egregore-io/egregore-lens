@@ -1495,3 +1495,72 @@ def test_publication_never_replaces_a_git_folder_that_appears(home: Path, action
     sentinel = home / fx.GIT_DIR
     assert sentinel.is_dir() and not any(sentinel.iterdir()), "what appeared is left exactly as it was"
     assert not list(home.glob(".git.lens-tmp-*")), "Lens removed only its own temporary folder"
+
+
+# --- Bob's hold at 234b95f0: merges decline the proof; the ledger keeps the sequence --------
+
+
+def test_fixture_merge_hiding_a_change_from_the_path_log(home: Path) -> None:
+    fx.init_repository(home)
+    made = fx.merge_hiding_a_change(home)
+    assert fx.home_git(home, "log", "--format=%H", f"{made['base']}..{fx.BRANCH_REF}", "--", "plans/a.md") == ""
+    assert fx.home_git(home, "rev-list", "--merges", f"{made['base']}..{fx.BRANCH_REF}") == made["merge"]
+    assert fx.blob_id_at(home, made["merge"], "plans/a.md") == fx.blob_id_at(home, made["base"], "plans/a.md")
+    assert fx.blob_at(home, made["z"], "plans/a.md") == b"# Z, changed on main\n", "Z did happen on main"
+
+    class Dummy:
+        def run(self, subcommand: str, *args: str, **kwargs: Any) -> bytes:
+            return b"ok"
+
+    second = fx.failing_at_call(Dummy(), "commit-tree", 2, lambda: RuntimeError("second"))
+    assert second.run("commit-tree") == b"ok"
+    with pytest.raises(RuntimeError, match="second"):
+        second.run("commit-tree")
+    assert second.run("commit-tree") == b"ok"
+
+
+@NOT_BUILT
+@pytest.mark.parametrize("proof", ["finish", "order"])
+def test_a_merge_in_the_range_declines_the_continuity_proof(home: Path, proof: str) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    if proof == "finish":
+        _crash_after_ref_update(nh, home, runner, "act-merge")
+        (home / fx.GIT_DIR / "index.lock").unlink()
+        fx.merge_hiding_a_change(home)
+        rows, tip = fx.index_listing(home), fx.branch_tip(home)
+        outcome = nh.finish_partial(home, "act-merge", confirmed=True, runner=runner)
+        assert outcome.state == "partial", "a merge in the range: continuity not proved"
+    else:
+        base = nh.save_base(home, "plans/a.md", runner=runner)
+        fx.merge_hiding_a_change(home)
+        rows, tip = fx.index_listing(home), fx.branch_tip(home)
+        outcome = save(nh, home, "plans/a.md", "# Plan A\n\nsaved on Y\n", "act-merge-order", runner, base=base)
+        assert outcome.state == "pending" and "order unproved" in outcome.reason
+    assert (fx.index_listing(home), fx.branch_tip(home)) == (rows, tip), "index and ref unchanged"
+
+
+@NOT_BUILT
+@pytest.mark.parametrize("close", ["normal", "finish"])
+def test_the_ledger_keeps_the_queue_sequence_after_close(home: Path, close: str) -> None:
+    nh = door()
+    runner = enrolled(nh, home)
+    if close == "finish":
+        _crash_after_ref_update(nh, home, runner, "act-a")
+        seq_a = {p.action_id: p.seq for p in nh.history(home, "plans/a.md", runner=runner).pending}["act-a"]
+        (home / fx.GIT_DIR / "index.lock").unlink()
+        assert nh.finish_partial(home, "act-a", confirmed=True, runner=runner).state == "recorded"
+    else:
+        lock = fx.hold_index_lock(home)
+        assert save(nh, home, "plans/a.md", "first A\n", "act-a", runner).state == "pending"
+        seq_a = {p.action_id: p.seq for p in nh.history(home, "plans/a.md", runner=runner).pending}["act-a"]
+        base_b = nh.save_base(home, "plans/a.md", runner=runner)
+        assert save(nh, home, "plans/a.md", "then B\n", "act-b", runner, base=base_b).state == "pending"
+        lock.unlink()
+        second_fails = fx.failing_at_call(runner, "commit-tree", 2, lambda: nh.GitFailed("B fails this time"))
+        assert [o.state for o in nh.capture_pending(home, runner=second_fails)] == ["recorded", "failed"]
+        assert "act-a" not in {p.action_id for p in nh.history(home, "plans/a.md", runner=runner).pending}
+        reopened = nh.GitRunner(home)  # A is closed: B's proof must come from the ledger
+        assert [o.state for o in nh.capture_pending(home, runner=reopened)] == ["recorded"]
+    entries = {entry.action_id: entry for entry in nh.ledger(home)}
+    assert entries["act-a"].seq == seq_a, "the persisted sequence is A's allocated one"

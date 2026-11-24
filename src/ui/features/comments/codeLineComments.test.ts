@@ -95,6 +95,16 @@ describe("a truthful anchor", () => {
     expect(codeLineRefusal(control, bell)).toBe(CODE_LINE_REFUSALS.unstorable);
   });
 
+  it("a truncated file's last line is incomplete, so it is not exact source", () => {
+    const shown = ["one", "two", "thr"].join("\n"); // "three…" cut by the preview limit
+    const last = codeLineFocus({ path: PATH, contents: shown, range: { start: 2, end: 3 }, marks: [], truncated: true }).placement;
+    expect(last.anchor).toBe("");
+    expect(codeLineRefusal(shown, last, { truncated: true })).toBe(CODE_LINE_REFUSALS.truncated);
+    const earlier = codeLineFocus({ path: PATH, contents: shown, range: { start: 1, end: 2 }, marks: [], truncated: true }).placement;
+    expect(earlier.anchor).toBe("one\ntwo");
+    expect(codeLineRefusal(shown, earlier, { truncated: true })).toBeNull();
+  });
+
   it("refuses a new comment once the saved file changed under the chosen lines", () => {
     const placement = codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 6, end: 6 }, marks: [] }).placement;
     expect(codeLineRefusal(CONTENTS, placement)).toBeNull();

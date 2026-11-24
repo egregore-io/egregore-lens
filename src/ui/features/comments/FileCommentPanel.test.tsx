@@ -121,6 +121,44 @@ describe("file comment panel", () => {
     expect((await within(panel).findByRole("article")).textContent).toContain("Moved by an external edit");
   });
 
+  it("exact lines show only threads that start in them: a thread arriving elsewhere stays out", async () => {
+    await fileThread(4, 4, "On line four");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, exact: true,
+      block: { start: 1, end: 1, kind: "code" }, blocks: [{ start: 1, end: 1, kind: "code" }],
+      placement: { startLine: 1, endLine: 1, block: "code", anchor: "x" },
+    };
+    render(<FileCommentPanel focus={focus} contents={"x\n\n\ny\n"} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    expect(await screen.findByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.queryByText("On line four")).toBeNull();
+    expect(screen.queryAllByRole("article")).toEqual([]);
+  });
+
+  it("the viewer's refusal (what is shown is not the saved file) holds a new comment at save time", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, exact: true,
+      block: { start: 1, end: 1, kind: "code" }, blocks: [{ start: 1, end: 1, kind: "code" }],
+      placement: { startLine: 1, endLine: 1, block: "code", anchor: "x" },
+    };
+    const { rerender } = render(
+      <FileCommentPanel focus={focus} contents="x" marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Hm" } });
+    expect((screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement).disabled).toBe(false);
+    // The panel was opened while the editor matched; then the draft changed.
+    rerender(
+      <FileCommentPanel focus={focus} contents="x" sourceBlocked={CODE_LINE_REFUSALS.unsaved} marks={[]} port={port}
+        onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    expect((screen.getByRole("button", { name: "Save comment" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.unsaved })).toBeTruthy();
+  });
+
   it("refuses a new comment on exact lines the saved file no longer holds, and says why", async () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     const focus: Extract<FileCommentFocus, { kind: "place" }> = {

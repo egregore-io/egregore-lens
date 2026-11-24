@@ -32,6 +32,8 @@ export type FileCommentsState = {
    * `projectId` means "not known yet", not "outside every project".
    */
   projectSettled: boolean;
+  /** The file's threads have been read at least once (`marks` is not just "not yet"). */
+  loaded: boolean;
   /** Re-read the threads now (after a local write). */
   refresh: () => void;
 };
@@ -43,6 +45,8 @@ type State = {
   marks: readonly FileCommentMark[];
   projectId: string | null;
   settled: boolean;
+  /** The threads of `path` have been read at least once. */
+  loaded: boolean;
 };
 
 export function useFileComments(
@@ -50,7 +54,7 @@ export function useFileComments(
   path: string | null,
   onFileChanged?: () => void,
 ): FileCommentsState {
-  const [state, setState] = useState<State>({ path: null, marks: NO_MARKS, projectId: null, settled: false });
+  const [state, setState] = useState<State>({ path: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false });
   const changed = useRef(onFileChanged);
   changed.current = onFileChanged;
   const generation = useRef(0);
@@ -73,8 +77,8 @@ export function useFileComments(
     if (seq !== generation.current) return;
     hasMarks.current = marks.length > 0;
     setState((current) => current.path === path
-      ? { ...current, marks }
-      : { path, marks, projectId: null, settled: false });
+      ? { ...current, marks, loaded: true }
+      : { path, marks, projectId: null, settled: false, loaded: true });
   }, [path, port]);
 
   /** The file's project is known now (`projectId` given) or cannot be learned. */
@@ -84,7 +88,7 @@ export function useFileComments(
       const next = projectId === undefined ? (same ? current.projectId : null) : projectId;
       return same && current.settled && current.projectId === next
         ? current
-        : { path, marks: same ? current.marks : NO_MARKS, projectId: next, settled: true };
+        : { path, marks: same ? current.marks : NO_MARKS, projectId: next, settled: true, loaded: same && current.loaded };
     });
   }, [path]);
 
@@ -147,6 +151,7 @@ export function useFileComments(
     marks: state.path === path ? state.marks : NO_MARKS,
     projectId: state.path === path ? state.projectId : null,
     projectSettled: state.path === path && state.settled,
+    loaded: state.path === path && state.loaded,
     refresh,
   };
 }

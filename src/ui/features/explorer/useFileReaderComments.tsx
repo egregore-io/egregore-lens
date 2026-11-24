@@ -4,7 +4,9 @@
 // linked folder holds it, else the active project) and owns what the side
 // pane shows.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
@@ -94,15 +96,24 @@ export function useFileReaderComments({
   // agents it offers; a linked folder's project is the backend's to find.
   const subjectProjectId = comments.projectId ? null : projectId;
   const [focus, setFocus] = useState<FileCommentFocus | null>(null);
+  // The code view's refusal of new exact-line comments (draft differs from the saved file).
+  const [sourceBlocked, setSourceBlocked] = useState<string | null>(null);
   useEffect(() => {
     setFocus((current) => (current && current.path === path ? current : null));
+    setSourceBlocked(null);
   }, [path]);
   const close = useCallback(() => setFocus(null), []);
   const margin = useMemo<FileReaderComments | null>(
-    () => (path ? { path, marks: comments.marks, focus, onFocus: setFocus } : null),
+    () => (path ? { path, marks: comments.marks, focus, onFocus: setFocus, onSourceBlock: setSourceBlocked } : null),
     [comments.marks, focus, path],
   );
   const current = focus && focus.path === path ? focus : null;
+  // A thread asked for by alias that is not among the loaded threads (the
+  // newest 200) is reported, never silently dropped.
+  const missingThread = current?.kind === "thread" && comments.loaded
+    && !comments.marks.some((mark) => mark.thread.alias === current.threadAlias)
+    ? current.threadAlias
+    : null;
   const panel = current?.kind === "place" ? (
     <FileCommentPanel
       focus={current}
@@ -111,9 +122,22 @@ export function useFileReaderComments({
       delivery={delivery}
       projectId={subjectProjectId}
       contents={file?.contents ?? null}
+      truncated={file?.truncated === true}
+      sourceBlocked={sourceBlocked}
       onClose={close}
       onFocus={setFocus}
     />
+  ) : missingThread ? (
+    <aside className="lens-file-comment-panel" aria-label="File comments">
+      <header className="lens-file-comment-panel-head">
+        <p className="lens-file-comment-panel-lines" role="status">
+          {missingThread} is not among this file&apos;s loaded comments.
+        </p>
+        <IconButton aria-label="Close comments" title="Close comments" variant="ghost" onClick={close}>
+          <X aria-hidden="true" />
+        </IconButton>
+      </header>
+    </aside>
   ) : current?.kind === "changes" ? (
     <FileChangeLog
       path={current.path}

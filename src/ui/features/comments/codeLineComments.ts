@@ -33,12 +33,21 @@ export type CodeLineThread = {
 /** Why a new comment cannot be placed on these lines (hover and spoken text). */
 export const CODE_LINE_REFUSALS = {
   unsaved: "Save the file to comment on its lines",
+  changedOnDisk: "The file changed on disk while you edit it. Discard your edits to comment on it.",
+  truncated: "The end of this file is not loaded, so its last line is incomplete. Choose earlier lines.",
   blank: "Blank lines cannot hold a comment. Choose lines with text.",
   lineTooLong: `This line is longer than ${ANCHOR_MAX_CHARS} characters and cannot hold a comment.`,
   tooManyLines: `These lines are longer than ${ANCHOR_MAX_CHARS} characters together. Choose fewer lines.`,
   unstorable: "These lines hold control characters a comment cannot store. Choose other lines.",
   changed: "The file changed under these lines. Choose them again.",
 } as const;
+
+/** How the saved file was read: a truncated preview's last line is cut short. */
+export type SavedSource = { truncated?: boolean };
+
+function cutShort(lines: readonly string[], end: number, source: SavedSource): boolean {
+  return source.truncated === true && end >= lines.length;
+}
 
 // Newline and tab are the only control characters an anchor may hold.
 // eslint-disable-next-line no-control-regex
@@ -57,9 +66,13 @@ function storableRefusal(text: string, single: boolean): string | null {
 }
 
 /** The chosen lines as a placement: their exact text, or no anchor when it cannot be stored. */
-export function exactLinesPlacement(lines: readonly string[], block: SourceBlock): CommentFilePlacement {
+export function exactLinesPlacement(
+  lines: readonly string[],
+  block: SourceBlock,
+  source: SavedSource = {},
+): CommentFilePlacement {
   const text = linesText(lines, block.start, block.end) ?? "";
-  const storable = storableRefusal(text, block.start === block.end) === null;
+  const storable = !cutShort(lines, block.end, source) && storableRefusal(text, block.start === block.end) === null;
   return { startLine: block.start, endLine: block.end, block: block.kind, anchor: storable ? text : "" };
 }
 
@@ -68,9 +81,15 @@ export function exactLinesPlacement(lines: readonly string[], block: SourceBlock
  * saved file's `contents` (null: it can). Checked when the panel shows and
  * again when the comment is saved.
  */
-export function codeLineRefusal(contents: string, placement: CommentFilePlacement): string | null {
-  const text = linesText(sourceLines(contents), placement.startLine, placement.endLine);
+export function codeLineRefusal(
+  contents: string,
+  placement: CommentFilePlacement,
+  source: SavedSource = {},
+): string | null {
+  const lines = sourceLines(contents);
+  const text = linesText(lines, placement.startLine, placement.endLine);
   if (text === null) return CODE_LINE_REFUSALS.changed;
+  if (cutShort(lines, placement.endLine, source)) return CODE_LINE_REFUSALS.truncated;
   return storableRefusal(text, placement.startLine === placement.endLine)
     ?? (text === placement.anchor ? null : CODE_LINE_REFUSALS.changed);
 }
@@ -117,6 +136,7 @@ export function codeLineFocus({
   marks,
   kind = "code",
   threadAlias,
+  truncated = false,
 }: {
   path: string;
   /** The saved file. */
@@ -125,6 +145,8 @@ export function codeLineFocus({
   marks: readonly FileCommentMark[];
   kind?: CommentFileBlockKind;
   threadAlias?: string;
+  /** The saved file was read cut short: its last line is not exact source. */
+  truncated?: boolean;
 }): Extract<FileCommentFocus, { kind: "place" }> {
   const located = threadAlias ? locationOf(marks, threadAlias) : null;
   const wanted = located ? { start: located.startLine, end: located.endLine } : range;
@@ -144,7 +166,7 @@ export function codeLineFocus({
     path,
     block,
     blocks: [block, ...others],
-    placement: exactLinesPlacement(lines, block),
+    placement: exactLinesPlacement(lines, block, { truncated }),
     exact: true,
     ...(threadAlias ? { threadAlias } : {}),
   };
@@ -162,22 +184,24 @@ export function syncedCodeLineFocus({
   contents,
   marks,
   kind,
+  truncated = false,
 }: {
   focus: FileCommentFocus | null;
   path: string;
   contents: string;
   marks: readonly FileCommentMark[];
   kind: CommentFileBlockKind;
+  truncated?: boolean;
 }): FileCommentFocus | null {
   if (!focus || focus.path !== path) return null;
   if (focus.kind === "thread") {
     if (!locationOf(marks, focus.threadAlias)) return null;
-    return codeLineFocus({ path, contents, range: { start: 1, end: 1 }, marks, kind, threadAlias: focus.threadAlias });
+    return codeLineFocus({ path, contents, range: { start: 1, end: 1 }, marks, kind, threadAlias: focus.threadAlias, truncated });
   }
   if (focus.kind !== "place" || !focus.exact || !focus.threadAlias) return null;
   const location = locationOf(marks, focus.threadAlias);
   if (!location) return null;
-  const next = codeLineFocus({ path, contents, range: focus.block, marks, kind, threadAlias: focus.threadAlias });
+  const next = codeLineFocus({ path, contents, range: focus.block, marks, kind, threadAlias: focus.threadAlias, truncated });
   const same = next.block.start === focus.block.start && next.block.end === focus.block.end
     && next.placement.anchor === focus.placement.anchor
     && next.blocks.length === focus.blocks.length

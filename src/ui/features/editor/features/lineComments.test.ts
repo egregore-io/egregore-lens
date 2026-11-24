@@ -298,19 +298,57 @@ describe("keyboard and assistive technology", () => {
     view.dispatch({ selection: { anchor: doc.line(3).from, head: doc.line(4).from + 1 } });
     view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", keyCode: 67, ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
     expect(chosenLines(view.state)).toEqual({ start: 3, end: 4 });
-    const add = document.activeElement as HTMLButtonElement;
-    expect(add.classList.contains("cm-lens-line-comment-add")).toBe(true);
+    // Lines with a discussion: focus lands on opening it; creating a new one is the next control.
+    const open = document.activeElement as HTMLButtonElement;
+    expect(open.classList.contains("cm-lens-line-comment-open")).toBe(true);
+    expect(open.closest("[aria-hidden=true]")).toBeNull();
+    expect(open.getAttribute("aria-label")).toBe("Open comments on lines 3 to 4, 1 comment thread");
+    const add = view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!;
     expect(add.closest("[aria-hidden=true]")).toBeNull();
-    expect(add.getAttribute("aria-label")).toBe("Comment on lines 3 to 4, 1 comment thread");
+    expect(add.getAttribute("aria-label")).toBe("Comment on lines 3 to 4");
     // Nothing focusable is left inside the gutters, which CodeMirror hides.
     for (const hidden of view.dom.querySelectorAll("[aria-hidden=true]")) {
       for (const button of hidden.querySelectorAll<HTMLElement>("button, [tabindex]")) expect(button.tabIndex).toBe(-1);
     }
+    open.click();
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 }, "TH-1");
     add.click();
-    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 3, end: 4 });
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 });
     add.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(chosenLines(view.state)).toBeNull();
     expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it("while new comments are off, the lines' discussion still opens, by pointer and keyboard", () => {
+    const { view, onLineRangeComment } = mount();
+    view.dispatch({ effects: setLineComments.of({ threads: [thread({ start: 5, end: 5 })], blocked: "Save the file to comment on its lines" }) });
+    const { doc } = view.state;
+    view.dispatch({ selection: { anchor: doc.line(5).from } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", keyCode: 67, ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    const open = document.activeElement as HTMLButtonElement;
+    expect(open.classList.contains("cm-lens-line-comment-open")).toBe(true);
+    expect(open.hasAttribute("aria-disabled")).toBe(false);
+    const add = view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!;
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    open.click();
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 5, end: 5 }, "TH-1");
+    // The gutter mark itself is not covered: the control's row leaves its slot to it.
+    const tip = add.closest<HTMLElement>(".cm-lens-line-comment-tip")!;
+    expect(getComputedStyle(tip).pointerEvents).toBe("none");
+  });
+
+  it("the control sits at the choice's head (its visible end), also for a backward selection", () => {
+    const { view } = mount();
+    const { doc } = view.state;
+    // A backward selection from line 9 up to line 2: the head (and the view) is at line 2.
+    view.dispatch({ selection: { anchor: doc.line(9).from + 2, head: doc.line(2).from + 1 } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "c", code: "KeyC", keyCode: 67, ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(chosenLines(view.state)).toEqual({ start: 2, end: 9 });
+    const tip = () => view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-tip")!;
+    expect(tip().dataset.line).toBe("2");
+    // A click on 7 then shift-click on 3: the head is 3.
+    view.dispatch({ effects: setLineChoice.of({ anchor: 7, head: 3 }) });
+    expect(tip().dataset.line).toBe("3");
   });
 });
 

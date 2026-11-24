@@ -59,6 +59,10 @@ export type NexusConversationIdentity = Readonly<{
   sessionId: string;
   surfaceId: string;
   agentId?: string;
+  /** The source visit the shown transcript was read in (ChatIdentityContract.sourceKey). */
+  sourceKey?: string;
+  /** That visit as the store holds it now (ChatIdentityContract.sourceKeyNow). */
+  sourceKeyNow?(): string | undefined;
 }>;
 
 export function deriveNexusConversationIdentity(input: {
@@ -694,6 +698,9 @@ export class NexusUi {
   }
 
   private notifyIdentity(): void {
+    // Another operator identity is another source authority: the store
+    // advances its source epoch (list item answers of the old one retire).
+    this.store.noteAuthorityChange();
     for (const listener of this.identityListeners) listener();
   }
 
@@ -2616,6 +2623,20 @@ export class NexusUi {
       this.ctx.fail(`nexus.remove_thread_member(${clean})`, error);
       throw error;
     }
+  }
+
+  /**
+   * The roster of ONE Gateway, read only from that Gateway (`channel_roster`:
+   * the backend's captured client; another connection reads nothing and
+   * throws). For proving a channel sender, never for the ordinary roster.
+   */
+  async channelRoster(
+    gatewayUrl: string,
+  ): Promise<readonly { name: string; kind?: string | null }[]> {
+    const result = await this.ctx.backend.invoke<{
+      members?: readonly { name: string; kind?: string | null }[];
+    }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
+    return Array.isArray(result?.members) ? result.members : [];
   }
 
   async threadDescription(name: string): Promise<string> {

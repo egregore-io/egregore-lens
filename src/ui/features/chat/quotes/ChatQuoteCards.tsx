@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import {
   quoteExcerpt,
   quotePlaceLabel,
+  type ChatItemReply,
   type ChatQuote,
   type ParsedChatQuote,
 } from "./chatQuotes";
@@ -74,6 +75,79 @@ export function ChatQuoteTray({
           </button>
         </div>
       ))}
+    </div>
+  );
+}
+
+/**
+ * The answers waiting under list items, one row per item: the item as its
+ * quote shows it, and an answer line of its own. Enter goes on to the next
+ * answer, then to the chat bar; it never sends. Shift+Enter is a new line,
+ * and Enter while an input method is composing is left to it.
+ */
+export function ChatItemReplyTray({
+  items,
+  onAnswer,
+  onRemove,
+  onAdvance,
+}: {
+  items: readonly ChatItemReply[];
+  onAnswer(id: string, answer: string): void;
+  onRemove(id: string): void;
+  onAdvance(id: string): void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div className="lens-chat-item-reply-tray" role="list" aria-label="Replies to list items">
+      {items.map((item) => {
+        const label = item.label;
+        return (
+          <div
+            className="lens-chat-item-reply"
+            data-item-reply-id={item.id}
+            key={item.instance}
+            role="listitem"
+          >
+            <div className="lens-chat-item-reply-quote" title={item.quote.text}>
+              <QuoteAvatar kind={item.quote.authorKind} name={item.quote.author} />
+              <span className="lens-chat-quote-chip-author">{item.quote.author}</span>
+              <span className="lens-chat-quote-chip-text">{label}</span>
+              <button
+                aria-label={`Remove reply to ${label}`}
+                className="lens-chat-quote-chip-remove"
+                onClick={() => onRemove(item.id)}
+                title="Remove"
+                type="button"
+              >
+                <X aria-hidden size={12} />
+              </button>
+            </div>
+            <textarea
+              aria-label={`Your reply to ${label}`}
+              className="lens-chat-item-reply-answer"
+              onChange={(event) => onAnswer(item.id, event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key !== "Enter" ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                onAdvance(item.id);
+              }}
+              placeholder="Your reply…"
+              rows={Math.min(4, item.answer.split("\n").length)}
+              value={item.answer}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 }

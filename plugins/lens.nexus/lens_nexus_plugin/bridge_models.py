@@ -314,6 +314,13 @@ class NexusThreadsArgs(_GatewaySelectorArgs):
     pass
 
 
+class NexusChannelRosterArgs(_GatewaySelectorArgs):
+    """`channel_roster`: one Gateway's roster, read only from that Gateway.
+    The selector is required: this read has no ambient form."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+
+
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     """Thread history only. DM history keeps NexusHistoryArgs, which has no
     selector, so a selector sent there is never silently ignored."""

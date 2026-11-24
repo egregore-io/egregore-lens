@@ -63,6 +63,9 @@ export type ChatInput = {
   clientMessageId?: string;
   mode?: SendMode;
   text: string;
+  /** Set when the text carries answers bound to a source visit (the chat's
+   * `sourceKey` when they were written): it may go only to that source. */
+  sourceKey?: string;
 };
 
 export type ChatMediaAttachment = {

@@ -28,6 +28,7 @@ import {
   exactThreadParamsAgree,
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
+import type { NexusSnapshot } from "../store";
 import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
@@ -225,6 +226,17 @@ export function makeConversation(
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
+    // The source visit the shown CHANNEL rows were read in: the Gateway their
+    // history read was bound to, and the visit that read started in. Answers
+    // to list items are bound to it. (DM reads and sends carry no Gateway
+    // binding, so DM rows never get one.)
+    const [rowsSource, setRowsSource] = useState<{
+      gateway: string;
+      visit: number;
+      /** Senders that map to exactly one member, an agent, in the roster read
+       * bound to the same Gateway in the same epoch as the history. */
+      agents: ReadonlySet<string>;
+    } | null>(null);
     const [loadError, setLoadError] = useState<{
       laneKey: string;
       message: string;
@@ -280,6 +292,19 @@ export function makeConversation(
       null,
     );
     const operator = ui.identityName();
+    // The source visit is the store's own source epoch: the store advances it
+    // in the very commit that publishes another Gateway, connection, write
+    // authority, operator name or project, or operator identity, so A, B and
+    // back to A are distinct even when nothing paints in between. Senders are
+    // proved by a roster read bound to the same Gateway as the history (not
+    // by the ambient roster), in the same epoch.
+    const visitOf = (source: NexusSnapshot) => ({
+      visit: source.sourceEpoch ?? 0,
+      gateway: source.status?.connected === true ? source.status.gatewayUrl ?? null : null,
+    });
+    const currentVisit = visitOf(snapshot);
+    // The store's epoch NOW (not as last painted), for reads, clicks and sends.
+    const liveVisit = () => visitOf(ui.store.getSnapshot());
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
@@ -453,14 +478,48 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
-        const nextRows = await ui.conversationRows(
-          mode,
-          target,
-          viewAs,
-          linkedThreadGateway ?? undefined,
-        );
+        // A channel's history AND its senders' roster are read BOUND to the
+        // epoch's Gateway (the backend serves both only from that Gateway's
+        // captured client, or refuses), and only rows from such reads, in an
+        // epoch still current when they return, can be actionable. A refused
+        // bound history read falls back to the ordinary read, whose rows prove
+        // nothing; a refused roster leaves the bound rows readable, unproved.
+        // DMs read as before.
+        const visit = liveVisit();
+        const boundTo =
+          mode === "thread" && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
+            ? visit.gateway
+            : null;
+        let nextRows: readonly NexusConversationRow[];
+        let readBoundTo: string | null = null;
+        let boundRoster: readonly { name: string; kind?: string | null }[] | null = null;
+        if (boundTo !== null) {
+          const [history, roster] = await Promise.allSettled([
+            ui.conversationRows(mode, target, viewAs, boundTo),
+            ui.channelRoster(boundTo),
+          ]);
+          if (history.status === "fulfilled") {
+            nextRows = history.value;
+            readBoundTo = boundTo;
+            boundRoster = roster.status === "fulfilled" ? roster.value : null;
+          } else {
+            if (!isCurrent()) return;
+            if (linkedThreadGateway !== null) throw history.reason;
+            nextRows = await ui.conversationRows(mode, target, viewAs, undefined);
+          }
+        } else {
+          nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined);
+        }
         if (!isCurrent()) return;
+        // Reads started under an authority the store has since retired never
+        // stamp the shown rows.
+        const after = liveVisit();
+        const stamped =
+          readBoundTo !== null && boundRoster !== null && after.visit === visit.visit && after.gateway === readBoundTo
+            ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
+            : null;
         setRows(nextRows);
+        setRowsSource(stamped);
         setLoadError(null);
       } catch (error) {
         if (!isCurrent()) return;
@@ -475,7 +534,10 @@ export function makeConversation(
                 : `Could not load ${target}`,
           detail: errorMessage(error),
         });
-        if (mode !== "session") setRows([]);
+        if (mode !== "session") {
+          setRows([]);
+          setRowsSource(null);
+        }
       }
     }, [
       linkedGatewayUrl,
@@ -503,9 +565,31 @@ export function makeConversation(
     // inactive, and clearing here blanked that main transcript.
     useEffect(() => {
       setRows(null);
+      setRowsSource(null);
       setLoadError(null);
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
+
+    // Channel rows not stamped for the published (epoch, Gateway) pair are
+    // read again, bound, once per pair: never a loop on refusal. Keyed by the
+    // pair, not the epoch alone: a new authority's epoch begins while the
+    // snapshot still names the retired Gateway, and an attempt against that
+    // Gateway must not use up the first read once the new one is published.
+    // Unstamped rows stay readable.
+    const rowsLoaded = rows !== null;
+    const stampedVisit = rowsSource?.visit ?? null;
+    const stampedGateway = rowsSource?.gateway ?? null;
+    const visitNumber = currentVisit.visit;
+    const visitGateway = currentVisit.gateway;
+    const reReadFor = useRef<string | null>(null);
+    useEffect(() => {
+      if (mode !== "thread" || !rowsLoaded || visitGateway === null) return;
+      if (stampedVisit === visitNumber && stampedGateway === visitGateway) return;
+      const attempt = JSON.stringify([visitNumber, visitGateway]);
+      if (reReadFor.current === attempt) return;
+      reReadFor.current = attempt;
+      void load();
+    }, [load, mode, rowsLoaded, stampedGateway, stampedVisit, visitGateway, visitNumber]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -608,15 +692,55 @@ export function makeConversation(
       () => projectNexusInteractive(transcriptRows, { mode }),
       [mode, transcriptRows],
     );
+    // The bound source visit: a channel only, and only while the shown rows
+    // were stamped by a bound read in THIS visit (#Nexus on Gateway A and
+    // #Nexus on Gateway B share a chat id, never a source; A after B is a new
+    // visit). DMs have none: their history read and their send carry no
+    // Gateway binding, so no answer could be held to one.
+    const keyFor = (
+      source: { gateway: string; visit: number } | null,
+      visit: ReturnType<typeof visitOf>,
+    ): string | undefined =>
+      mode === "thread" &&
+      source &&
+      source.visit === visit.visit &&
+      source.gateway === visit.gateway
+        ? `${source.gateway}#${source.visit}`
+        : undefined;
+    const sourceKey = keyFor(rowsSource, currentVisit);
+    // A row is offered list item answers only when its exact sender is an
+    // agent by this visit's Gateway-bound roster (and never the operator).
+    const provedRows = useMemo(() => {
+      if (!sourceKey || !rowsSource || rowsSource.agents.size === 0) return transcriptRows;
+      return transcriptRows.map((row) =>
+        !row.mine && rowsSource.agents.has(row.author) ? { ...row, boundAgent: true } : row,
+      );
+    }, [rowsSource, sourceKey, transcriptRows]);
+    // The same key from the store's epoch NOW: a tray, a click and a send
+    // compare it, so a change React has not painted yet already retires them.
+    const rowsSourceRef = useRef(rowsSource);
+    rowsSourceRef.current = rowsSource;
+    const liveSourceKey = useCallback(
+      () => keyFor(rowsSourceRef.current, liveVisit()),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [mode, ui],
+    );
+    const contractIdentity = useMemo(
+      () =>
+        conversationIdentity && sourceKey
+          ? { ...conversationIdentity, sourceKey, sourceKeyNow: liveSourceKey }
+          : conversationIdentity,
+      [conversationIdentity, liveSourceKey, sourceKey],
+    );
     const contract = useMemo(
       () =>
         buildNexusChatContract({
           chatPlane: ui.ctx.chatPlane!,
           mode,
           target: displayTarget,
-          ...(conversationIdentity ? { identity: conversationIdentity } : {}),
+          ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
-          rows: transcriptRows,
+          rows: provedRows,
           interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
@@ -765,8 +889,18 @@ export function makeConversation(
                 },
               }
             : {}),
-          onSubmit: async (text, preparedClientMessageId) => {
+          onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
+            // Answers to list items go only to the channel source epoch they
+            // were written in: the store's epoch NOW must still be it, and the
+            // post is fenced to its Gateway on the wire. Never from a DM (no
+            // Gateway-bound DM send exists).
+            const liveKey = liveSourceKey();
+            if (answersSource !== undefined && (mode !== "thread" || liveKey === undefined || liveKey !== answersSource)) {
+              throw new Error("This conversation's source changed since these answers were written; nothing was sent.");
+            }
+            const answersGateway =
+              answersSource !== undefined && rowsSourceRef.current ? rowsSourceRef.current.gateway : null;
             const usesPrompt =
               mode === "session" &&
               ui.sessionTextUsesPrompt(target, text, sessionAuthority);
@@ -812,9 +946,10 @@ export function makeConversation(
                     // catalog and authority, never the name.
                     sessionAuthority
                     ? { sessionAuthority }
-                    : // A linked thread posts only to its captured Gateway.
-                      mode === "thread" && linkedGatewayUrl
-                      ? { gatewayUrl: linkedGatewayUrl }
+                    : // A linked thread posts only to its captured Gateway, and
+                      // answers only to the Gateway they were written on.
+                      mode === "thread" && (linkedGatewayUrl || answersGateway)
+                      ? { gatewayUrl: linkedGatewayUrl ?? answersGateway! }
                       : undefined,
               );
               setReplyTarget(null);
@@ -838,9 +973,10 @@ export function makeConversation(
         }),
       [
         mode,
-        conversationIdentity,
+        contractIdentity,
         target,
         operator,
+        provedRows,
         transcriptRows,
         interactive,
         thread,
@@ -1427,6 +1563,26 @@ export function makeThreadBriefSurface(ui: NexusUi) {
       </div>
     );
   };
+}
+
+/**
+ * The senders a Gateway-bound roster proves to be agents: a name that maps to
+ * exactly one member, whose kind the Gateway reports as "agent". A name held
+ * by two members, a member without a kind, or any other kind proves nothing.
+ * (A claim about this roster on this Gateway now, not about who wrote a
+ * message in the past.)
+ */
+function provedAgents(roster: readonly { name: string; kind?: string | null }[]): ReadonlySet<string> {
+  const byName = new Map<string, { name: string; kind?: string | null }[]>();
+  for (const member of roster) {
+    if (typeof member?.name !== "string" || !member.name) continue;
+    byName.set(member.name, [...(byName.get(member.name) ?? []), member]);
+  }
+  const agents = new Set<string>();
+  for (const [name, members] of byName) {
+    if (members.length === 1 && members[0]!.kind === "agent") agents.add(name);
+  }
+  return agents;
 }
 
 function errorMessage(error: unknown): string {

@@ -72,6 +72,10 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
+  /** This row's exact sender is an agent by a roster read bound to the same
+   * Gateway, in the same source epoch, as the channel history it came from
+   * (set by the conversation; the proof list item answers need). */
+  boundAgent?: boolean;
 };
 
 export type NexusReplyTarget = {
@@ -284,6 +288,10 @@ export function toChatMessage(
               target: laneOwner ?? null,
               surfaceRole,
               messageId: row.messageId ?? row.key,
+              // The producer's own bus id, only when the bus gave one (a row
+              // without one keeps the render key above for ordinary quotes).
+              ...(row.messageId ? { producerMessageId: row.messageId } : {}),
+              ...(row.boundAgent === true ? { boundAgent: true } : {}),
               summary,
               replies: replyPayload,
             },
@@ -303,7 +311,8 @@ export function buildNexusChatContract(options: {
   identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
   prepareSubmit?: (input: ChatInput) => ChatInput;
-  onSubmit: (text: string, clientMessageId?: string) => Promise<void>;
+  /** `sourceKey`: the text carries answers bound to that source visit. */
+  onSubmit: (text: string, clientMessageId?: string, sourceKey?: string) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
    * Availability never makes ordinary session Send choose strict steer. */
   onSteer?: (text: string) => Promise<void>;
@@ -487,7 +496,10 @@ export function buildNexusChatContract(options: {
         const text = input.text.trim();
         const body = formatNexusAttachmentBody(text, input.attachments);
         if (body) {
-          if (input.clientMessageId) {
+          if (input.sourceKey) {
+            // Answers bound to a source visit go only to that source.
+            await options.onSubmit(body, input.clientMessageId, input.sourceKey);
+          } else if (input.clientMessageId) {
             await options.onSubmit(body, input.clientMessageId);
           } else {
             await options.onSubmit(body);

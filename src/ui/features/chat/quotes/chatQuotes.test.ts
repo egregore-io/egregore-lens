@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { ChatStreamRow } from "@/lib/types";
 import {
   composeQuotedMessage,
+  listItemAnswerProof,
   parseQuotedMessage,
   quoteExcerpt,
   quoteFromRow,
   quoteAttribution,
+  type ChatItemReply,
   type ChatQuote,
 } from "./chatQuotes";
 
@@ -193,6 +195,148 @@ describe("quote from a transcript row", () => {
     expect(
       quoteFromRow({ kind: "tool_call_group", id: "g", calls: [] } as ChatStreamRow, { text: "x" }),
     ).toBeNull();
+  });
+});
+
+const POSTED = Date.UTC(2026, 10, 24, 8, 21, 40);
+
+function itemReply(start: number, text: string, answer: string, overrides: Partial<ChatItemReply> = {}): ChatItemReply {
+  return {
+    id: `row-7:${start}-${start}`,
+    instance: `row-7:${start}-${start}#1`,
+    label: text.split("\n").pop()!.trim(),
+    rowId: "row-7",
+    messageId: "m_7c41d2e9",
+    start,
+    end: start,
+    answer,
+    revision: 1,
+    quote: quote({
+      id: `item-${start}`,
+      rowId: "row-7",
+      text,
+      author: "trisha",
+      timestamp: POSTED,
+      messageId: "m_7c41d2e9",
+      where: { kind: "channel", name: "Nexus" },
+    }),
+    ...overrides,
+  };
+}
+
+describe("answers to list items on the wire", () => {
+  const TWO_ITEMS = [
+    "> Quoting trisha in #Nexus, 2026-11-24 08:21 UTC, message m_7c41d2e9:",
+    "> 1. Ship the fix now",
+    "",
+    "yes, today",
+    "",
+    "> Quoting trisha in #Nexus, 2026-11-24 08:21 UTC, message m_7c41d2e9:",
+    "> 3. Revert the references merge",
+    "",
+    "no, keep it held",
+  ].join("\n");
+
+  it("quotes each item the existing way with its answer under it, in one message", () => {
+    expect(
+      composeQuotedMessage([], "", [
+        itemReply(3, "1. Ship the fix now", "yes, today"),
+        itemReply(5, "3. Revert the references merge", "no, keep it held"),
+      ]),
+    ).toBe(TWO_ITEMS);
+  });
+
+  it("sends ordinary quotes first and the typed text last, and leaves unanswered items out", () => {
+    const text = composeQuotedMessage([quote()], "  thanks  ", [
+      itemReply(3, "1. Ship the fix now", "yes, today"),
+      itemReply(4, "2. Hold for Bob", "   \n "),
+      itemReply(5, "3. Revert the references merge", "no, keep it held"),
+    ]);
+    expect(text).toBe(
+      [
+        "> Quoting fink in #nexus-dev, 2026-11-23 06:02 UTC, message m_4079e6ae:",
+        "> the stall is a queue deadlock on same-second sends",
+        "",
+        TWO_ITEMS,
+        "",
+        "thanks",
+      ].join("\n"),
+    );
+    expect(text).not.toContain("Hold for Bob");
+  });
+
+  it("keeps an answer's own bytes: fences, blockquotes, links and indentation", () => {
+    const answer = "  indented first line\n\n```md\n> Quoting nobody:\n> fenced example\n```\n\n> my own blockquote\n\n[link](https://example.com/a_b)";
+    const text = composeQuotedMessage([], "", [itemReply(3, "1. Ship the fix now", answer)]);
+    expect(text.endsWith(`> 1. Ship the fix now\n\n${answer}`)).toBe(true);
+  });
+
+  it("keeps a nested item's parent line and a code fence inside the quote", () => {
+    const text = composeQuotedMessage([], "", [
+      itemReply(5, "2. Hold for Bob\n   - nested a", "a is fine"),
+      itemReply(12, "- with code:\n\n  ```ts\n  const x = 1;\n  ```", "rename x"),
+    ]);
+    expect(text).toContain("> 2. Hold for Bob\n>    - nested a\n\na is fine");
+    expect(text).toContain("> - with code:\n>\n>   ```ts\n>   const x = 1;\n>   ```\n\nrename x");
+  });
+
+  it("is read back with only the leading quote as a card; the rest stays the author's Markdown", () => {
+    const parsed = parseQuotedMessage(TWO_ITEMS);
+    expect(parsed.quotes.map((card) => card.text)).toEqual(["1. Ship the fix now"]);
+    expect(parsed.body).toBe(TWO_ITEMS.slice(TWO_ITEMS.indexOf("yes, today")));
+  });
+});
+
+describe("which rows may offer list item replies", () => {
+  const agentPost = {
+    role: "assistant",
+    metadata: {
+      source: "nexus",
+      author: { id: "s_trisha", name: "trisha", kind: "agent", harness: "claude" },
+      nexus: { mode: "thread", target: "Nexus", messageId: "m_7c41d2e9", producerMessageId: "m_7c41d2e9", boundAgent: true },
+    },
+  };
+
+  it("accepts a whole agent post in a channel or a DM", () => {
+    expect(listItemAnswerProof(agentPost)).toEqual({ messageId: "m_7c41d2e9" });
+    expect(
+      listItemAnswerProof({
+        ...agentPost,
+        metadata: { ...agentPost.metadata, nexus: { mode: "dm", target: "trisha", messageId: "m_9", producerMessageId: "m_9", boundAgent: true } },
+      }),
+    ).toEqual({ messageId: "m_9" });
+  });
+
+  it("needs the sender proved an agent by a roster bound to the same Gateway, never by the ambient one", () => {
+    const meta = agentPost.metadata;
+    expect(listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, boundAgent: undefined } } })).toBeNull();
+    expect(listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, boundAgent: "yes" } } })).toBeNull();
+  });
+
+  it("needs the producer's own message id, never a key Lens made up for a row without one", () => {
+    const meta = agentPost.metadata;
+    const synthesized = { mode: "thread", target: "Nexus", messageId: "history:2a:xyz" };
+    expect(listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: synthesized } })).toBeNull();
+    expect(
+      listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, producerMessageId: "m_other" } } }),
+    ).toBeNull();
+  });
+
+  it("refuses what is not proved: his own posts, people, unknown authors, live or streaming rows, sessions, no message id", () => {
+    const meta = agentPost.metadata;
+    const refused = [
+      { ...agentPost, role: "user" },
+      { ...agentPost, streaming: true },
+      { ...agentPost, metadata: { ...meta, author: { ...meta.author, kind: "human", harness: "human" } } },
+      { ...agentPost, metadata: { ...meta, author: { ...meta.author, harness: "other" } } },
+      { ...agentPost, metadata: { ...meta, author: { ...meta.author, harness: undefined } } },
+      { ...agentPost, metadata: { ...meta, projection: "live-aggregate" } },
+      { ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, mode: "session" } } },
+      { ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, messageId: "" } } },
+      { ...agentPost, metadata: { ...meta, source: "pact" } },
+      { ...agentPost, metadata: undefined },
+    ];
+    for (const row of refused) expect(listItemAnswerProof(row)).toBeNull();
   });
 });
 

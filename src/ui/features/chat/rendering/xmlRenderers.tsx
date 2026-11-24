@@ -12,7 +12,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
-import type { AssistantMarkdownComponents } from "./StreamdownMarkdown";
+import type { AssistantMarkdownComponents, StreamdownMarkdownProps } from "./StreamdownMarkdown";
 
 export type { AssistantMarkdownComponents } from "./StreamdownMarkdown";
 
@@ -516,12 +516,15 @@ export function isPositivelySettledMarkdown(
 }
 
 export function AssistantMarkdown({
+  BlockComponent,
   components,
   content,
   layoutWidth: _layoutWidth,
   mode,
   parseIncompleteMarkdown,
 }: {
+  /** Wraps each rendered section (list item replies read which section an item is in). */
+  BlockComponent?: StreamdownMarkdownProps["BlockComponent"];
   components?: AssistantMarkdownComponents;
   content: string;
   layoutWidth?: number;
@@ -531,6 +534,7 @@ export function AssistantMarkdown({
   return (
     <Suspense fallback={content}>
       <StreamdownMarkdown
+        {...(BlockComponent ? { BlockComponent } : {})}
         components={components}
         content={content}
         {...(mode === undefined ? {} : { mode })}

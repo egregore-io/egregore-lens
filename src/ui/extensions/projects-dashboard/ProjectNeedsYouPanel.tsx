@@ -1,8 +1,9 @@
-import { useCallback, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { DecisionAnswerCard, type DecisionNotice } from "./DecisionAnswerCard";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import {
@@ -14,7 +15,7 @@ import {
   needsYouMore,
   type AdmittedDecision,
   type DecidedDecision,
-  type DecisionAnswer,
+  type UseDecisionNoteSender,
 } from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
@@ -30,12 +31,17 @@ const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren
 /** The Discuss area of one open decision, supplied by the dashboard host; absent: none. */
 export type DecisionDiscussRender = (decision: AdmittedDecision) => ReactNode;
 
+/** No host sender: an answer is recorded and nobody is told. */
+const useNoNoteSender: UseDecisionNoteSender = () => null;
+
 export function ProjectNeedsYouPanel({
   decisions,
   discuss,
+  useNoteSender,
 }: {
   decisions: ProjectOpenDecisions;
   discuss?: DecisionDiscussRender;
+  useNoteSender?: UseDecisionNoteSender;
 }) {
   const baseId = useId();
   const headingId = `${baseId}-heading`;
@@ -51,7 +57,7 @@ export function ProjectNeedsYouPanel({
           headingId={headingId}
           adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
         >
-          <NeedsYouBody decisions={decisions} baseId={baseId} discuss={discuss} />
+          <NeedsYouBody decisions={decisions} baseId={baseId} discuss={discuss} useNoteSender={useNoteSender} />
         </HomeConsolePanel>
       )}
       <DecidedPanel decisions={decisions} baseId={baseId} />
@@ -250,13 +256,22 @@ export function NeedsYouBody({
   decisions,
   baseId,
   discuss,
+  useNoteSender,
 }: {
   decisions: ProjectOpenDecisions;
   baseId: string;
   discuss?: DecisionDiscussRender;
+  useNoteSender?: UseDecisionNoteSender;
 }) {
   const { view, retry } = decisions;
   const reasonId = `${baseId}-reason`;
+  // The last recorded answer: its card leaves the list, so the result is said here.
+  const [notice, setNotice] = useState<DecisionNotice | null>(null);
+  const recorded = notice ? (
+    <p className="lens-decision-status lens-decision-notice" data-tone={notice.tone} role={notice.tone === "error" ? "alert" : "status"}>
+      {notice.text}
+    </p>
+  ) : null;
   if (view.state === "unavailable") {
     return (
       <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
@@ -292,9 +307,10 @@ export function NeedsYouBody({
       </div>
     );
   }
-  if (view.openTotal === 0) return null;
+  if (view.openTotal === 0) return recorded;
   return (
     <>
+      {recorded}
       <ul
         className="lens-projects-home-rows lens-projects-decisions"
         aria-label="Open decisions, oldest first"
@@ -302,7 +318,18 @@ export function NeedsYouBody({
       >
         {view.decisions.map((decision) => (
           <li key={decision.id}>
-            <DecisionCard decision={decision} baseId={baseId} answer={decisions.answer} discuss={discuss} />
+            {decisions.answer ? (
+              <ActionableDecision
+                decision={decision}
+                baseId={baseId}
+                answer={decisions.answer}
+                discuss={discuss}
+                useNoteSender={useNoteSender ?? useNoNoteSender}
+                onRecorded={setNotice}
+              />
+            ) : (
+              <DecisionCard decision={decision} baseId={baseId} discuss={discuss} />
+            )}
           </li>
         ))}
       </ul>
@@ -325,48 +352,47 @@ function MoreLine({ count }: { count: number }) {
   );
 }
 
-function DecisionCard({
+/** An open decision in a window that can write: the original board's card. */
+function ActionableDecision({
   decision,
   baseId,
   answer,
   discuss,
+  useNoteSender,
+  onRecorded,
 }: {
   decision: AdmittedDecision;
   baseId: string;
-  answer: ProjectOpenDecisions["answer"];
+  answer: NonNullable<ProjectOpenDecisions["answer"]>;
+  discuss?: DecisionDiscussRender;
+  useNoteSender: UseDecisionNoteSender;
+  onRecorded: (notice: DecisionNotice) => void;
+}) {
+  // The host's hook: the same function for the life of the panel.
+  const sender = useNoteSender(decision);
+  return (
+    <DecisionAnswerCard
+      decision={decision}
+      baseId={baseId}
+      answer={answer}
+      sender={sender}
+      thread={discuss ? discuss(decision) : undefined}
+      onRecorded={onRecorded}
+    />
+  );
+}
+
+function DecisionCard({
+  decision,
+  baseId,
+  discuss,
+}: {
+  decision: AdmittedDecision;
+  baseId: string;
   discuss?: DecisionDiscussRender;
 }) {
   const refId = `${baseId}-${decision.id}-ref`;
   const titleId = `${baseId}-${decision.id}-title`;
-  // One write at a time per card. The card is the row the user is looking at:
-  // its id and revision go with the answer, and it stays here, open, until
-  // the store's next read says otherwise.
-  const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [written, setWritten] = useState("");
-  const running = useRef(false);
-  const send = useCallback(
-    async (given: DecisionAnswer, mark: string) => {
-      if (!answer || running.current) return;
-      running.current = true;
-      setBusy(mark);
-      setProblem(null);
-      const outcome = await answer(decision, given);
-      running.current = false;
-      setBusy(null);
-      if (outcome.ok) setWritten("");
-      else setProblem(outcome.message);
-    },
-    [answer, decision],
-  );
-  const onWritten = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault();
-      const text = written.trim();
-      if (text) void send({ kind: "text", text }, "text");
-    },
-    [send, written],
-  );
   const optionsMeta =
     decision.options.length === 0
       ? "no options"
@@ -388,51 +414,23 @@ function DecisionCard({
       </time>
       {decision.options.length > 0 ? (
         <ul className="lens-projects-decision-options" aria-label={`Options for ${decision.ref}`}>
-          {decision.options.map((option) =>
-            answer ? (
-              <li key={option.key}>
-                <button
-                  type="button"
-                  className="lens-projects-stage-chip lens-projects-decision-choose"
-                  data-stage={option.recommended ? "active" : undefined}
-                  data-busy={busy === option.key || undefined}
-                  disabled={busy !== null}
-                  aria-label={`Answer ${decision.ref} with ${decisionOptionName(option)}`}
-                  title={`Answer with ${decisionOptionName(option)}`}
-                  onClick={() => void send({ kind: "option", key: option.key }, option.key)}
-                >
-                  {option.recommended ? (
-                    <Star aria-hidden="true" className="lens-projects-decision-star" />
-                  ) : null}
-                  <span className="lens-projects-decision-key">{option.key}</span> {option.label}
-                </button>
-              </li>
-            ) : (
-              <li
-                key={option.key}
-                className="lens-projects-stage-chip"
-                data-stage={option.recommended ? "active" : undefined}
-                aria-label={decisionOptionName(option)}
-                title={decisionOptionName(option)}
-              >
-                {option.recommended ? (
-                  <Star aria-hidden="true" className="lens-projects-decision-star" />
-                ) : null}
-                <span className="lens-projects-decision-key">{option.key}</span> {option.label}
-              </li>
-            ),
-          )}
+          {decision.options.map((option) => (
+            <li
+              key={option.key}
+              className="lens-projects-stage-chip"
+              data-stage={option.recommended ? "active" : undefined}
+              aria-label={decisionOptionName(option)}
+              title={decisionOptionName(option)}
+            >
+              {option.recommended ? (
+                <Star aria-hidden="true" className="lens-projects-decision-star" />
+              ) : null}
+              <span className="lens-projects-decision-key">{option.key}</span> {option.label}
+            </li>
+          ))}
         </ul>
       ) : null}
-      {busy !== null ? (
-        <p className="lens-projects-decision-problem" role="status">
-          Recording your answer…
-        </p>
-      ) : problem ? (
-        <p className="lens-projects-decision-problem" role="alert">
-          {problem}
-        </p>
-      ) : null}
+      {/* Grid area "actions" (row 2, column 3) stays empty: S3 writes go there. */}
       <Disclosure
         className="lens-projects-decision-details"
         label="Details"
@@ -470,22 +468,6 @@ function DecisionCard({
           ) : null}
           {decision.recommendation ? (
             <p className="lens-projects-decision-context">Why: {decision.recommendation}</p>
-          ) : null}
-          {answer ? (
-            <form className="lens-projects-decision-write" onSubmit={onWritten}>
-              <input
-                type="text"
-                value={written}
-                maxLength={2000}
-                disabled={busy !== null}
-                placeholder="Or answer in your own words"
-                aria-label={`Answer ${decision.ref} in your own words`}
-                onChange={(event) => setWritten(event.target.value)}
-              />
-              <Button type="submit" variant="ghost" size="xs" disabled={busy !== null || written.trim() === ""}>
-                {busy === "text" ? "Answering…" : "Answer"}
-              </Button>
-            </form>
           ) : null}
         </div>
       </Disclosure>

@@ -371,8 +371,10 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
           decision.id,
           decision.revision,
           given.kind === "option"
-            ? { via: "change", option_key: given.key }
-            : { via: "change", text: given.text },
+            ? { via: "change", option_key: given.key, ...(given.note ? { note: given.note } : {}) }
+            : given.kind === "approve"
+              ? { via: "approve", ...(given.note ? { note: given.note } : {}) }
+              : { via: "change", text: given.text },
         ),
       ),
     [key, write, writer],

@@ -5,8 +5,8 @@
 // affordance of any kind. Counts are the backend's: confirmed zero, unknown
 // and not-current never look alike.
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdmittedDecision, DecidedDecision, DecidedView, NeedsYouView } from "./projectDecisions";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import type { AdmittedDecision, DecidedDecision, DecidedView, DecisionNoteSender, NeedsYouView } from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 
@@ -199,46 +199,115 @@ describe("ProjectNeedsYouPanel", () => {
   });
 
   describe("answering", () => {
-    it("answers with the option clicked, carrying the row that was shown", async () => {
-      const answer = vi.fn(async () => ({ ok: true as const }));
-      const shown = admitted("D-3", { revision: 4 });
-      panel(current([shown]), null, { answer });
-      fireEvent.click(screen.getByRole("button", { name: "Answer D-3 with (b) Wait for editor" }));
-      expect(answer).toHaveBeenCalledTimes(1);
-      expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b" });
-      // Every choice is held while the store is asked; a second click sends nothing.
-      const held = screen.getByRole("button", { name: "Answer D-3 with (a) Ship now, recommended" });
-      expect((held as HTMLButtonElement).disabled).toBe(true);
-      fireEvent.click(held);
-      expect(answer).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole("status").textContent).toBe("Recording your answer…");
-      await screen.findByRole("button", { name: "Answer D-3 with (a) Ship now, recommended" });
+    type Sent = Awaited<ReturnType<DecisionNoteSender["send"]>>;
+    type TestSender = { recipientLabel: string | null; send: Mock<(text: string) => Promise<Sent>> };
+    const sender = (over: Partial<TestSender> = {}): TestSender => ({
+      recipientLabel: "trisha",
+      send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" })),
+      ...over,
+    });
+    type Answer = NonNullable<ProjectOpenDecisions["answer"]>;
+    function actionable(answer: Answer, given: TestSender | null = sender(), shown = admitted("D-3", { revision: 4 })) {
+      const useNoteSender = () => given;
+      render(
+        <ProjectNeedsYouPanel
+          decisions={{ view: current([shown]), retry: null, answer, reopen: null, decided: NO_DECIDED, retryDecided: null }}
+          useNoteSender={useNoteSender}
+        />,
+      );
+      return { shown, given };
+    }
+    const tile = (name: RegExp) => screen.getByRole("button", { name });
+
+    it("shows the question in full with its options as tiles, the recommended one marked", () => {
+      actionable(vi.fn<Answer>(async () => ({ ok: true })));
+      const card = screen.getByRole("article", { name: "D-3 Question D-3" });
+      expect(within(card).getByText(/Line one/)).toBeTruthy();
+      expect(within(card).getByText("Smaller risk.")).toBeTruthy();
+      const options = within(card).getByRole("group", { name: "Options for D-3" });
+      expect(within(options).getAllByRole("button")).toHaveLength(2);
+      expect(within(tile(/Ship now/)).getByText("Recommended")).toBeTruthy();
+      expect(within(tile(/Ship now/)).getByText("Today, before the editor.")).toBeTruthy();
+      expect(within(card).getAllByRole("textbox")).toHaveLength(1);
+      expect(within(card).getByRole("button", { name: "Record and send to trisha" })).toBeTruthy();
     });
 
-    it("shows the store's refusal in place and keeps the decision open", async () => {
-      const answer = vi.fn(async () => ({ ok: false as const, message: "D-3 changed while you were looking at it." }));
-      panel(current([admitted("D-3")]), null, { answer });
-      fireEvent.click(screen.getByRole("button", { name: "Answer D-3 with (a) Ship now, recommended" }));
-      const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toBe("D-3 changed while you were looking at it.");
-      expect(screen.getByRole("heading", { level: 3, name: "Question D-3" })).toBeTruthy();
-      expect((screen.getByRole("button", { name: "Answer D-3 with (b) Wait for editor" }) as HTMLButtonElement).disabled).toBe(false);
+    it("records the tile picked with the note, then tells the agent", async () => {
+      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const { shown, given } = actionable(answer);
+      fireEvent.click(tile(/Wait for editor/));
+      expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: " after the demo " } });
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      await screen.findByText("D-3 recorded and sent to trisha.");
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "after the demo" });
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo");
     });
 
-    it("answers in the user's own words from Details, trimmed, and never an empty answer", async () => {
-      const answer = vi.fn(async () => ({ ok: true as const }));
-      const shown = admitted("D-3");
-      panel(current([shown]), null, { answer });
-      const box = screen.getByRole("textbox", { name: "Answer D-3 in your own words" });
-      const submit = within(box.closest("form")!).getByRole("button", { name: "Answer" });
-      expect((submit as HTMLButtonElement).disabled).toBe(true);
-      fireEvent.change(box, { target: { value: "   " } });
-      fireEvent.submit(box.closest("form")!);
+    it("approves the recommended option when nothing is picked, and picking twice unpicks", async () => {
+      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const { shown } = actionable(answer);
+      fireEvent.click(tile(/Wait for editor/));
+      fireEvent.click(tile(/Wait for editor/));
+      expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      await screen.findByText("D-3 recorded and sent to trisha.");
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "approve", note: "" });
+    });
+
+    it("Change records the note as the answer and needs one; nothing is recorded without it", async () => {
+      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const { shown, given } = actionable(answer);
+      fireEvent.click(screen.getByRole("button", { name: "Change" }));
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Write a note first.");
       expect(answer).not.toHaveBeenCalled();
-      fireEvent.change(box, { target: { value: "  Neither, park it  " } });
-      fireEvent.submit(box.closest("form")!);
+      fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "Neither, park it" } });
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      await screen.findByText("D-3 recorded and sent to trisha.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" });
-      await screen.findByRole("button", { name: "Answer" });
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it");
+    });
+
+    it("Discuss sends the note to the agent and records no answer", async () => {
+      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const { given } = actionable(answer);
+      fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "Why not Friday?" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send to trisha" }));
+      await screen.findByText("Sent to trisha (D-3/TH-1). The decision stays open.");
+      expect(given!.send).toHaveBeenCalledWith("Why not Friday?");
+      expect(answer).not.toHaveBeenCalled();
+      expect((screen.getByRole("textbox", { name: "Note on D-3" }) as HTMLTextAreaElement).value).toBe("");
+    });
+
+    it("says what the store refused and sends nothing; says when the answer was recorded but not delivered", async () => {
+      const refused = vi.fn<Answer>(async () => ({ ok: false, message: "D-3 changed while you were looking at it." }));
+      const first = actionable(refused);
+      fireEvent.click(tile(/Ship now/));
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Not recorded: D-3 changed while you were looking at it.");
+      expect(first.given!.send).not.toHaveBeenCalled();
+      cleanup();
+      const failing = sender({ send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: false, message: "trisha is offline", saved: true })) });
+      actionable(vi.fn<Answer>(async () => ({ ok: true })), failing);
+      fireEvent.click(tile(/Ship now/));
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("D-3 recorded. Telling trisha failed: trisha is offline");
+    });
+
+    it("with no agent to tell, records and says so; Discuss has nowhere to go", async () => {
+      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      actionable(answer, null);
+      fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "hello" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("no agent to send this to");
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      fireEvent.click(tile(/Ship now/));
+      fireEvent.click(screen.getByRole("button", { name: "Record" }));
+      await screen.findByText("D-3 recorded. No agent to tell.");
     });
   });
 

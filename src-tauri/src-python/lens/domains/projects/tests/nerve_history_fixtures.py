@@ -1,14 +1,19 @@
-"""Fixtures for C45 Story 1 (docs/contracts/nerve-center.md, section 13).
+"""Fixtures for C45 Story 1 (docs/contracts/nerve-center.md, section 15).
 
-Builders for the situations the contract must survive before any door is
-written: unrelated staged work, concurrent and outside edits, a missing
-git, a busy git (lock held) and a save whose commit fails. Everything is
-made under the caller's tmp_path; the test-side git below runs only on
-repositories these helpers created, in a scrubbed environment.
+The Nerve Center's history is an ordinary repository, a plain .git at the
+project folder's root, that people and agents also use. These builders make
+the situations the contract must survive before any door is written: a
+parent repository with staged work; a staged change to another page or to
+the same page; a commit made outside Lens; another branch or a detached
+HEAD; a merge or rebase in progress; a held index.lock or ref lock; hooks,
+signing and a missing identity; a missing git; a save whose commit fails;
+concurrent and outside edits.
 
-These helpers do not import the door (lens.domains.projects.nerve_history);
-the wrappers take any runner object and the door's own exception type from
-the caller.
+Everything is made under the caller's tmp_path. The test-side git below acts
+as the person or agent in the folder; it never stands in for the door. The
+helpers do not import the door (lens.domains.projects.nerve_history): the
+runner wrappers take any runner and the door's exception type from the
+caller.
 """
 from __future__ import annotations
 
@@ -16,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,14 +44,27 @@ EXCLUSION_REASONS = (
     "too_large",
     "not_text",
 )
-HISTORY_DIR = ".lens-history"
-HISTORY_REF = "refs/heads/history"
+GIT_DIR = ".git"
+BRANCH = "main"
+BRANCH_REF = "refs/heads/main"
+EXCLUDE_BEGIN = "# lens-nerve-center:begin"
+EXCLUDE_END = "# lens-nerve-center:end"
 PROJECT_ID = "p-nerve-test"
 DEFAULT_PAGES = {
     "plans/a.md": "# Plan A\n\nfirst\n",
     "docs/b.md": "# Doc B\n\nfirst\n",
     "reports/c.md": "# Report C\n\nfirst\n",
 }
+NEON = ("neon", "neon@agents.example")
+HOOK_NAMES = (
+    "pre-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "reference-transaction",
+    "post-index-change",
+    "pre-auto-gc",
+)
 
 
 # --- homes and the shared tracking cases -------------------------------------
@@ -57,13 +76,11 @@ def load_tracking_cases() -> list[dict[str, Any]]:
 
 
 def make_home(root: Path, pages: dict[str, str] | None = None, project_id: str = PROJECT_ID) -> Path:
-    """A project home at <root>/data/projects/<id>/ with the given pages."""
+    """A project folder at <root>/data/projects/<id>/ with the given pages."""
     home = root / "data" / "projects" / project_id
     home.mkdir(parents=True, exist_ok=True)
     for rel, text in (DEFAULT_PAGES if pages is None else pages).items():
-        target = home / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        write_outside(home / rel, text)
     return home
 
 
@@ -89,7 +106,7 @@ def build_tracking_tree(home: Path, cases: list[dict[str, Any]]) -> None:
 
 
 def expected_inventory(cases: list[dict[str, Any]]) -> tuple[set[str], dict[str, str]]:
-    """Tracked paths and excluded entries as section 3 lists them."""
+    """Tracked paths and excluded entries as section 4 lists them."""
     tracked: set[str] = set()
     excluded: dict[str, str] = {}
     for case in cases:
@@ -108,7 +125,7 @@ def expected_inventory(cases: list[dict[str, Any]]) -> tuple[set[str], dict[str,
     return tracked, excluded
 
 
-# --- test-side git (never the door's runner) ---------------------------------
+# --- test-side git: the person or agent in the folder ------------------------
 
 
 def git_executable() -> str:
@@ -118,7 +135,7 @@ def git_executable() -> str:
     return os.path.abspath(found)
 
 
-def _git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+def _git_env(extra: dict[str, str] | None, identity: bool) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(
         {
@@ -127,83 +144,191 @@ def _git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_OPTIONAL_LOCKS": "0",
             "LC_ALL": "C",
-            "GIT_AUTHOR_NAME": "Fixture",
-            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-            "GIT_COMMITTER_NAME": "Fixture",
-            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
         }
     )
+    if identity:
+        env.update(
+            {
+                "GIT_AUTHOR_NAME": "Fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "Fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            }
+        )
     env.update(extra or {})
     return env
 
 
-def raw_git(cwd: Path, *args: str, input: bytes | None = None, extra_env: dict[str, str] | None = None) -> str:
+def raw_git(
+    cwd: Path,
+    *args: str,
+    input: bytes | None = None,
+    extra_env: dict[str, str] | None = None,
+    plain: bool = False,
+    identity: bool = True,
+) -> str:
+    """git as a person runs it. `plain` keeps the repository's hooks and signing."""
+    argv = [git_executable()]
+    if not plain:
+        argv += ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false"]
     completed = subprocess.run(
-        [git_executable(), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", *args],
+        [*argv, *args],
         cwd=str(cwd),
         input=input,
         stdin=None if input is not None else subprocess.DEVNULL,
         capture_output=True,
-        env=_git_env(extra_env),
+        env=_git_env(extra_env, identity),
         timeout=20,
         check=True,
     )
     return completed.stdout.decode("utf-8", "replace").strip()
 
 
-def history_git(home: Path, *args: str, input: bytes | None = None, extra_env: dict[str, str] | None = None) -> str:
-    return raw_git(home, f"--git-dir={home / HISTORY_DIR}", *args, input=input, extra_env=extra_env)
+def home_git(home: Path, *args: str, extra_env: dict[str, str] | None = None, **kwargs: Any) -> str:
+    """git on the folder's own repository only (never walks up)."""
+    env = {"GIT_CEILING_DIRECTORIES": str(home.parent), **(extra_env or {})}
+    return raw_git(home, f"--git-dir={home / GIT_DIR}", f"--work-tree={home}", *args, extra_env=env, **kwargs)
 
 
-def history_ref(home: Path) -> str | None:
+def init_repository(home: Path) -> str:
+    """The folder made a repository by hand, pages committed on main."""
+    raw_git(home, "init", "-q", extra_env={"GIT_CEILING_DIRECTORIES": str(home.parent)})
+    home_git(home, "symbolic-ref", "HEAD", BRANCH_REF)
+    home_git(home, "add", "--", *sorted(DEFAULT_PAGES))
+    home_git(home, "commit", "-q", "-m", "first, by hand")
+    return branch_tip(home) or ""
+
+
+def branch_tip(home: Path, branch: str = BRANCH) -> str | None:
     try:
-        return history_git(home, "rev-parse", "--verify", "--quiet", HISTORY_REF) or None
+        return home_git(home, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or None
     except subprocess.CalledProcessError:
         return None
 
 
-def history_commit_count(home: Path) -> int:
-    if history_ref(home) is None:
+def head_ref(home: Path) -> str | None:
+    """refs/heads/<name> when HEAD is on a branch, None when detached."""
+    try:
+        return home_git(home, "symbolic-ref", "-q", "HEAD") or None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def head_commit(home: Path) -> str:
+    return home_git(home, "rev-parse", "HEAD")
+
+
+def commit_count(home: Path, branch: str = BRANCH) -> int:
+    if branch_tip(home, branch) is None:
         return 0
-    return int(history_git(home, "rev-list", "--count", HISTORY_REF))
+    return int(home_git(home, "rev-list", "--count", f"refs/heads/{branch}"))
 
 
-def history_tree_paths(home: Path, commit: str) -> list[str]:
-    out = history_git(home, "ls-tree", "-r", "--name-only", commit)
+def tree_paths(home: Path, commit: str) -> list[str]:
+    out = home_git(home, "ls-tree", "-r", "--name-only", commit)
     return sorted(line for line in out.splitlines() if line)
 
 
-def history_changed_paths(home: Path, commit: str) -> list[str]:
-    out = history_git(home, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", commit)
+def changed_paths(home: Path, commit: str) -> list[str]:
+    out = home_git(home, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", commit)
     return sorted(line for line in out.splitlines() if line)
 
 
-def history_blob(home: Path, commit: str, path: str) -> bytes:
+def parent_of(home: Path, commit: str) -> str | None:
+    out = home_git(home, "log", "-1", "--format=%P", commit)
+    return out.split()[0] if out else None
+
+
+def blob_at(home: Path, commit: str, path: str) -> bytes:
     completed = subprocess.run(
-        [git_executable(), f"--git-dir={home / HISTORY_DIR}", "show", f"{commit}:{path}"],
+        [git_executable(), f"--git-dir={home / GIT_DIR}", "show", f"{commit}:{path}"],
         cwd=str(home),
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        env=_git_env(),
+        env=_git_env({"GIT_CEILING_DIRECTORIES": str(home.parent)}, True),
         timeout=20,
         check=True,
     )
     return completed.stdout
 
 
-def history_message(home: Path, commit: str) -> str:
-    return history_git(home, "log", "-1", "--format=%B", commit)
+def blob_id_at(home: Path, commit: str, path: str) -> str:
+    return home_git(home, "rev-parse", f"{commit}:{path}")
 
 
-def history_blobs_for(home: Path, path: str) -> list[bytes]:
-    out = history_git(home, "log", "--format=%H", HISTORY_REF, "--", path)
+def message_of(home: Path, commit: str) -> str:
+    return home_git(home, "log", "-1", "--format=%B", commit)
+
+
+def author_name(home: Path, commit: str) -> str:
+    return home_git(home, "log", "-1", "--format=%an", commit)
+
+
+def blobs_for(home: Path, path: str, branch: str = BRANCH) -> list[bytes]:
+    out = home_git(home, "log", "--format=%H", f"refs/heads/{branch}", "--", path)
     blobs: list[bytes] = []
     for commit in out.splitlines():
         try:
-            blobs.append(history_blob(home, commit, path))
+            blobs.append(blob_at(home, commit, path))
         except subprocess.CalledProcessError:
             blobs.append(b"")  # deleted at that commit
     return blobs
+
+
+def is_ancestor(home: Path, older: str, newer: str) -> bool:
+    try:
+        home_git(home, "merge-base", "--is-ancestor", older, newer)
+        return True
+    except subprocess.CalledProcessError:
+        return False
+
+
+# --- the index, as a person sees it -------------------------------------------
+
+
+def index_entry(home: Path, rel: str) -> str | None:
+    """The stage-0 blob for rel, "conflict" when it has stages, None when absent."""
+    out = home_git(home, "ls-files", "-s", "--", rel)
+    if not out:
+        return None
+    stages = {line.split()[2]: line.split()[1] for line in out.splitlines()}
+    return stages.get("0", "conflict")
+
+
+def index_listing(home: Path) -> dict[str, str]:
+    out = home_git(home, "ls-files", "-s")
+    listing: dict[str, str] = {}
+    for line in out.splitlines():
+        meta, path = line.split("\t", 1)
+        listing[f"{path}:{meta.split()[2]}"] = meta.split()[1]
+    return listing
+
+
+def index_digest(home: Path) -> str | None:
+    index = home / GIT_DIR / "index"
+    return hashlib.sha256(index.read_bytes()).hexdigest() if index.exists() else None
+
+
+def stage(home: Path, rel: str, text: str) -> None:
+    """A person edits a page and stages it with git add."""
+    write_outside(home / rel, text)
+    home_git(home, "add", "--", rel)
+
+
+def staged_names(home: Path) -> list[str]:
+    out = home_git(home, "diff", "--cached", "--name-only")
+    return sorted(line for line in out.splitlines() if line)
+
+
+def status_porcelain(home: Path) -> str:
+    return home_git(home, "status", "--porcelain=v1", "--untracked-files=all")
+
+
+def outside_commit(home: Path, rel: str, text: str, author: tuple[str, str] = NEON, message: str = "edited outside Lens") -> str:
+    """Someone commits a page directly in the folder."""
+    stage(home, rel, text)
+    home_git(home, "commit", "-q", "-m", message, f"--author={author[0]} <{author[1]}>")
+    return branch_tip(home) or ""
 
 
 def plumbing_commit(
@@ -215,20 +340,20 @@ def plumbing_commit(
     author: tuple[str, str] = ("Fixture", "fixture@example.invalid"),
     update_ref: bool = True,
 ) -> str:
-    """A commit made the way another process would, outside the door."""
-    tip = history_ref(home)
-    blob = history_git(home, "hash-object", "-w", "--stdin", input=text.encode("utf-8"))
-    index = home / HISTORY_DIR / "fixture-index"
+    """A commit made the way another process would, without the real index."""
+    tip = branch_tip(home)
+    blob = home_git(home, "hash-object", "-w", "--stdin", input=text.encode("utf-8"))
+    index = home / GIT_DIR / "fixture-index"
     env = {"GIT_INDEX_FILE": str(index)}
     try:
         if tip:
-            history_git(home, "read-tree", tip, extra_env=env)
-        history_git(home, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", extra_env=env)
-        tree = history_git(home, "write-tree", extra_env=env)
+            home_git(home, "read-tree", tip, extra_env=env)
+        home_git(home, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", extra_env=env)
+        tree = home_git(home, "write-tree", extra_env=env)
     finally:
         index.unlink(missing_ok=True)
     parents = ["-p", tip] if tip else []
-    commit = history_git(
+    commit = home_git(
         home,
         "commit-tree",
         tree,
@@ -238,8 +363,96 @@ def plumbing_commit(
         extra_env={"GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1]},
     )
     if update_ref:
-        history_git(home, "update-ref", HISTORY_REF, commit, *([tip] if tip else []))
+        home_git(home, "update-ref", BRANCH_REF, commit, *([tip] if tip else []))
     return commit
+
+
+# --- branch, operation and lock states -----------------------------------------
+
+
+def switch_branch(home: Path, name: str = "other") -> None:
+    home_git(home, "switch", "-q", "-c", name)
+
+
+def detach_head(home: Path) -> None:
+    home_git(home, "switch", "-q", "--detach")
+
+
+def start_conflicting_merge(home: Path, rel: str = "docs/b.md") -> Path:
+    """A merge stopped on a conflict in rel; returns MERGE_HEAD."""
+    home_git(home, "switch", "-q", "-c", "side")
+    stage(home, rel, "side\n")
+    home_git(home, "commit", "-q", "-m", "side change")
+    home_git(home, "switch", "-q", BRANCH)
+    stage(home, rel, "main\n")
+    home_git(home, "commit", "-q", "-m", "main change")
+    try:
+        home_git(home, "merge", "-q", "side")
+    except subprocess.CalledProcessError:
+        pass
+    merge_head = home / GIT_DIR / "MERGE_HEAD"
+    if not merge_head.exists():  # pragma: no cover - the fixture must conflict
+        raise RuntimeError("the merge did not stop on a conflict")
+    return merge_head
+
+
+def simulate_rebase_in_progress(home: Path) -> Path:
+    """The state folder git leaves while a rebase is stopped."""
+    tip = branch_tip(home) or ""
+    state = home / GIT_DIR / "rebase-merge"
+    state.mkdir()
+    (state / "head-name").write_text(BRANCH_REF + "\n", encoding="utf-8")
+    (state / "onto").write_text(tip + "\n", encoding="utf-8")
+    (state / "orig-head").write_text(tip + "\n", encoding="utf-8")
+    return state
+
+
+def hold_index_lock(home: Path) -> Path:
+    lock = home / GIT_DIR / "index.lock"
+    lock.write_bytes(b"held by another git process\n")
+    return lock
+
+
+def hold_ref_lock(home: Path) -> Path:
+    lock = home / GIT_DIR / "refs" / "heads" / f"{BRANCH}.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("0" * 40 + "\n", encoding="utf-8")
+    return lock
+
+
+def lock_fingerprint(lock: Path) -> tuple[bytes, int, int]:
+    st = os.lstat(lock)
+    return lock.read_bytes(), st.st_mtime_ns, st.st_ino
+
+
+def _script(path: Path, body: str) -> None:
+    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def install_failing_hooks(home: Path, marker_dir: Path) -> dict[str, bytes]:
+    """Hooks that record that they ran and then fail."""
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    hooks = home / GIT_DIR / "hooks"
+    hooks.mkdir(exist_ok=True)
+    for name in HOOK_NAMES:
+        _script(hooks / name, f'echo "{name}" >> "{marker_dir / "ran"}"\nexit 1\n')
+    return {name: (hooks / name).read_bytes() for name in HOOK_NAMES}
+
+
+def configure_signing_and_no_identity(home: Path, marker_dir: Path) -> None:
+    """Signing on with a signer that fails; identity only from config, and none set."""
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    signer = marker_dir / "fake-gpg"
+    _script(signer, f'echo gpg >> "{marker_dir / "ran"}"\nexit 1\n')
+    home_git(home, "config", "--local", "commit.gpgSign", "true")
+    home_git(home, "config", "--local", "gpg.program", str(signer))
+    home_git(home, "config", "--local", "user.useConfigOnly", "true")
+    for key in ("user.name", "user.email"):
+        try:
+            home_git(home, "config", "--local", "--unset", key)
+        except subprocess.CalledProcessError:
+            pass
 
 
 # --- snapshots ----------------------------------------------------------------
@@ -264,53 +477,36 @@ def tree_snapshot(root: Path) -> dict[str, tuple[Any, ...]]:
 
 def repo_state(repo: Path) -> dict[str, Any]:
     """What another repository's owner would notice changing."""
-    index = repo / ".git" / "index"
     return {
         "head": raw_git(repo, "rev-parse", "HEAD"),
-        "index_sha256": hashlib.sha256(index.read_bytes()).hexdigest() if index.exists() else None,
         "staged": raw_git(repo, "diff", "--cached", "--name-status"),
         "refs": raw_git(repo, "for-each-ref", "--format=%(refname) %(objectname)"),
         "git_dir": tree_snapshot(repo / ".git"),
     }
 
 
-# --- Bob's required fixtures ---------------------------------------------------
+# --- Bob's required fixtures -----------------------------------------------------
 
 
 @dataclass
-class StagedWorkFixture:
+class ParentRepositoryFixture:
     outer: Path
     home: Path
     staged_path: str = "notes/staged.txt"
 
 
-def unrelated_staged_work(tmp_path: Path) -> StagedWorkFixture:
-    """A home inside someone else's repository that has staged, uncommitted work."""
+def parent_repository_with_staged_work(tmp_path: Path) -> ParentRepositoryFixture:
+    """A project folder inside someone else's repository that has staged work."""
     outer = tmp_path / "outer"
     outer.mkdir()
     raw_git(outer, "init", "-q")
-    (outer / "README.md").write_text("outer\n", encoding="utf-8")
+    write_outside(outer / "README.md", "outer\n")
     raw_git(outer, "add", "README.md")
     raw_git(outer, "commit", "-q", "-m", "outer first")
-    (outer / "notes").mkdir()
-    (outer / "notes" / "staged.txt").write_text("staged, not committed\n", encoding="utf-8")
+    write_outside(outer / "notes" / "staged.txt", "staged, not committed\n")
     raw_git(outer, "add", "notes/staged.txt")
     home = make_home(outer)
-    return StagedWorkFixture(outer=outer, home=home)
-
-
-def stage_in_history_repository(home: Path, rel: str) -> None:
-    """A stray index inside .lens-history with a staged path, as a person might make."""
-    raw_git(home, f"--git-dir={home / HISTORY_DIR}", f"--work-tree={home}", "add", "--", rel)
-
-
-def history_index_state(home: Path) -> tuple[str | None, str]:
-    index = home / HISTORY_DIR / "index"
-    digest = hashlib.sha256(index.read_bytes()).hexdigest() if index.exists() else None
-    staged = raw_git(
-        home, f"--git-dir={home / HISTORY_DIR}", f"--work-tree={home}", "diff", "--cached", "--name-only"
-    )
-    return digest, staged
+    return ParentRepositoryFixture(outer=outer, home=home)
 
 
 def path_without_git(tmp_path: Path) -> str:
@@ -320,21 +516,8 @@ def path_without_git(tmp_path: Path) -> str:
     return str(empty)
 
 
-def hold_history_lock(home: Path) -> Path:
-    """The ref lock another git process holds while it updates history."""
-    lock = home / HISTORY_DIR / "refs" / "heads" / "history.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text("0000000000000000000000000000000000000000\n", encoding="utf-8")
-    return lock
-
-
-def lock_fingerprint(lock: Path) -> tuple[bytes, int, int]:
-    st = os.lstat(lock)
-    return lock.read_bytes(), st.st_mtime_ns, st.st_ino
-
-
 def write_outside(path: Path, text: str, *, mtime_ns: int | None = None) -> None:
-    """Another program writes the page (no Lens save)."""
+    """Another program writes the file (no Lens save)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     if mtime_ns is not None:
@@ -375,7 +558,7 @@ class TipMover:
 
 
 def moving_tip_at_update_ref(runner: Any, home: Path, path: str, text: str) -> TipMover:
-    """Another writer moves refs/heads/history just before the first update-ref."""
+    """Another writer moves the branch just before Lens's first update-ref."""
     mover = TipMover(runner=None)  # type: ignore[arg-type]
 
     def before(sub: str, _args: tuple[str, ...]) -> None:

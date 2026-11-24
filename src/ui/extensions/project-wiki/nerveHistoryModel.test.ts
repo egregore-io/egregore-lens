@@ -15,7 +15,7 @@ type BylineState =
 type EntryInput = {
   commit: string;
   recordedAt: number;
-  source: "save" | "observed" | "baseline" | "unknown";
+  source: "save" | "observed" | "baseline" | "outside_commit";
   writerKind: "local_user" | "unknown" | "claimed";
   writerLabel: string;
   summary: string;
@@ -81,10 +81,18 @@ describe("C45 Story 1 history model (not built yet; each test pins a rule)", () 
       recordedByLens: true,
     };
     const observed = model.historyEntryLabel(base);
-    const foreign = model.historyEntryLabel({ ...base, source: "unknown", recordedByLens: false });
+    const byHand = model.historyEntryLabel({
+      ...base,
+      source: "outside_commit",
+      writerKind: "claimed",
+      writerLabel: "neon (claimed)",
+      summary: "edited outside Lens",
+      recordedByLens: false,
+    });
     expect(observed).toContain("Unknown writer");
-    expect(foreign).toContain("not recorded by Lens");
-    for (const label of [observed, foreign]) expect(label).not.toMatch(/\bauthor\b/i);
+    expect(byHand).toContain("neon (claimed)");
+    expect(byHand).toContain("not recorded by Lens");
+    for (const label of [observed, byHand]) expect(label).not.toMatch(/\bauthor\b/i);
   });
 
   it.fails("reads one unified diff of one page into lines", async () => {

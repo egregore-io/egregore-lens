@@ -86,6 +86,16 @@ class RepositoryState:         # a report; nothing is fixed
     signing_configured: bool
     identity_configured: bool
 
+class SetUpResult:             # set_up_new(home)
+    status: Literal["set_up", "refused"]
+    reason: str | None
+
+class EnrollResult:            # enroll(home, digest, confirmed)
+    status: Literal["enrolled", "refused"]
+    reason: str | None
+    baseline_commit: str | None   # None when no page differed from the tip
+    deferred: list[str]           # pages left out of the baseline: a staged change
+
 class Inventory:
     state: Literal["not_enrolled", "enrolled"]
     git_available: bool

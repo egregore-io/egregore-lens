@@ -60,6 +60,14 @@ async function editorView(container: HTMLElement): Promise<EditorView> {
   return view!;
 }
 
+// Every edit here opens on the workspace route with the displayed text as its baseline.
+const openFileEdit = async (target: WorkspaceFileReadResult) => ({
+  writer: "workspace" as const,
+  path: target.path,
+  grantId: `grant:${target.path}`,
+  baseContents: target.contents,
+});
+
 beforeAll(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 });
@@ -75,7 +83,7 @@ describe("code line comments in the Files view", () => {
     const { host, onFocus } = hostFor(PATH, marks);
     const { container, rerender } = render(
       <FileViewer {...baseProps} activePath={PATH} openPaths={[PATH]} file={file} fileComments={host}
-        canEditFile onSaveFile={vi.fn(async () => file)} userActionSessionId="s-1" />,
+        canEditFile onOpenFileEdit={openFileEdit} onSaveFile={vi.fn(async () => file)} />,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
     await waitFor(() => expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true"));
@@ -99,7 +107,7 @@ describe("code line comments in the Files view", () => {
     rerender(
       <FileViewer {...baseProps} activePath={PATH} openPaths={[PATH]} file={file}
         fileComments={{ ...host, focus: { kind: "changes", path: PATH } }}
-        canEditFile onSaveFile={vi.fn(async () => file)} userActionSessionId="s-1" />,
+        canEditFile onOpenFileEdit={openFileEdit} onSaveFile={vi.fn(async () => file)} />,
     );
     expect(lineThreadsNow(view.state)[0]!.start).toBe(3);
     // Its mark opens the thread where it is in the saved file (line 2).
@@ -117,7 +125,7 @@ describe("code line comments in the Files view", () => {
     const { host, onFocus } = hostFor(PATH, []);
     const props = {
       ...baseProps, activePath: PATH, openPaths: [PATH], canEditFile: true,
-      onSaveFile: vi.fn(async () => alpha), userActionSessionId: "s-1",
+      onOpenFileEdit: openFileEdit, onSaveFile: vi.fn(async () => alpha),
     };
     const { container, rerender } = render(
       <FileViewer {...props} file={alpha} fileComments={{ ...host, onSourceBlock }} />,

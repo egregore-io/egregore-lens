@@ -131,8 +131,8 @@ than inferring durable offline state.
 | C26 | Durable harness queue | [durable-harness-queue.md](./durable-harness-queue.md) | Earl | lenskeeper | 🟦 DEFINED | Ordinary Send uses the runtime boundary queue; explicit redirect stays strict. Pending controls preserve next-draft ownership. Queue and adapter activity have independent freshness. Dispatching is not Sent; prompt/direct-redirect uncertainty uses persisted original-ID read-only recovery without native replay. Automatic native admission requires separate exact-daemon support; no client-only executable queue. |
 | C27 | Nexus agent context actions | [nexus-agent-context-actions.md](./nexus-agent-context-actions.md) | Earl | lenskeeper | 🟩 ENFORCED | Shared keyboard-accessible context menu; stable-id Rename/Kill/Delete; destructive confirmation, observer/cache cleanup, and bounded daemon-roster reconciliation are gated. |
 | C28 | PACT viewport stream | [pact-viewport-stream.md](./pact-viewport-stream.md) | Earl | lenskeeper | 🟩 ENFORCED | PACT-owned indexed before/after windows plus a bounded disposable Lens cache per session/agent/mode; warm lanes fetch only unseen rows and durable children use their own branch. |
-| C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits; Git remains visually authoritative. |
-| C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. |
+| C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits (versioned); session-independent workspace saves are not versions; Git remains visually authoritative. |
+| C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. The file editor fixes its writer at edit start: a live bound `file_manager` (`edit_exact`, PACT op id) or the session-independent `workspace.begin_file_edit` / `workspace.save_file_edit` door. |
 | C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
 | C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
 | C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
@@ -168,6 +168,20 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-24 — C30/C29 workspace file edit (Bob's ruling): Files can edit
+  and save an existing regular file with no native session and no chat
+  message. The writer is fixed when Edit begins. A pane bound to a live
+  `file_manager` keeps `edit_exact` with its PACT operation id. Every other
+  pane, including one whose session reads `{}`, uses
+  `workspace.begin_file_edit` (exact bytes, grant bound to host, canonical
+  path, device/inode and SHA-256) and `workspace.save_file_edit` (the only
+  workspace writer: re-checks the grant, host, target and bytes, writes one
+  action id at most once). It refuses stale, replaced, missing and retired
+  targets and keeps the draft. It never switches writers; a session draft
+  moves only on an explicit `Save on disk instead` plus a new confirmation.
+  A workspace save is not a PACT edit, version, restore point or context
+  sync. `scaffolds.invoke_scaffold` is unchanged and wakes no agent.
 
 - 2026-11-24 — C39/C40 Pin A (Bob's narrow scope): a document in a
   project's own Nerve Center folder belongs to that project whatever project

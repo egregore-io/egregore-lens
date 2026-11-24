@@ -251,6 +251,8 @@ export interface LensScaffoldsRuntime {
 export interface LensWorkspaceRuntime {
   getUserHomePath: typeof Ipc.getUserHomePath;
   readFile: typeof Ipc.readWorkspaceFile;
+  beginFileEdit: typeof Ipc.beginWorkspaceFileEdit;
+  saveFileEdit: typeof Ipc.saveWorkspaceFileEdit;
   readTree: typeof Ipc.readWorkspaceTree;
   openDefaultApplication: typeof Ipc.openDefaultApplication;
   openExternalEditor: typeof Ipc.openExternalEditor;

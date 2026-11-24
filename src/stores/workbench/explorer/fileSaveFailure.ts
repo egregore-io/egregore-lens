@@ -14,16 +14,25 @@ const BRIDGE_PREFIX = /^(?:Error:\s*)?Error invoking remote method '[^']*':\s*(?
 const WIRE_PREFIX = /^[a-z_]+\.[a-z_]+:\s*/;
 const NO_LIVE_AGENT = /\bno live agent for session\b/;
 
+function rawMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return error == null ? "" : String(error);
+}
+
+function plainReason(error: unknown): string {
+  return rawMessage(error).replace(BRIDGE_PREFIX, "").replace(WIRE_PREFIX, "").trim();
+}
+
 export function fileSaveFailureMessage(error: unknown): string {
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : error == null
-          ? ""
-          : String(error);
-  if (NO_LIVE_AGENT.test(raw)) return FILE_SAVE_AGENT_NOT_RUNNING;
-  const reason = raw.replace(BRIDGE_PREFIX, "").replace(WIRE_PREFIX, "").trim();
+  if (NO_LIVE_AGENT.test(rawMessage(error))) return FILE_SAVE_AGENT_NOT_RUNNING;
+  const reason = plainReason(error);
   return reason ? `${FILE_SAVE_FAILED} ${reason}` : FILE_SAVE_FAILED;
+}
+
+/** Why Edit could not start on a file, e.g. its bytes could not be kept exactly. */
+export function fileEditOpenFailureMessage(path: string, error: unknown): string {
+  const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  const reason = plainReason(error);
+  return reason ? `Can't edit ${name} here. ${reason}` : `Can't edit ${name} here.`;
 }

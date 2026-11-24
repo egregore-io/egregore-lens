@@ -389,9 +389,15 @@ describe("FileViewer skeleton", () => {
         activePath={file.path}
         canEditFile
         file={file}
+        fileEditWriter="workspace"
+        onOpenFileEdit={vi.fn(async (target: WorkspaceFileReadResult) => ({
+          writer: "workspace" as const,
+          path: target.path,
+          grantId: "grant-1",
+          baseContents: target.contents,
+        }))}
         onSaveFile={vi.fn(async () => file)}
         openPaths={[file.path]}
-        userActionSessionId="session-1"
       />,
     );
 
@@ -399,12 +405,17 @@ describe("FileViewer skeleton", () => {
       expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
         .toBe("false");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    const edit = screen.getByRole("button", { name: "Edit file" }) as HTMLButtonElement;
+    // No session needed: the workspace edit is offered and says where it saves.
+    expect(edit.disabled).toBe(false);
+    expect(edit.title).toBe("Edit file (saves to the file on disk)");
+    fireEvent.click(edit);
     await waitFor(() => {
       expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
         .toBe("true");
     });
     expect(screen.getByText("Editing app.ts")).toBeTruthy();
+    expect(screen.getByText("On disk").getAttribute("data-file-edit-writer")).toBe("workspace");
     expect(
       (screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement)
         .disabled,

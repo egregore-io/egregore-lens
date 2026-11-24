@@ -28,6 +28,8 @@ export function useExplorerPortImpl(): ExplorerPort {
         runtime.sessions.applyFileRestore(sessionId, candidateId, true),
       readWorkspaceTree: (path, options = {}) =>
         runtime.workspace.readTree(path, options),
+      beginWorkspaceFileEdit: (path) => runtime.workspace.beginFileEdit(path),
+      saveWorkspaceFileEdit: (input) => runtime.workspace.saveFileEdit(input),
     }),
     [currentSessionId, runtime],
   );

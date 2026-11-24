@@ -20,6 +20,7 @@ vi.mock("../transports/nativeBackend", () => {
 
 import { invokeBackend } from "../transports/nativeBackend";
 import {
+  beginWorkspaceFileEdit,
   exportConversation,
   getContext,
   getContextExplorerSnapshot,
@@ -32,6 +33,7 @@ import {
   readWorkspaceFile,
   readWorkspaceTree,
   recordLayoutMeasurements,
+  saveWorkspaceFileEdit,
 } from "./tauriCommands";
 import {
   getSubscriptionUsage,
@@ -56,6 +58,30 @@ describe("final runtime canonical wire names", () => {
       "workspace.read_workspace_file",
       "workspace.read_workspace_tree",
       "workspace.open_external_editor",
+    ]);
+  });
+
+  it("edits a workspace file through the canonical session-independent door", async () => {
+    await beginWorkspaceFileEdit("/notes/notes.md");
+    await saveWorkspaceFileEdit({
+      grantId: "grant-1",
+      path: "/notes/notes.md",
+      content: "after",
+      actionId: "action-1",
+    });
+
+    expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+      ["workspace.begin_file_edit", { path: "/notes/notes.md", cwd: null }],
+      [
+        "workspace.save_file_edit",
+        {
+          grant_id: "grant-1",
+          path: "/notes/notes.md",
+          content: "after",
+          action_id: "action-1",
+          confirmed: true,
+        },
+      ],
     ]);
   });
 

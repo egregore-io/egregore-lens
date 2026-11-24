@@ -16,6 +16,39 @@ describe("FileEditBar", () => {
     vi.clearAllMocks();
   });
 
+  it("shows which writer the edit was bound to, and offers the disk writer only when asked to", () => {
+    const onChooseWorkspaceSave = vi.fn();
+    const view = render(
+      <FileEditBar
+        {...handlers}
+        confirmingSave={false}
+        dirty
+        error="Could not save file edit. This edit was started in a chat that is no longer bound to this Files pane."
+        fileName="notes.md"
+        savePending={false}
+        writer="session"
+      />,
+    );
+    expect(screen.getByText("Through chat").getAttribute("data-file-edit-writer")).toBe("session");
+    expect(screen.queryByRole("button", { name: "Save on disk instead" })).toBeNull();
+
+    view.rerender(
+      <FileEditBar
+        {...handlers}
+        confirmingSave={false}
+        dirty
+        error="Could not save file edit. This edit was started in a chat that is no longer bound to this Files pane."
+        fileName="notes.md"
+        onChooseWorkspaceSave={onChooseWorkspaceSave}
+        savePending={false}
+        writer="session"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save on disk instead" }));
+    expect(onChooseWorkspaceSave).toHaveBeenCalledTimes(1);
+    expect(handlers.onConfirmSave).not.toHaveBeenCalled();
+  });
+
   it("requires a second explicit confirmation before saving", () => {
     const view = render(
       <FileEditBar

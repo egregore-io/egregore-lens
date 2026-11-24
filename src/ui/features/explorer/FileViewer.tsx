@@ -15,8 +15,10 @@ import {
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import {
   useFileEditing,
+  type FileEditWriter,
   type FileVersionPreview,
-  type SaveWorkspaceFile,
+  type OpenFileEdit,
+  type SaveFileEdit,
 } from "@/stores/workbench/explorer";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
@@ -79,8 +81,10 @@ export function FileViewer({
   onPrefetchFileVersions,
   onOpenFileVersions,
   canEditFile = false,
+  fileEditWriter = "workspace",
+  onOpenFileEdit,
+  onOpenWorkspaceFileEdit,
   onSaveFile,
-  userActionSessionId,
   fileComments,
 }: {
   file: WorkspaceFileReadResult | null;
@@ -118,8 +122,12 @@ export function FileViewer({
   onPrefetchFileVersions?: (path: string) => void;
   onOpenFileVersions?: (path: string) => void;
   canEditFile?: boolean;
-  onSaveFile?: SaveWorkspaceFile;
-  userActionSessionId?: string | null;
+  /** The writer an edit started now would use; the edit keeps it once begun. */
+  fileEditWriter?: FileEditWriter;
+  onOpenFileEdit?: OpenFileEdit;
+  /** The workspace route only, for the explicit "save on disk instead" choice. */
+  onOpenWorkspaceFileEdit?: OpenFileEdit;
+  onSaveFile?: SaveFileEdit;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
   fileComments?: FileReaderComments | null;
 }) {
@@ -138,8 +146,9 @@ export function FileViewer({
   const fileEditing = useFileEditing({
     canEdit: canEditFile && !versionPreview,
     file,
+    openEdit: onOpenFileEdit,
+    openWorkspaceEdit: onOpenWorkspaceFileEdit,
     saveFile: onSaveFile,
-    sessionId: userActionSessionId,
   });
 
   // Comments on lines of the code view: the same file threads as the
@@ -212,7 +221,7 @@ export function FileViewer({
     if (file && hasPreviewMode) {
       setViewModesByPath((current) => ({ ...current, [file.path]: "source" }));
     }
-    fileEditing.begin();
+    void fileEditing.begin();
   };
 
   let mainContent: ReactNode;
@@ -377,22 +386,29 @@ export function FileViewer({
               <IconButton
                 aria-label="Edit file"
                 className="file-preview-edit-toggle"
+                aria-busy={fileEditing.opening}
                 disabled={
                   !canEditFile ||
                   file.binary ||
                   file.truncated ||
                   !onSaveFile ||
+                  !onOpenFileEdit ||
+                  fileEditing.opening ||
                   (fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path)
                 }
                 onClick={beginEditing}
                 title={
-                  !canEditFile
-                    ? "Editing requires a session with the file manager scaffold"
+                  !canEditFile || !onSaveFile || !onOpenFileEdit
+                    ? "Editing is not available here"
                     : file.binary || file.truncated
                       ? "Only complete text files can be edited"
                       : fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path
                         ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
-                      : "Edit file"
+                      : fileEditing.openError
+                        ? fileEditing.openError
+                      : fileEditWriter === "session"
+                        ? "Edit file (saves through this chat's file manager)"
+                        : "Edit file (saves to the file on disk)"
                 }
                 type="button"
                 variant="ghost"
@@ -424,6 +440,12 @@ export function FileViewer({
           error={fileEditing.error}
           fileName={fileName(file.path)}
           savePending={fileEditing.savePending}
+          writer={fileEditing.writer}
+          onChooseWorkspaceSave={
+            fileEditing.canChooseWorkspaceSave
+              ? () => void fileEditing.chooseWorkspaceSave()
+              : undefined
+          }
           onCancel={() => fileEditing.cancel()}
           onCancelSave={fileEditing.cancelSaveConfirmation}
           onConfirmSave={() => void fileEditing.confirmSave()}

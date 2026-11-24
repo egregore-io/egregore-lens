@@ -173,7 +173,7 @@ describe("useFileEditing", () => {
   it("retains the draft when the confirmed mutation fails and retries on the same binding", async () => {
     const facts: UserActionFact[] = [];
     const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
-    const saveFile = vi.fn(async () => {
+    const saveFile = vi.fn(async (_binding: FileEditBinding): Promise<WorkspaceFileReadResult> => {
       throw new Error("disk conflict");
     });
     const { result } = renderHook(() =>
@@ -289,6 +289,90 @@ describe("useFileEditing", () => {
       ),
     );
     expect(result.current.draft).toBe("const value = 5;");
+  });
+
+  it("moves a refused session draft to the workspace writer only on a fresh explicit choice", async () => {
+    const facts: UserActionFact[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+    const saveFile = vi.fn(async (binding: FileEditBinding, contents: string) => {
+      if (binding.writer === "session") {
+        throw new Error("This edit was started in a chat that is no longer bound to this Files pane.");
+      }
+      return { ...file, contents };
+    });
+    const openWorkspaceEdit = openAsWorkspace();
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file,
+        openEdit: openAsSession(),
+        openWorkspaceEdit,
+        saveFile,
+      }),
+    );
+
+    await begin(result);
+    act(() => result.current.setDraft("const value = 6;"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+    await waitFor(() => expect(result.current.error).toContain("no longer bound"));
+    // Nothing re-routed the save on its own.
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(openWorkspaceEdit).not.toHaveBeenCalled();
+    expect(result.current.canChooseWorkspaceSave).toBe(true);
+
+    await act(async () => {
+      await result.current.chooseWorkspaceSave();
+    });
+    expect(openWorkspaceEdit).toHaveBeenCalledWith(file);
+    expect(result.current.writer).toBe("workspace");
+    expect(result.current.draft).toBe("const value = 6;");
+    // A fresh confirmation against the named file is still required.
+    expect(result.current.confirmingSave).toBe(true);
+    expect(saveFile).toHaveBeenCalledTimes(1);
+
+    await confirm(result);
+    expect(saveFile).toHaveBeenCalledTimes(2);
+    expect(saveFile.mock.calls[1]![0]).toEqual(workspaceBinding(file));
+    expect(result.current.editing).toBe(false);
+    const workspaceAttempt = facts.filter((fact) => fact.details?.mode === "workspace");
+    expect(workspaceAttempt.map((fact) => fact.phase)).toEqual(["intent", "started", "succeeded"]);
+    expect(workspaceAttempt.some((fact) => "session_id" in fact)).toBe(false);
+    unsubscribe();
+  });
+
+  it("refuses the explicit workspace choice when the file changed since the draft began", async () => {
+    const saveFile = vi.fn(async (_binding: FileEditBinding): Promise<WorkspaceFileReadResult> => {
+      throw new Error("This edit was started in a chat that is no longer bound to this Files pane.");
+    });
+    const openWorkspaceEdit = vi.fn(async (target: WorkspaceFileReadResult) =>
+      workspaceBinding(target, "someone else's text"),
+    );
+    const { result } = renderHook(() =>
+      useFileEditing({
+        canEdit: true,
+        file,
+        openEdit: openAsSession(),
+        openWorkspaceEdit,
+        saveFile,
+      }),
+    );
+
+    await begin(result);
+    act(() => result.current.setDraft("const value = 6;"));
+    act(() => result.current.requestSave());
+    await confirm(result);
+    await act(async () => {
+      await result.current.chooseWorkspaceSave();
+    });
+
+    expect(result.current.writer).toBe("session");
+    expect(result.current.confirmingSave).toBe(false);
+    expect(result.current.error).toBe(
+      "Could not switch to saving on disk: value.ts changed on disk since you started editing. Your text is still here.",
+    );
+    expect(result.current.draft).toBe("const value = 6;");
+    expect(saveFile).toHaveBeenCalledTimes(1);
   });
 
   it("keeps an unsaved draft when another file is selected and restores it on return", async () => {

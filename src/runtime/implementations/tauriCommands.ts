@@ -720,6 +720,68 @@ export async function readWorkspaceFile(
   });
 }
 
+/**
+ * The exact opened version of one existing regular file, or why it cannot be
+ * edited. `text` is the strict UTF-8 decode of the full bytes (BOM removed):
+ * the edit's baseline, unlike the lossy `readWorkspaceFile` preview.
+ */
+export interface WorkspaceFileEditBeginResult {
+  path: string;
+  editable: boolean;
+  reason: string | null;
+  grant_id: string | null;
+  text: string | null;
+  size_bytes: number | null;
+  sha256: string | null;
+  line_ending: "lf" | "crlf" | "cr" | "none" | null;
+  bom: boolean;
+}
+
+export type WorkspaceFileEditRefusal =
+  | "retired"
+  | "other_host"
+  | "target_changed"
+  | "target_missing"
+  | "replaced"
+  | "stale"
+  | "unencodable"
+  | "action_reused";
+
+export interface WorkspaceFileEditSaveResult {
+  path: string;
+  status: "saved" | "refused";
+  refusal: WorkspaceFileEditRefusal | null;
+  message: string | null;
+  written: boolean;
+  replayed: boolean;
+  size_bytes: number | null;
+}
+
+export async function beginWorkspaceFileEdit(
+  path: string,
+): Promise<WorkspaceFileEditBeginResult> {
+  return invokeBackend<WorkspaceFileEditBeginResult>("workspace.begin_file_edit", {
+    path,
+    cwd: null,
+  });
+}
+
+/** The session-independent workspace writer: one confirmed save of one grant. */
+export async function saveWorkspaceFileEdit(input: {
+  grantId: string;
+  path: string;
+  content: string;
+  actionId: string;
+}): Promise<WorkspaceFileEditSaveResult> {
+  return invokeBackend<WorkspaceFileEditSaveResult>("workspace.save_file_edit", {
+    grant_id: input.grantId,
+    path: input.path,
+    content: input.content,
+    action_id: input.actionId,
+    confirmed: true,
+  });
+}
+
 export async function readWorkspaceTree(
   path: string,
   options: {

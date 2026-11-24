@@ -22,15 +22,20 @@ from lens.domains.workspace.files import (
     read_workspace_file,
     resolve_workspace_file_target,
 )
+from lens.domains.workspace import file_edit
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    BeginWorkspaceFileEditArgs,
     ExportConversationArgs,
     ExportConversationResult,
     OpenExternalEditorArgs,
     OpenExternalEditorResult,
     ReadWorkspaceFileArgs,
     ReadWorkspaceTreeArgs,
+    SaveWorkspaceFileEditArgs,
+    WorkspaceFileEditBeginResult,
+    WorkspaceFileEditSaveResult,
     WorkspaceFileReadResult,
     WorkspaceTreeResult,
 )
@@ -73,6 +78,44 @@ class WorkspaceService(CommandService):
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
             max_bytes=body.max_bytes,
+        )
+
+    @register_command
+    async def begin_file_edit(
+        self,
+        body: BeginWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceFileEditBeginResult:
+        """Open an existing regular file's exact bytes for a session-independent edit.
+
+        Mints the grant ``save_file_edit`` requires. No session, agent or scaffold.
+        wire: workspace.begin_file_edit
+        """
+        return file_edit.begin_file_edit(
+            body.path,
+            cwd=body.cwd,
+            default_cwd=DEFAULT_STARTING_CWD,
+        )
+
+    @register_command
+    async def save_file_edit(
+        self,
+        body: SaveWorkspaceFileEditArgs,
+        app_handle: "AppHandle",
+    ) -> WorkspaceFileEditSaveResult:
+        """Write a confirmed edit to the file its grant names: the only workspace writer.
+
+        Refuses a retired grant, another host, a changed, replaced or missing
+        target, or stale bytes; one action id writes at most once. Not a PACT
+        edit, version, restore point or context sync.  wire: workspace.save_file_edit
+        """
+        return file_edit.save_file_edit(
+            grant_id=body.grant_id,
+            raw_path=body.path,
+            content=body.content,
+            action_id=body.action_id,
+            confirmed=body.confirmed,
+            default_cwd=DEFAULT_STARTING_CWD,
         )
 
     @register_command

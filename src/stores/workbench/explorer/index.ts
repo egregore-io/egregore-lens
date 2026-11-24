@@ -2,7 +2,10 @@ export { useExplorerPortImpl } from "./explorerPortImpl";
 export { useExplorerSurfaceState } from "./useExplorerSurfaceState";
 export {
   useFileEditing,
-  type SaveWorkspaceFile,
+  type FileEditBinding,
+  type FileEditWriter,
+  type OpenFileEdit,
+  type SaveFileEdit,
 } from "./useFileEditing";
 export {
   useFileVersionRecovery,

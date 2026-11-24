@@ -41,9 +41,42 @@ background work do not synthesize human intent.
 
 ## File editor application
 
+The writer is chosen once, when edit mode begins, and is never switched by a
+refusal, a timeout or a rebind:
+
+- **Session route.** When the Files pane is bound to a native session whose
+  `file_manager` state is live (a real `FileManagerState`), confirming Save
+  routes one compare-and-set `edit_exact` through that scaffold. The frontend
+  `action_id` becomes the stable PACT filesystem operation id; successful
+  replay cannot execute the write twice. If the pane no longer binds the
+  session the edit began in, Save is refused and the draft is kept.
+- **Workspace route.** Otherwise (no session, a missing or stale session, or
+  a successful `{}` scaffold read) the edit uses the session-independent
+  workspace door. `workspace.begin_file_edit(path)` opens the full bytes of an
+  existing regular file and mints a grant bound to this host, the canonical
+  path, the file identity (device, inode) and the SHA-256 of those bytes.
+  `workspace.save_file_edit(grant_id, path, content, action_id, confirmed)` is
+  the only workspace writer. On the descriptor it writes through it re-checks
+  the grant, the host, the named file's canonical target and identity, and the
+  bytes. It refuses a retired grant, another host, a changed, replaced or
+  missing target, and stale bytes. One `action_id` writes at most once, and a
+  retry whose bytes are already on disk writes nothing. Edit is declined with
+  a reason when bytes outside the edit could not be kept: not UTF-8, binary,
+  mixed line endings, a link, not a regular file, over 2 MiB or read-only. A
+  UTF-8 BOM and the file's single line-ending kind are kept. A workspace save
+  is not a PACT edit, version, restore point or Sync to context. The
+  `workspace.read_workspace_file` preview (it follows links and decodes with
+  `errors="replace"`) is neither a write grant nor an edit baseline.
+
+A session id, or a successful `{}` scaffold read, proves neither binding nor
+writability. A session draft that needs a workspace save keeps its draft. It
+moves only on the user's explicit `Save on disk instead`, which reopens the
+named file through `workspace.begin_file_edit`. The file's exact text must
+still equal the draft's baseline. The choice starts a new attempt and asks
+for a new confirmation.
+
 Entering edit mode emits `file.edit` intent. Typing remains local. Cancelling
-emits `cancelled`. Confirming Save routes one compare-and-set `edit_exact`
-through Egregore's `file_manager` scaffold. The frontend `action_id` becomes
-the stable PACT filesystem operation id; successful replay cannot execute the
-write twice. `started` is followed by `succeeded` or `failed`. A disk-content
-conflict blocks the mutation and emits `failed`.
+emits `cancelled`. Both routes emit `started` followed by exactly one of
+`succeeded` or `failed`, with `details.mode` naming the route (`session` or
+`workspace`). The workspace route carries no session identity. A refusal or a
+disk-content conflict blocks the mutation, keeps the draft and emits `failed`.

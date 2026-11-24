@@ -49,7 +49,13 @@ checkpoint record id.
 6. Successful restore returns to current view, preserves every earlier
    checkpoint, and creates a new current checkpoint.
 7. Editing is opt-in. The user enters edit mode, keeps a local draft, requests
-   save, and confirms the named file before one exact-content `edit` is sealed.
+   save, and confirms the named file. The writer is fixed when edit mode
+   begins (C30 "File editor application"). A pane bound to a live native
+   `file_manager` seals one exact-content `edit`, which is a version this
+   recovery surface can show. Every other pane saves through the
+   session-independent `workspace.save_file_edit` door. That save needs no
+   session and is not a PACT edit, version or restore point, so it adds
+   nothing to `File versions…`.
 8. No Pactree branch, checkpoint, or merge terminology is shown in the default
    Files surface.
 
@@ -90,9 +96,12 @@ including Obsidian Prism, control its appearance without component hardcoding.
 I11. Existing files, new files, deletions, and symlinks round-trip according to
 Pactree-FS semantics. Unsupported path types fail before candidate creation.
 
-I12. All commands live under the `sessions.*` domain and carry `session_id`.
-Raw `workspace.read_workspace_file` remains a current-file presentation door,
-not a temporal authority.
+I12. All version and restore commands live under the `sessions.*` domain and
+carry `session_id`. Raw `workspace.read_workspace_file` remains a current-file
+presentation door, not a temporal authority and not an edit baseline. The
+workspace edit pair `workspace.begin_file_edit` / `workspace.save_file_edit`
+is outside this contract's version authority: it never reads or writes
+checkpoints, candidates or history, and never carries `session_id`.
 
 ## Wire surface
 

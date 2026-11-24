@@ -28,6 +28,7 @@ import {
   useExplorerFileOpenRequest,
 } from "./explorerOpenRequests";
 import { collectReadingPaths } from "./explorerReadingPaths";
+import type { FileEditWriter, OpenFileEdit, SaveFileEdit } from "./useFileEditing";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 
@@ -384,40 +385,101 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [explorer, treeResult?.active_directory, treeResult?.working_dir],
   );
 
-  const saveFile = useCallback(
-    async (
-      path: string,
-      contents: string,
-      expectedContents: string,
-      actionId: string,
-    ): Promise<WorkspaceFileReadResult> => {
-      if (!sessionId) {
-        throw new Error("Bind this Files pane to a session before editing.");
+  // The writer an edit started now would use. Only a live file_manager state
+  // proves the pane is bound to a native file_manager: a session id alone, or
+  // a successful `{}` read (what a session with no live agent returns), proves
+  // neither binding nor writability, so those edit through the workspace door.
+  const fileManagerBound =
+    Boolean(sessionId) &&
+    (fileManager.status === "ready" || fileManager.status === "stale") &&
+    isLiveFileManagerState(state);
+  const fileEditWriter: FileEditWriter = fileManagerBound ? "session" : "workspace";
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
+  // The workspace route alone: the exact opened bytes and their grant.
+  const openWorkspaceFileEdit = useCallback<OpenFileEdit>(
+    async (file) => {
+      const opened = await explorer.beginWorkspaceFileEdit(file.path);
+      if (!opened.editable || !opened.grant_id || opened.text == null) {
+        throw new Error(opened.reason ?? "It cannot be edited here.");
       }
-      await fileManagerControl.invoke("read", { path });
-      await fileManagerControl.invoke(
-        "edit_exact",
-        {
-          path,
-          expected_content: expectedContents,
-          content: contents,
-        },
-        { actionId },
-      );
-      const afterRecord = await fileManagerControl.refresh();
-      const saved =
-        workspaceReadFromFileManagerState(
-          (afterRecord?.state ?? null) as FileManagerState | null,
-          path,
-        ) ?? workspaceReadFromContents(path, contents);
-      setPreviewCache((current) => ({ ...current, [saved.path]: saved }));
+      return {
+        writer: "workspace",
+        path: file.path,
+        grantId: opened.grant_id,
+        baseContents: opened.text,
+      };
+    },
+    [explorer],
+  );
+
+  // Chooses the writer when the edit begins; the binding never changes after.
+  const openFileEdit = useCallback<OpenFileEdit>(
+    async (file) => {
+      if (fileManagerBound && sessionId) {
+        return {
+          writer: "session",
+          path: file.path,
+          sessionId,
+          baseContents: file.contents,
+        };
+      }
+      return openWorkspaceFileEdit(file);
+    },
+    [fileManagerBound, openWorkspaceFileEdit, sessionId],
+  );
+
+  const saveFile = useCallback<SaveFileEdit>(
+    async (binding, contents, actionId) => {
+      const path = binding.path;
+      if (binding.writer === "session") {
+        if (sessionIdRef.current !== binding.sessionId) {
+          throw new Error(
+            "This edit was started in a chat that is no longer bound to this Files pane. Your text is still here.",
+          );
+        }
+        await fileManagerControl.invoke("read", { path });
+        await fileManagerControl.invoke(
+          "edit_exact",
+          {
+            path,
+            expected_content: binding.baseContents,
+            content: contents,
+          },
+          { actionId },
+        );
+        const afterRecord = await fileManagerControl.refresh();
+        const saved =
+          workspaceReadFromFileManagerState(
+            (afterRecord?.state ?? null) as FileManagerState | null,
+            path,
+          ) ?? workspaceReadFromContents(path, contents);
+        setPreviewCache((current) => ({ ...current, [saved.path]: saved }));
+        if (activePathRef.current === path) setActiveFile(saved);
+        return saved;
+      }
+      // Workspace route: not a PACT edit, version, restore point or context sync.
+      const result = await explorer.saveWorkspaceFileEdit({
+        grantId: binding.grantId,
+        path,
+        content: contents,
+        actionId,
+      });
+      if (result.status !== "saved") {
+        throw new Error(result.message ?? "The file was not saved. Your text is still here.");
+      }
+      let saved: WorkspaceFileReadResult;
+      try {
+        saved = await explorer.readFile(path, { cwd: null });
+      } catch {
+        saved = workspaceReadFromContents(path, contents);
+      }
+      setPreviewCache((current) => ({ ...current, [path]: saved }));
       if (activePathRef.current === path) setActiveFile(saved);
       return saved;
     },
-    [
-      fileManagerControl,
-      sessionId,
-    ],
+    [explorer, fileManagerControl],
   );
 
   const closeOpenFile = useCallback(
@@ -514,10 +576,12 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   return {
     activeFile,
     activePath,
-    canEditFile:
-      Boolean(sessionId) &&
-      (fileManager.status === "ready" || fileManager.status === "stale"),
+    // A missing or stale session never hides the workspace edit.
+    canEditFile: true,
     closeOpenFile,
+    fileEditWriter,
+    openFileEdit,
+    openWorkspaceFileEdit,
     fileError,
     fileLoading,
     openFile,
@@ -542,6 +606,14 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     treeOpen,
     toggleTree,
   };
+}
+
+// A real FileManagerState always carries its `files` map; `{}` is what the
+// state read returns for a session with no live file_manager.
+function isLiveFileManagerState(state: unknown): boolean {
+  if (!state || typeof state !== "object" || Array.isArray(state)) return false;
+  const files = (state as { files?: unknown }).files;
+  return Boolean(files) && typeof files === "object";
 }
 
 function normalizeTreeRoot(path: string | null | undefined): string | null {

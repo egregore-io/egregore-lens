@@ -2,7 +2,11 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
-import type { WorkspaceTreeResult } from "@/runtime/types/workspace";
+import type {
+  WorkspaceFileEditBeginResult,
+  WorkspaceFileEditSaveResult,
+  WorkspaceTreeResult,
+} from "@/runtime/types/workspace";
 import type { ActiveProfileResult } from "@/runtime/types/profiles";
 import type {
   LensChannel,
@@ -41,6 +45,15 @@ export interface ExplorerPort {
       maxItems?: number | null;
     },
   ): Promise<WorkspaceTreeResult>;
+  /** Session-independent: opens a file's exact bytes and mints its edit grant. */
+  beginWorkspaceFileEdit(path: string): Promise<WorkspaceFileEditBeginResult>;
+  /** Session-independent: the one workspace writer. Not a PACT edit or version. */
+  saveWorkspaceFileEdit(input: {
+    grantId: string;
+    path: string;
+    content: string;
+    actionId: string;
+  }): Promise<WorkspaceFileEditSaveResult>;
   listFileVersions(
     sessionId: string,
     path: string,

@@ -160,8 +160,10 @@ export function ExplorerSurface({
           onSyncFile={syncFileToContext}
           onRemoveFromContext={removeFileFromContext}
           canEditFile={explorer.canEditFile}
+          fileEditWriter={explorer.fileEditWriter}
+          onOpenFileEdit={explorer.openFileEdit}
+          onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
           onSaveFile={explorer.saveFile}
-          userActionSessionId={explorer.sessionId}
           fileComments={comments.margin}
           treeResizeHandle={
             sidePaneOpen ? (

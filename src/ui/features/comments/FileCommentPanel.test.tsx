@@ -121,6 +121,74 @@ describe("file comment panel", () => {
     expect((await within(panel).findByRole("article")).textContent).toContain("Moved by an external edit");
   });
 
+  it("opening a range's threads shows exactly that set, by identity", async () => {
+    const first = await fileThread(1, 1, "On line one");
+    const third = await fileThread(3, 3, "On line three");
+    await fileThread(5, 5, "On line five");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, exact: true, intent: "open",
+      threadAlias: first.ref, threadAliases: [first.ref, third.ref],
+      block: { start: 1, end: 3, kind: "code" }, blocks: [{ start: 1, end: 3, kind: "code" }],
+      placement: { startLine: 1, endLine: 3, block: "code", anchor: "a\nb\nc" },
+    };
+    render(<FileCommentPanel focus={focus} contents={"a\nb\nc\nd\ne\n"} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(2));
+    expect(panel.textContent).toContain("On line one");
+    expect(panel.textContent).toContain("On line three");
+    expect(panel.textContent).not.toContain("On line five");
+  });
+
+  it("Comment on lines that already have a thread opens a new composer at once", async () => {
+    await fileThread(2, 2, "Existing");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, exact: true, intent: "create",
+      block: { start: 2, end: 2, kind: "code" }, blocks: [{ start: 2, end: 2, kind: "code" }],
+      placement: { startLine: 2, endLine: 2, block: "code", anchor: "b" },
+    };
+    render(<FileCommentPanel focus={focus} contents={"a\nb\n"} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    expect(await screen.findByRole("textbox", { name: "First comment of a new comment thread" })).toBeTruthy();
+  });
+
+  it("re-reads the saved file when the comment is saved: changed or unreadable lines keep the draft and send nothing", async () => {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, exact: true, intent: "create",
+      block: { start: 1, end: 1, kind: "code" }, blocks: [{ start: 1, end: 1, kind: "code" }],
+      placement: { startLine: 1, endLine: 1, block: "code", anchor: "oldValue" },
+    };
+    // Lens still shows oldValue; the file on disk already says changedValue.
+    let read: () => Promise<{ contents: string; truncated: boolean }> = async () => ({ contents: "changedValue\n", truncated: false });
+    render(
+      <FileCommentPanel focus={focus} contents={"oldValue\n"} readSaved={() => read()} marks={[]} port={port}
+        onClose={() => undefined} onFocus={() => undefined} />,
+    );
+    const composer = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(composer, { target: { value: "About oldValue" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(backend.state.calls.some((call) => call.command === "comments.thread_open")).toBe(false);
+    expect((screen.getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("About oldValue");
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+
+    read = async () => { throw new Error("EACCES"); };
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(backend.state.calls.some((call) => call.command === "comments.thread_open")).toBe(false);
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.unreadable })).toBeTruthy();
+
+    // The file reads as shown again: now it saves.
+    read = async () => ({ contents: "oldValue\n", truncated: false });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(backend.state.calls.some((call) => call.command === "comments.thread_open")).toBe(true));
+  });
+
   it("exact lines show only threads that start in them: a thread arriving elsewhere stays out", async () => {
     await fileThread(4, 4, "On line four");
     const port = createRuntimeCommentsPort(domainCommentsRuntime());

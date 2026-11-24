@@ -169,6 +169,19 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board successor 4 (Bob held 4eff5aec).
+  - **Expected project.** `projects.action_item_update` takes an optional
+    `expected_project_id`, checked inside the write transaction before any
+    mutation or event. On a mismatch it is refused with
+    `action_item_project_mismatch`.
+  - **Plan-comment sync.** Every update of the sync asserts its project, so a
+    ticket moved after the sync's read is refused by the store and reads as
+    "moved". The dashboard keeps its two-argument call.
+  - **Coding panel.** The coding panel surface is split out. Its task_list
+    mirror is back to the base behaviour, keeping only the done-kind write
+    (resolved before any side effect, checked again right before the board
+    write). The mirror is its own story.
+
 - 2026-11-24 — C37 board successor 3 (Bob held fb0816ad).
   - **Missing status:** a missing local status stays missing (no invented
     "todo").

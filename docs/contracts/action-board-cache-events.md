@@ -271,8 +271,9 @@ explicit and never inferred from equal values.
   reaches the rest of the panel.
 - Two writers in `lens.projects` still call the host runtime functions: the
   wiki's plan-comment sync (`listActionItems`, `createActionItem`,
-  `updateActionItem` in `ProjectWikiSurface.tsx`) and the coding panel's
-  ticket completion (`updateActionItem` in `ProjectCodingPanelsSurface.tsx`).
+  `updateActionItem` with its expected project, in `planCommentStore.ts`)
+  and the coding panel's ticket completion (`updateActionItem` in
+  `ProjectCodingPanelsSurface.tsx`).
   The source has no writer, and Projects may not import the Action Board
   store (projects plugin revision spec, 2026-07-11, section 6.4). Their writes
   reach every view through `action_items_changed`.

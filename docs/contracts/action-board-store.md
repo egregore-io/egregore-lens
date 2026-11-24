@@ -386,19 +386,23 @@ the same verbs):
     the literal id `done`. With no such column (or its columns not read),
     the gesture is refused and says so (the dashboard in its own line),
     before any side effect.
-  - **The coding panel's mirror.** After each step of its task_list mirror,
-    the coding panel checks the owner, the ticket's CURRENT project (a ticket
-    moved to another project is never marked done from here) and the done
-    kind again. A column re-kinded meanwhile is no completion. A partial
-    mirror is rolled back and said as it is: the removal's OUTCOME decides
-    the words ("removed again" only for a confirmed removal; a refused or
-    unknown clean-up is said). Each ticket's board is its own scope ("" for
-    a ticket with no project).
+  - **The coding panel.** Its ticket completion goes to the done-kind
+    column, resolved before any side effect. Right before the board write it
+    checks again that the ticket is still in that project and that the column
+    is still of the done kind; otherwise the board is not written. Its
+    task_list mirror (add, complete, best-effort removal) is the base
+    behaviour and is NOT part of this contract: parsing the real scaffold
+    result and visit-fencing the panel's status are a separate story. It
+    never retries an add. Each ticket's board is its own scope ("" for a
+    ticket with no project).
   - **The plan-comment sync.** It creates and reopens in the board's fallback
     column, closes into its done-kind column, skips a ticket already
-    done-kind, writes nothing when the columns are not read, nothing to a
-    ticket that is now on another project (checked before any patch), and
-    nothing once its project or visit is gone.
+    done-kind, and writes nothing when the columns are not read. It writes
+    nothing to a ticket that is on another project, nothing once its
+    project or visit is gone, and every update ASSERTS its project: the
+    store checks `expected_project_id` inside its write transaction (below),
+    so a ticket moved after the sync's read is refused there, and that reads
+    as "moved", not a failure.
   - **Readers.** Rings and dots draw the KIND: a built-in id keeps its own
     stage only while its column keeps the built-in's kind. Waiting and
     dropped are read by kind too, never by the literal ids `blocked` or
@@ -406,6 +410,14 @@ the same verbs):
     (never an invented `todo`) until the scope's columns resolve it.
   - **The dashboard's optimistic tick.** It is keyed by the visit it was made
     on, and cleared when its write settles after Lens moved on.
+- **The update door's expected project.** `projects.action_item_update` takes
+  an optional `expected_project_id`, for project-scoped automations.
+  - Given: the update is refused with `action_item_project_mismatch` unless
+    the stored item's project is exactly that id ("" for no project). The
+    check is made inside the write transaction, before any mutation or
+    event, and the refusal names neither project.
+  - Omitted: the door is unchanged. The board's own writes (the dashboard's
+    two-argument call included) do not send it.
 - **A delete takes its place in the write order.** A delete's reply counts
   only on the exact visit it was sent on, and only if no later write of the
   ticket was applied meanwhile. Then, and only then, it supersedes every

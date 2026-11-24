@@ -2678,6 +2678,31 @@ describe("NexusSessionStreamStore", () => {
     expect(store.isQueueCommandDismissed("otto", "owned")).toBe(true);
   });
 
+  // Earl 2026-11-25: dismissing an Unconfirmed row acknowledges that it is
+  // unconfirmed; it never hides the real outcome once there is evidence.
+  it("shows the real state of a row dismissed while unconfirmed once evidence arrives", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "session-1");
+    const acknowledged = [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }];
+    store.restoreQueueDismissals("otto", acknowledged as never);
+    store.apply({ session: "otto", op: "queue_transition", command: {
+      ...queueCommand("A", "saving"), deliveryEvidence: "ack_pending_uncertain",
+    } });
+    expect(store.isQueueCommandDismissed("otto", "A")).toBe(true);
+    // The daemon now holds it: accepted into the queue with a sequence.
+    store.apply({ session: "otto", op: "queue_transition", command: queueCommand("A", "queued", 4) });
+    expect(store.isQueueCommandDismissed("otto", "A")).toBe(false);
+  });
+
+  it("keeps hiding a row dismissed on what it already showed", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "session-1");
+    const acknowledged = [{ commandId: "A", clientMessageId: "client-A", evidence: "other" }];
+    store.restoreQueueDismissals("otto", acknowledged as never);
+    store.apply({ session: "otto", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    expect(store.isQueueCommandDismissed("otto", "A")).toBe(true);
+  });
+
   it("retains dismissed facts across omissions and still accepts newer transitions", () => {
     const store = new NexusSessionStreamStore();
     const command = queueCommand("A", "claimed", 2);

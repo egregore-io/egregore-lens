@@ -2,8 +2,9 @@
 
 Status: In build. Slice S1: backend storage, verbs and refusals, runtime
 bindings and types, and the shared test fake. Slice S7a: the project
-page's read-only Decisions tab (open decisions only). No write UI, no
-import, no agent door, no comments, nothing sent.
+page's read-only Decisions tab (open decisions only). Slice S4: Discuss
+comment threads on a decision (below, "Discussion"). No decision write UI,
+no import, no agent door; answering a decision still sends nothing.
 Owner: Action Board (Lens product state). Projects owns the `projects` rows
 and [C37](./action-board-store.md) the tracks a decision may name.
 Registry: [00-index.md](./00-index.md) (row C43)
@@ -270,6 +271,28 @@ scratch inside it, and calls only `projects.list_projects`,
 `projects.create_project` and `projects.action_decision_create` over the
 Electron stdio bridge), then start Lens with `LENS_DATA_HOME` set to it.
 
+## Discussion (S4)
+
+A decision can have comment threads exactly as a task can, in the core
+comment store ([C39](./comment-threads.md), subject `decision` v1
+`{kind: "decision", v: 1, decisionId}`; UI [C40](./comment-threads-ui.md)
+"Decision host"). The decision tables are never written by a thread: the
+open reads the decision in its own transaction (missing: `action decision
+not found: {id}`, nothing written) and the thread takes the decision's
+`project_id`; an optional expected project refuses another project's
+decision before any write. Threads show `D-<n>` as their subject reference
+and are named `D-<n>/TH-<m>` in the `action-board` message envelope (type
+`decision`) and by the agent script `lens_thread.py`, which reads history
+and appends replies on them. Cards read `comments.decision_summaries`
+(count, state, latest entry, open threads). Since decisions have no delete
+verb, their threads are never deleted with them; a thread whose decision
+row is gone takes no comment and admits nothing. Answering, reopening or
+withdrawing a decision writes no comment and sends nothing; a comment never
+answers a decision. A host shows it with the core `DecisionDiscussion`
+control (the project page's Decisions tab is its first host, mounted
+separately), passing the project's comment delivery, so the default
+recipient follows the task rule.
+
 ## Runtime contract
 
 `LensActionItemsRuntime` (`src/runtime/LensRuntimeContract.ts`) exposes the
@@ -320,8 +343,8 @@ the backend's validation errors.
 - No agent door: nothing creates or reads decisions for an agent, and the
   comment reply capability does not authorise one (S6, needs its own
   admission design).
-- No comments or Discuss thread on a decision (S4), no `system` entry on
-  answer, no sending or delivery of any answer.
+- Discuss threads on a decision are S4 (above); still no `system` entry on
+  answer, and no sending or delivery of any answer.
 - No edit verb for the question, no delete verb for decisions or history.
 
 ## Tests
@@ -337,6 +360,9 @@ the backend's validation errors.
   conflicts, frozen question, history immutability, events after commit,
   nothing sent, pagination with true totals and the byte budget under
   concurrent inserts, racing writers on independent connections.
+- `lens/domains/comments/tests/test_decision_threads.py`: the S4 decision
+  subject, open and refusals, listing, summaries, the envelope, refusals
+  once a decision is gone, enveloped replies and the agent script.
 - `lens/domains/projects/tests/test_refs.py`: `D-<n>` lookup;
   `test_action_tracks.py`: the track-delete refusal (C37).
 - `src/runtime/implementations/tauriDomains.actionBoard.test.ts`: exact wire

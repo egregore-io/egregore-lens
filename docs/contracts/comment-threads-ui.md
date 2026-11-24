@@ -8,7 +8,7 @@ Owner: core Lens. Port: `src/ports/comments/`. Shared UI:
 Registry: [00-index.md](./00-index.md) (row C40)
 
 Comment threads are a core, reusable discussion attached to a typed subject
-(a task, a range of a file, later more). This contract fixes how renderer code
+(a task, a decision, a file or a range of one, later more). This contract fixes how renderer code
 reads and writes them: one port, one adapter, one change event path, and the
 behaviour every host gets from the shared UI.
 
@@ -22,15 +22,16 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
 |---|---|
 | `listTaskSummaries(taskIds)` | `comments.listTaskSummaries(taskIds)`, in batches of up to 200 distinct IDs |
 | `listTaskCommentThreads(taskIds)` | The same task summary read. For tasks with multiple comment threads or an older summary without a thread identity, page `comments.listThreads` by task subject, requesting one entry per comment thread. |
+| `listDecisionSummaries(decisionIds)` | `comments.listDecisionSummaries(decision_ids)`, in batches of up to 200 distinct IDs; `{decisionId, count, openThreads, state, latest}` per decision with a thread. A row it cannot read (no `open_threads`, a negative or non-integer count, an unknown state) refuses the whole answer: a failed read is never an empty list or a zero. |
 | `listThreads(subject, {entryLimit?, threadLimit?, olderThan?})` | `comments.listThreads({subject: key fields}, {entry_limit, thread_limit, threads_before})` |
 | `listEntries(threadId, {olderThan?, limit?})` | `comments.listEntries(thread_id, {before, limit})` |
-| `openThread(subject, {title?})` | `comments.openThread(stored subject, {title?})` (no recipients) |
+| `openThread(subject, {title?})` | `comments.openThread(stored subject, {title?, expect_project_id?})` (no recipients; `expect_project_id` only for a decision subject with a `projectId`) |
 | `appendComment(threadId, body)` | `comments.append(thread_id, {kind: "note", body})` (no author) |
 | `closeThread` / `reopenThread(threadId)` | `comments.closeThread` / `reopenThread` |
 | `listRecipients` / `addRecipient` / `removeRecipient` | the recipient verbs |
 | `admitForDelivery(entryId, [{threadRecipientId, label}])` (optional) | `comments.admit(entry_id, [{thread_recipient_id, label}])` |
 | `recordReceipt(snapshotId, receipt)` (optional) | `comments.recordReceipt(entry_recipient_id, {state, provider_id, message_id} or {state, detail})` |
-| `subjectKey(subject)` | the backend's key: task id, or `"<projectId or empty>:<path>"` |
+| `subjectKey(subject)` | the backend's key: task id, decision id, file path, or `"<projectId or empty>:<path>"` |
 | `subscribe(listener)` | the change event below; idempotent unsubscribe |
 
 - `createRuntimeCommentsPort(runtime.comments)` in `runtimeCommentsPort.ts`
@@ -38,11 +39,14 @@ cursors, a typed `CommentsPortError`); no wire field name crosses it.
   C39 wire shape is a change to that file only.
 - The adapter consumes the runtime `comments` namespace only. Core comments
   code imports no Action Board, Nexus or plugin code.
-- A subject is `{kind: "task", taskId, alias?, title?}` or
+- A subject is `{kind: "task", taskId, alias?, title?}`,
+  `{kind: "decision", decisionId, alias?, title?, projectId?}` or
   `{kind: "file_range", path, range, quote, projectId?, resourceId?,
   revision?, contentHash?, before?, after?, headingPath?, language?}`. The
-  task's `alias` and `title` are display hints for the chip and never reach
-  the backend; undefined optional fields are not sent.
+  task's and decision's `alias` and `title` are display hints for the chip
+  and never reach the backend; undefined optional fields are not sent. A
+  decision's `projectId` is the project the host shows it in: it is sent as
+  the open's `expect_project_id`, never stored (`null` or absent: none).
 - Limits are clamped to the backend bounds (entries 1-100 per thread page,
   threads 1-50, older entries 1-200), so a call is never refused for size.
 - Each task summary carries `{taskId, count, state, latest}`. The latest entry
@@ -485,6 +489,17 @@ this window.", "No agent is linked to this project yet."
 
 ## Tests
 
+- `src/ui/features/comments/DecisionDiscussion.test.tsx`: the decision
+  Discuss over the real port, bindings, decoder and bridge with the fake
+  backend: the open-thread count, nothing while reading, unknown on a
+  failed read, no or only closed threads, a superseded read dropped on a
+  decision switch; starting a thread on the captured decision with the
+  shown project expected, replying, closing the panel; the project
+  manager default and the decision envelope; another project's or a gone
+  decision refused in place with nothing written, admitted or sent.
+  `src/ports/comments/runtimeCommentsPort.test.ts` ("decision subjects"):
+  key, filter, stored subject, expected project, batched summaries and
+  refused malformed rows.
 - `src/ui/features/comments/CommentThreads.test.tsx`: the panel over the real
   port, bindings, decoder and bridge with a fake Electron backend: chips,
   folding, aliases and copy; live refresh through the real change-event path;
@@ -656,6 +671,36 @@ this window.", "No agent is linked to this project yet."
   task switches the subject; threads, drafts and errors never cross tasks.
   Comment refreshes never touch the detail editor's own draft, and a failing
   comments port leaves the editor working.
+- Decision host: `DecisionDiscussion` (`src/ui/features/comments/DecisionDiscussion.tsx`,
+  exported from `@/ui/features/comments` with `DecisionDiscussionProps`),
+  props `{decisionId, decisionRef, projectId, delivery?}`. It is the task
+  card's Discuss for a decision: a "Discuss" control (`aria-expanded`,
+  `aria-controls`) whose name says the decision's open comment threads from
+  `listDecisionSummaries` ("Discuss D-12, 2 open comment threads"; "no
+  comment threads"; "no open comment threads" with the quiet closed mark),
+  and, once opened, the shared `CommentThreads` in the `discussion`
+  presentation, label "Comments on D-<n>", subject `{kind: "decision",
+  decisionId, alias: decisionRef, projectId}`. While the summary is being
+  read the control shows no number ("reading comment threads"); a failed
+  read shows "?" and "comment threads could not be read", never "no comment
+  threads". A read for an earlier decision or superseded by a newer read is
+  dropped; it rereads on decision changes of that decision and on external
+  appends, never on receipts or recipient changes. The panel stays mounted
+  (hidden) while the host shows the same decision, so its drafts survive
+  closing; another decision starts closed. The decision id and shown project
+  are captured with the subject when Send is pressed, and the backend
+  re-checks both inside the open's transaction: another project's decision
+  refuses in place ("Could not start a comment thread." with "D-<n> belongs
+  to another project"), a gone one says "Not saved: this subject no longer
+  exists." and turns read-only; either way nothing is written, admitted or
+  sent and the draft stays. Sending: the host passes
+  `useProjectCommentDelivery({projectId})` as `delivery` (core comments
+  cannot build one), so the default recipient is the task rule (the
+  thread's one current recipient, else the project manager, else save only;
+  a decision has no assignee). Without `delivery`, comments are saved only.
+  Mounting it in an extension means adding `DecisionDiscussion` (and, if
+  needed, `type DecisionDiscussionProps`) to the comments door in `host.ts`
+  and to the exact list in `commentsBoundary.test.ts`.
 - The door: bundled extensions reach the panel only through the extension
   host boundary module `src/ui/extensions/host.ts`, which re-exports by name
   `CommentThreads`, `TaskDiscussionSummaries`, `TaskDiscussionMark` and the public types `CommentThreadsProps`,
@@ -784,6 +829,11 @@ this window.", "No agent is linked to this project yet."
   chip per comment the change moved, edited or drifted that opens it.
 
 ## Known limits
+
+- The decision Discuss is not mounted by any surface in this slice (the
+  Projects Decisions tab mounts it next); the Nexus chat tile does not yet
+  open a decision discussion from a `type: "decision"` envelope, which it
+  renders as ordinary text. Its running-app and real-agent checks are pending.
 
 - The mounted thread, board marks and compact tile have jsdom coverage.
   The outgoing Nexus message was verified live before the command fields

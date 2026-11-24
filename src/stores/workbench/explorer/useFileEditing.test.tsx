@@ -73,7 +73,8 @@ describe("useFileEditing", () => {
     expect(view.result.current.retiredDrafts.map((kept) => [kept.text, kept.pending])).toEqual([["edited", false]]);
     act(() => view.result.current.discardRetired("current"));
     expect(view.result.current.retiredDrafts).toEqual([]);
-    expect(facts.map((f) => f.phase)).toEqual(["intent", "started", "failed", "cancelled"]);
+    // The attempt already ended (failed): discarding its leftover text adds no phase.
+    expect(facts.map((f) => f.phase)).toEqual(["intent", "started", "failed"]);
     off();
   });
 

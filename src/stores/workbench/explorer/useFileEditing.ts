@@ -72,7 +72,14 @@ function isNativeAuthorityUnknown(error: unknown): error is Error {
 }
 
 /** Unsaved text of an edit whose pane visit ended: kept for Copy or Discard only. */
-export type RetiredDraft = { id: string; path: string; name: string; text: string };
+export type RetiredDraft = {
+  id: string;
+  path: string;
+  name: string;
+  text: string;
+  /** Its save is in flight: Copy is available, Discard waits for settlement. */
+  pending: boolean;
+};
 
 function fileNameOf(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -212,6 +219,7 @@ export function useFileEditing({
             path: editingPath,
             name: fileNameOf(editingPath),
             text: draft,
+            pending: false,
           };
           setKeptDrafts((current) => [...current, kept]);
         }
@@ -499,16 +507,17 @@ export function useFileEditing({
   const retiredDrafts = useMemo<RetiredDraft[]>(
     () => [
       ...(staleDirty && editingPath
-        ? [{ id: "current", path: editingPath, name: fileNameOf(editingPath), text: draft }]
+        ? [{ id: "current", path: editingPath, name: fileNameOf(editingPath), text: draft, pending: savePending }]
         : []),
       ...keptDrafts,
     ],
-    [draft, editingPath, keptDrafts, staleDirty],
+    [draft, editingPath, keptDrafts, savePending, staleDirty],
   );
   const discardRetired = useCallback(
     (id: string) => {
       if (id === "current") {
-        if (!staleRef.current) return;
+        // A write already dispatched settles first: it ends only as itself.
+        if (!staleRef.current || savePendingRef.current) return;
         emit("cancelled", { reason: "retired-discarded" });
         reset();
         return;

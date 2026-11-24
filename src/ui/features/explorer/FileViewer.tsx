@@ -460,7 +460,9 @@ export function FileViewer({
           <div className="file-edit-actions">
             <Button
               aria-label="Discard kept text"
+              disabled={kept.pending}
               onClick={() => fileEditing.discardRetired(kept.id)}
+              title={kept.pending ? "Its save is still in progress" : undefined}
               size="xs"
               variant="ghost"
             >

@@ -394,9 +394,12 @@ source `baseline`.
 
 - The approval is for one folder. The digest (schema
   `lens.nerve_history.inventory.v3`) also binds the home's absolute path,
-  device and inode, each tracked folder's device and inode, and each
-  page's mode, so an identical copy elsewhere, a replacement at the same
-  path or a changed executable bit voids it. `confirmed` must be exactly
+  device, inode and birth time (`statx`), each tracked folder's device,
+  inode and birth time, and each page's mode, so an identical copy
+  elsewhere, a replacement at the same path (also one deleted and rebuilt,
+  which ext4 gives the same inode) or a changed executable bit voids it.
+  On a file system that keeps no birth time and reuses the inode, a folder
+  deleted and rebuilt with identical pages cannot be told apart. `confirmed` must be exactly
   `True`. A refused, `unknown`, contradictory, truncated or failed
   inspection authorises nothing.
 - The home's exclusion is a non-blocking `flock` on the home folder's own
@@ -429,8 +432,8 @@ source `baseline`.
   this last look and before the rename is not prevented: the baseline
   still holds the approved bytes, and git reports the page as modified.
 - A failure that is an `Exception` removes only this run's own sibling,
-  and only while it is still the folder this run made; a process that
-  dies leaves it.
+  and only while it is still the folder this run made (device, inode and
+  birth time); a process that dies leaves it.
 
 **Failure model.** Before step 4 nothing is published: a process that dies
 leaves only the sibling, which is no one's repository. The inventory then

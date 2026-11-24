@@ -174,8 +174,9 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   (feature branch `feature/c45-setup-enroll-cp2-20261124`, not landed),
   on Bob's gate after he passed the inventory at 07df00f9. Section 4 gains
   "How it is built": the approval digest (schema v3) also binds the home's
-  path, device and inode, each tracked folder's device and inode and each
-  page's mode; the home lock is a `flock` on the home's own descriptor;
+  path, device, inode and birth time, each tracked folder's device, inode
+  and birth time, and each page's mode (ext4 gives a folder deleted and
+  rebuilt the same inode; only the birth time tells them apart); the home lock is a `flock` on the home's own descriptor;
   the no-replace call is probed before building; `init -q --template=`,
   with git's `core.worktree` dropped so the published repository is
   ordinary; pages re-read and checked against the approved bytes and mode,

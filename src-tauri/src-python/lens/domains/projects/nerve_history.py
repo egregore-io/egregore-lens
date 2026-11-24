@@ -69,6 +69,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path, PosixPath
@@ -948,11 +949,50 @@ class _Reviewed:
     """What an inventory saw beyond its public record: page modes and the folder's own identity."""
 
     modes: dict[str, str]
-    home_identity: tuple[int, int] | None
+    home_identity: tuple[int, int, int | None] | None
 
 
 def _identity_of(st: os.stat_result) -> tuple[int, int]:
     return st.st_dev, st.st_ino
+
+
+_STATX_BTIME = 0x800
+_AT_EMPTY_PATH = 0x1000
+_C_LIBRARY: list[ctypes.CDLL] = []
+
+
+def _c_library() -> ctypes.CDLL:
+    if not _C_LIBRARY:
+        _C_LIBRARY.append(ctypes.CDLL(None, use_errno=True))
+    return _C_LIBRARY[0]
+
+
+def _born_ns(fd: int) -> int | None:
+    """The folder's birth time from statx(2), or None where the system does not keep one.
+
+    A folder deleted and made again at the same path can get the same
+    inode (ext4 reuses it at once); its birth time differs.
+    """
+    call = getattr(_c_library(), "statx", None)
+    if call is None:
+        return None
+    buffer = ctypes.create_string_buffer(256)
+    call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    call.restype = ctypes.c_int
+    if call(fd, b"", _AT_EMPTY_PATH, _STATX_BTIME, buffer) != 0:
+        return None
+    mask = int.from_bytes(buffer.raw[0:4], sys.byteorder)
+    if not mask & _STATX_BTIME:
+        return None
+    seconds = int.from_bytes(buffer.raw[80:88], sys.byteorder, signed=True)
+    nanoseconds = int.from_bytes(buffer.raw[88:92], sys.byteorder)
+    return seconds * 1_000_000_000 + nanoseconds
+
+
+def _folder_identity(fd: int) -> tuple[int, int, int | None]:
+    """Device, inode and birth time of an open folder (raises OSError)."""
+    st = os.fstat(fd)
+    return st.st_dev, st.st_ino, _born_ns(fd)
 
 
 def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
@@ -986,13 +1026,13 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
     home_dir: _Dir | None = None
     linked: list[str] = []
     problem: str | None = None
-    home_identity: tuple[int, int] | None = None
+    home_identity: tuple[int, int, int | None] | None = None
     try:
         enclosing = _enclosing_repository(home)
         home_dir, linked, problem = _open_home(home)
         if home_dir is not None:
             try:
-                home_identity = _identity_of(os.fstat(home_dir.fd))
+                home_identity = _folder_identity(home_dir.fd)
             except OSError as exc:
                 os.close(home_dir.fd)
                 home_dir = None
@@ -1001,7 +1041,7 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
         failure = exc
 
     modes: dict[str, str] = {}
-    folder_ids: list[tuple[str, int, int]] = []
+    folder_ids: list[tuple[str, int, int, int | None]] = []
     tracked: list[tuple[str, int, str]] = []
     excluded: list[tuple[str, str]] = []
     ignore_inputs: list[tuple[str, str]] = []
@@ -1080,7 +1120,7 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
                         continue
                     try:
                         try:
-                            folder_ids.append((name, *_identity_of(os.fstat(folder_fd))))
+                            folder_ids.append((name, *_folder_identity(folder_fd)))
                         except OSError as exc:
                             raise InspectionFailed(f"{name}/", exc) from exc
                         folder_dir = _Dir(home / name, fd=folder_fd)
@@ -1181,7 +1221,7 @@ def _inventory(home: Path, runner: GitRunner, own_sibling: str | None = None) ->
         {
             "schema": _DIGEST_SCHEMA,
             "home": None if home_identity is None else {
-                "path": str(home), "device": home_identity[0], "inode": home_identity[1],
+                "path": str(home), "device": home_identity[0], "inode": home_identity[1], "born": home_identity[2],
             },
             "folders": sorted(folder_ids),
             "modes": sorted(modes.items()),
@@ -1290,26 +1330,46 @@ def _write_new(dir_fd: int, name: str, data: bytes) -> None:
         os.close(fd)
 
 
-def _make_sibling(home_fd: int) -> tuple[str, tuple[int, int]]:
+_StageIdentity = tuple[int, int, "int | None"]
+
+
+def _make_sibling(home_fd: int) -> tuple[str, _StageIdentity]:
     for _attempt in range(8):
         name = TEMPORARY_SIBLING_PREFIX + secrets.token_hex(8)
         try:
             os.mkdir(name, 0o777, dir_fd=home_fd)
         except FileExistsError:
             continue
-        return name, _identity_of(os.stat(name, dir_fd=home_fd, follow_symlinks=False))
+        fd = _open_dir_at(home_fd, name)
+        try:
+            return name, _folder_identity(fd)
+        finally:
+            os.close(fd)
     raise OSError(errno.EEXIST, "no free name for a temporary folder")
 
 
-def _remove_own(home_fd: int, name: str, ident: tuple[int, int]) -> str:
-    """Remove the temporary folder this run made, and only if it is still that folder. Returns a note."""
+def _remove_own(home_fd: int, name: str, ident: _StageIdentity) -> str:
+    """Remove the temporary folder this run made, and only if it is still that folder. Returns a note.
+
+    "That folder" is its device, inode and birth time: a folder someone
+    deleted and made again under the same name is not Lens's, even with
+    the same inode.
+    """
     try:
-        st = os.stat(name, dir_fd=home_fd, follow_symlinks=False)
+        fd = _open_dir_at(home_fd, name)
     except FileNotFoundError:
         return ""
     except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return f"; {name} is no longer the folder Lens made and was left as it is"
         return f"; Lens could not check its temporary folder {name}: {exc.strerror}"
-    if not stat.S_ISDIR(st.st_mode) or _identity_of(st) != ident:
+    try:
+        same = _folder_identity(fd) == ident
+    except OSError as exc:
+        return f"; Lens could not check its temporary folder {name}: {exc.strerror}"
+    finally:
+        os.close(fd)
+    if not same:
         return f"; {name} is no longer the folder Lens made and was left as it is"
     try:
         shutil.rmtree(name, dir_fd=home_fd)
@@ -1435,14 +1495,14 @@ def _baseline(
     return commit
 
 
-def _verify_stage(home_fd: int, name: str, ident: tuple[int, int], repository_id: str, with_index: bool) -> None:
+def _verify_stage(home_fd: int, name: str, ident: _StageIdentity, repository_id: str, with_index: bool) -> None:
     """The temporary folder is still the one this run made, and holds what this run put there."""
     st = _lstat_at(home_fd, name, name)
-    if st is None or not stat.S_ISDIR(st.st_mode) or _identity_of(st) != ident:
+    if st is None or not stat.S_ISDIR(st.st_mode) or _identity_of(st) != ident[:2]:
         raise _Abort(R_STAGE)
     sibling_fd = _open_dir_at(home_fd, name)
     try:
-        if _identity_of(os.fstat(sibling_fd)) != ident:
+        if _folder_identity(sibling_fd) != ident:
             raise _Abort(R_STAGE)
         config = _read_at(sibling_fd, "config", None, 64 * 1024, "config") or b""
         if (
@@ -1468,7 +1528,7 @@ def _verify_stage(home_fd: int, name: str, ident: tuple[int, int], repository_id
 
 
 def _build(
-    home: Path, home_fd: int, name: str, ident: tuple[int, int], runner: GitRunner,
+    home: Path, home_fd: int, name: str, ident: _StageIdentity, runner: GitRunner,
     found: Inventory, reviewed: _Reviewed, digest: str | None,
 ) -> tuple[str | None, list[str], str]:
     """Everything inside the temporary sibling: (baseline commit, deferred pages, repository id)."""
@@ -1476,7 +1536,7 @@ def _build(
     runner.run("init", "-q", "--template=", git_dir=sibling)
     sibling_fd = _open_dir_at(home_fd, name)
     try:
-        if _identity_of(os.fstat(sibling_fd)) != ident:
+        if _folder_identity(sibling_fd) != ident:
             raise _Abort(R_STAGE)
         _drop_work_tree_setting(sibling_fd)
         runner.run("symbolic-ref", "HEAD", BRANCH_REF, git_dir=sibling)
@@ -1505,7 +1565,7 @@ def _build(
 
 
 def _before_publication(
-    home: Path, home_fd: int, name: str, ident: tuple[int, int], runner: GitRunner, digest: str | None,
+    home: Path, home_fd: int, name: str, ident: _StageIdentity, runner: GitRunner, digest: str | None,
     repository_id: str,
 ) -> None:
     """The last look: the folder as reviewed (Lens's own stage left out), the stage intact, the home the same."""
@@ -1519,16 +1579,18 @@ def _before_publication(
     refusal = _refusal_for(again)
     if refusal is not None:
         raise _Abort(f"{refusal}; nothing was published")
-    held = _identity_of(os.fstat(home_fd))
+    held = _folder_identity(home_fd)
     if reviewed.home_identity != held:
         raise _Abort(R_REPLACED)
     _verify_stage(home_fd, name, ident, repository_id, with_index=digest is not None)
-    try:
-        st = os.stat(home, follow_symlinks=False)
-    except OSError as exc:
-        raise _Abort(R_REPLACED) from exc
-    if not stat.S_ISDIR(st.st_mode) or _identity_of(st) != held:
+    named, _linked, _problem = _open_home(home)  # the path, once more, without following a link
+    if named is None:
         raise _Abort(R_REPLACED)
+    try:
+        if _folder_identity(named.fd) != held:
+            raise _Abort(R_REPLACED)
+    finally:
+        os.close(named.fd)
 
 
 def _publish(home_fd: int, name: str) -> None:
@@ -1574,7 +1636,7 @@ def _create(home: Path | str, runner: GitRunner, digest: str | None) -> tuple[st
                 return refusal, None, []
             if digest is not None and found.digest != digest:
                 return R_CHANGED, None, []
-            if reviewed.home_identity != _identity_of(os.fstat(home_dir.fd)):
+            if reviewed.home_identity != _folder_identity(home_dir.fd):
                 return R_REPLACED, None, []
             name, ident = _make_sibling(home_dir.fd)
         except Exception as exc:  # nothing exists yet that could need removing

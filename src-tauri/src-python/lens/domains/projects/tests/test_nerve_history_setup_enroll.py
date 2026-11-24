@@ -632,25 +632,58 @@ def test_a_failing_step_publishes_nothing_and_cleans_only_its_own_stage(
 
 
 @pytest.mark.parametrize("action,step", [("set_up", "symbolic-ref"), ("enroll", "commit-tree")])
-def test_a_failure_never_removes_a_stage_that_is_no_longer_its_own(tmp_path: Path, action: str, step: str) -> None:
+@pytest.mark.parametrize("how", ["moved_away", "deleted_and_remade"])
+def test_a_failure_never_removes_a_stage_that_is_no_longer_its_own(
+    tmp_path: Path, action: str, step: str, how: str
+) -> None:
     home = fx.make_home(tmp_path)
     approval = nh.inventory(home, runner=nh.GitRunner(home))
-    taken: dict[str, str] = {}
+    taken: dict[str, Any] = {}
 
     def swap(sub: str, _args: tuple[str, ...]) -> None:
         if sub == step and not taken:
             [name] = fx.temporary_siblings(home)
-            taken["name"] = name
-            os.rename(home / name, tmp_path / "taken-away")
-            (home / name).mkdir()
+            taken["name"], taken["inode"] = name, os.stat(home / name).st_ino
+            if how == "moved_away":
+                os.rename(home / name, tmp_path / "taken-away")
+            else:
+                shutil.rmtree(home / name)
+            (home / name).mkdir()  # ext4 tends to hand a remade folder the same inode
             (home / name / "someone-else.txt").write_text("not Lens's\n", encoding="utf-8")
+            taken["same_inode"] = os.stat(home / name).st_ino == taken["inode"]
             raise OSError(errno.EIO, "injected after the swap")
 
     got = act(action, home, fx.InterceptingRunner(nh.GitRunner(home), before=swap), digest=approval.digest)
-    assert got.status == "refused"
+    if how == "deleted_and_remade" and taken["same_inode"] and not fx.reports_birth_time(home / taken["name"]):
+        pytest.skip("this file system reused the inode and keeps no birth time: the folders are indistinguishable")
+    assert got.status == "refused" and "no longer the folder Lens made" in got.reason
     assert (home / taken["name"] / "someone-else.txt").read_text(encoding="utf-8") == "not Lens's\n"
-    assert (tmp_path / "taken-away").is_dir(), "Lens does not chase a folder someone moved"
+    if how == "moved_away":
+        assert (tmp_path / "taken-away").is_dir(), "Lens does not chase a folder someone moved"
     assert not os.path.lexists(home / fx.GIT_DIR)
+
+
+def test_a_stage_with_its_inode_but_another_birth_time_is_not_removed(home: Path) -> None:
+    """The comparison itself: a folder made again under the stage's name may reuse its inode, not its birth."""
+    name = ".git.lens-tmp-0123456789abcdef"
+    (home / name).mkdir()
+    (home / name / "someone-else.txt").write_text("not Lens's\n", encoding="utf-8")
+    if not fx.reports_birth_time(home / name):
+        pytest.skip("this file system keeps no birth time")
+    home_fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        stage_fd = os.open(home / name, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            dev, ino, born = nh._folder_identity(stage_fd)
+        finally:
+            os.close(stage_fd)
+        note = nh._remove_own(home_fd, name, (dev, ino, born + 1))
+        assert "no longer the folder Lens made" in note
+        assert (home / name / "someone-else.txt").exists()
+        assert nh._remove_own(home_fd, name, (dev, ino, born)) == ""
+        assert not os.path.lexists(home / name), "its own stage, and only that, is removed"
+    finally:
+        os.close(home_fd)
 
 
 @pytest.mark.parametrize("action", ACTIONS)

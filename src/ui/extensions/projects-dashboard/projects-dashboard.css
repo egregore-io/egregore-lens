@@ -558,6 +558,10 @@
     color: var(--lens-text-secondary);
   }
 
+  .lens-projects-decided {
+    margin-top: var(--lens-space-5, 1.5rem);
+  }
+
   /* An open decision the user can act on: the original project board's card. */
   .lens-decision-card {
     display: grid;

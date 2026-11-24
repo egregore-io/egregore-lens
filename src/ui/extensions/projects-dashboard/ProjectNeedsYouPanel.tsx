@@ -69,6 +69,8 @@ export function ProjectNeedsYouPanel({
 function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
   const { decided, reopen, retryDecided, view } = decisions;
   const headingId = `${baseId}-decided-heading`;
+  // Folded by default: what is already decided is reference, not work.
+  const [open, setOpen] = useState(false);
   if (decided.state === "unavailable") return null;
   // One problem at a time: while the open list itself cannot be shown, its
   // own message and Retry (which re-reads both lists) stand alone.
@@ -79,16 +81,50 @@ function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; 
       ? { text: String(decided.total), name: `${decided.total} decided` }
       : { text: "?", name: "Decided decisions unknown" };
   return (
-    <HomeConsolePanel
-      title="Decided"
-      meta="newest first"
-      headingId={headingId}
-      adornment={
-        <StatusBadge role="img" aria-label={count.name}>
-          {count.text}
-        </StatusBadge>
-      }
-    >
+    <div className="lens-projects-decided">
+      <HomeConsolePanel
+        title="Decided"
+        meta={open ? "newest first" : "folded"}
+        headingId={headingId}
+        adornment={
+          <>
+            <StatusBadge role="img" aria-label={count.name}>
+              {count.text}
+            </StatusBadge>
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-expanded={open}
+              aria-controls={`${baseId}-decided-body`}
+              onClick={() => setOpen((value) => !value)}
+            >
+              {open ? "Hide" : "Show"}
+            </Button>
+          </>
+        }
+      >
+        <div id={`${baseId}-decided-body`} hidden={!open}>
+          {open ? <DecidedBody decided={decided} reopen={reopen} retryDecided={retryDecided} baseId={baseId} /> : null}
+        </div>
+      </HomeConsolePanel>
+    </div>
+  );
+}
+
+/** The decided list itself, drawn only while the section is unfolded. */
+function DecidedBody({
+  decided,
+  reopen,
+  retryDecided,
+  baseId,
+}: {
+  decided: Exclude<ProjectOpenDecisions["decided"], { state: "unavailable" }>;
+  reopen: ProjectOpenDecisions["reopen"];
+  retryDecided: ProjectOpenDecisions["retryDecided"];
+  baseId: string;
+}) {
+  return (
+    <>
       {decided.state === "loading" ? (
         <LoadingPlaceholder
           className="lens-projects-home-empty lens-projects-decisions-note"
@@ -131,7 +167,7 @@ function DecidedPanel({ decisions, baseId }: { decisions: ProjectOpenDecisions; 
           ) : null}
         </>
       )}
-    </HomeConsolePanel>
+    </>
   );
 }
 

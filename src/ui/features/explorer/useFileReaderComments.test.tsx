@@ -117,6 +117,19 @@ describe("the reader's comment panel", () => {
 });
 
 describe("file comment recipients", () => {
+  it("does not reuse the first port's no-project answer on a second port which cannot observe the same path", async () => {
+    const first = portWith(null);
+    hoisted.port = first;
+    mainSurface({kind:"extension",extensionId:"lens.projects",params:{projectId:"p-active"}});
+    const {result,rerender} = renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-active"));
+    const second = portWith(null);
+    delete (second as {observeFile?:unknown}).observeFile;
+    hoisted.port = second;
+    rerender();
+    await waitFor(() => expect(second.listThreads).toHaveBeenCalled());
+    expect(openPanel(result).delivery).toBeNull();
+  });
   it("uses the active project's agents for a file outside every linked folder", async () => {
     hoisted.port = portWith(null);
     mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
@@ -191,6 +204,86 @@ describe("file comment recipients", () => {
     await act(async () => undefined);
     expect(hoisted.deliveryFor).not.toContain("p-active");
     expect(openPanel(result).delivery).toBeNull();
+  });
+
+  it("does not reuse the first port's answer when the second port's first observation fails", async () => {
+    hoisted.port = portWith(null);
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+    const { result, rerender } = renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-active"));
+    const second = portWith(null);
+    vi.mocked(second.observeFile!).mockRejectedValue(new Error("store busy"));
+    hoisted.port = second;
+    rerender();
+    await waitFor(() => expect(second.observeFile).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(openPanel(result).delivery).toBeNull();
+  });
+
+  it("hides a replaced port's marks and project at once, before the new one answers", async () => {
+    const first = portWith("p-file");
+    vi.mocked(first.listThreads).mockResolvedValue({
+      threads: [{
+        thread: { id: "t1", alias: "TH-1", state: "open", title: null, subjectAlias: null, entryCount: 1, createdAt: 1, closedAt: null },
+        entries: [], olderEntries: null,
+      }],
+      olderThreads: null,
+    });
+    hoisted.port = first;
+    const { result, rerender } = renderReader();
+    await waitFor(() => expect(result.current.margin?.marks).toHaveLength(1));
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
+    const second = portWith("p-file", new Promise<void>(() => undefined));
+    vi.mocked(second.listThreads).mockReturnValue(new Promise(() => undefined));
+    hoisted.port = second;
+    hoisted.deliveryFor.length = 0;
+    rerender();
+    // The same render that sees the new port: nothing of the first visit is shown.
+    expect(result.current.margin?.marks).toEqual([]);
+    expect(hoisted.deliveryFor.at(-1)).toBeNull();
+  });
+
+  it("keeps only the latest of overlapping observations in one visit", async () => {
+    const answers: Array<(projectId: string | null) => void> = [];
+    const port = portWith(null);
+    vi.mocked(port.observeFile!).mockImplementation((path: string) => new Promise((resolve) => {
+      answers.push((projectId) => resolve({ path, tracked: true, exists: true, changed: false, projectId, change: null }));
+    }));
+    hoisted.port = port;
+    renderReader();
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // A thread opened: a second observation starts while the first is out.
+    const listener = vi.mocked(port.subscribe).mock.calls[0]![0];
+    await act(async () => listener({ threadId: "t", subjectKind: "file", subjectKey: PATH, change: "opened" }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => answers[1]!("p-new"));
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-new"));
+    await act(async () => answers[0]!("p-old"));
+    await act(async () => undefined);
+    expect(hoisted.deliveryFor.at(-1)).toBe("p-new");
+    expect(hoisted.deliveryFor).not.toContain("p-old");
+  });
+
+  it("starts a new visit when the reader comes back to the same file", async () => {
+    const other = { ...file, path: "/home/user/Downloads/temp/other.md" };
+    const port = portWith(null);
+    let pending: Promise<void> | null = null;
+    vi.mocked(port.observeFile!).mockImplementation(async (path: string) => {
+      if (pending) await pending;
+      return { path, tracked: false, exists: true, changed: false, projectId: path === PATH ? "p-first-visit" : null, change: null };
+    });
+    hoisted.port = port;
+    const view = renderHook(
+      ({ shown }: { shown: typeof file }) => useFileReaderComments({ file: shown, historical: false, refreshFile: async () => undefined }),
+      { initialProps: { shown: file } },
+    );
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-first-visit"));
+    pending = new Promise<void>(() => undefined);
+    view.rerender({ shown: other });
+    view.rerender({ shown: file });
+    // Back on the first file, its observation has not answered for this visit.
+    expect(hoisted.deliveryFor.at(-1)).toBeNull();
+    expect(openPanel(view.result).delivery).toBeNull();
   });
 
   it("keeps the file's project after a later observation fails", async () => {

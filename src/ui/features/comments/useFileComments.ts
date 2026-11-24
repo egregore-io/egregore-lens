@@ -8,7 +8,13 @@
 //   the file has comments. An observed change has already relocated the
 //   comments; `onFileChanged` lets the host reload the text it shows.
 // Nothing here reads a file itself or sends anything.
-import { useCallback, useEffect, useRef, useState } from "react";
+//
+// Everything shown belongs to one VISIT: this port showing this file, from
+// the render that first sees the pair until the port or the file changes
+// (coming back to the same file is a new visit). A retired visit's marks and
+// project are hidden in that same render, its late answers are dropped, and
+// within a visit only the latest read and the latest observation count.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CommentEntryView,
   CommentThreadView,
@@ -27,13 +33,15 @@ export type FileCommentsState = {
   /** The project the file belongs to (its Nerve Center or linked folder), when the backend knows one. */
   projectId: string | null;
   /**
-   * The backend has answered which project the file belongs to. Never after
-   * a failed observation, an answer that does not say, or a port that cannot
-   * observe: until an answer a null `projectId` means "not known", not
-   * "outside every project", and nothing falls back to another project.
+   * The backend has answered, in this visit, which project the file belongs
+   * to. Never after a failed observation, an answer that does not say, or a
+   * port that cannot observe, and never from an earlier visit (another port,
+   * or the same file opened again): until an answer a null `projectId` means
+   * "not known", not "outside every project", and nothing falls back to
+   * another project.
    */
   projectSettled: boolean;
-  /** The file's threads have been read at least once (`marks` is not just "not yet"). */
+  /** The file's threads have been read at least once in this visit (`marks` is not just "not yet"). */
   loaded: boolean;
   /** Re-read the threads now (after a local write). */
   refresh: () => void;
@@ -41,33 +49,52 @@ export type FileCommentsState = {
 
 const NO_MARKS: readonly FileCommentMark[] = [];
 
+/** One port showing one file; compared by identity. */
+type Visit = { readonly port: CommentsPort | null; readonly path: string | null };
+
 type State = {
-  path: string | null;
+  visit: Visit | null;
   marks: readonly FileCommentMark[];
   projectId: string | null;
   settled: boolean;
-  /** The threads of `path` have been read at least once. */
+  /** The threads have been read at least once in `visit`. */
   loaded: boolean;
 };
+
+const EMPTY: State = { visit: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false };
 
 export function useFileComments(
   port: CommentsPort | null,
   path: string | null,
   onFileChanged?: () => void,
 ): FileCommentsState {
-  const [state, setState] = useState<State>({ path: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false });
+  // A new object whenever the port or the file changes, in the render that
+  // sees the change: what an older visit published is not this one's.
+  const visit = useMemo<Visit>(() => ({ port, path }), [port, path]);
+  const [state, setState] = useState<State>(EMPTY);
   const changed = useRef(onFileChanged);
   changed.current = onFileChanged;
-  const generation = useRef(0);
+  const live = useRef<Visit | null>(null);
   const hasMarks = useRef(false);
+  // Within one visit, the latest read and the latest observation only.
+  const reads = useRef(0);
+  const observations = useRef(0);
 
-  const read = useCallback(async (seq: number) => {
-    if (!port || !path) return;
+  /** Apply to this visit's state, starting it fresh when the state is another visit's. */
+  const publish = useCallback((owner: Visit, update: (current: State) => State) => {
+    if (live.current !== owner) return;
+    setState((current) => update(current.visit === owner ? current : { ...EMPTY, visit: owner }));
+  }, []);
+
+  const read = useCallback(async (owner: Visit) => {
+    const { port: reader, path: shown } = owner;
+    if (!reader || !shown) return;
+    const mine = ++reads.current;
     const marks: FileCommentMark[] = [];
     let olderThan: number | undefined;
     try {
       do {
-        const page = await port.listThreads({ kind: "file", path }, { entryLimit: 1, threadLimit: THREADS_PAGE, olderThan });
+        const page = await reader.listThreads({ kind: "file", path: shown }, { entryLimit: 1, threadLimit: THREADS_PAGE, olderThan });
         for (const { thread, entries } of page.threads) marks.push({ thread, latest: entries.at(-1) ?? null });
         olderThan = page.olderThreads ?? undefined;
       } while (olderThan !== undefined && marks.length < THREADS_MAX);
@@ -75,64 +102,62 @@ export function useFileComments(
       // A failed read keeps the margin as it was; the next change reads again.
       return;
     }
-    if (seq !== generation.current) return;
+    if (live.current !== owner || mine !== reads.current) return;
     hasMarks.current = marks.length > 0;
-    setState((current) => current.path === path
-      ? { ...current, marks, loaded: true }
-      : { path, marks, projectId: null, settled: false, loaded: true });
-  }, [path, port]);
+    publish(owner, (current) => ({ ...current, marks, loaded: true }));
+  }, [publish]);
 
   /**
    * The backend answered which project the file belongs to (`null`: none).
-   * Only such an answer settles it: a failed observation, a port that cannot
-   * observe, or an answer that does not say leaves the project as the last
-   * answer gave it, and unsettled when there was none, so the reader never
-   * falls back to another project on a guess.
+   * Only such an answer, for this visit and the latest observation, settles
+   * it: a failed observation, a port that cannot observe, or an answer that
+   * does not say leaves the project as this visit's last answer gave it, and
+   * unsettled when there was none, so the reader never falls back to another
+   * project on a guess.
    */
-  const settle = useCallback((projectId: string | null) => {
-    setState((current) => {
-      const same = current.path === path;
-      return same && current.settled && current.projectId === projectId
-        ? current
-        : { path, marks: same ? current.marks : NO_MARKS, projectId, settled: true, loaded: same && current.loaded };
-    });
-  }, [path]);
-
-  const observe = useCallback(async (seq: number) => {
-    if (!port || !path || !port.observeFile) return;
+  const observe = useCallback(async (owner: Visit) => {
+    const { port: observer, path: shown } = owner;
+    if (!observer || !shown || !observer.observeFile) return;
+    const mine = ++observations.current;
     try {
-      const result = await port.observeFile(path);
-      if (seq !== generation.current) return;
-      if (result.projectId !== undefined) settle(result.projectId);
+      const result = await observer.observeFile(shown);
+      if (live.current !== owner || mine !== observations.current) return;
+      const projectId = result.projectId;
+      if (projectId !== undefined) {
+        publish(owner, (current) => current.settled && current.projectId === projectId
+          ? current
+          : { ...current, projectId, settled: true });
+      }
       if (result.changed) changed.current?.();
     } catch {
       // Observation is best effort: the comments keep their last placement,
-      // and the project stays what the last answer said (unknown before one).
+      // and the project stays what this visit's last answer said.
     }
-  }, [path, port, settle]);
+  }, [publish]);
 
   useEffect(() => {
-    const seq = ++generation.current;
+    live.current = visit;
     hasMarks.current = false;
-    if (!port || !path) return;
-    void read(seq).then(() => observe(seq));
+    if (!visit.port || !visit.path) return () => { live.current = null; };
+    const { port: watched, path: shown } = visit;
+    void read(visit).then(() => observe(visit));
     let unsubscribe: () => void = () => undefined;
     try {
-      unsubscribe = port.subscribe((change) => {
-        const mine = change.subjectKind === null || (change.subjectKind === "file" && change.subjectKey === path);
+      unsubscribe = watched.subscribe((change) => {
+        const mine = change.subjectKind === null || (change.subjectKind === "file" && change.subjectKey === shown);
         if (!mine) return;
-        void read(seq);
-        if (change.change === "opened") void observe(seq);
+        void read(visit);
+        if (change.change === "opened") void observe(visit);
       });
     } catch {
       // Without change events the margin still follows the interval below.
     }
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      if (hasMarks.current) void observe(seq);
+      if (hasMarks.current) void observe(visit);
     }, FILE_OBSERVE_INTERVAL_MS);
     return () => {
-      generation.current += 1;
+      if (live.current === visit) live.current = null;
       window.clearInterval(timer);
       try {
         unsubscribe();
@@ -140,18 +165,20 @@ export function useFileComments(
         // A port whose unsubscribe throws must not take the host down.
       }
     };
-  }, [observe, path, port, read]);
+  }, [observe, read, visit]);
 
   const refresh = useCallback(() => {
-    void read(generation.current);
-  }, [read]);
+    void read(visit);
+  }, [read, visit]);
 
+  // Only this visit's state is ever shown.
+  const own = state.visit === visit ? state : EMPTY;
   return {
     path,
-    marks: state.path === path ? state.marks : NO_MARKS,
-    projectId: state.path === path ? state.projectId : null,
-    projectSettled: state.path === path && state.settled,
-    loaded: state.path === path && state.loaded,
+    marks: own.marks,
+    projectId: own.projectId,
+    projectSettled: own.settled,
+    loaded: own.loaded,
     refresh,
   };
 }

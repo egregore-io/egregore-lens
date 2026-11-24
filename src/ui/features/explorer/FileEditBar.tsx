@@ -2,6 +2,12 @@ import { useEffect, useRef } from "react";
 import { CircleAlert, Pencil } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 
+export type PendingLeavePrompt = {
+  targetLabel: string;
+  discardLabel: string;
+  saveLabel: string;
+};
+
 export function FileEditBar({
   confirmingSave,
   dirty,
@@ -13,6 +19,10 @@ export function FileEditBar({
   onConfirmSave,
   onRequestSave,
   onChooseWorkspaceSave,
+  pendingLeave = null,
+  onKeepEditing,
+  onDiscardAndLeave,
+  onSaveAndLeave,
   busy = false,
   writer = null,
 }: {
@@ -27,27 +37,37 @@ export function FileEditBar({
   onRequestSave: () => void;
   /** Offered only after a session save failed: an explicit move to the disk writer. */
   onChooseWorkspaceSave?: () => void;
+  /** Active unsaved-changes guard when leaving Edit or switching files while dirty. */
+  pendingLeave?: PendingLeavePrompt | null;
+  onKeepEditing?: () => void;
+  onDiscardAndLeave?: () => void;
+  onSaveAndLeave?: () => void;
   /** A writer choice is opening: no save may be confirmed until it settles. */
   busy?: boolean;
   /** The writer chosen when the edit began. */
   writer?: "session" | "workspace" | null;
 }) {
   const keepEditingRef = useRef<HTMLButtonElement | null>(null);
+  const promptingLeave = Boolean(pendingLeave && !confirmingSave);
 
   useEffect(() => {
-    if (confirmingSave) keepEditingRef.current?.focus();
-  }, [confirmingSave]);
+    if (confirmingSave || promptingLeave) keepEditingRef.current?.focus();
+  }, [confirmingSave, promptingLeave]);
 
   return (
     <div
       aria-busy={savePending}
       aria-live="polite"
       className="file-edit-bar"
-      data-confirming={confirmingSave ? "true" : "false"}
+      data-confirming={confirmingSave || promptingLeave ? "true" : "false"}
       onKeyDown={(event) => {
-        if (confirmingSave && event.key === "Escape" && !savePending) {
+        if (event.key !== "Escape" || savePending) return;
+        if (confirmingSave) {
           event.preventDefault();
           onCancelSave();
+        } else if (promptingLeave && onKeepEditing) {
+          event.preventDefault();
+          onKeepEditing();
         }
       }}
       role="status"
@@ -55,9 +75,15 @@ export function FileEditBar({
       <div className="file-edit-label">
         <Pencil aria-hidden="true" size={13} />
         <strong>
-          {confirmingSave ? `Save changes to ${fileName}?` : `Editing ${fileName}`}
+          {confirmingSave
+            ? `Save changes to ${fileName}?`
+            : promptingLeave && pendingLeave
+              ? `Unsaved changes in ${fileName}`
+              : `Editing ${fileName}`}
         </strong>
-        {!confirmingSave ? (
+        {promptingLeave && pendingLeave ? (
+          <span>Save or discard before {pendingLeave.targetLabel}?</span>
+        ) : !confirmingSave ? (
           <span>{dirty ? "Unsaved changes" : "No changes"}</span>
         ) : null}
         {writer ? (
@@ -80,9 +106,15 @@ export function FileEditBar({
         </div>
       ) : null}
       <div
-        aria-label={confirmingSave ? `Confirm edit to ${fileName}` : undefined}
+        aria-label={
+          confirmingSave
+            ? `Confirm edit to ${fileName}`
+            : promptingLeave
+              ? `Unsaved changes in ${fileName}`
+              : undefined
+        }
         className="file-edit-actions"
-        role={confirmingSave ? "group" : undefined}
+        role={confirmingSave || promptingLeave ? "group" : undefined}
       >
         {confirmingSave ? (
           <>
@@ -97,6 +129,34 @@ export function FileEditBar({
             </Button>
             <Button disabled={savePending || busy} onClick={onConfirmSave} size="xs" variant="primary">
               {savePending ? "Saving…" : "Save file"}
+            </Button>
+          </>
+        ) : promptingLeave && pendingLeave ? (
+          <>
+            <Button
+              disabled={savePending}
+              onClick={onKeepEditing}
+              ref={keepEditingRef}
+              size="xs"
+              variant="ghost"
+            >
+              Keep editing
+            </Button>
+            <Button
+              disabled={savePending || busy}
+              onClick={onDiscardAndLeave}
+              size="xs"
+              variant="ghost"
+            >
+              {pendingLeave.discardLabel}
+            </Button>
+            <Button
+              disabled={savePending || busy}
+              onClick={onSaveAndLeave}
+              size="xs"
+              variant="primary"
+            >
+              {savePending ? "Saving…" : pendingLeave.saveLabel}
             </Button>
           </>
         ) : (

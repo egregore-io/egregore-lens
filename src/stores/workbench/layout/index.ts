@@ -4,7 +4,6 @@ export {
   LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
   LayoutStoreProvider,
   useLayoutPort,
-  useLayoutPortOptional,
 } from "./layoutStore";
 export {
   enforceViewSlotLocks,

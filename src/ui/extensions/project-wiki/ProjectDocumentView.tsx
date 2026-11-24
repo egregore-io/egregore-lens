@@ -195,7 +195,7 @@ export function ProjectDocumentView({
             // The related line names tickets, paths and documents.
             const reference = referenceFor(value);
             if (reference?.kind === "ticket") {
-              return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
+              return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{value}</TicketLink>;
             }
             if (reference?.kind === "path") {
               return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
@@ -266,7 +266,7 @@ export function ProjectDocumentView({
                     // a web link in the browser (the renderer's own link).
                     const reference = referenceFromHref(href);
                     if (reference?.kind === "ticket") {
-                      return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{children}</TicketLink>;
+                      return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{children}</TicketLink>;
                     }
                     return <MarkdownPathLink href={href} {...rest}>{children}</MarkdownPathLink>;
                   }

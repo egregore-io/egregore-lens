@@ -57,4 +57,37 @@ describe("source-mapped Markdown", () => {
     expect(marked).toEqual(EXPECTED);
     expect(container.querySelector('[data-source-start="6"] table')).not.toBeNull();
   });
+
+  it("marks each Markdown table row with its own source line, in a list or a quote too", async () => {
+    const doc = [
+      "| Step | Owner |", // 1: header row
+      "| ---- | ----- |", // 2: delimiter, never a row
+      "| Build | Ada |", // 3
+      "| Ship | Grace |", // 4
+      "",
+      "- Checklist",
+      "",
+      "  | Item | Done |", // 8
+      "  | ---- | ---- |",
+      "  | Docs | yes |", // 10
+      "",
+      "> | Quoted | Table |", // 12
+      "> | ------ | ----- |",
+      "> | a | b |", // 14
+      "",
+      "<table><tr><td>raw</td></tr></table>",
+      "",
+    ].join("\n");
+    const { container } = render(<SourceMappedMarkdown markdown={doc} />);
+    await waitFor(() => expect(container.querySelectorAll("table").length).toBe(4));
+    const rows = [...container.querySelectorAll("[data-source-row]")];
+    expect(rows.map((row) => [row.tagName, row.getAttribute("data-source-row")])).toEqual([
+      ["TR", "1"], ["TR", "3"], ["TR", "4"], ["TR", "8"], ["TR", "10"], ["TR", "12"], ["TR", "14"],
+    ]);
+    // The header row is the table's first line; rows stay inside their block.
+    expect(container.querySelector('[data-source-start="1"] thead [data-source-row="1"]')).not.toBeNull();
+    expect(container.querySelector('[data-source-start="6"] [data-source-row="10"]')).not.toBeNull();
+    // An HTML table's rows are not Markdown rows: no line of their own.
+    expect(container.querySelectorAll("table")[3]!.querySelector("[data-source-row]")).toBeNull();
+  });
 });

@@ -1,0 +1,67 @@
+// Which rendered section a thread belongs to once a table's rows are their
+// own sections: a thread that starts on a row is that row's (a range of rows
+// shows on its first row), and a thread over the whole table (starting at its
+// header row, several lines) stays the table's, even after rows are added.
+import { describe, expect, it } from "vitest";
+import type { CommentThreadView } from "@/ports/comments/CommentsPort";
+import { threadInBlock, type SourceBlock } from "./fileComments";
+
+const PATH = "/repo/docs/plan.md";
+
+const HEADING: SourceBlock = { start: 1, end: 1, kind: "heading" };
+const TABLE: SourceBlock = { start: 3, end: 7, kind: "table" };
+const HEADER_ROW: SourceBlock = { start: 3, end: 3, kind: "table", row: "header" };
+const BUILD_ROW: SourceBlock = { start: 5, end: 5, kind: "table", row: "body" };
+const TEST_ROW: SourceBlock = { start: 6, end: 6, kind: "table", row: "body" };
+const SHIP_ROW: SourceBlock = { start: 7, end: 7, kind: "table", row: "body" };
+const PARAGRAPH: SourceBlock = { start: 9, end: 9, kind: "paragraph" };
+const BLOCKS = [HEADING, TABLE, HEADER_ROW, BUILD_ROW, TEST_ROW, SHIP_ROW, PARAGRAPH];
+
+function thread(startLine: number, endLine: number, state: "placed" | "drifted" = "placed"): CommentThreadView {
+  return {
+    id: `t-${startLine}-${endLine}`, alias: `TH-${startLine}${endLine}`, state: "open", title: null, subjectAlias: null,
+    entryCount: 1, createdAt: 1, closedAt: null,
+    location: {
+      path: PATH, block: "table", anchor: "| x |", startLine, endLine,
+      placedStartLine: startLine, placedEndLine: endLine, state, changeAlias: null,
+    },
+  };
+}
+
+function homes(subject: CommentThreadView): SourceBlock[] {
+  return BLOCKS.filter((block) => threadInBlock(subject, block, BLOCKS));
+}
+
+describe("threads on table rows", () => {
+  it("a thread on one row is that row's, not the table's", () => {
+    expect(homes(thread(6, 6))).toEqual([TEST_ROW]);
+  });
+
+  it("a thread on the header row alone is the header row's", () => {
+    expect(homes(thread(3, 3))).toEqual([HEADER_ROW]);
+  });
+
+  it("a thread over the whole table stays the table's, also once a row was added after it", () => {
+    expect(homes(thread(3, 7))).toEqual([TABLE]);
+    // Placed again on the lines it had (a row was appended below): still the table's.
+    expect(homes(thread(3, 6))).toEqual([TABLE]);
+  });
+
+  it("a range of rows is its first row's, and a range of rows shows the threads that start in it", () => {
+    expect(homes(thread(5, 7))).toEqual([BUILD_ROW]);
+    const range: SourceBlock = { start: 5, end: 6, kind: "table", row: "body" };
+    expect(threadInBlock(thread(6, 6), range, BLOCKS)).toBe(true);
+    expect(threadInBlock(thread(5, 7), range, BLOCKS)).toBe(true);
+    expect(threadInBlock(thread(7, 7), range, BLOCKS)).toBe(false);
+    expect(threadInBlock(thread(3, 7), range, BLOCKS)).toBe(false);
+  });
+
+  it("a comment left on the delimiter line (its row went away) is the table's", () => {
+    expect(homes(thread(4, 4, "drifted"))).toEqual([TABLE]);
+  });
+
+  it("other sections are unchanged", () => {
+    expect(homes(thread(9, 9))).toEqual([PARAGRAPH]);
+    expect(homes(thread(1, 1))).toEqual([HEADING]);
+  });
+});

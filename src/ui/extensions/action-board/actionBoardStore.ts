@@ -103,6 +103,16 @@ export function readActionBoardItems(): ActionItem[] {
 }
 
 /**
+ * A ticket's project scope in the item cache NOW ("" for none), or `null`
+ * when it is not there: what an opened control resolves its target against
+ * at dispatch (a ticket moved to another project is a stale target).
+ */
+export function cachedItemScope(id: string): string | null {
+  const item = readCachedItems().find((candidate) => candidate.id === id);
+  return item ? item.egregoreProjectId || "" : null;
+}
+
+/**
  * Subscribe to the item cache. While at least one subscriber exists the store
  * holds exactly one window listener for the bridged backend change event and
  * refreshes from the backend on it; the returned function is idempotent.
@@ -482,16 +492,19 @@ export async function updateActionBoardItem(
   patch: Partial<PersistedActionItem>,
   visit?: BoardVisit,
 ): Promise<PersistedActionItem> {
-  // A write bound to a visit is sent only from that visit, and applied only on it.
+  // A write bound to a visit is sent only from that visit. Every write is
+  // applied only on the visit it was SENT on (given, or current at the send):
+  // an A1 reply never caches into A2, even with the same door reinstalled.
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
-  const owner = visit?.door ?? currentBoardOwner();
+  const sentOn = visit ?? currentBoardVisit();
+  const owner = sentOn?.door ?? currentBoardOwner();
   if (!owner) return updateActionItem(id, patch);
   const order = sendWrite(owner, id);
   beginPersist();
   try {
     const updated = await owner.update(id, patch);
     // The backend write succeeded; applying it is the owner's and the newest write's alone.
-    if (!visit || isBoardVisitCurrent(visit)) applyReply(owner, id, order, updated);
+    if (isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
     return updated;
   } finally {
     endPersist();
@@ -514,11 +527,13 @@ export async function createActionBoardItem(
   // A create bound to a visit is sent only from that visit (never queued for the next).
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
   if (!owner) return createActionItem(item);
+  // Applied only on the visit it was SENT on (given, or current at the send).
+  const sentOn = visit ?? (owner === currentBoardOwner() ? currentBoardVisit() : null);
   const order = sendWrite(owner, item.id);
   beginPersist();
   try {
     const created = await owner.create(item);
-    if (currentBoardOwner() !== owner || (visit && !isBoardVisitCurrent(visit))) throw new OwnerRetiredError(created);
+    if (currentBoardOwner() !== owner || (sentOn && !isBoardVisitCurrent(sentOn))) throw new OwnerRetiredError(created);
     applyReply(owner, item.id, order, created);
     return created;
   } finally {
@@ -545,13 +560,19 @@ export async function deleteActionBoardItem(
   // A delete bound to a visit is sent only from that visit, through its door.
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
   const owner = visit?.door ?? currentBoardOwner();
+  // The delete takes its place in the item's write order: it supersedes every
+  // write sent BEFORE it (a late move reply never puts the ticket back), and
+  // nothing sent after it (a genuine same-id recreation and its edits apply;
+  // wiki tickets use deterministic ids).
+  const order = owner ? sendWrite(owner, id) : 0;
   beginPersist();
   try {
     if (visit) await visit.door.delete(id, options);
     else await deleteActionItem(id, options);
-    // A committed delete supersedes every older write of the item: a late
-    // reply of an earlier move or edit never puts it back (its tombstone).
-    if (owner) ledger(writesApplied, owner).set(id, Number.POSITIVE_INFINITY);
+    if (owner) {
+      const applied = ledger(writesApplied, owner);
+      applied.set(id, Math.max(applied.get(id) ?? 0, order));
+    }
     // Only the owner it was sent to, still current, drops it from the cache.
     if (currentBoardOwner() !== owner) return;
     try {

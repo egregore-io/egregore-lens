@@ -49,6 +49,10 @@ export function doneColumnOf(scope: string): string | null {
 }
 
 export const NO_DONE_COLUMN = "This board has no column of the done kind (or its columns are not read yet): nothing was changed.";
+/** The target of an opened control moved to another project since it opened. */
+export const MOVED = "This task moved to another project since this was opened: nothing was changed. Open it again there.";
+/** The target of an opened control is no longer on the board. */
+export const GONE = "This task is no longer on the board: nothing was changed.";
 
 /**
  * Run one board write for a gesture, only while its intent stands: the same
@@ -59,13 +63,27 @@ export const NO_DONE_COLUMN = "This board has no column of the done kind (or its
 export function dispatchBoardGesture<T>(
   intent: BoardIntent,
   write: () => Promise<T>,
-  options: { shownScope?: string; writable?: () => string | null } = {},
+  options: {
+    shownScope?: string;
+    writable?: () => string | null;
+    /**
+     * The target's project scope NOW (`null`: it is gone), resolved at
+     * dispatch against the opening intent: a ticket moved to another project
+     * since the control opened is a stale target, refused (Bob 2026-11-24).
+     */
+    currentScope?: () => string | null;
+  } = {},
 ): Promise<T> {
   if (!boardIntentCurrent(intent, options.shownScope)) {
     return Promise.reject(new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true));
   }
   if (intent.columns && columnsState(intent.scope) !== "loaded") {
     return Promise.reject(new BoardGestureRefused("This board's columns are not editable right now: nothing was changed.", false));
+  }
+  if (options.currentScope) {
+    const now = options.currentScope();
+    if (now === null) return Promise.reject(new BoardGestureRefused(GONE, false));
+    if (now !== intent.scope) return Promise.reject(new BoardGestureRefused(MOVED, false));
   }
   const refusal = options.writable?.() ?? null;
   if (refusal) return Promise.reject(new BoardGestureRefused(refusal, false));

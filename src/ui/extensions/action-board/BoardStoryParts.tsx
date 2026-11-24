@@ -29,7 +29,8 @@ export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen =
   // visit is current, and its Enter submits with that intent (never another
   // runtime's, even before a repaint).
   const [addingWith, setAddingWith] = useState<BoardIntent | null>(null);
-  const adding = Boolean(addingWith && boardIntentCurrent(addingWith));
+  // A stale field closes: Lens moved on, or the story moved to another project since it opened.
+  const adding = Boolean(addingWith && boardIntentCurrent(addingWith) && addingWith.scope === (story.egregoreProjectId || ""));
   const setAdding = (next: boolean) =>
     setAddingWith(next ? captureBoardIntent(story.egregoreProjectId || "", story.id) : null);
   const title = actionDisplayTitle(story);

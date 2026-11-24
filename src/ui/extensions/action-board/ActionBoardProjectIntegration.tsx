@@ -1,7 +1,6 @@
 import {
   BoardGestureRefused,
   boardIntentCurrent,
-  captureBoardIntent,
   countedActionItems,
   dispatchBoardGesture,
   isDone,
@@ -163,15 +162,22 @@ export function ActionBoardProjectIntegrationView({
     [items, optimisticStages, projectId],
   );
 
-  // The panel as DISPLAYED: a card's chip or a drop carries this visit, its
-  // scope and its ticket, and the move goes through the one dispatch; its
-  // refusal is said only while that intent is current.
-  const shownVisit = captureBoardIntent("", "").visit;
-  const move = (row: ActionItem, stage: ActionStatus) => {
-    const intent: BoardIntent = { visit: shownVisit, scope: row.egregoreProjectId || "", target: row.id, columns: false };
+  // A card's status menu or a drag carries the intent taken when it OPENED
+  // or STARTED (its visit, project and ticket), held through rerenders; the
+  // move goes through the one dispatch, which resolves the ticket's project
+  // NOW against it. Its refusal is said only while that intent is current.
+  // The panel's tickets as they are now: what an opened menu or drag resolves its ticket against.
+  const itemsNow = useRef(items);
+  itemsNow.current = items;
+  const move = (row: ActionItem, stage: ActionStatus, intent: BoardIntent) => {
     if (!boardIntentCurrent(intent)) return;
     setOptimisticStages((current) => new Map(current).set(row.id, stage));
-    void dispatchBoardGesture(intent, () => updateActionBoardItem(row.id, { status: stage })).then(
+    void dispatchBoardGesture(intent, () => updateActionBoardItem(row.id, { status: stage }), {
+      currentScope: () => {
+        const now = itemsNow.current.find((candidate) => candidate.id === row.id);
+        return now ? now.egregoreProjectId || "" : null;
+      },
+    }).then(
       async () => {
         try {
           await onRefresh?.();
@@ -350,7 +356,7 @@ export function ActionBoardProjectIntegrationView({
                     <ActionCardFace
                       dragProps={drag.cardProps(row.id)}
                       item={row}
-                      onMove={(next) => move(row, next)}
+                      onMove={(next, opened) => move(row, next, opened)}
                       titleId={titleId(row)}
                       ownerLabelId={ownerId(row)}
                       ageLabelId={ageId(row)}

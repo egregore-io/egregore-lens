@@ -4,7 +4,16 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { FormField } from "@/ui/design/patterns";
 import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
 import type { BuiltInActionStatus } from "@/runtime/types/projects";
-import { columnOf, columnsFor, itemKind, useActionColumnsRevision, type ActionColumnKind } from "./actionBoardColumns";
+import {
+  builtInColumns,
+  captureBoardIntent,
+  columnOf,
+  columnsFor,
+  itemKind,
+  useActionColumnsRevision,
+  type ActionColumnKind,
+  type BoardIntent,
+} from "./actionBoardColumns";
 
 type FieldProps = {
   children: ReactNode;
@@ -98,11 +107,19 @@ export function CopyAlias({
 }
 
 /** The column header supplies the visible label for a card's status. */
-/** The stage a dot paints: the built-in id, or the stage of the column's kind. */
+/**
+ * The stage a ring or dot paints: the column's KIND (C37). A built-in id keeps
+ * its own stage (Backlog's ring, say) only while its column still has the
+ * built-in's kind: a "done" column re-kinded review never draws the check.
+ */
 export function statusStage(status: ActionStatus, scope = ""): string {
-  if (status in STATUS_LABEL) return status;
-  return KIND_STAGE[itemKind({ status, egregoreProjectId: scope })];
+  const kind = itemKind({ status, egregoreProjectId: scope });
+  if (status in STATUS_LABEL && BUILT_IN_KIND.get(status) === kind) return status;
+  return KIND_STAGE[kind];
 }
+
+/** Each built-in column's own kind (its id's meaning while not re-kinded). */
+const BUILT_IN_KIND = new Map(builtInColumns("").columns.map((column) => [column.id, column.kind]));
 
 const KIND_STAGE: Record<ActionColumnKind, string> = {
   not_started: "todo",
@@ -114,20 +131,32 @@ const KIND_STAGE: Record<ActionColumnKind, string> = {
 };
 
 /** The status menu offers the ticket's own board's columns (its scope's), in board order. */
-export function ActionStatusChip({ status, scope = "", cardTitle, disabled, onChange }: {
+export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange }: {
   status: ActionStatus;
   /** The ticket's project id ("" for none): whose columns to offer. */
   scope?: string;
+  /** The ticket's id: what the menu's intent names. */
+  target?: string;
   cardTitle?: string;
   disabled?: boolean;
-  onChange: (status: ActionStatus) => void;
+  /**
+   * The chosen column, with the intent taken when THIS menu opened (its
+   * visit, project and ticket): held through rerenders, never rebuilt from
+   * later props, so a pick after a runtime switch or a project move is
+   * refused by the dispatch, not sent to the new owner.
+   */
+  onChange: (status: ActionStatus, opened: BoardIntent) => void;
 }) {
   useActionColumnsRevision();
+  // The opening intent of the menu that is open now (one per open instance).
+  const [opened, setOpened] = useState<BoardIntent | null>(null);
   const label = statusLabel(status, { egregoreProjectId: scope });
   const name = cardTitle ? `Change status of ${cardTitle}: ${label}` : `Change status: ${label}`;
   const column = columnOf({ status, egregoreProjectId: scope });
+  // The columns offered are the ones of the board the menu was opened on.
+  const offered = opened ? opened.scope : scope;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => setOpened(open ? captureBoardIntent(scope, target) : null)}>
       <DropdownMenuTrigger asChild>
         <button type="button" className="lens-board-status-chip" disabled={disabled} aria-label={name} title={name}>
           <span className="lens-project-action-dot" data-stage={statusStage(status, scope)} data-colour={column?.colour || undefined} aria-hidden="true" />
@@ -135,8 +164,13 @@ export function ActionStatusChip({ status, scope = "", cardTitle, disabled, onCh
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {columnsFor(scope).columns.map((next) => (
-          <DropdownMenuItem key={next.id} onSelect={() => onChange(next.id)}>{next.name}</DropdownMenuItem>
+        {columnsFor(offered).columns.map((next) => (
+          <DropdownMenuItem
+            key={next.id}
+            onSelect={() => onChange(next.id, opened ?? captureBoardIntent(scope, target))}
+          >
+            {next.name}
+          </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

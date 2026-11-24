@@ -8,6 +8,7 @@ import {
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { ActionStatusChip, CopyAlias, PriorityGlyph } from "./ActionBoardShared";
+import type { BoardIntent } from "./actionBoardColumns";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -42,7 +43,8 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId }: TaskMetaProps
 export function ActionCardFace({
   item, onMove, toggleProps, ownerLabelId, ageLabelId, titleId, dragProps,
 }: TaskMetaProps & {
-  onMove: (status: ActionStatus) => void;
+  /** A pick from the card's status menu, with the intent taken when that menu opened. */
+  onMove: (status: ActionStatus, opened: BoardIntent) => void;
   toggleProps: ButtonHTMLAttributes<HTMLButtonElement>;
   titleId?: string;
   dragProps: HTMLAttributes<HTMLDivElement>;
@@ -54,7 +56,7 @@ export function ActionCardFace({
         <span id={titleId} title={title} className="lens-board-kanban-card-title">{title}</span>
       </button>
       <div className="lens-board-kanban-card-top">
-        <ActionStatusChip status={item.status} scope={item.egregoreProjectId} cardTitle={title} onChange={onMove} />
+        <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </div>
       {item.description && <div className="lens-board-kanban-card-desc">{item.description}</div>}

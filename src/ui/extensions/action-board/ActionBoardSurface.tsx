@@ -54,6 +54,7 @@ import {
   commentThreadsBlockingDelete,
   createMemoryBoardScope,
   deleteActionBoardItem,
+  cachedItemScope,
   globalActionBoardSelection,
   hideActionBoardDetail,
   projectTabBoardScope,
@@ -106,9 +107,9 @@ import {
 const backendText = (error: unknown) => backendRefusalText(error);
 
 /** The tab to show: a track that no longer exists falls back to All tasks. */
-/** A ticket's gesture intent on the visit it was displayed on (its scope and id). */
-function itemIntent(visit: number, item: Pick<ActionItem, "id" | "egregoreProjectId">): BoardIntent {
-  return { visit, scope: item.egregoreProjectId || "", target: item.id, columns: false };
+/** A control's intent as it opens now: this visit, the ticket's project and the ticket. */
+function openedIntentFor(item: Pick<ActionItem, "id" | "egregoreProjectId">): BoardIntent {
+  return captureBoardIntent(item.egregoreProjectId || "", item.id);
 }
 
 function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
@@ -274,10 +275,13 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
 
   useEffect(() => {
     let cancelled = false;
+    // The projects the assistant names belong to the visit they were read on.
+    const readOn = captureBoardIntent("", "").visit;
     listProjects()
       .then((result) => {
         if (cancelled) return;
         setProjects(result.projects);
+        projectsVisit.current = readOn;
       })
       .catch((error: unknown) => {
         console.warn("Could not load projects for Action Board", error);
@@ -368,6 +372,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         title:
           patch.title?.trim() || "",
         source,
+        // No literal "todo": an absent status is the board's own start column (the store applies it).
+        status: patch.status || "",
         createdAt: now,
         updatedAt: now,
         metadata: {},
@@ -409,46 +415,66 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
           metadata: {},
         } as PersistedActionItem;
         return createActionBoardItem(subtask, visit.door, visit).then(() => undefined);
-      }, { writable: () => (itemsRef.current.some((item) => item.id === story.id) ? null : "That story is no longer on the board: nothing was added.") }),
+      }, {
+        // The story is resolved NOW against the field's opening intent: moved to another project since, or gone: refused.
+        currentScope: () => cachedItemScope(story.id),
+      }),
     [],
   );
 
   // The unresolved remainder of a capture that stopped part way (see
-  // createAssistantItems), with the visit it belongs to: it is retried only
-  // on that same visit, never sent to another runtime.
-  const pendingCapture = useRef<{ text: string; remaining: Partial<DraftAction>[]; visit: BoardVisit } | null>(null);
+  // createAssistantItems), with the visit AND the board scope it belongs to:
+  // it is retried only on that same visit and scope (the same project, on the
+  // global board too), never sent to another runtime or project.
+  const pendingCapture = useRef<{ text: string; scope: string; remaining: Partial<DraftAction>[]; visit: BoardVisit } | null>(null);
+  // The assistant's context (session, messages, the projects it names) with
+  // the visit it was obtained on: a capture on another visit never carries it.
+  const assistantVisit = useRef<number>(captureBoardIntent("", "").visit);
+  const projectsVisit = useRef<number>(captureBoardIntent("", "").visit);
+  const captureScope = [lockedProject?.id ?? "", routeProjectId ?? "", String(filter)].join("\u0000");
   const createActionsFromAssistant = useCallback(
     async (submittedText: string) => {
       const text = submittedText.trim();
       if (!text) return;
       setAssistantError(null);
       setAssistantRunning(true);
-      // An assistant capture STARTS at its submit (Bob's positive: the same
-      // request submitted on B is planned afresh on B), so its visit is taken
-      // here, once, and held end to end: the flow never writes, caches or
-      // opens anything for another visit, the enriched plan (this board's
-      // columns) is fenced in the planner, and a stopped capture's remainder
-      // is retried only on its own visit (board split (a), Bob 2026-11-24).
+      // An assistant capture STARTS at its submit, for a NEW text-only request
+      // (Bob: the same request submitted on B is planned afresh on B): its
+      // visit and board scope are taken here, once, and held end to end. It
+      // never carries A's session, messages or projects, nor A's remainder,
+      // into B, nor a P1 remainder into P2; it never writes, caches or opens
+      // anything for another visit (board successor 2, Bob 2026-11-24).
       const visit = currentBoardVisit();
+      const scope = captureScope;
       try {
         if (!visit) throw new Error("The Action Board is not available in this window.");
         // A capture that stopped part way retries only its unresolved
-        // remainder (same text, same visit): the committed tickets are never
-        // created again, and another visit plans afresh.
+        // remainder (same text, same visit, same scope): the committed tickets
+        // are never created again, and another visit or scope plans afresh.
         const stopped = pendingCapture.current;
-        const unresolved = stopped?.text === text && isBoardVisitCurrent(stopped.visit) ? stopped.remaining : null;
+        const unresolved = stopped?.text === text && stopped.scope === scope && isBoardVisitCurrent(stopped.visit)
+          ? stopped.remaining
+          : null;
         if (stopped && !unresolved) pendingCapture.current = null;
         let actions = unresolved;
         if (!actions) {
+          const sameVisit = assistantVisit.current === visit.generation;
+          // The projects the plan names are this visit's: re-read once on another visit.
+          let planProjects = projects;
+          if (projectsVisit.current !== visit.generation) {
+            planProjects = (await listProjects().catch(() => ({ projects: [] as ProjectMeta[] }))).projects;
+            if (!isBoardVisitCurrent(visit)) throw new Error("Lens switched runtime during the capture; nothing was created.");
+          }
           const patches = await createActionPatchesWithAssistant({
-            assistantMessages,
-            assistantSessionId,
+            assistantMessages: sameVisit ? assistantMessages : [],
+            assistantSessionId: sameVisit ? assistantSessionId : null,
             filter,
-            projects,
+            projects: planProjects,
             text,
           });
           if (!isBoardVisitCurrent(visit)) throw new Error("Lens switched runtime during the capture; nothing was created.");
           writeActionBoardAssistantSessionId(patches.sessionId);
+          assistantVisit.current = visit.generation;
           setAssistantSessionId(patches.sessionId);
           setAssistantMessages(patches.messages);
           actions = patches.actions;
@@ -463,7 +489,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         setCaptureMode("idle");
       } catch (error) {
         if (error instanceof CaptureIncompleteError) {
-          pendingCapture.current = error.remaining.length && visit ? { text, remaining: error.remaining, visit } : null;
+          pendingCapture.current = error.remaining.length && visit ? { text, scope, remaining: error.remaining, visit } : null;
           const done = error.committed.length ? `${error.committed.length} created; ` : "";
           if (!isBoardVisitCurrent(visit)) return;
           setAssistantError(`${done}${error.message}`);
@@ -484,6 +510,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     [
       assistantMessages,
       assistantSessionId,
+      captureScope,
       filter,
       openActionDetail,
       projectDefaults,
@@ -513,7 +540,10 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
           updatedAt: now,
         };
         return updateActionBoardItem(id, patch, visit).then(() => undefined);
-      }, { writable: () => (itemsRef.current.some((candidate) => candidate.id === id) ? null : "This task is no longer on the board: nothing was changed.") }),
+      }, {
+        // The ticket is resolved NOW against the opening intent (menu, drag, row): moved or gone: refused.
+        currentScope: () => (itemsRef.current.some((candidate) => candidate.id === id) ? cachedItemScope(id) : null),
+      }),
     [],
   );
 
@@ -965,14 +995,14 @@ function ActionBoardItemDetail({
   // originating visit may display its error or close the visible editor.
   const visitRef = useRef(0);
   const saveRequestRef = useRef(0);
-  // The detail as DISPLAYED: Save, a status change and Delete carry this
-  // visit, the ticket's scope and the ticket, through the one dispatch.
-  const shownVisit = captureBoardIntent("", "").visit;
+  // The edit form's opening intent (its visit, project and ticket), held while it is open.
+  const editOpened = useRef<BoardIntent | null>(null);
   useEffect(() => {
     setEditingId(null);
     setChangingStatus(false);
     setSaveError(null);
     setDeleteState({ phase: "idle", error: null });
+    editOpened.current = null;
     return () => { visitRef.current += 1; };
   }, [selectedId]);
 
@@ -1013,10 +1043,12 @@ function ActionBoardItemDetail({
     // its own result: the item cache may be stale (a cache write can fail
     // after the backend accepted), so it is never read here; later cache
     // changes reach the editor through the store as usual.
-    const intent = itemIntent(shownVisit, selected);
+    // The edit form's intent, taken when it OPENED: the ticket is resolved
+    // now against it (moved to another project since: refused).
+    const intent = editOpened.current ?? openedIntentFor(selected);
     dispatchBoardGesture(intent, () =>
       saveActionBoardItem({ ...selected, ...saved, updatedAt: now }, gestureVisit(intent)),
-    ).then(
+    { currentScope: () => cachedItemScope(itemId) }).then(
       (result) => {
         session.update((current) => settleDraftSave(current, request, "accepted", normalizeActionItem(result)));
         if (inVisit() && saveRequestRef.current === request && submittedEdit === editRevision.current) {
@@ -1029,22 +1061,26 @@ function ActionBoardItemDetail({
         if (inVisit() && saveRequestRef.current === request) setSaveError("Not saved: " + backendText(error));
       },
     );
-  }, [draft, selected, selection, session, shownVisit]);
+  }, [draft, selected, selection, session]);
 
-  const changeStatus = async (status: ActionStatus) => {
+  // A pick from the status menu carries the intent taken when THAT menu
+  // opened (held through rerenders): resolved now against the ticket.
+  const changeStatus = async (status: ActionStatus, opened: BoardIntent) => {
     if (!selected || changingStatus || status === editor.base.status) return;
     const visit = visitRef.current;
     const inVisit = () => visitRef.current === visit && selection.read() === selected.id;
-    const intent = itemIntent(shownVisit, selected);
+    const itemId = opened.target || selected.id;
     setSaveError(null);
     setChangingStatus(true);
     try {
       const saved = normalizeActionItem(
-        await dispatchBoardGesture(intent, () => updateActionBoardItem(selected.id, { status }, gestureVisit(intent))),
+        await dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, { status }, gestureVisit(opened)), {
+          currentScope: () => cachedItemScope(itemId),
+        }),
       );
       if (saved) session.update((current) => reconcileDraftEditor(current, saved));
     } catch (error) {
-      if (!boardIntentCurrent(intent) || (error instanceof BoardGestureRefused && error.silent)) return;
+      if (!boardIntentCurrent(opened) || (error instanceof BoardGestureRefused && error.silent)) return;
       if (inVisit()) setSaveError("Not saved: " + backendText(error));
     } finally {
       if (inVisit()) setChangingStatus(false);
@@ -1060,16 +1096,21 @@ function ActionBoardItemDetail({
   // The task is captured at the click; every answer is applied only while
   // that task is still the selection (read from the selection store), and
   // the flag is sent only from the confirmation, for the captured task.
-  // Nothing retries on its own.
+  // Nothing retries on its own. Delete (in the edit form) carries the edit
+  // form's opening intent, and its confirmation carries that same intent:
+  // at each dispatch the ticket is resolved against it, so a ticket moved
+  // to another project since is never deleted from here.
   const deleteSelected = useCallback(() => {
     if (!selected) return;
     const taskId = selected.id;
     const alias = selected.ref ?? null;
     const visit = visitRef.current;
-    const intent = itemIntent(shownVisit, selected);
+    const intent = editOpened.current ?? openedIntentFor(selected);
     const inVisit = () => visitRef.current === visit && selection.read() === taskId && boardIntentCurrent(intent);
     setDeleteState({ phase: "busy", taskId });
-    dispatchBoardGesture(intent, () => deleteActionBoardItem(taskId, {}, gestureVisit(intent))).then(
+    dispatchBoardGesture(intent, () => deleteActionBoardItem(taskId, {}, gestureVisit(intent)), {
+      currentScope: () => cachedItemScope(taskId),
+    }).then(
       () => {
         if (inVisit()) finishDelete();
       },
@@ -1083,10 +1124,11 @@ function ActionBoardItemDetail({
         );
       },
     );
-  }, [finishDelete, selected, selection, shownVisit]);
+  }, [finishDelete, selected, selection]);
 
-  // The confirmation carries the intent of the delete it answers (taken when
-  // the confirmation was armed), never the visit current at the second click.
+  // The confirmation carries the intent of the delete it answers, never the
+  // visit or project current at the second click. A stale confirmation (the
+  // ticket moved to another project, or Lens moved on) closes and says why.
   const deleteSelectedWithThreads = useCallback(() => {
     if (deleteState.phase !== "confirm-threads" || deleteState.busy) return;
     const confirmed = deleteState;
@@ -1098,13 +1140,17 @@ function ActionBoardItemDetail({
       return;
     }
     setDeleteState({ ...confirmed, busy: true, error: null });
-    dispatchBoardGesture(intent, () => deleteActionBoardItem(confirmed.taskId, { delete_threads: true }, gestureVisit(intent))).then(
+    dispatchBoardGesture(intent, () => deleteActionBoardItem(confirmed.taskId, { delete_threads: true }, gestureVisit(intent)), {
+      currentScope: () => cachedItemScope(confirmed.taskId),
+    }).then(
       () => {
         if (inVisit()) finishDelete();
       },
       (error: unknown) => {
         if (!inVisit() || (error instanceof BoardGestureRefused && error.silent)) return;
-        setDeleteState({ ...confirmed, busy: false, error: backendText(error) });
+        setDeleteState(error instanceof BoardGestureRefused
+          ? { phase: "idle", error: `Not deleted: ${error.message}` }
+          : { ...confirmed, busy: false, error: backendText(error) });
       },
     );
   }, [deleteState, finishDelete, selection]);
@@ -1119,6 +1165,8 @@ function ActionBoardItemDetail({
       stored={editor.saves.length && selected ? selected : editor.base}
       onEdit={() => {
         editRevision.current += 1;
+        // The edit form's opening intent: held until it closes, never rebuilt on render.
+        editOpened.current = selected ? openedIntentFor(selected) : null;
         setEditingId(selectedId);
       }}
       onCancel={() => {

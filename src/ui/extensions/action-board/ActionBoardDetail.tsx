@@ -151,7 +151,8 @@ export function ActionDetail({
   stored: DraftAction;
   onEdit: () => void;
   onCancel: () => void;
-  onStatusChange: (status: ActionStatus) => void;
+  /** A pick from the status menu, with the intent taken when that menu opened. */
+  onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   deleteState?: ActionDeleteState;
@@ -237,7 +238,7 @@ export function ActionDetail({
             )}
             {placement !== "card" && editing && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
             {placement !== "card" && !editing && (
-              <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
+              <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId} target={selected?.id ?? ""} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
             )}
             {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             {!editing && (

@@ -363,17 +363,14 @@ export function KanbanBoard({
   const stories = subtasksByStory(whole);
   // A subtask has no card: it opens in a task tab of its own (never replacing the board).
   const openTask = useOpenTaskTabOptional();
-  // The board as DISPLAYED: each card's gestures carry this visit, its scope and its ticket.
-  const shownVisit = captureBoardIntent("", "").visit;
-  const intentFor = (item: ActionItem): BoardIntent => ({ visit: shownVisit, scope: itemScope(item), target: item.id, columns: false });
-  const drag = useActionCardDrag(cards, (item, status) => {
+  const drag = useActionCardDrag(cards, (item, status, started) => {
     const target = scope === null ? globalDropTarget(item, status) : status;
     if (!target) {
       setError(`${actionDisplayTitle(item)}: its board has no ${statusLabel(status).toLowerCase()} column`);
       return;
     }
     setError(null);
-    move(item.id, target, intentFor(item));
+    move(item.id, target, started);
     onSelect(item.id);
   });
   return (
@@ -416,7 +413,7 @@ export function KanbanBoard({
                   <ActionCardFace
                     dragProps={drag.cardProps(item.id)}
                     item={item}
-                    onMove={(next) => move(item.id, next, intentFor(item))}
+                    onMove={(next, opened) => move(item.id, next, opened)}
                     toggleProps={{
                       "aria-label": `Open ${actionDisplayTitle(item)}`,
                       ...disclosure(item, inline),

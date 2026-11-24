@@ -23,6 +23,9 @@ export const SOURCE_BLOCK_SELECTOR = `[${SOURCE_START_ATTRIBUTE}]`;
 /** A table row's 1-based source line (inside a block that carries its span). */
 export const SOURCE_ROW_ATTRIBUTE = "data-source-row";
 export const SOURCE_ROW_SELECTOR = `[${SOURCE_ROW_ATTRIBUTE}]`;
+/** A Markdown table's own source lines (1-based, inclusive), on its `table` element. */
+export const SOURCE_TABLE_START_ATTRIBUTE = "data-source-table-start";
+export const SOURCE_TABLE_END_ATTRIBUTE = "data-source-table-end";
 
 /** Stored bounds (the backend allows a little more). */
 export const ANCHOR_MAX_CHARS = 5000;
@@ -35,9 +38,10 @@ const BLOCK_KINDS = new Set<CommentFileBlockKind>([
 /**
  * One rendered block's source lines. `row`: a table's header or body row
  * inside a block (one line), or adjacent body rows being commented on.
- * `inner`: a table inside a block that holds more than it (a quote or a
- * list), from its header row to its last row; a table that is the whole
- * block is that block.
+ * `inner`: a table inside a quote or a list, over its own source lines
+ * (also when they are all of the container's); a table that is a block of
+ * its own is that block. `table`: the source lines of the table a row,
+ * rows or a table section belong to.
  */
 export type SourceBlock = {
   start: number;
@@ -45,6 +49,7 @@ export type SourceBlock = {
   kind: CommentFileBlockKind;
   row?: "header" | "body";
   inner?: true;
+  table?: { start: number; end: number };
 };
 
 export type FileCommentFocus =
@@ -70,6 +75,15 @@ export type FileCommentFocus =
        * grouped by `blocks`, not the code view's threads that start in it.
        */
       rendered?: boolean;
+      /**
+       * The placement's own identity in the rendered document, made when a
+       * person picks it: drafts and recipient choices are kept by it. It is
+       * carried to new lines only by proof (its exact text, in the same kind
+       * of section, where the unchanged lines around an edit put it, or found
+       * once); `proved: false` keeps the placement as chosen and refuses a
+       * new thread until the person chooses again.
+       */
+      choice?: { id: string; proved: boolean };
       /**
        * Opened on these threads (a range's Open comments): the panel shows
        * exactly this set, by identity, wherever their comments are now.
@@ -231,9 +245,12 @@ type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
  */
 export function threadHome<T extends Section>(
   blocks: readonly T[],
-  location: { startLine: number; endLine: number },
+  location: { startLine: number; endLine: number; block?: CommentFileBlockKind },
 ): T | null {
-  const row = blocks.find((block) => block.row && block.start === location.startLine);
+  // A comment stored on another kind (a whole quote or list) is its block's,
+  // even on the very lines of a table it holds.
+  const tableKind = location.block === undefined || location.block === "table";
+  const row = tableKind ? blocks.find((block) => block.row && block.start === location.startLine) : undefined;
   if (row && !(row.row === "header" && location.endLine > location.startLine)) return row;
   if (row) {
     const table = blocks.find((block) => block.inner && block.start === location.startLine && location.endLine <= block.end);

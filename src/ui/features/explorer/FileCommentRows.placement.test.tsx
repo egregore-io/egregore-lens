@@ -67,6 +67,10 @@ type ReaderProps = {
   onFocus?: (focus: FileCommentFocus) => void;
 };
 
+/** What a fresh read of the saved file returns. */
+type Saved = Awaited<ReturnType<NonNullable<ReaderProps["readSaved"]>>>;
+const fresh = (text: string): Saved => ({ contents: text, truncated: false });
+
 /** The reader's host as useFileReaderComments wires it: margin, panel and watch over one port. */
 function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus, readSaved }: ReaderProps) {
   const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), []);
@@ -173,61 +177,6 @@ describe("the placement a person chose", () => {
     expect.soft(save().disabled).toBe(true);
     fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true}); await settle();
     expect(opened()).toHaveLength(0);
-  });
-  it("audit repro: a pending check validates a different row than the write", async () => {
-    let resolve!: (value: {contents:string;truncated:boolean}) => void;
-    const readSaved = vi.fn(() => new Promise<{contents:string;truncated:boolean}>(r => {resolve = r;}));
-    const view = render(<Reader contents={DOC} readSaved={readSaved} />);
-    fireEvent.click(await screen.findByRole("button", {name: "Comment on this row (L6)"}));
-    fireEvent.change(await composer(), {target: {value: "Grace, please verify"}});
-    fireEvent.click(save());
-    expect(readSaved).toHaveBeenCalledOnce();
-    const after = DOC.replace("| Test | Grace |", "| Print | Other |");
-    view.rerender(<Reader contents={after} readSaved={readSaved} />);
-    await screen.findByText("Print");
-    await remeasure();
-    fireEvent.click(screen.getByRole("button", {name: "Comment on this row (L6)"}));
-    await act(async () => {resolve({contents:DOC,truncated:false});});
-    await waitFor(() => expect(opened()).toHaveLength(1));
-    expect(opened()[0]!.args.subject).toMatchObject({startLine:6,endLine:6,anchor:"| Print | Other |"});
-  });
-  it("audit repro: reassigned draft after a move", async () => {
-    const view = render(<Reader contents={DOC} />);
-    fireEvent.click(await screen.findByRole("button", {name: "Comment on this row (L6)"}));
-    fireEvent.change(await composer(), {target: {value: "for Grace"}});
-    const moved = DOC.replace("| Build | Ada |", "| New | Here |\n| Build | Ada |");
-    view.rerender(<Reader contents={moved} />);
-    await screen.findByText("New");
-    await remeasure();
-    expect(screen.getByText("L7")).toBeTruthy();
-    expect((await composer()).value).toBe("");
-    fireEvent.click(screen.getByRole("button", {name: "Comment on this row (L6)"}));
-    expect((await composer()).value).toBe("for Grace");
-  });
-  it("audit repro: exact whole table refusal leaks to weaker composer", async () => {
-    const wide = DOC.replace("| Test | Grace |", "| Test | " + "g".repeat(5001) + " |");
-    render(<Reader contents={wide} />);
-    await chooseRows("Comment on this header row (L3)", "Comment on this row (L7)");
-    fireEvent.change(await composer(), { target: { value: "All rows only" } });
-    expect(save().disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Comment on this table (L3–7)" }));
-    expect((await composer()).value).toBe("All rows only");
-    expect(save().disabled).toBe(false);
-    fireEvent.click(save());
-    await waitFor(() => expect(opened()).toHaveLength(1));
-    expect(opened()[0]!.args.subject).not.toMatchObject({anchor: lineText(wide,3,7)});
-  });
-  it("audit repro: row follows text into fenced code", async () => {
-    const view = render(<Reader contents={DOC} />);
-    fireEvent.click(await screen.findByRole("button", {name: "Comment on this row (L6)"}));
-    const moved = DOC.replace("| Test | Grace |", "| Test | Grace H. |") + "\n\n~~~\n| Test | Grace |\n~~~";
-    view.rerender(<Reader contents={moved} />);
-    await screen.findByText("Grace H.");
-    await remeasure();
-    fireEvent.change(await composer(), {target: {value: "for Grace"}});
-    fireEvent.click(save());
-    await waitFor(() => expect(opened()).toHaveLength(1));
-    expect(opened()[0]!.args.subject).toMatchObject({startLine:12, endLine:12, block:"table"});
   });
   it("is what a new thread is opened on, after the document re-renders", async () => {
     const view = render(<Reader contents={DOC} />);
@@ -481,8 +430,8 @@ describe("a placement's own identity", () => {
   });
 
   it("opens nothing when the row a pending save checked was replaced and another row chosen before the read returned", async () => {
-    let resolve!: (value: { contents: string; truncated: boolean }) => void;
-    const readSaved = vi.fn(() => new Promise<{ contents: string; truncated: boolean }>((done) => {
+    let resolve!: (value: Saved) => void;
+    const readSaved = vi.fn(() => new Promise<Saved>((done) => {
       resolve = done;
     }));
     const view = render(<Reader contents={DOC} readSaved={readSaved} />);
@@ -496,7 +445,7 @@ describe("a placement's own identity", () => {
     await remeasure();
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
     await act(async () => {
-      resolve({ contents: DOC, truncated: false });
+      resolve(fresh(DOC));
     });
     await settle();
     expect(opened()).toEqual([]);
@@ -505,16 +454,16 @@ describe("a placement's own identity", () => {
   });
 
   it("opens nothing when a proved move happens while a save's read is pending; the draft stays and the next save goes to the moved row", async () => {
-    let resolve!: (value: { contents: string; truncated: boolean }) => void;
+    let resolve!: (value: Saved) => void;
     let reads = 0;
     const moved = DOC.replace("| Build | Ada |", "| New | Here |\n| Build | Ada |");
     const readSaved = vi.fn(() => {
       reads += 1;
       return reads === 1
-        ? new Promise<{ contents: string; truncated: boolean }>((done) => {
+        ? new Promise<Saved>((done) => {
           resolve = done;
         })
-        : Promise.resolve({ contents: moved, truncated: false });
+        : Promise.resolve(fresh(moved));
     });
     const view = render(<Reader contents={DOC} readSaved={readSaved} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
@@ -524,7 +473,7 @@ describe("a placement's own identity", () => {
     await screen.findByText("New");
     await remeasure();
     await act(async () => {
-      resolve({ contents: DOC, truncated: false });
+      resolve(fresh(DOC));
     });
     await settle();
     expect(opened()).toEqual([]);
@@ -553,7 +502,7 @@ describe("a placement's own identity", () => {
   it("opens nothing when the fresh read at save is not the document shown, even with the row's text still on its line", async () => {
     // On disk the table now sits inside an open code fence: line 6 reads the same, but it is no table row.
     const fenced = DOC.replace("# Plan\n\n", "# Plan\n```md\n");
-    render(<Reader contents={DOC} readSaved={async () => ({ contents: fenced, truncated: false })} />);
+    render(<Reader contents={DOC} readSaved={async () => fresh(fenced)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
     fireEvent.change(await composer(), { target: { value: "Grace tests" } });
     fireEvent.click(save());
@@ -565,9 +514,9 @@ describe("a placement's own identity", () => {
 });
 
 describe("a table told from its container by its own source span", () => {
-  it("stores a table thread and a whole-quote thread with different block kinds when a quote holds only a table", async () => {
+  it("stores a table thread and a whole-quote thread with different kinds when a quote holds only a table", async () => {
     const quote = ["> | Key | Value |", "> | --- | --- |", "> | Apple | Red |", "> | Pear | Green |"].join("\n");
-    render(<Reader contents={quote} />);
+    const view = render(<Reader contents={quote} />);
     await chooseRows("Comment on this header row (L1)", "Comment on this row (L4)");
     fireEvent.change(await composer(), { target: { value: "The table" } });
     fireEvent.click(save());
@@ -577,7 +526,10 @@ describe("a table told from its container by its own source span", () => {
     fireEvent.click(save());
     await waitFor(() => expect(opened()).toHaveLength(2));
     expect(opened().map((call) => (call.args.subject as { block: string }).block)).toEqual(["table", "blockquote"]);
-    // Each shows on its own mark, and its panel holds only its own thread.
+    // Opened again (this harness hears no change events): each shows on its own
+    // mark, and its panel holds only its own thread.
+    view.unmount();
+    render(<Reader contents={quote} />);
     const table = await screen.findByRole("button", { name: /^1 comment on this table \(L1–4\)/ });
     const whole = await screen.findByRole("button", { name: /^1 comment on this quote \(L1–4\)/ });
     fireEvent.click(table);

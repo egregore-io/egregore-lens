@@ -3,7 +3,7 @@
 // component, plus a line for each comment whose text moved on. Delivery is
 // the host's.
 import "./file-comments.css";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import {
   Code2,
   FileText,
@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
+import type { CommentFilePlacement, CommentSubjectInput, CommentThreadView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
@@ -74,6 +74,18 @@ export type FileCommentPanelProps = {
   onFocus: (focus: FileCommentFocus) => void;
 };
 
+function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolean {
+  return a.startLine === b.startLine && a.endLine === b.endLine && a.block === b.block
+    && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
+}
+
+/** The placement's first and last lines are rows of one rendered table (by its source lines). */
+function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePlacement): boolean {
+  const first = blocks.find((entry) => entry.row && entry.start === placement.startLine);
+  const last = blocks.find((entry) => entry.row && entry.start === placement.endLine);
+  return Boolean(first?.table && last?.table && first.table.start === last.table.start && first.table.end === last.table.end);
+}
+
 export function FileCommentPanel({
   focus, marks, port, delivery, projectId, contents, truncated, sourceBlocked, readSaved, onClose, onFocus,
 }: FileCommentPanelProps) {
@@ -98,37 +110,64 @@ export function FileCommentPanel({
     },
     [block, blocks, focus.exact, focus.rendered, opened, path, threadAlias],
   );
-  const newThreadBlocked = focus.exact
-    ? sourceBlocked || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
-    : null;
+  // A placement whose identity a refresh could not prove (rendered view), or
+  // rendered rows that are no longer a complete run of one table's rows, wait
+  // for the person to choose again.
+  const unproved = focus.choice && !focus.choice.proved ? CODE_LINE_REFUSALS.changed : null;
+  const notRows = focus.rendered && !rowsOfOneTable(blocks, placement) ? CODE_LINE_REFUSALS.changed : null;
+  const newThreadBlocked = unproved || (focus.exact
+    ? sourceBlocked || notRows || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
+    : null);
   // Each action (a new focus object) decides the composer: Comment opens it, Open closes it.
   const composeRequest = useMemo(
     () => (focus.intent ? { create: focus.intent === "create" } : null),
     [focus],
   );
-  // At save: the exact lines against a fresh read of the file.
+  // What the panel shows now, for a check that outlives the render it began in.
+  const latest = useRef({ focus, contents, cut: Boolean(truncated) });
+  latest.current = { focus, contents, cut: Boolean(truncated) };
+  // At save: the placement is taken at the click and must still be the same
+  // one, still proved, when the check ends; exact lines are checked against
+  // a fresh read of the file, which for rendered rows must be the very
+  // document shown (whose rendering proved them).
   const checkBeforeNew = useMemo(
-    () => (focus.exact && readSaved
+    () => ((focus.exact && readSaved) || focus.choice
       ? async () => {
-          let saved: { contents: string; truncated: boolean } | null;
-          try {
-            saved = await readSaved();
-          } catch {
-            saved = null;
+          const taken = latest.current.focus;
+          if (taken.choice && !taken.choice.proved) return CODE_LINE_REFUSALS.changed;
+          let saved: { contents: string; truncated: boolean } | null = null;
+          if (taken.exact) {
+            if (!readSaved) return CODE_LINE_REFUSALS.unreadable;
+            try {
+              saved = await readSaved();
+            } catch {
+              saved = null;
+            }
           }
+          const now = latest.current;
+          const same = now.focus.choice?.id === taken.choice?.id && now.focus.choice?.proved !== false
+            && samePlacement(now.focus.placement, taken.placement);
+          if (!same) return CODE_LINE_REFUSALS.changed;
+          if (!taken.exact) return null;
           if (!saved) return CODE_LINE_REFUSALS.unreadable;
-          return codeLineRefusal(saved.contents, placement, { truncated: saved.truncated });
+          if (taken.rendered && (saved.contents !== now.contents || saved.truncated !== now.cut)) {
+            return CODE_LINE_REFUSALS.changed;
+          }
+          return codeLineRefusal(saved.contents, taken.placement, { truncated: saved.truncated });
         }
       : undefined),
-    [focus.exact, placement, readSaved],
+    [focus.choice, focus.exact, readSaved],
   );
   // A draft, a recipient choice and an open composer belong to the placement
-  // itself (its section and its own lines, and words), never only its section.
+  // itself: its identity when it has one (rendered view), else its section,
+  // its own lines and words.
   const section = block.row ? "row:" : block.inner ? "table:" : "";
   const ownLines = placement.startLine !== block.start || placement.endLine !== block.end
     ? `@${placement.startLine}-${placement.endLine}`
     : "";
-  const scope = `${section}${blockKey(block)}${ownLines}${placement.quote ? `#${placement.quote}` : ""}`;
+  const scope = focus.choice
+    ? `choice:${focus.choice.id}`
+    : `${section}${blockKey(block)}${ownLines}${placement.quote ? `#${placement.quote}` : ""}`;
   const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);

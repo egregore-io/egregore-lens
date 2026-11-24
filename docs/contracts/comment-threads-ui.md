@@ -692,23 +692,36 @@ this window.", "No agent is linked to this project yet."
   from the renderer's position of the row in its block) and is a section of
   its own with the same marks beside it: a row comment is the same `file`
   placement on that line (`block` `table`, the row's source as `anchor`),
-  relocated, edited and drifted by the same anchors (C39). A table inside a
-  quote or a list (not all of it) is a section too. A thread shows on the
-  row its first line is, except several lines from a header row down, which
-  are that table's while they stay within it (else the block's, so a
-  whole-quote comment stays the quote's); a table's own marks sit at its
-  bottom edge, and no margin control covers another or a cell (a wide table
-  scrolls sideways in its own box). Words selected across rows of one table,
-  or Shift (Shift+Enter) on another row's mark, place a comment on those
-  rows' lines; the open thread's rows are highlighted. Rows are placed
-  exactly, as the code view places lines (`exact`, with `rendered` so the
-  panel still groups by section): the anchor is the rows' full saved text,
-  and lines too long to store whole, or the line a cut-short preview ends
-  inside, are refused with the draft kept, also against a fresh read at
-  save. The placement stays what the person chose: a refresh moves it only
-  with its exact text found once, else keeps it and the panel asks to choose
-  again; it is never widened to the section it shows on, and its draft and
-  recipient choice are its own (`scope` per placement). Words selected inside one block show a Comment button
+  relocated, edited and drifted by the same anchors (C39). Each Markdown
+  `table` also carries its own source lines (`data-source-table-start`/
+  `-end`, its delimiter included), so a table inside a quote or a list is a
+  section of its own over those lines, also when they are all of the
+  container's, and a table with no body rows still spans its delimiter. A
+  thread stored as `table` shows on the row its first line is, except
+  several lines from a header row down, which are that table's while they
+  stay within it (else the block's); a thread stored with another kind (a
+  whole quote or list) is its block's even on a table's lines. A table's own
+  marks sit at its bottom edge, and no margin control covers another or a
+  cell (a wide table scrolls sideways in its own box; the selection's
+  Comment button stays inside the document). Words selected across rows of
+  one table, or Shift (Shift+Enter) on another row's mark, place a comment
+  on those rows' lines; the open thread's rows are highlighted. Rows are
+  placed exactly, as the code view places lines (`exact`, with `rendered` so
+  the panel still groups by section): the anchor is the rows' full saved
+  text, and lines too long to store whole, or the line a cut-short preview
+  ends inside, are refused with the draft kept. Each placement picked in the
+  rendered view has an identity of its own (`choice`: exact rows, a whole
+  section or words in a block, with the text that proves it), and drafts
+  and recipient choices are kept by it, never by line numbers, so exact rows
+  and a whole section stay apart on the same lines. A refresh carries a
+  choice only by proof: its exact text, in the same kind of rendered section
+  (for rows, a complete run of rows of one actual table), where the
+  unchanged lines around the edit put it, or found once; otherwise it stays
+  as chosen, unproved, and the panel refuses a new thread until the person
+  chooses again (choosing the same text again takes its draft back). At
+  save the placement taken at the click must still be the same, proved
+  choice when the check ends, and for rendered rows the fresh read must be
+  the very document shown; otherwise nothing is opened and the draft stays. Words selected inside one block show a Comment button
   beside the selection; it places a highlight comment on the lines holding
   the words (markup characters ignored; the whole block when they cannot be
   placed) with the exact `quote`. Open, located comments with a quote stay

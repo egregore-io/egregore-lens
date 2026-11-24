@@ -76,22 +76,44 @@ path, and `workspace.read_workspace_file` follows links and decodes with
 `errors="replace"`, so its preview is neither a write grant nor an edit
 baseline. The host admits a file for a workspace edit only when both hold:
 
-1. **Opened in Files in this visit.** Every Files read sends the pane's
-   visit id (one per pane mount and bound session), and the host records the
-   path as the user selected it. `begin_file_edit` must name a path read in
-   that visit. Files keeps the selected path apart from the resolved preview
-   path and begins on the selected one, so a link opened in Files is still
-   declined.
-2. **Inside a folder currently linked to a project, writable.** The target
-   must lie inside a C44 workspace resource (a `repo` or `folder` linked to a
-   project). The most specific covering links decide, and every one of them
-   must be writable. When several projects link the same folder and any of
-   those links is read-only, editing is denied, whatever the row order: Files
-   names no project.
+1. **Exactly what Files showed in this visit.** Every Files read sends the
+   pane's visit id (one per pane mount and bound session), and the host
+   records the path as the user spelled it together with the target the
+   reader showed for it. Neither side collapses `..` as text; the filesystem
+   decides what `a/link/../b` names. `begin_file_edit` must name a spelling
+   read in that visit, and its canonical target must be the one Files showed;
+   otherwise Begin refuses and asks to open the file again. Files keeps the
+   selected path apart from the resolved preview path and begins on the
+   selected one, so a link opened in Files is still declined. A tab Files
+   shows from a scaffold or context cache was never read by the host. Before
+   a disk Begin, Files takes the exact visit-tagged preview of the selected
+   path, and cached bytes never count as a host read.
+2. **Either a project's own page, or inside a folder currently linked to a
+   project, writable.**
+   - *Project-document admission* (host-owned, separate from C44
+     discovery): an existing page in the home Lens created for a project,
+     `<data home>/projects/<id>/`, directly under `plans/`, `docs/` or
+     `reports/`. It counts as a page by the document view's own rule
+     (`is_project_doc_page`: Markdown, not hidden, not the generated
+     `index.md`). The project exists and is not retired, and the home and kind
+     folders are real directories that resolve to themselves (no symlink
+     escape). The project has a matching trusted internal folder record for
+     exactly that home. The active project does not matter, and nothing is
+     linked, ensured or registered. Inside a project home, workspace links can
+     only restrict: any read-only link covering the page refuses it. Host
+     indexes (`index.md`, `.index.json`), dotfiles, `.git`, comments data,
+     config, scripts, logs and every other internal file are refused. This is
+     permission for Files Save of those pages only, not general internal-folder
+     write or Git authority.
+   - *Workspace links* (C44): everywhere else, the target must lie inside a
+     `repo` or `folder` linked to a project. The most specific covering links
+     decide, and every one of them must be writable. When several projects
+     link the same folder and any of those links is read-only, editing is
+     denied, whatever the row order: Files names no project.
 
-This is the linked-folder first slice Bob ruled on. A file outside every
-linked folder (for example in `~/Downloads`) stays readable, and Edit says
-why disk editing is unavailable. Lens never links a folder by itself.
+This is the linked-folder first slice Bob ruled on, plus project pages. A
+file outside both (for example in `~/Downloads`) stays readable, and Edit
+says why disk editing is unavailable. Lens never links a folder by itself.
 
 ### The rule
 
@@ -102,9 +124,11 @@ later. The conditions:
 
 1. the grant exists and belongs to this visit;
 2. this host;
-3. the admission: an exact Files read of the selected path in this visit,
-   inside a currently linked folder whose most specific links are all
-   writable;
+3. the admission: an exact Files read of the selected spelling in this visit
+   that showed this same target, and either the project-document admission
+   (existing, not retired project; verified home; matching trusted internal
+   record; a page by the document view's rule; no read-only link over it) or
+   a currently linked folder whose most specific links are all writable;
 4. the named path is the selected path, is not a link, and resolves to the
    granted target;
 5. a regular file with one link and the granted identity (device, inode);
@@ -114,7 +138,10 @@ later. The conditions:
    kept (a failure to read them fails closed), and its folder is writable;
 9. after staging: its mode, owner, group and change time are what they were
    when the bytes were staged, so a later permission or ACL change is never
-   overwritten with old metadata.
+   overwritten with old metadata; and the staged file's mode, owner, group
+   and extended attributes (ACL included) equal the target's exactly. Staging
+   removes any attribute it inherited (for example a folder's default ACL)
+   and refuses if it cannot make them equal.
 
 The Python lock serialises Lens's own saves; it does not exclude other
 programs (see the rename below).
@@ -141,12 +168,18 @@ BOM, the line-ending kind, the visit and whether the host admitted it.
    whole (never a bounded prefix; a larger file is stale).
 3. It stages the complete new bytes in a private file with a short name
    (`.lens-save-` plus a random suffix) in the same folder, so on the same
-   filesystem and valid for any valid target name. It copies the file's current mode, owner and group and extended
-   attributes, keeps the access time, and syncs it. From this moment until
-   the rename or its removal the staging file is owned: every exit, including
-   an I/O error in any later check, removes it and returns `failed`.
+   filesystem and valid for any valid target name. It reconciles the staged
+   file's extended attributes to exactly the target's, sets its owner, group
+   and mode, verifies all of them, keeps the access time, and syncs it. From
+   this moment until the rename or its removal the staging file is owned:
+   every exit, including an I/O error in any later check, removes it and
+   returns `failed`.
 4. It evaluates every condition again (the rule), including condition 9.
-5. It publishes with one rename over the target, then syncs the folder.
+5. It closes the synced staging file, publishes with one rename over the
+   target, then syncs the folder. A close error at this point (a deferred
+   write-back report) does not escape after the rename. The bytes were
+   synced, so the save is published and reported `uncertain`, never as an
+   ordinary failure.
 
 Outcomes: `refused` or `failed` happen before the rename, so the file on disk
 is unchanged and the message says so. `uncertain` means the rename
@@ -183,8 +216,14 @@ UI work binds to one live selection and one edit attempt:
   loading, Edit is unavailable, and the previous file is never bound.
 - Reads publish their file, preview cache, selected-path record and inline
   error only into the selection (visit) that asked for them. A read that
-  returns after the user moved on changes nothing, and neither does a
-  follow-up read after a save.
+  returns after the user moved on changes nothing.
+- A save's owner is its visit, pane visit id and session. In both the
+  session and the workspace route, its follow-up reads, cache writes and
+  toasts happen only while that owner is current. A follow-up read uses the
+  owner's visit id, never a later one. The save itself still completes as its
+  own action: its result and fact.
+- Every selection transition moves the visit: opening or selecting a file, a
+  new blank tab, closing the shown tab, a session rebind and unmounting.
 - Every begin, discard, completed save and unmount moves the edit
   generation, and every new selection moves the visit. A late open,
   refusal, error, success or writer-choice result from an older generation or

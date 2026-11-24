@@ -54,9 +54,10 @@ checkpoint record id.
    editor application"). A session with a live native `file_manager` seals
    one exact-content `edit`, which is a version this recovery surface can show.
    Otherwise the save goes through the session-independent workspace door,
-   only for a file the host admitted (opened in Files in this visit, inside a
-   folder currently linked to a project, writable), published by one rename
-   after every Begin condition is checked again against current state.
+   only for a file the host admitted (exactly what Files showed in this visit,
+   and either inside a folder currently linked to a project and writable, or
+   a project's own page in its Lens home), published by one rename after
+   every Begin condition is checked again against current state.
    That save needs no session and is not a PACT edit, version or restore point,
    so it adds nothing to `File versions…`. When the backend cannot say whether
    a `file_manager` is live, no writer is chosen until the user presses

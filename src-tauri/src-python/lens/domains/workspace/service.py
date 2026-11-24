@@ -84,7 +84,9 @@ class WorkspaceService(CommandService):
             max_bytes=body.max_bytes,
         )
         if body.visit_id:
-            file_edit.record_visit_read(body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD)
+            file_edit.record_visit_read(
+                body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
+            )
         return result
 
     @register_command

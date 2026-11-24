@@ -6,6 +6,7 @@ import {
   runTrackedUserAction,
   surfaceUserActionError,
 } from "@/stores/userActions";
+import { toast as showToast } from "@/stores/toasts";
 import { fileEditOpenFailureMessage, fileSaveFailureMessage } from "./fileSaveFailure";
 
 /**
@@ -316,9 +317,13 @@ export function useFileEditing({
         details,
         message: fileSaveFailureMessage,
         sessionId: factSessionId(binding),
-        // A late outcome never publishes into another edit or visit.
+        // A late outcome never publishes into another edit or visit: neither
+        // the inline error nor the global toast. Its fact still completes.
+        toast: false,
         setError: (message) => {
-          if (ownsUi()) setError(message);
+          if (!ownsUi()) return;
+          setError(message);
+          showToast({ kind: "error", message });
         },
         target: { kind: "file", id: editingPath },
       },

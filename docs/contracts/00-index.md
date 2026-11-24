@@ -132,7 +132,7 @@ than inferring durable offline state.
 | C27 | Nexus agent context actions | [nexus-agent-context-actions.md](./nexus-agent-context-actions.md) | Earl | lenskeeper | 🟩 ENFORCED | Shared keyboard-accessible context menu; stable-id Rename/Kill/Delete; destructive confirmation, observer/cache cleanup, and bounded daemon-roster reconciliation are gated. |
 | C28 | PACT viewport stream | [pact-viewport-stream.md](./pact-viewport-stream.md) | Earl | lenskeeper | 🟩 ENFORCED | PACT-owned indexed before/after windows plus a bounded disposable Lens cache per session/agent/mode; warm lanes fetch only unseen rows and durable children use their own branch. |
 | C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits (versioned); session-independent workspace saves are not versions; Git remains visually authoritative. |
-| C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. The file editor fixes its writer at Edit from the backend's answer for the bound session: a live `file_manager` (`edit_exact`, PACT op id), else the session-independent `workspace.begin_file_edit` / `workspace.save_file_edit` door (host-admitted file, staged then renamed after a re-check); unknown authority picks no writer until `Edit on disk`. |
+| C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. The file editor fixes its writer at Edit from the backend's answer for the bound session: a live `file_manager` (`edit_exact`, PACT op id), else the session-independent `workspace.begin_file_edit` / `workspace.save_file_edit` door (host-admitted file: exactly what Files showed, in a linked writable folder or a project's own page; staged then renamed after every Begin condition is re-checked); unknown authority picks no writer until `Edit on disk`. |
 | C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
 | C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟩 ENFORCED | `lens_nexus` controls; Gateway-only `egregore_nexus` exact history/status consumer, no local writer/fallback or PACT provision. AST boundary, SDK HTTP, exact scopes, polling/projection tests. |
 | C33 | Nexus session model selection | [session-model-selection.md](./session-model-selection.md) | Earl | Bob | 🟦 DEFINED | Exact Gateway+agent+session, picker, frozen submit, receipt, and package-boundary gates; retry requires proven pre-admission rejection, not generic failure/uncertainty. Headed four-harness visible acceptance remains pending before ENFORCED. |
@@ -168,6 +168,19 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-24 — C30 workspace file edit, fourth pass (Bob held 7b98e172):
+  Begin binds to exactly what Files showed (no lexical `..` collapse; the
+  visit record keeps the target the reader showed and Begin must match it); a
+  scaffold- or context-cached tab gets an exact visit-tagged read before a
+  disk Begin. Staging reconciles and verifies the exact access metadata
+  (inherited default-ACL attributes removed) and closes the synced file
+  before the rename; a late close error is published-uncertain. Every save
+  follow-up read, cache write and toast is reserved for its owner in both
+  routes; new tab, close, rebind and unmount move the visit. New: a separate
+  host-owned project-document admission for a project's own pages in its
+  Lens home (plans, docs, reports; the document view's page rule; verified
+  home and trusted internal record; no read-only bypass), Files Save only.
 
 - 2026-11-24 — C30/C29 workspace file edit, third pass (Bob held d3acf5b2):
   one rule. Every condition Begin checks (the visit read, current link and

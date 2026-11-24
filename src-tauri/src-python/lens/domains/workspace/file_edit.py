@@ -111,7 +111,8 @@ class _Receipt:
 class _State:
     grants: "OrderedDict[str, _Grant]" = field(default_factory=OrderedDict)
     ledger: "OrderedDict[str, _Receipt]" = field(default_factory=OrderedDict)
-    visits: "OrderedDict[str, set[str]]" = field(default_factory=OrderedDict)
+    # visit id -> {selected path as the user spelled it: the target Files showed for it}
+    visits: "OrderedDict[str, dict[str, str]]" = field(default_factory=OrderedDict)
 
 
 # Re-entrant: the admission re-check at publication runs under the save's lock.
@@ -140,10 +141,12 @@ def current_host_id() -> str:
 
 
 def _absolute(raw_path: str, cwd: str | None = None, default_cwd: str | None = None) -> str:
+    """The selected path made absolute WITHOUT collapsing "..": the filesystem,
+    not string arithmetic, decides what "a/link/../b" names (as the reader does)."""
     path = Path(raw_path).expanduser()
     if not path.is_absolute():
         path = Path(cwd or default_cwd or os.getcwd()).expanduser() / path
-    return os.path.abspath(str(path))
+    return str(path)
 
 
 def _name(path: str) -> str:
@@ -153,14 +156,23 @@ def _name(path: str) -> str:
 # --- admission -----------------------------------------------------------------
 
 
-def record_visit_read(visit_id: str, raw_path: str, cwd: str | None = None, default_cwd: str | None = None) -> None:
-    """The Files pane read this selected path in this visit (called by the reader door)."""
+def record_visit_read(
+    visit_id: str,
+    raw_path: str,
+    cwd: str | None = None,
+    default_cwd: str | None = None,
+    *,
+    shown: str,
+) -> None:
+    """The Files pane read this selected path in this visit and showed ``shown``
+    (the resolved target the reader returned). Called by the reader door."""
     selected = _absolute(raw_path, cwd, default_cwd)
     with _lock:
-        paths = _state.visits.pop(visit_id, set())
-        paths.add(selected)
+        paths = _state.visits.pop(visit_id, {})
+        paths.pop(selected, None)
+        paths[selected] = os.path.realpath(shown)
         while len(paths) > _MAX_VISIT_PATHS:
-            paths.pop()
+            paths.pop(next(iter(paths)))
         _state.visits[visit_id] = paths
         while len(_state.visits) > _MAX_VISITS:
             _state.visits.popitem(last=False)
@@ -191,11 +203,21 @@ def _link_reason(canonical: str) -> str | None:
     The most specific covering links decide. When several (one folder linked by
     several projects) disagree, editing is denied: Files names no project.
     """
+    from lens.domains.workspace.project_documents import project_document_reason
+
     covering = [
         (root, trust.strip().lower())
         for root, trust in linked_workspace_roots()
         if canonical == root or canonical.startswith(root.rstrip(os.sep) + os.sep)
     ]
+    in_projects, project_reason = project_document_reason(canonical)
+    if in_projects:
+        # A project's own page. A workspace link here can only restrict, never grant.
+        if project_reason:
+            return project_reason
+        if any(trust in _READ_ONLY_TRUST for _root, trust in covering):
+            return "A read-only link covers it, so it cannot be edited here."
+        return None
     if not covering:
         return "It is not inside a folder linked to a project. Link its folder to a project to edit it here."
     deepest = max(len(root) for root, _ in covering)
@@ -209,10 +231,13 @@ def _link_reason(canonical: str) -> str | None:
 
 def _admission_reason(selected: str, visit_id: str | None) -> str | None:
     with _lock:
-        seen = bool(visit_id) and selected in _state.visits.get(str(visit_id), ())
-    if not seen:
+        shown = _state.visits.get(str(visit_id), {}).get(selected) if visit_id else None
+    if shown is None:
         return "Open it in Files first, then press Edit."
-    return _link_reason(os.path.realpath(selected))
+    canonical = os.path.realpath(selected)
+    if canonical != shown:
+        return "It is not the file Files showed for this path. Open it again, then press Edit."
+    return _link_reason(canonical)
 
 
 def admit_file_edit(
@@ -573,18 +598,33 @@ def _stage(grant: _Grant, source_stat: os.stat_result, new_bytes: bytes) -> tupl
     try:
         _write_all(fd, new_bytes)
         try:
-            os.fchmod(fd, stat.S_IMODE(source_stat.st_mode))
+            # The staged file may have inherited attributes the target does not
+            # have (a folder's default ACL becomes its access ACL): reconcile to
+            # exactly the target's set, then its owner and mode, then verify.
+            source = os.open(grant.path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+            try:
+                wanted = {name: os.getxattr(source, name) for name in _xattr_names(source)}
+            finally:
+                os.close(source)
+            for name in _xattr_names(fd):
+                if name not in wanted:
+                    os.removexattr(fd, name)
+            for name, value in wanted.items():
+                os.setxattr(fd, name, value)
             own = os.fstat(fd)
             if (own.st_uid, own.st_gid) != (source_stat.st_uid, source_stat.st_gid):
                 os.fchown(fd, source_stat.st_uid, source_stat.st_gid)
-            source = os.open(grant.path, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
-            try:
-                for attribute in _xattr_names(source):
-                    os.setxattr(fd, attribute, os.getxattr(source, attribute))
-            finally:
-                os.close(source)
+            os.fchmod(fd, stat.S_IMODE(source_stat.st_mode))
+            staged_stat = os.fstat(fd)
+            staged_attrs = {name: os.getxattr(fd, name) for name in _xattr_names(fd)}
         except OSError as error:
             raise _MetadataNotKept(str(error)) from error
+        if (
+            stat.S_IMODE(staged_stat.st_mode) != stat.S_IMODE(source_stat.st_mode)
+            or (staged_stat.st_uid, staged_stat.st_gid) != (source_stat.st_uid, source_stat.st_gid)
+            or staged_attrs != wanted
+        ):
+            raise _MetadataNotKept("the staged file's access metadata does not match the target")
         # Keep the access time; the modification time is the save.
         os.utime(fd, ns=(source_stat.st_atime_ns, time.time_ns()))
         os.fsync(fd)
@@ -646,6 +686,7 @@ def save_file_edit(
         staged: str | None = None
         staged_fd: int | None = None
         published = False
+        close_failed = False
         try:
             refusal, state, source_stat = _publication_refusal(grant, requested, new_bytes, name, None)
             if refusal is not None:
@@ -674,6 +715,14 @@ def save_file_edit(
             if _state_name != "ok":
                 return _state_refusal("stale", grant, name)
             identity = os.fstat(staged_fd)
+            # Close the synced staging file before publishing it. A late close
+            # error (a deferred write-back report) no longer escapes after the
+            # rename: the bytes were synced, so it is published as uncertain.
+            closing, staged_fd = staged_fd, None
+            try:
+                os.close(closing)
+            except OSError:
+                close_failed = True
             os.replace(staged, grant.path)
             published = True
         except _MetadataNotKept:
@@ -688,6 +737,8 @@ def save_file_edit(
         grant.published = (identity.st_dev, identity.st_ino, hashlib.sha256(new_bytes).hexdigest())
         try:
             _sync_directory(os.path.dirname(grant.path))
+            if close_failed:
+                raise OSError("the staged file reported a write error when closed")
         except OSError:
             return _record(action_id, request_key, WorkspaceFileEditSaveResult(
                 path=grant.path, status="uncertain", written=True, size_bytes=len(new_bytes),

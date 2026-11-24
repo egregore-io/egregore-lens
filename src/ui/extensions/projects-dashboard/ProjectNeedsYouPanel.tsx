@@ -27,7 +27,16 @@ const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren
  * each answered by clicking one of its options or writing an answer, and
  * below them the decisions already made, each of which can be reopened.
  */
-export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDecisions }) {
+/** The Discuss area of one open decision, supplied by the dashboard host; absent: none. */
+export type DecisionDiscussRender = (decision: AdmittedDecision) => ReactNode;
+
+export function ProjectNeedsYouPanel({
+  decisions,
+  discuss,
+}: {
+  decisions: ProjectOpenDecisions;
+  discuss?: DecisionDiscussRender;
+}) {
   const baseId = useId();
   const headingId = `${baseId}-heading`;
   const noneOpen = decisions.view.state === "current" && decisions.view.openTotal === 0;
@@ -42,7 +51,7 @@ export function ProjectNeedsYouPanel({ decisions }: { decisions: ProjectOpenDeci
           headingId={headingId}
           adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
         >
-          <NeedsYouBody decisions={decisions} baseId={baseId} />
+          <NeedsYouBody decisions={decisions} baseId={baseId} discuss={discuss} />
         </HomeConsolePanel>
       )}
       <DecidedPanel decisions={decisions} baseId={baseId} />
@@ -237,7 +246,15 @@ export function NeedsYouAdornment({ decisions, baseId }: { decisions: ProjectOpe
  * The open decisions themselves (or the unavailable, loading, failed or
  * quiet state), oldest first. Shared like {@link NeedsYouAdornment}.
  */
-export function NeedsYouBody({ decisions, baseId }: { decisions: ProjectOpenDecisions; baseId: string }) {
+export function NeedsYouBody({
+  decisions,
+  baseId,
+  discuss,
+}: {
+  decisions: ProjectOpenDecisions;
+  baseId: string;
+  discuss?: DecisionDiscussRender;
+}) {
   const { view, retry } = decisions;
   const reasonId = `${baseId}-reason`;
   if (view.state === "unavailable") {
@@ -285,7 +302,7 @@ export function NeedsYouBody({ decisions, baseId }: { decisions: ProjectOpenDeci
       >
         {view.decisions.map((decision) => (
           <li key={decision.id}>
-            <DecisionCard decision={decision} baseId={baseId} answer={decisions.answer} />
+            <DecisionCard decision={decision} baseId={baseId} answer={decisions.answer} discuss={discuss} />
           </li>
         ))}
       </ul>
@@ -312,10 +329,12 @@ function DecisionCard({
   decision,
   baseId,
   answer,
+  discuss,
 }: {
   decision: AdmittedDecision;
   baseId: string;
   answer: ProjectOpenDecisions["answer"];
+  discuss?: DecisionDiscussRender;
 }) {
   const refId = `${baseId}-${decision.id}-ref`;
   const titleId = `${baseId}-${decision.id}-title`;
@@ -470,6 +489,7 @@ function DecisionCard({
           ) : null}
         </div>
       </Disclosure>
+      {discuss ? <div className="lens-projects-decision-discuss">{discuss(decision)}</div> : null}
     </article>
   );
 }

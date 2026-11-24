@@ -608,10 +608,19 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                 top, overflowed = [], False
                 unlisted.append(f"./ ({exc.strerror or type(exc).__name__})")
             truncated = truncated or overflowed
+            # Reconcile the .git check with the listing before anything else, so
+            # a later refusal never hides it: a sighting counts even in an
+            # incomplete listing; an absence only in a complete one.
+            git_listed = any(entry.name == GIT_DIR for entry in top)
+            if repo_kind == "absent" and git_listed:
+                contradictions.append(".git was absent at its check but present in the listing")
+                repo_kind, history_branch = "unknown", None
+            elif repo_kind in ("lens", "foreign", "invalid") and top_listed and not overflowed and not git_listed:
+                contradictions.append(".git was present at its check but missing from the listing")
+                repo_kind, history_branch = "unknown", None
             for entry in top:
                 name = entry.name
                 if name == GIT_DIR:
-                    git_listed = True
                     continue
                 if name.startswith(TEMPORARY_SIBLING_PREFIX):
                     leftovers.append(name)
@@ -663,12 +672,6 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
                 key = f"{name}/" if is_folder(entry, name) else name
                 if not add((key, "outside_tracked_folders"), excluded):
                     break
-            # The listing is a second observation of .git: it must agree with the check.
-            if top_listed and not truncated:
-                if repo_kind == "absent" and git_listed:
-                    contradictions.append(".git was absent at its check but present in the listing")
-                elif repo_kind in ("lens", "foreign", "invalid") and not git_listed:
-                    contradictions.append(".git was present at its check but missing from the listing")
             if repo_kind == "lens" and not contradictions:
                 exclude = _exclude_input(home_dir)
                 if exclude is not None:
@@ -686,7 +689,6 @@ def inventory(home: Path | str, *, runner: GitRunner) -> Inventory:
     if failure is not None:
         incomplete = f"{failure}; the inventory is incomplete and nothing may be concluded from it"
     elif contradictions:
-        repo_kind, history_branch = "unknown", None
         incomplete = f"the inspection contradicts itself: {contradictions[0]}; nothing may be concluded from it"
     elif unlisted:
         incomplete = f"could not list {unlisted[0]}; the inventory is incomplete"

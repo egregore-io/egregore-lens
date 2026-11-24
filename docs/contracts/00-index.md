@@ -170,6 +170,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45: `RepositoryState.repository` gains `unknown` in the
+  contract's canonical field (not inspected, or observations conflict;
+  not absence; grants no enrollment authority), accepted by Bob. The
+  inventory pin reconciles the `.git` check with the bounded home listing
+  before processing children: a sighting counts even in an incomplete
+  listing, an absence only in a complete one.
+
 - 2026-11-24 — C45 inventory pin, after Bob's hold at 225397b9 (feature
   branch, not landed): observations the scan already holds are never
   discarded. One precedence rule, whatever the repository: an inspection

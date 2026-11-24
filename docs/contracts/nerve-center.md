@@ -136,7 +136,12 @@ class CaptureOutcome:          # also the receipt: a repeated action returns its
     reason: str | None         # every state but recorded
 
 class RepositoryState:         # a report; nothing is fixed
-    repository: Literal["absent", "lens", "foreign", "invalid"]
+    repository: Literal["absent", "lens", "foreign", "invalid", "unknown"]
+                               # absent: confirmed no .git; lens: Lens's full identity proved;
+                               # foreign: a .git without .git/lens; invalid: Lens markers incomplete
+                               # or reached through a link; unknown: not inspected, or the
+                               # observations conflict. unknown is not absence and grants no
+                               # enrollment authority.
     history_branch: str | None
     head_branch: str | None
     detached: bool

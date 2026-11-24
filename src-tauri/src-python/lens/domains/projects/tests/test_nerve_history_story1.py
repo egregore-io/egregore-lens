@@ -1944,3 +1944,56 @@ def test_confirmed_absence_and_ordinary_exclusions_stay_usable(home: Path) -> No
     assert (result.state, result.repository.repository) == ("not_enrolled", "absent")
     assert ("README.md", "outside_tracked_folders") in result.excluded
     assert ("plans/Draft_Plan.md", "name_rule") in result.excluded
+
+
+# --- Bob's hold at 225397b9: contrary or incomplete observations make the inventory decline ---
+
+
+def test_a_listed_tracked_folder_that_vanishes_is_not_an_exclusion(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    nh = door()
+    real = nh._sorted_entries
+
+    def listing(directory: Any) -> Any:
+        listed = real(directory)
+        if directory == home:  # docs/ was listed; it disappears before its own stat
+            shutil.rmtree(home / "docs")
+        return listed
+
+    monkeypatch.setattr(nh, "_sorted_entries", listing)
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and "could not inspect" in result.reason
+    assert ("docs", "outside_tracked_folders") not in result.excluded
+
+
+def test_a_preexisting_file_named_like_a_tracked_folder_is_an_ordinary_exclusion(tmp_path: Path) -> None:
+    home = fx.make_home(tmp_path, pages={"plans/a.md": "# Plan A\n"})
+    (home / "docs").write_text("not a folder\n", encoding="utf-8")
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "not_enrolled" and ("docs", "outside_tracked_folders") in result.excluded
+
+
+def test_a_git_folder_that_vanishes_after_its_check_contradicts_the_listing(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx.lens_made_unborn_repository(home)
+    nh = door()
+    real = nh._sorted_entries
+
+    def listing(directory: Any) -> Any:
+        if directory == home:
+            (home / fx.GIT_DIR).rename(home / "moved-git")
+        return real(directory)
+
+    monkeypatch.setattr(nh, "_sorted_entries", listing)
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and "contradicts" in result.reason
+
+
+def test_an_uninspected_repository_is_never_reported_absent(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fail_os(monkeypatch, "stat", ".git")
+    nh = door()
+    result = nh.inventory(home, runner=nh.GitRunner(home))
+    assert result.state == "refused" and result.repository.repository == "unknown"
+    linked = fx.make_home(home.parent.parent.parent / "linked-target")
+    os.symlink(linked, home.parent / "visit")
+    visited = nh.inventory(home.parent / "visit", runner=nh.GitRunner(home.parent / "visit"))
+    assert visited.state == "refused" and visited.repository.repository == "unknown"

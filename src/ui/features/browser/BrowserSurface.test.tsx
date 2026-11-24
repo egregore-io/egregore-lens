@@ -621,6 +621,57 @@ describe("BrowserSurface", () => {
     expect(webview.loadURL).toHaveBeenCalledTimes(2);
   });
 
+  describe("stale failures stay hidden; current ones show (main-frame in-page navigation, did-fail-load, redirects)", () => {
+    async function mounted() {
+      const tab = browserTabFromSource("https://example.com/");
+      const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });
+      const webview = await screen.findByTestId("browser-webview") as HTMLElement & {
+        loadURL: (url: string) => Promise<void>; getURL: () => string; getTitle: () => string;
+      };
+      webview.getTitle = () => "";
+      return { view, webview };
+    }
+    const fire = (webview: HTMLElement, type: string, props: Record<string, unknown> = {}) =>
+      act(() => {
+        fireEvent(webview, Object.assign(new Event(type), props));
+      });
+
+    it("a main-frame pushState retires a pending typed load", async () => {
+      const { view, webview } = await mounted();
+      let rejectA!: (reason: Error) => void;
+      webview.loadURL = vi.fn(() => new Promise<void>((_, reject) => { rejectA = reject; }));
+      const input = screen.getByRole("textbox", { name: "Web URL" });
+      fireEvent.change(input, { target: { value: "https://example.com/A" } });
+      fireEvent.submit(input.closest("form")!);
+      webview.getURL = () => "https://example.com/B";
+      fire(webview, "did-navigate-in-page", { url: "https://example.com/B", isMainFrame: true });
+      view.rerender(<BrowserSurface contract={view.contract} />);
+      await act(async () => { rejectA(Object.assign(new Error("ERR_EMPTY_RESPONSE (-324)"), { code: "ERR_EMPTY_RESPONSE", errno: -324 })); });
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("did-fail-load for A after B started or committed is stale", async () => {
+      const { webview } = await mounted();
+      fire(webview, "did-start-navigation", { url: "https://example.com/A", isMainFrame: true, isInPlace: false });
+      fire(webview, "did-start-navigation", { url: "https://example.com/B", isMainFrame: true, isInPlace: false });
+      webview.getURL = () => "https://example.com/B";
+      fire(webview, "did-navigate", { url: "https://example.com/B" });
+      fire(webview, "did-fail-load", { errorCode: -102, errorDescription: "ERR_CONNECTION_REFUSED", validatedURL: "https://example.com/A", isMainFrame: true });
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("a current failure, also after a redirect, shows and retries the address that failed", async () => {
+      const { webview } = await mounted();
+      webview.loadURL = vi.fn(async () => undefined);
+      fire(webview, "did-start-navigation", { url: "https://example.com/start", isMainFrame: true, isInPlace: false });
+      fire(webview, "did-redirect-navigation", { url: "https://example.com/elsewhere", isMainFrame: true, isInPlace: false });
+      fire(webview, "did-fail-load", { errorCode: -102, errorDescription: "ERR_CONNECTION_REFUSED", validatedURL: "https://example.com/elsewhere", isMainFrame: true });
+      expect(screen.getByRole("alert").textContent).toContain("ERR_CONNECTION_REFUSED");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(webview.loadURL).toHaveBeenCalledWith("https://example.com/elsewhere");
+    });
+  });
+
   it("a late failure for A does not cover a successful B or offer to retry A", async () => {
     const tab = browserTabFromSource("https://example.com/");
     const view = renderBrowser({ tabs: [tab], activeTabId: tab.id });

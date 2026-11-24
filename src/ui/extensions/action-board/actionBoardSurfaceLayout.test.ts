@@ -84,6 +84,28 @@ describe("Project board scroll ownership", () => {
   });
 });
 
+describe("A task open in the Overview panel", () => {
+  // Measured in Chromium by tests/browser/dashboard-card-expand.mjs.
+  it("lifts the panel's own height cap, so no scroll box surrounds the open task", () => {
+    const open = css.match(/\.lens-project-action-panel-open \.lens-project-action-board,[^{}]*\{([^}]*)\}/)?.[1] ?? "";
+    expect(css).toMatch(/\.lens-project-action-panel-open \.lens-project-action-cards\[data-expanded-group\] \.lens-project-action-list\s*\{/);
+    expect(open).toMatch(/max-block-size:\s*none/);
+    expect(open).toMatch(/overflow-y:\s*visible/);
+  });
+
+  it("wraps the open row's title and keeps a closed row's on one line", () => {
+    expect(cssRule(".lens-project-action-title")).toMatch(/white-space:\s*nowrap/);
+    expect(cssRule('.lens-project-action-item[data-open="true"] > .lens-project-action-row .lens-project-action-title'))
+      .toMatch(/white-space:\s*normal/);
+    expect(cssRule('.lens-project-action-column-cards > article[data-selected="true"] .lens-board-kanban-card-title'))
+      .toMatch(/display:\s*block/);
+  });
+
+  it("sets the description at the panel's row text size", () => {
+    expect(cssRule(".lens-project-action-panel .lens-board-detail-description")).toContain("font-size: var(--lens-text-sm)");
+  });
+});
+
 it("aligns task refs at a fixed width and uses the secondary text token for row ages", () => {
   expect(cssRule(".lens-board-ref-column")).toMatch(/flex:\s*0 0 [0-9.]+ch/);
   expect(cssRule(".lens-project-action-age")).toContain("color: var(--lens-text-secondary)");

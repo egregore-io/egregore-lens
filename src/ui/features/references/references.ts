@@ -301,12 +301,11 @@ function markedLink(url: string, kind: string, children: MdNode[]): MdNode {
 
 const WEB_URL = /^https?:\/\/[^\s<>"'`]+$/i;
 
-/** The link target of a `~/` path: a fragment the sanitizer keeps; the renderer resolves the home. */
-export const HOME_PATH_HREF = "#lens-home:";
 
 /**
  * A code span that is exactly one reference: a ticket or registered kind, an
- * absolute or `~/` path (with `:line` or `#L` as the path parser reads it),
+ * absolute path (with `:line` or `#L` as the path parser reads it; no `~/`
+ * shorthand: it would need a home directory per runtime),
  * or one http(s) URL. Null for anything else (other schemes, prose).
  */
 export function codeSpanReference(value: string, pathsInCode = true): { url: string; kind: string; ref: Reference | null } | null {
@@ -314,8 +313,6 @@ export function codeSpanReference(value: string, pathsInCode = true): { url: str
   if (!text) return null;
   const ref = referenceFor(text);
   if (ref && (ref.kind !== "path" || pathsInCode)) return { url: hrefForReference(ref), kind: ref.kind, ref };
-  // A fragment, so the sanitizer keeps it; the renderer resolves the home.
-  if (pathsInCode && /^~\/\S+$/.test(text)) return { url: `${HOME_PATH_HREF}${text.slice(2)}`, kind: "path", ref: null };
   if (WEB_URL.test(text)) {
     try {
       const url = new URL(text);
@@ -332,7 +329,21 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
   if (!children?.length) return;
   const next: MdNode[] = [];
   let raw = 0;
+  // Link-shaped source the parser did not resolve here (a reference-style
+  // link whose definition is in another streamed block: `[label][ref]`,
+  // `[label](`): everything inside its label stays as written, whatever the
+  // nodes (text, code, emphasis), so it never acquires another action.
+  const labels = unresolvedLabels(children);
+  const inLabel = (from: number, to: number) => labels.some(([start, end]) => from >= start && to <= end);
+  let offset = 0;
   for (const child of children) {
+    const width = child.type === "text" ? (child.value ?? "").length : 1;
+    const at0 = offset;
+    offset += width;
+    if (child.type !== "text" && inLabel(at0, at0 + width)) {
+      next.push(child);
+      continue;
+    }
     if (budget.left <= 0 || raw > 0) {
       if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
       next.push(child);
@@ -341,6 +352,7 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
     if (child.type === "text" && child.value) {
       let at = 0;
       for (const span of scanReferences(child.value, budget.left)) {
+        if (inLabel(at0 + span.start, at0 + span.end)) continue;
         if (span.start > at) next.push({ type: "text", value: child.value.slice(at, span.start) });
         next.push(linkNode(span.ref, [{ type: "text", value: child.value.slice(span.start, span.end) }]));
         budget.left -= 1;
@@ -366,6 +378,22 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
     next.push(child);
   }
   if (next.length !== children.length || next.some((node, index) => node !== children[index])) parent.children = next;
+}
+
+/**
+ * The label ranges of unresolved link-shaped source among sibling nodes, in a
+ * flattened view (a text node is its characters, any other node one
+ * placeholder): from `[` to the `]` directly followed by `[` or `(`.
+ */
+function unresolvedLabels(children: MdNode[]): Array<[number, number]> {
+  const flat = children.map((child) => (child.type === "text" ? child.value ?? "" : "\u0000")).join("");
+  if (!flat.includes("[")) return [];
+  const ranges: Array<[number, number]> = [];
+  for (const match of flat.matchAll(/\[[^[\]]*\](?=\s?[[(])/g)) {
+    const start = match.index ?? 0;
+    ranges.push([start, start + match[0].length]);
+  }
+  return ranges;
 }
 
 // Inline HTML arrives one tag per node: an open tag deepens, its close tag ends it.

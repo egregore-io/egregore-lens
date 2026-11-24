@@ -1,10 +1,8 @@
-import { type ComponentProps, type ComponentType, createElement, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
-import { useLensRuntimeOptional } from "@/runtime";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceLink } from "@/ui/features/references/ReferenceLink";
 import {
-  HOME_PATH_HREF,
   referenceMark,
   referenceFromHref,
   referenceKindsRevision,
@@ -52,36 +50,10 @@ function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorPr
   const reference = referenceFromHref(href);
   let link;
   if (reference && reference.kind !== "path") link = <ReferenceLink reference={reference}>{children}</ReferenceLink>;
-  else if (href?.startsWith(HOME_PATH_HREF)) link = <HomePathLink path={href.slice(HOME_PATH_HREF.length)}>{children}</HomePathLink>;
   else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
 
-// The user's home, read once PER RUNTIME (a replaced runtime reads its own), for `~/` paths.
-const homes = new WeakMap<object, Promise<string | null>>();
-
-/** A `~/` path opens as the absolute path under the user's home; plain until that is known. */
-function HomePathLink({ path, children }: { path: string; children: AnchorProps["children"] }) {
-  const runtime = useLensRuntimeOptional();
-  const [root, setRoot] = useState<string | null>(null);
-  useEffect(() => {
-    // Plain until THIS runtime answers; plain when it cannot.
-    setRoot(null);
-    const read = runtime?.workspace?.getUserHomePath;
-    if (!read) return;
-    let live = true;
-    const workspace = runtime!.workspace as object;
-    let home = homes.get(workspace);
-    if (!home) {
-      home = read().catch(() => null);
-      homes.set(workspace, home);
-    }
-    void home.then((value) => { if (live) setRoot(value ? value.replace(/\/+$/, "") : null); });
-    return () => { live = false; };
-  }, [runtime]);
-  if (!root) return <>{children}</>;
-  return <MarkdownPathLink href={`${root}/${path}`}>{children}</MarkdownPathLink>;
-}
 
 export type AssistantMarkdownComponents =
   ComponentProps<typeof Streamdown>["components"];

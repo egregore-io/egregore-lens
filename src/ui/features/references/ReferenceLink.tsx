@@ -10,7 +10,6 @@ import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import {
-  HOME_PATH_HREF,
   REFERENCE_LINK_LIMIT,
   codeSpanReference,
   describeReference,
@@ -85,7 +84,13 @@ export function ReferenceText({ text }: { text: string }) {
   for (const match of text.matchAll(CODE_SPAN)) {
     const start = match.index ?? 0;
     const exact = codeSpanReference(match[1]);
-    if (!exact || exact.url.startsWith(HOME_PATH_HREF)) continue;
+    if (!exact) {
+      // Any other code span is opaque: it stays as written, nothing in it links.
+      prose(at, start);
+      parts.push(<Fragment key={`k${start}`}>{match[0]}</Fragment>);
+      at = start + match[0].length;
+      continue;
+    }
     // The prose before it spends the budget first: one budget, in document order.
     prose(at, start);
     const code = <code>{match[1]}</code>;

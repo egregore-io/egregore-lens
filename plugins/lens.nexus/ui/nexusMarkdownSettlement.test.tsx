@@ -173,14 +173,39 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       );
       await renderProjected(true, "Midstream **open more");
 
-      // 5. Explicit settle for this exact revision -> static + repair OFF.
+      // 5. Bare unstamped settle (like _settle_terminal_rows) must NOT settle
+      //    Markdown static mode.
       ui.sessionStream.apply({
         session: "hugo",
         laneKey,
         op: "settle",
         rowId,
-        sourceSeq: 11,
       });
+      await renderProjected(true, "Midstream **open more");
+
+      // 5b. Combined accepted final redraw carrying exact-version attestation
+      //     (ObserveReader TEXT_MESSAGE_END / REASONING_MESSAGE_END) -> static + repair OFF.
+      ui.sessionStream.applyBatch([
+        {
+          session: "hugo",
+          laneKey,
+          op: "upsert",
+          sourceSeq: 11,
+          row: {
+            ...midstreamRow,
+            text: "Midstream **open more",
+            sourceSeq: 11,
+            settled: true,
+          },
+        },
+        {
+          session: "hugo",
+          laneKey,
+          op: "settle",
+          rowId,
+          sourceSeq: 11,
+        },
+      ]);
       await renderProjected(false, "Midstream **open more");
 
       // 6. Equal-version seed refresh AFTER settle preserves affirmative settlement.
@@ -193,7 +218,7 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       await renderProjected(false, "Midstream **open more");
 
       // 7. Nonempty unqualified upsert advances row revision -> settlement cleared,
-      //    returns to repair ON until a new explicit settle arrives.
+      //    returns to repair ON until a new attested final redraw arrives.
       ui.sessionStream.apply({
         session: "hugo",
         laneKey,
@@ -207,24 +232,52 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       });
       await renderProjected(true, "Redrawn **unqualified");
 
-      // 7b. Stale out-of-order settle for an older sourceSeq must NOT settle rev 12.
-      ui.sessionStream.apply({
-        session: "hugo",
-        laneKey,
-        op: "settle",
-        rowId,
-        sourceSeq: 11,
-      });
+      // 7b. Rejected older redraw (even with settled:true) + unstamped settle
+      //     must NOT settle the newer revision on screen.
+      ui.sessionStream.applyBatch([
+        {
+          session: "hugo",
+          laneKey,
+          op: "upsert",
+          sourceSeq: 11,
+          row: {
+            ...midstreamRow,
+            text: "Old **terminal",
+            sourceSeq: 11,
+            settled: true,
+          },
+        },
+        {
+          session: "hugo",
+          laneKey,
+          op: "settle",
+          rowId,
+        },
+      ]);
       await renderProjected(true, "Redrawn **unqualified");
 
-      // 8. Explicit settle for the new revision -> static + repair OFF again.
-      ui.sessionStream.apply({
-        session: "hugo",
-        laneKey,
-        op: "settle",
-        rowId,
-        sourceSeq: 12,
-      });
+      // 8. Combined accepted final redraw for the new revision -> static + repair OFF again.
+      ui.sessionStream.applyBatch([
+        {
+          session: "hugo",
+          laneKey,
+          op: "upsert",
+          sourceSeq: 12,
+          row: {
+            ...midstreamRow,
+            text: "Redrawn **unqualified",
+            sourceSeq: 12,
+            settled: true,
+          },
+        },
+        {
+          session: "hugo",
+          laneKey,
+          op: "settle",
+          rowId,
+          sourceSeq: 12,
+        },
+      ]);
       await renderProjected(false, "Redrawn **unqualified");
     },
   );
@@ -281,14 +334,28 @@ describe("Nexus affirmative exact-version settlement for Markdown parsing", () =
       expect(items[0]!.item.content).toBe("Settled **literal more");
       expect(items[0]!.item.metadata?.markdownSettled).toBeUndefined();
 
-      // Explicit settle for the newer revision restores static mode.
-      ui.sessionStream.apply({
-        session: "hugo",
-        laneKey,
-        op: "settle",
-        rowId,
-        sourceSeq: 21,
-      });
+      // Combined accepted final redraw for the newer revision restores static mode.
+      ui.sessionStream.applyBatch([
+        {
+          session: "hugo",
+          laneKey,
+          op: "upsert",
+          sourceSeq: 21,
+          row: {
+            ...settledRow,
+            text: "Settled **literal more",
+            sourceSeq: 21,
+            settled: true,
+          },
+        },
+        {
+          session: "hugo",
+          laneKey,
+          op: "settle",
+          rowId,
+          sourceSeq: 21,
+        },
+      ]);
       items = projectSessionMessageItems(ui, chatPlane);
       expect(items[0]!.item.metadata?.markdownSettled).toBe(true);
     },

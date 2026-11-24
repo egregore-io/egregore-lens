@@ -5,6 +5,7 @@ import {
   emitUserAction,
   runTrackedUserAction,
 } from "@/stores/userActions";
+import { fileSaveFailureMessage } from "./fileSaveFailure";
 
 export type SaveWorkspaceFile = (
   path: string,
@@ -139,7 +140,7 @@ export function useFileEditing({
         action: "file.edit",
         area: "files",
         details: { source: "file-viewer" },
-        message: "Could not save file edit.",
+        message: fileSaveFailureMessage,
         sessionId,
         setError,
         target: { kind: "file", id: editingPath },

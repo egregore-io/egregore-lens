@@ -37,10 +37,9 @@ from lens.domains.projects.action_column_rules import (
     read_scope_columns,
 )
 from lens.domains.projects.action_items import (
-    _action_item_from_row,
-    _normalize_action_item_dict,
+    _patch_stored_item,
+    _stored_payload,
     _read_connection,
-    _upsert_action_item,
     _write_transaction,
 )
 from lens.schemas import (
@@ -127,30 +126,51 @@ def _require_column(scope: ScopeColumns, column_id: Any) -> str:
 
 def _scope_items(conn: Any, scope: str) -> list[Any]:
     return conn.execute(
-        "SELECT item_json, ref_number FROM action_items WHERE COALESCE(project_id, '') = ? ORDER BY id",
+        "SELECT item_json, id FROM action_items WHERE COALESCE(project_id, '') = ? ORDER BY id",
         (scope,),
     ).fetchall()
 
 
 def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: dict[str, str], now_ms: int) -> int:
     """Move tickets reading as a key of ``moves`` to its value, and apply the
-    completion rule to every ticket whose kind changed. Returns tickets written."""
+    completion rule to every ticket whose kind changed. Only the owned fields
+    (status, completedAt, updatedAt) and their SQL mirrors are written; every
+    other stored byte of the item is kept. Returns tickets written."""
     written = 0
     for row in _scope_items(conn, before.scope):
-        item = _action_item_from_row(row).model_dump()
-        served = before.serve(item["status"])
+        payload = _stored_payload(row)
+        stored = payload.get("status")
+        served = before.serve(stored)
         old_kind = before.kind_of(served)
         target = moves.get(served)
-        new_status = target if target is not None else item["status"]
-        new_kind = after.kind_of(after.serve(new_status))
+        new_kind = after.kind_of(after.serve(target if target is not None else stored))
         if target is None and old_kind == new_kind:
             continue
-        item["status"] = new_status
-        item["completedAt"] = completion_after(old_kind, new_kind, item.get("completedAt"), None, now_ms)
-        item["updatedAt"] = now_ms
-        _upsert_action_item(conn, _normalize_action_item_dict(item))
+        fields: dict[str, Any] = {
+            "completedAt": completion_after(old_kind, new_kind, payload.get("completedAt"), None, now_ms),
+            "updatedAt": now_ms,
+        }
+        if target is not None:
+            fields["status"] = target
+        _patch_stored_item(conn, str(row[1]), payload, fields)
         written += 1
     return written
+
+
+def _next_position(conn: Any, scope: str) -> int:
+    """After the last column, whatever gaps earlier writes left."""
+    (last,) = conn.execute("SELECT MAX(position) FROM action_columns WHERE project_scope = ?", (scope,)).fetchone()
+    return 0 if last is None else int(last) + 1
+
+
+def _compact_positions(conn: Any, scope: str, now_s: float) -> None:
+    """Positions 0..n-1 in the current order (after a delete)."""
+    rows = conn.execute("SELECT id FROM action_columns WHERE project_scope = ? ORDER BY position, id", (scope,)).fetchall()
+    for index, (column_id,) in enumerate(rows):
+        conn.execute(
+            "UPDATE action_columns SET position = ?, updated_at = ? WHERE project_scope = ? AND id = ? AND position != ?",
+            (index, now_s, scope, column_id, index),
+        )
 
 
 def _event(change: str, scope: str, **extra: Any) -> dict[str, Any]:
@@ -183,7 +203,7 @@ async def action_column_create_impl(body: ActionColumnCreateArgs, app_handle: "A
             INSERT INTO action_columns (project_scope, id, name, kind, colour, position, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (scope_id, column_id, name, kind, colour, len(scope.columns), now_s, now_s),
+            (scope_id, column_id, name, kind, colour, _next_position(conn, scope_id), now_s, now_s),
         )
         result = _result(read_scope_columns(conn, scope_id))
     emit_change(app_handle, _CHANGE_CHANNEL, _event("created", scope_id, columnId=column_id))
@@ -259,6 +279,7 @@ async def action_column_delete_impl(body: ActionColumnDeleteArgs, app_handle: "A
             raise RuntimeError("a deleted column's tickets go to another column")
         _materialise(conn, before, now_s)
         conn.execute("DELETE FROM action_columns WHERE project_scope = ? AND id = ?", (scope_id, column_id))
+        _compact_positions(conn, scope_id, now_s)
         after = read_scope_columns(conn, scope_id)
         moved = _rewrite_items(conn, before, after, {column_id: destination}, int(now_s * 1000))
         result = _result(after)

@@ -89,6 +89,12 @@ class ScopeColumns:
             return aliased
         return self.fallback_id
 
+    def resolves(self, stored: Any) -> bool:
+        """The stored value reads as one of this scope's columns by itself (exact or legacy alias)."""
+        raw = str(stored or "").strip()
+        aliased = LEGACY_ALIASES.get(raw)
+        return self.get(raw) is not None or (aliased is not None and self.get(aliased) is not None)
+
     def require(self, requested: Any) -> str:
         """A column id a write names; anything else (unknown, foreign, an alias) is refused."""
         value = requested if isinstance(requested, str) else ""

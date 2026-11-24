@@ -97,9 +97,13 @@ def _flat_primitive_metadata(value: Any) -> dict[str, Any]:
 
 
 def _stored_status(value: Any) -> str:
-    """The status as stored: never coerced (the scope's columns decide how it reads)."""
-    raw = str(value or "").strip()
-    return raw[:ID_MAX]
+    """The status exactly as stored: never trimmed, clipped or coerced.
+
+    The scope's columns decide how it reads (``served_item``); only NEW values
+    are bounded, by being one of the scope's column ids.
+    """
+    return value if isinstance(value, str) else str(value or "")
+
 
 
 def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
@@ -298,14 +302,12 @@ def _parent_after_update(
 def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
     """Make every item of a track track-less, in the caller's transaction."""
     rows = conn.execute(
-        "SELECT item_json, ref_number FROM action_items WHERE track_id = ? ORDER BY id",
+        "SELECT item_json, id FROM action_items WHERE track_id = ? ORDER BY id",
         (track_id,),
     ).fetchall()
     for row in rows:
-        item = _action_item_from_row(row).model_dump()
-        item["trackId"] = None
-        item["updatedAt"] = now_ms
-        _upsert_action_item(conn, _normalize_action_item_dict(item))
+        # Only the track and its mirror change; every other stored byte is kept.
+        _patch_stored_item(conn, str(row[1]), _stored_payload(row), {"trackId": None, "updatedAt": now_ms})
     return len(rows)
 
 
@@ -334,6 +336,48 @@ def _action_item_from_row(row: Any) -> ActionItem:
     except Exception:
         payload = {}
     return _action_item_model(_normalize_action_item_dict(payload), row[1])
+
+
+def _stored_payload(row: Any) -> dict[str, Any]:
+    """``item_json`` exactly as stored (every key, also ones this version does not know)."""
+    try:
+        payload = json.loads(str(row[0] or "{}"))
+    except Exception:
+        payload = {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _stored_item(row: Any) -> dict[str, Any]:
+    """The stored item, normalised for a merge, keeping keys this version does not know."""
+    return _normalize_action_item_dict(_stored_payload(row))
+
+
+def _patch_stored_item(conn: Any, row_id: str, payload: dict[str, Any], fields: dict[str, Any]) -> None:
+    """Write only `fields` into a stored item and their SQL mirrors; every other byte of
+    the item is kept (a bulk write owns its fields, nothing else)."""
+    payload = {**payload, **fields}
+    mirrors = {"status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id"}
+    sets = ["item_json = ?"]
+    values: list[Any] = [_json_text(payload)]
+    for key, column in mirrors.items():
+        if key not in fields:
+            continue
+        value = fields[key]
+        if key in ("completedAt", "updatedAt"):
+            value = float(value) / 1000 if isinstance(value, int) else None
+        sets.append(f"{column} = ?")
+        values.append(value)
+    conn.execute(f"UPDATE action_items SET {', '.join(sets)} WHERE id = ?", (*values, row_id))
+
+
+@contextmanager
+def _snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """One read transaction: every read inside sees the same committed state."""
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    finally:
+        conn.rollback()
 
 
 def served_item(columns: ColumnsCache, item: ActionItem) -> ActionItem:
@@ -424,7 +468,9 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    with _read_connection() as conn:
+    # Items and the columns that serve them come from one snapshot: a column
+    # write between the two reads can never mix states.
+    with _read_connection() as conn, _snapshot(conn):
         rows = conn.execute(
             "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
@@ -437,7 +483,8 @@ async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
-    """Create (or replace, by id) an item.
+    """Create an item. An existing id is refused: nothing is written or sent
+    (a change to an existing item goes through update and its checks).
 
     A given track must be of its project. A given status must be a column of
     the item's scope (refused otherwise, before any normalisation); none means
@@ -450,6 +497,8 @@ async def action_item_create_impl(
     item["trackId"] = track_id
     item["parent_id"] = parent_id
     with _write_transaction() as conn:
+        if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
+            raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
         if parent_id is not None:
             _require_story(conn, item["id"], item["egregoreProjectId"], parent_id)
         columns = ColumnsCache(conn)
@@ -478,24 +527,33 @@ def _status_after_update(
 ) -> dict[str, Any]:
     """Set the item's stored status and completion; returns the event additions.
 
-    A ``status`` equal to the stored value, or to the served projection of an
-    unknown or legacy stored value (the board sends whole items back), is an
-    echo and keeps the stored value. Any other value must be a column of the
-    item's (new) scope. Without one, a project move keeps the id when the new
-    scope has it, else takes the new scope's fallback, reported. Completion
-    follows the kind: entering done stamps, staying keeps, leaving clears.
+    A ``status`` equal to the SERVED value (the board sends whole items back)
+    is an echo and keeps the stored value byte for byte. Any other value,
+    also an unknown or legacy stored value sent explicitly, must be a column
+    of the item's (new) scope. Without one, a project move keeps the STORED id
+    when it is a column of the new scope, else the column the ticket showed
+    when the new scope has it, else the new scope's
+    fallback; a move that changes the column, its kind or the stored value is
+    reported (``fromRaw`` names a stored value that differed from what was
+    shown). Completion follows the kind: entering done stamps, staying keeps,
+    leaving clears.
     """
     old_scope = columns.get(item_scope(previous))
     old_served = old_scope.serve(previous["status"])
     old_kind = old_scope.kind_of(old_served)
     new_scope = columns.get(item_scope(item))
     requested = patch.get("status") if "status" in patch else None
-    echo = requested is not None and requested in (previous["status"], old_served)
+    # Only the served value is an echo (the board sends whole items back); the
+    # stored value of an unknown or legacy status, sent explicitly, is a request.
+    echo = requested is not None and requested == old_served
     if requested is not None and not echo:
         item["status"] = new_scope.require(requested)
     else:
         item["status"] = previous["status"]
-        if new_scope.scope != old_scope.scope and new_scope.serve(previous["status"]) != old_served:
+        # A move resolves the ACTUAL stored id in the destination: kept when it
+        # is a column there; else the column it showed, when the destination
+        # has it; else the destination's fallback.
+        if new_scope.scope != old_scope.scope and not new_scope.resolves(previous["status"]):
             kept = old_served if new_scope.get(old_served) is not None else new_scope.fallback_id
             item["status"] = kept
     new_served = new_scope.serve(item["status"])
@@ -503,8 +561,12 @@ def _status_after_update(
     item["completedAt"] = completion_after(
         old_kind, new_kind, previous.get("completedAt"), patch.get("completedAt"), now_ms
     )
-    if new_scope.scope != old_scope.scope and (old_served, old_kind) != (new_served, new_kind):
-        return {"statusChanged": {"from": old_served, "to": new_served, "fromKind": old_kind, "toKind": new_kind}}
+    moved = new_scope.scope != old_scope.scope
+    if moved and ((old_served, old_kind) != (new_served, new_kind) or item["status"] != previous["status"]):
+        change: dict[str, Any] = {"from": old_served, "to": new_served, "fromKind": old_kind, "toKind": new_kind}
+        if previous["status"] != old_served:
+            change["fromRaw"] = previous["status"]
+        return {"statusChanged": change}
     return {}
 
 
@@ -522,7 +584,7 @@ async def action_item_update_impl(
         ).fetchone()
         if row is None:
             raise RuntimeError(f"action item not found: {action_id}")
-        previous = _action_item_from_row(row).model_dump()
+        previous = _stored_item(row)
         patch = dict(body.patch or {})
         patch.pop("statusRaw", None)
         patch["id"] = action_id

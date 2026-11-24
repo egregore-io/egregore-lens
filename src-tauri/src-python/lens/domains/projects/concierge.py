@@ -96,18 +96,20 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
 def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
     """Return a project's most-recent action-item payloads (SQLite).
 
-    Each payload carries ``_kind``: the kind of the column its status reads
-    as in the project's columns (C37), so counts never depend on names.
+    Each payload carries ``_kind``, the kind of the column its status reads
+    as in the project's columns (C37), so counts never depend on names, and
+    ``_subtask`` (its story is an existing ticket).
     """
     try:
         with _connect_ui_cache_db() as conn:
             scope = read_scope_columns(conn, project_id)
             rows = conn.execute(
                 """
-                SELECT item_json
-                FROM action_items
-                WHERE project_id = ?
-                ORDER BY updated_at DESC, created_at DESC
+                SELECT a.item_json,
+                       EXISTS (SELECT 1 FROM action_items p WHERE p.id = a.parent_id) AS is_subtask
+                FROM action_items a
+                WHERE a.project_id = ?
+                ORDER BY a.updated_at DESC, a.created_at DESC
                 LIMIT 12
                 """,
                 (project_id,),
@@ -124,6 +126,7 @@ def _project_status_action_rows(project_id: str) -> list[dict[str, Any]]:
         if isinstance(item, dict):
             item["status"] = scope.serve(item.get("status"))
             item["_kind"] = scope.kind_of(item["status"])
+            item["_subtask"] = bool(row[1])
             out.append(item)
     return out
 
@@ -146,10 +149,13 @@ def _project_status_digest_payload(project_id: str) -> ProjectStatusDigestResult
         and not str(session.profile_id or "").startswith("project-concierge:")
     ]
     actions = _project_status_action_rows(project_id)
-    open_actions = [item for item in actions if item.get("_kind") not in {"done", "dropped"}]
+    # Totals count stories and standalone tickets (C37); a subtask waiting on
+    # the user stays visible through the explicit human-wait signal.
+    open_any = [item for item in actions if item.get("_kind") not in {"done", "dropped"}]
+    open_actions = [item for item in open_any if not item.get("_subtask")]
     in_progress_actions = [item for item in open_actions if item.get("_kind") == "active"]
     waiting_on_user = [
-        item for item in open_actions
+        item for item in open_any
         if str((item.get("metadata") or {}).get("waiting_on") or "") == "user"
     ]
 

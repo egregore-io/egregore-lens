@@ -169,6 +169,22 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C40 explicit-choice successor 2 (Bob held 66786ed6).
+  - **One rule.** The authority, the audience and the membership baseline
+    are captured at the CLICK, before the host's preflight check, and
+    re-validated after every await through admission and receipt.
+  - **Baseline.** A new thread's baseline is empty from its creation.
+  - **Proof by read.** Reads prove the rows before the first registration
+    and right before admission: the click's own registrations are told apart
+    from anyone else's change.
+  - **Retries.** A send that never reached admission retries against its
+    original baseline, so a failed first add asks for a current choice.
+  - **Multi-recipient sends.** A send dispatched before its authority ended
+    reports "Receipt unavailable" per recipient, with no whole-send Retry.
+  - **Reply chips.** They are unverified matches ("suggested from reply
+    id/name", never "replied here"), bound to the identity first shown, and
+    disappear on replacement.
+
 - 2026-11-24 — C40 explicit-choice successor (Bob held 9371267e).
   - A first send that adds someone is a visible "Add <name> to thread and
     send" (composer, new thread, saved row). The manager or assignee is

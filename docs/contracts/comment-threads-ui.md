@@ -443,21 +443,25 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        picker).
    - **Suggestions:**
      - Suggestions are "Add <name> to thread" chips. Their sources are:
-       - an agent that replied here: relay or reply door, "(replied here)";
-         a script reply only names someone, "(suggested from reply name)";
+       - reply evidence, which is UNBOUND (no relay-time binding): a reply
+         names an author id (relay or reply door, "(suggested from reply
+         id)") or a name (script, "(suggested from reply name)"). Both are
+         explicitly unverified matches, never the factual "replied here".
+         The chip shows the destination's own avatar (seeded by its exact
+         identity, so a namesake on another source looks different) and,
+         on hover, the destination and its source;
        - the recipients of the newest other thread on the subject, "(on
          another thread here)";
        - the agent of the last accepted send, "(last sent)".
      - Each chip binds to the exact linked identity shown and is checked
-       again when pressed. Missing, ambiguous (a namesake on another source)
-       or unlinked: no chip and no substitute.
-     - A replier is stored by author id only: its gateway source is not
-       recorded, and it is not rebuilt. So a replier's chip keeps the exact
-       identity it was first shown for in this panel. After a relink, a
-       different source's namesake gets no newly rendered chip. A script
-       reply's chip stays "(suggested from reply name)", never verified
-       authorship.
-     - A reply never subscribes its author.
+       again when pressed. Missing, ambiguous (a namesake) or unlinked: no
+       chip and no substitute.
+     - A reply chip keeps the exact identity it was first shown for in this
+       panel. When that identity is replaced (a namesake on another source
+       or agent), the chip disappears, and adding someone needs a
+       deliberate new choice from the project's current agents.
+     - A reply never subscribes its author, and nothing adds anyone
+       automatically.
    - **Unchanged:** if an explicitly chosen agent stops being a target, the
      draft keeps its text and waits for a new choice: never the default
      instead, never the rest of the choice. A choice belongs to its draft and
@@ -474,22 +478,51 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
      written says "Receipt unavailable" on that recipient's record, with its
      known outcome in Details (never "No receipt yet"), and its Retry sends
      to that recipient only, with the frozen set and key.
-3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
-   SAME owner sends it, under ONE authority taken at the click and carried
-   through open, append, registration, admission, dispatch and receipt (no
-   step re-reads the current state or starts a fresh epoch):
-   - A held open, admission or provider answer never resumes after a
+3. Send with a target saves the comment (unchanged rules 3, 4, 8). Then the
+   SAME owner sends it, under ONE rule: the authority (the owner and its
+   refusal epoch), the audience (the exact identities chosen) and the
+   membership baseline (the thread's membership generation, registered rows
+   and, when read, removed rows) are all captured at the CLICK, before any
+   await. They are re-validated after EVERY await, up to and including
+   admission and receipt. No step re-reads the current state as its new
+   baseline or starts a fresh epoch.
+   - **The host's preflight** (a Files "is this still about that line"
+     check) runs after the click is captured. When it answers, the click
+     must still stand: same owner and draft, no refusal since (even one
+     followed by a recovery), and every chosen identity still linked as that
+     identity. Otherwise nothing is opened, appended, added or sent, the
+     draft stays, and a fresh click is needed.
+   - **A held open, admission or provider answer** never resumes after a
      refusal and recovery, or on another port. It never reaches a second
      recipient and never writes a receipt; the person clicks again.
-   - A new thread whose open answered after a refusal (even one followed by
-     a recovery) keeps the thread. Its first comment is neither saved nor
-     sent, and the draft moves to that thread.
-   - Before the first registration or admission, the membership the
-     audience was chosen from must still stand (no change from any pane
-     since the click). Otherwise the comment stays saved, no one is added,
-     nothing is sent, and its row says "Not sent: who this thread goes to
-     changed before it was sent. Choose who it goes to again."
-   - Once admitted, the frozen audience stands.
+   - **A new thread whose open answered after a refusal** (even one
+     followed by a recovery) keeps the thread. Its first comment is neither
+     saved nor sent, and the draft moves to that thread.
+   - **A new thread's membership baseline** is EMPTY from its creation, never
+     what it became before the open answered. A change on it from another
+     pane before the open's reply stops the first send.
+   - **Membership must stand until ADMISSION.**
+     - Before the first registration, a read proves the thread's rows are
+       exactly the click's baseline.
+     - Right before admission, a read proves they are exactly the baseline
+       plus the rows this click registered ITSELF. That is how the click's
+       own registration is told apart from anyone else's change; a read that
+       fails proves nothing.
+     - If either proof fails, the comment stays saved, nothing more is added
+       or sent, no own add is undone, and the row says "Not sent: who this
+       thread goes to changed before it was sent. Choose who it goes to
+       again." (no Retry).
+   - **A send that never reached admission** (a failed add, a failed
+     admission) has no frozen audience. Its Retry carries the ORIGINAL
+     click's baseline and own rows. If the thread changed since (say,
+     another pane added someone after a failed first add), the Retry adds
+     and sends nothing and asks for a current choice.
+   - **Once admitted, the frozen audience stands.**
+     - A multi-recipient send whose authority ended after a recipient was
+       dispatched writes no receipt. That recipient says its known outcome,
+       "Receipt unavailable" with its own Retry (the frozen set and key,
+       sends only to it). Recipients not yet dispatched keep their own
+       records. There is no whole-send Retry after admission.
 
    A saved, unsent comment offers one send action per
    registered recipient of its thread (through that recipient's row); on a

@@ -979,3 +979,205 @@ describe("one authority from the original click", () => {
     expect(host.send.mock.calls.filter(([target]) => target.label === other)).toHaveLength(1);
   });
 });
+
+// Explicit-choice successor 4 (Bob's hold of 03d3eeec). In every negative
+// case the saved comment stays, the row asks for a current choice (no
+// Retry), nothing is sent and no receipt is written.
+describe("successor 4: the click's exact link, the whole chosen set, the local generation", () => {
+  const BOB_L2 = agent("bob", "a_bob", "link-bob-2");
+  const RAY_L2 = agent("ray", "a_ray", "link-ray-2");
+  const RESELECT = /Choose who it goes to again/;
+  /** The rows' stop notices, as their marks say them (hover text). */
+  const rowIssues = () =>
+    [...document.querySelectorAll(".lens-comments-delivery-mark")].map((mark) => mark.getAttribute("title") ?? "");
+  const saved = (threadId: string) => backend.comments.threads.get(threadId)!.entries.length;
+  const stopped = async (threadId: string, ...hosts: Array<{ send: ReturnType<typeof vi.fn> }>) => {
+    await waitFor(() => expect(rowIssues().some((text) => RESELECT.test(text))).toBe(true));
+    expect(screen.queryByRole("button", { name: /^Send TH-1#2 to .* again$/ })).toBeNull();
+    return {
+      admits: wire("comments.entry_admit").length,
+      sends: hosts.reduce((count, host) => count + host.send.mock.calls.length, 0),
+      receipts: wire("comments.receipt_record").length,
+      saved: saved(threadId),
+    };
+  };
+  const NOTHING = { admits: 0, sends: 0, receipts: 0, saved: 2 };
+  /** A port whose append is held until released (the comment is saved first). */
+  function heldAppend() {
+    const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
+    const hold = { held: false, release: () => {} };
+    const gate = new Promise<void>((resolve) => (hold.release = resolve));
+    const adapter: CommentsPort = {
+      ...port,
+      appendComment: async (...args: Parameters<typeof port.appendComment>) => {
+        const result = await port.appendComment(...args);
+        hold.held = true;
+        await gate;
+        return result;
+      },
+    };
+    return { adapter, hold };
+  }
+  const rerendered = (host: CommentDelivery, port?: CommentsPort) => (
+    <Bridge><CommentThreads subject={subject} delivery={host} presentation="discussion" marks {...(port ? { port } : {})} /></Bridge>
+  );
+
+  it("1: a registered member's first send whose link was replaced (same identity) admits nothing", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(BOB));
+    const { adapter, hold } = heldAppend();
+    const host = delivery();
+    const { rerender } = panel(host, adapter);
+    await reply("TH-1", "For Bob");
+    fireEvent.click(await sendButton("Send to bob"));
+    await waitFor(() => expect(hold.held).toBe(true));
+    const relinked = delivery({ targets: [TRISHA, BOB_L2, RAY] });
+    rerender(rerendered(relinked, adapter));
+    await flush(); hold.release(); await flush(); await flush();
+    expect(await stopped(th.id, host, relinked)).toEqual(NOTHING);
+  });
+
+  it("1: a Retry after the add succeeded and the admission failed keeps the click's link: replaced since, nothing is admitted", async () => {
+    const th = await savedThread();
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    const invoke = window.lensElectron!.invoke;
+    let admits = 0;
+    vi.spyOn(window.lensElectron!, "invoke").mockImplementation(async (cmd, args) => {
+      if (cmd === "comments.entry_admit" && admits++ === 0) throw new Error("admission hiccup");
+      return invoke(cmd, args);
+    });
+    const { rerender } = panel(host);
+    await reply("TH-1", "First ask");
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await screen.findByRole("button", { name: "Send TH-1#2 to ray again" });
+    expect(await members(th.id)).toEqual(["a_ray"]);
+    const relinked = delivery({ targets: [TRISHA, BOB, RAY_L2], projectManagerLinkId: RAY_L2.linkId });
+    rerender(rerendered(relinked));
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Send TH-1#2 to ray again" }));
+    await flush(); await flush();
+    expect(await stopped(th.id, host, relinked)).toEqual(NOTHING);
+  });
+
+  it("1: each NEW store write carries the click's exact link (id and identity)", async () => {
+    const th = await savedThread();
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    panel(host);
+    await reply("TH-1", "First ask");
+    fireEvent.click(await sendButton("Add ray to thread and send"));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    const proof = [{ link_id: RAY.linkId, recipient: identity(RAY) }];
+    expect(wire("comments.recipient_add")[0]).toMatchObject({ thread_id: th.id, expected_links: proof });
+    expect(wire("comments.entry_admit")[0]).toMatchObject({ expected_links: proof });
+  });
+
+  it("2: two unregistered picks, one unlinked during the append: nobody is added", async () => {
+    const th = await savedThread();
+    const { adapter, hold } = heldAppend();
+    const host = delivery();
+    const { rerender } = panel(host, adapter);
+    await reply("TH-1", "To both");
+    const list = await checklist();
+    fireEvent.click(within(list).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    fireEvent.click(await sendButton("Add trisha and bob to thread and send"));
+    await waitFor(() => expect(hold.held).toBe(true));
+    const unlinked = delivery({ targets: [TRISHA, RAY] });
+    rerender(rerendered(unlinked, adapter));
+    await flush(); hold.release(); await flush(); await flush();
+    expect(await stopped(th.id, host, unlinked)).toEqual(NOTHING);
+    expect({ members: await members(th.id), adds: wire("comments.recipient_add").length }).toEqual({ members: [], adds: 0 });
+  });
+
+  /** Two unregistered picks whose FIRST registration is held until released. */
+  async function heldFirstAdd() {
+    const th = await savedThread();
+    const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
+    const add = port.addRecipient.bind(port);
+    const hold = { held: false, release: () => {} };
+    const gate = new Promise<void>((resolve) => (hold.release = resolve));
+    const adapter: CommentsPort = {
+      ...port,
+      addRecipient: async (...args: Parameters<typeof port.addRecipient>) => {
+        const result = await add(...args);
+        if (!hold.held) { hold.held = true; await gate; }
+        return result;
+      },
+    };
+    const host = delivery();
+    const view = panel(host, adapter);
+    await reply("TH-1", "To both");
+    const list = await checklist();
+    fireEvent.click(within(list).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
+    closePopover();
+    fireEvent.click(await sendButton("Add trisha and bob to thread and send"));
+    await waitFor(() => expect(hold.held).toBe(true));
+    return { th, adapter, hold, host, view };
+  }
+
+  it("2: the first pick unlinked between registrations: no further add and no admission (its own add stays)", async () => {
+    const { th, adapter, hold, host, view } = await heldFirstAdd();
+    const unlinked = delivery({ targets: [BOB, RAY] });
+    view.rerender(rerendered(unlinked, adapter));
+    await flush(); hold.release(); await flush(); await flush();
+    expect(await stopped(th.id, host, unlinked)).toEqual(NOTHING);
+    expect({ members: await members(th.id), adds: wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id) })
+      .toEqual({ members: ["a_trisha"], adds: ["a_trisha"] });
+  });
+
+  it("2: a membership change between registrations: no further add and no admission", async () => {
+    const { th, hold, host } = await heldFirstAdd();
+    await act(async () => { await addCommentRecipient(th.id, identity(RAY)); });
+    await flush(); hold.release(); await flush(); await flush();
+    await waitFor(() => expect(rowIssues().some((text) => RESELECT.test(text))).toBe(true));
+    expect({
+      members: (await members(th.id)).sort(),
+      adds: wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id),
+      admits: wire("comments.entry_admit").length,
+      sends: host.send.mock.calls.length,
+    }).toEqual({ members: ["a_ray", "a_trisha"], adds: ["a_trisha", "a_ray"], admits: 0, sends: 0 });
+  });
+
+  it("3: a proof read pending across a local Remove that failed without an event is renewed before admission", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(BOB));
+    const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
+    const read = port.listRecipientContext!.bind(port);
+    let arm = false;
+    let held = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const adapter: CommentsPort = {
+      ...port,
+      listRecipientContext: async (...args: Parameters<NonNullable<typeof port.listRecipientContext>>) => {
+        const result = await read(...args);
+        if (arm) { held += 1; await gate; }
+        return result;
+      },
+      // The removal commits in the store, but this panel sees a failure and
+      // no change event arrives (a transport lost after the commit).
+      removeRecipient: async (threadId: string, recipientId: string) => {
+        const row = backend.comments.threads.get(threadId)!.recipients.find((candidate) => candidate.id === recipientId)!;
+        row.removed_at = Date.now();
+        throw new Error("the answer was lost after the commit");
+      },
+    };
+    const host = delivery();
+    panel(host, adapter);
+    await reply("TH-1", "For Bob");
+    const send = await sendButton("Send to bob");
+    arm = true;
+    fireEvent.click(send);
+    await waitFor(() => expect(held).toBeGreaterThan(0));
+    await flush(); await flush();
+    fireEvent.click(within(await checklist()).getByRole("button", { name: "Remove bob from thread" }));
+    await flush(); await flush();
+    closePopover();
+    arm = false;
+    await act(async () => release());
+    await flush(); await flush();
+    expect(await stopped(th.id, host)).toEqual(NOTHING);
+  });
+});

@@ -152,6 +152,10 @@ const refusalWords = (error: unknown): string =>
  *   reads as "moved". A fresh read right before the update skips a write
  *   already known to be refused; it does not close the interval itself,
  *   the store's check does.
+ * - The patch-or-skip decision (create, reopen, refresh, close, skip; the
+ *   fallback and done-kind columns) is made from the LATEST ticket and the
+ *   columns' kinds as they are after the FINAL await, never carried over
+ *   from an earlier read (board successor 5).
  */
 export async function syncPlanCommentActionItem({
   doc,
@@ -166,57 +170,71 @@ export async function syncPlanCommentActionItem({
 }): Promise<PlanCommentSyncResult> {
   if (actionColumnsState(projectId) !== "loaded") return "unavailable";
   const actionId = planCommentActionId(projectId, doc.slug);
+  type Decision =
+    | { write: "create"; item: PersistedActionItem }
+    | { write: "update"; patch: Partial<PersistedActionItem>; result: "reopened" | "updated" | "closed" }
+    | { write: null; result: PlanCommentSyncResult };
+  // What to do, from a read taken just now and the board's columns NOW.
+  const decide = (items: readonly PersistedActionItem[]): Decision => {
+    if (actionColumnsState(projectId) !== "loaded") return { write: null, result: "unavailable" };
+    const fallback = actionColumnsFor(projectId).fallback_id;
+    const existing = items.find((item) => item.id === actionId);
+    // A ticket on another project gets no write from this one (no completion
+    // with this board's columns and no text), even with identical column ids.
+    if (existing && (existing.egregoreProjectId || "") !== projectId) return { write: null, result: "moved" };
+    const done = existing ? actionItemKind(existing) === "done" : false;
+    if (openCount > 0) {
+      const next = buildPlanCommentActionItem({ doc, openCount, projectId, status: fallback });
+      if (!existing) return { write: "create", item: next };
+      return {
+        write: "update",
+        result: done ? "reopened" : "updated",
+        patch: {
+          title: next.title,
+          description: next.description,
+          ...(done ? { status: fallback, completedAt: null } : {}),
+          linkedFile: next.linkedFile,
+          metadata: next.metadata,
+          updatedAt: Date.now(),
+        },
+      };
+    }
+    if (!existing || done) return { write: null, result: "skipped" };
+    const doneTo = doneColumnOf(projectId);
+    if (!doneTo) return { write: null, result: "unavailable" };
+    return {
+      write: "update",
+      result: "closed",
+      patch: {
+        status: doneTo,
+        completedAt: Date.now(),
+        metadata: { ...existing.metadata, open_comments: 0 },
+        updatedAt: Date.now(),
+      },
+    };
+  };
   const { items } = await listActionItems();
   if (!live()) return "stopped";
-  // The board as it is NOW (after the await): its fallback and done-kind columns.
-  if (actionColumnsState(projectId) !== "loaded") return "unavailable";
-  const fallback = actionColumnsFor(projectId).fallback_id;
-  const existing = items.find((item) => item.id === actionId);
-  // The ticket's CURRENT project is checked before any patch: a ticket moved
-  // to another project gets no write from this one (no completion with this
-  // board's columns and no text), even with identical column ids.
-  if (existing && (existing.egregoreProjectId || "") !== projectId) return "moved";
-  const done = existing ? actionItemKind(existing) === "done" : false;
-  // An update of THIS project's ticket: refused by the store, inside its
-  // transaction, if the ticket is no longer in this project.
-  const updateHere = async (patch: Partial<PersistedActionItem>): Promise<"written" | "moved" | "stopped"> => {
-    const { items: now } = await listActionItems();
-    if (!live()) return "stopped";
-    const current = now.find((item) => item.id === actionId);
-    if (!current || (current.egregoreProjectId || "") !== projectId) return "moved";
-    try {
-      await updateActionItem(actionId, patch, { expectedProjectId: projectId });
-    } catch (error) {
-      if (PROJECT_MISMATCH.test(refusalWords(error))) return "moved";
-      throw error;
-    }
-    return "written";
-  };
-  if (openCount > 0) {
-    const next = buildPlanCommentActionItem({ doc, openCount, projectId, status: fallback });
-    if (!existing) {
-      await createActionItem(next);
-      return "created";
-    }
-    const wrote = await updateHere({
-      title: next.title,
-      description: next.description,
-      ...(done ? { status: fallback, completedAt: null } : {}),
-      linkedFile: next.linkedFile,
-      metadata: next.metadata,
-      updatedAt: Date.now(),
-    });
-    if (wrote !== "written") return wrote;
-    return done ? "reopened" : "updated";
+  const first = decide(items);
+  if (first.write === null) return first.result;
+  if (first.write === "create") {
+    await createActionItem(first.item);
+    return "created";
   }
-  if (!existing || done) return "skipped";
-  const doneTo = doneColumnOf(projectId);
-  if (!doneTo) return "unavailable";
-  const wrote = await updateHere({
-    status: doneTo,
-    completedAt: Date.now(),
-    metadata: { ...existing.metadata, open_comments: 0 },
-    updatedAt: Date.now(),
-  });
-  return wrote === "written" ? "closed" : wrote;
+  // An update of THIS project's ticket: read again, decide again from that
+  // latest ticket and the kinds as they are now (after this final await),
+  // and send only that decision, with the store's expected-project check.
+  const { items: now } = await listActionItems();
+  if (!live()) return "stopped";
+  const latest = decide(now);
+  if (latest.write === null) return latest.result;
+  // The ticket was there at the first read and is gone now: nothing written.
+  if (latest.write === "create") return "moved";
+  try {
+    await updateActionItem(actionId, latest.patch, { expectedProjectId: projectId });
+  } catch (error) {
+    if (PROJECT_MISMATCH.test(refusalWords(error))) return "moved";
+    throw error;
+  }
+  return latest.result;
 }

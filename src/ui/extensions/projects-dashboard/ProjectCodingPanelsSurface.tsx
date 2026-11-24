@@ -538,6 +538,10 @@ export function ProjectCodingPanelsSurface({
   // nothing happens), and checked again right before the write against the
   // ticket's board NOW (the ticket still in that project, the column still
   // of the done kind). Otherwise the board is not written.
+  // This panel's view can be stale (another window moved the ticket and the
+  // change has not arrived), so the write itself asserts the project it was
+  // checked in: the store refuses it inside its transaction when the ticket
+  // is elsewhere (board successor 5), and that is said as a move.
   const completeActionTask = useCallback(
     async (item: PersistedActionItem) => {
       if (taskBusy) return;
@@ -549,6 +553,7 @@ export function ProjectCodingPanelsSurface({
       }
       setTaskBusy(item.id);
       setTaskError("");
+      const MOVED_AWAY = "This task moved to another project while it was being completed: it was not marked done.";
       let mirroredTaskId = "";
       try {
         mirroredTaskId = await addCompletedTaskToScaffold(
@@ -556,22 +561,25 @@ export function ProjectCodingPanelsSurface({
           item.acceptance_criteria || item.description,
         );
         const now = actionItemsRef.current.find((candidate) => candidate.id === item.id);
-        if (!now || (now.egregoreProjectId || "") !== scope) {
-          throw new Error("This task moved to another project while it was being completed: it was not marked done.");
-        }
+        if (!now || (now.egregoreProjectId || "") !== scope) throw new Error(MOVED_AWAY);
         if (doneColumnOf(scope) !== doneTo) {
           throw new Error(`${NO_DONE_COLUMN} (The board's done column changed while this was being completed.)`);
         }
-        await updateActionItem(item.id, {
-          status: doneTo,
-          completedAt: Date.now(),
-          updatedAt: Date.now(),
-          metadata: {
-            ...item.metadata,
-            completed_from: "project-coding",
-            completed_session_id: sessionId,
-          },
-        });
+        try {
+          await updateActionItem(item.id, {
+            status: doneTo,
+            completedAt: Date.now(),
+            updatedAt: Date.now(),
+            metadata: {
+              ...item.metadata,
+              completed_from: "project-coding",
+              completed_session_id: sessionId,
+            },
+          }, { expectedProjectId: scope });
+        } catch (error) {
+          if (/(^|[\s:'])action_item_project_mismatch\b/.test(errorMessage(error, ""))) throw new Error(MOVED_AWAY);
+          throw error;
+        }
         setTaskRefreshToken((current) => current + 1);
       } catch (error) {
         if (mirroredTaskId) {

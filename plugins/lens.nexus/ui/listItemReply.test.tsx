@@ -839,4 +839,39 @@ describe("answering an agent's list item by item", () => {
     }
     expect(screen.getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
   });
+
+  it("after two unpainted source changes, ordinary chat still posts and a fresh answer in the new epoch posts once", async () => {
+    let gateway = "http://A";
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    const { Surface, invoke } = await harness({ gateway: () => gateway });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [first] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "A1 only" } });
+    const store = refresh.mock.contexts[0] as NexusStore;
+    await act(async () => {
+      gateway = "http://B";
+      await store.refresh();
+      gateway = "http://A";
+      await store.refresh();
+    });
+    // Ordinary words go as ever, with no Gateway fence of their own.
+    const composer = screen.getByPlaceholderText("Message # Nexus…") as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "plain words" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]).toEqual({ thread: "Nexus", message: "plain words" });
+    // The new epoch's rows are read bound again; a fresh answer posts once.
+    const [again] = await itemButtons(await rowWith("Three options for the build:"));
+    expect(answers()).toEqual([]);
+    fireEvent.click(again!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "fresh answer" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(2));
+    expect(sent(invoke, "post")[1]).toEqual({
+      thread: "Nexus",
+      expectedGatewayUrl: "http://A",
+      message: `${HEADER}\n> 1. Ship the fix now\n\nfresh answer`,
+    });
+  });
 });

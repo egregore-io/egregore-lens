@@ -522,6 +522,9 @@ export type ChatIdentityContract = {
    * which visit to it), when the owner can prove one. Answers to list items
    * are bound to it: absent, none are offered. */
   sourceKey?: string;
+  /** The bound source visit as its owner holds it NOW (before any repaint);
+   * anything other than `sourceKey` means that visit is over. */
+  sourceKeyNow?(): string | undefined;
 };
 
 export type ChatTranscriptContract = {

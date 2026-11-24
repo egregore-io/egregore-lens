@@ -28,6 +28,7 @@ import {
   exactThreadParamsAgree,
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
+import type { NexusSnapshot } from "../store";
 import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
@@ -285,28 +286,23 @@ export function makeConversation(
       null,
     );
     const operator = ui.identityName();
-    // The visit advances the moment the connected source or its authority
-    // changes (another Gateway, a lost connection, sign-in or sign-out, a
-    // different operator), never when a later read lands: A, B and back to A
-    // are three visits even if B's rows never arrive. Only a read started in
-    // the current visit can stamp the shown rows.
-    const sourceIdentity =
-      snapshot.status?.connected === true && snapshot.status.gatewayUrl
-        ? JSON.stringify([snapshot.status.gatewayUrl, snapshot.status.writeAuthenticated === true, operator])
-        : null;
-    const sourceVisitRef = useRef<{ identity: string | null; gateway: string | null; visit: number }>({
-      identity: null,
-      gateway: null,
-      visit: 0,
-    });
-    if (sourceVisitRef.current.identity !== sourceIdentity) {
-      sourceVisitRef.current = {
-        identity: sourceIdentity,
-        gateway: sourceIdentity ? snapshot.status!.gatewayUrl! : null,
-        visit: sourceVisitRef.current.visit + 1,
+    // The source visit is the store's own source epoch: the store advances it
+    // in the very commit that publishes another Gateway, connection, write
+    // authority, operator name or project, or operator identity, so A, B and
+    // back to A are distinct even when nothing paints in between. The roster
+    // proves authors only for the epoch whose own members read produced it.
+    const visitOf = (source: NexusSnapshot) => {
+      const visit = source.sourceEpoch ?? 0;
+      const roster = source.rosterEpoch ?? null;
+      return {
+        visit,
+        gateway: source.status?.connected === true ? source.status.gatewayUrl ?? null : null,
+        rosterProved: roster !== null && roster === visit,
       };
-    }
-    const currentVisit = sourceVisitRef.current;
+    };
+    const currentVisit = visitOf(snapshot);
+    // The store's epoch NOW (not as last painted), for reads, clicks and sends.
+    const liveVisit = () => visitOf(ui.store.getSnapshot());
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
@@ -480,11 +476,11 @@ export function makeConversation(
           // error. A superseded bootstrap also resolves, but proves no read.
           return;
         }
-        // A channel is read BOUND to the visit's Gateway (the backend reads it
-        // only from that Gateway or refuses), and only such a read can make
-        // its rows actionable. A refused bound read falls back to the
+        // A channel is read BOUND to the epoch's Gateway (the backend reads
+        // it only from that Gateway or refuses), and only such a read can
+        // make its rows actionable. A refused bound read falls back to the
         // ordinary read, whose rows prove no source. DMs read as before.
-        const visit = sourceVisitRef.current;
+        const visit = liveVisit();
         const boundTo =
           mode === "thread" && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
             ? visit.gateway
@@ -504,9 +500,11 @@ export function makeConversation(
           nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined);
         }
         if (!isCurrent()) return;
-        // A read started in an earlier visit never stamps the shown rows.
+        // A read started in an earlier epoch never stamps the shown rows, nor
+        // one whose authors were mapped without this epoch's own roster.
+        const after = liveVisit();
         const stamped =
-          readBoundTo !== null && sourceVisitRef.current.visit === visit.visit && sourceVisitRef.current.gateway === readBoundTo
+          readBoundTo !== null && after.visit === visit.visit && after.gateway === readBoundTo && after.rosterProved
             ? { gateway: readBoundTo, visit: visit.visit }
             : null;
         setRows(nextRows);
@@ -561,20 +559,23 @@ export function makeConversation(
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
 
-    // Channel rows not stamped in the current visit (read before the store
-    // knew its Gateway, or in an earlier visit) are read again, bound, once
-    // per visit: never a loop.
+    // Channel rows not stamped in the current epoch (read before the store
+    // knew its Gateway, in an earlier epoch, or before this epoch's own
+    // roster) are read again, bound: once per epoch, and once more when that
+    // epoch's roster arrives. Never a loop. Unstamped rows stay readable.
     const rowsLoaded = rows !== null;
     const stampedVisit = rowsSource?.visit ?? null;
     const visitNumber = currentVisit.visit;
     const visitConnected = currentVisit.gateway !== null;
-    const reReadFor = useRef<number | null>(null);
+    const rosterProved = currentVisit.rosterProved;
+    const reReadFor = useRef<string | null>(null);
     useEffect(() => {
-      if (mode !== "thread" || !rowsLoaded || !visitConnected) return;
-      if (stampedVisit === visitNumber || reReadFor.current === visitNumber) return;
-      reReadFor.current = visitNumber;
+      if (mode !== "thread" || !rowsLoaded || !visitConnected || stampedVisit === visitNumber) return;
+      const attempt = `${visitNumber}:${rosterProved}`;
+      if (reReadFor.current === attempt) return;
+      reReadFor.current = attempt;
       void load();
-    }, [load, mode, rowsLoaded, stampedVisit, visitConnected, visitNumber]);
+    }, [load, mode, rosterProved, rowsLoaded, stampedVisit, visitConnected, visitNumber]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -682,18 +683,33 @@ export function makeConversation(
     // #Nexus on Gateway B share a chat id, never a source; A after B is a new
     // visit). DMs have none: their history read and their send carry no
     // Gateway binding, so no answer could be held to one.
-    const sourceKey =
+    const keyFor = (
+      source: { gateway: string; visit: number } | null,
+      visit: ReturnType<typeof visitOf>,
+    ): string | undefined =>
       mode === "thread" &&
-      rowsSource &&
-      rowsSource.visit === currentVisit.visit &&
-      rowsSource.gateway === currentVisit.gateway
-        ? `${rowsSource.gateway}#${rowsSource.visit}`
+      source &&
+      source.visit === visit.visit &&
+      source.gateway === visit.gateway &&
+      visit.rosterProved
+        ? `${source.gateway}#${source.visit}`
         : undefined;
-    const boundSource = useRef<{ key: string; gateway: string } | null>(null);
-    boundSource.current = sourceKey && rowsSource ? { key: sourceKey, gateway: rowsSource.gateway } : null;
+    const sourceKey = keyFor(rowsSource, currentVisit);
+    // The same key from the store's epoch NOW: a tray, a click and a send
+    // compare it, so a change React has not painted yet already retires them.
+    const rowsSourceRef = useRef(rowsSource);
+    rowsSourceRef.current = rowsSource;
+    const liveSourceKey = useCallback(
+      () => keyFor(rowsSourceRef.current, liveVisit()),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [mode, ui],
+    );
     const contractIdentity = useMemo(
-      () => (conversationIdentity && sourceKey ? { ...conversationIdentity, sourceKey } : conversationIdentity),
-      [conversationIdentity, sourceKey],
+      () =>
+        conversationIdentity && sourceKey
+          ? { ...conversationIdentity, sourceKey, sourceKeyNow: liveSourceKey }
+          : conversationIdentity,
+      [conversationIdentity, liveSourceKey, sourceKey],
     );
     const contract = useMemo(
       () =>
@@ -854,14 +870,16 @@ export function makeConversation(
             : {}),
           onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
-            // Answers to list items go only to the channel source visit they
-            // were written in: still bound now, and fenced to its Gateway on
-            // the wire. Never from a DM (no Gateway-bound DM send exists).
-            const bound = boundSource.current;
-            if (answersSource !== undefined && (mode !== "thread" || !bound || bound.key !== answersSource)) {
-              throw new Error("This conversation moved to another Gateway since these answers were written; nothing was sent.");
+            // Answers to list items go only to the channel source epoch they
+            // were written in: the store's epoch NOW must still be it, and the
+            // post is fenced to its Gateway on the wire. Never from a DM (no
+            // Gateway-bound DM send exists).
+            const liveKey = liveSourceKey();
+            if (answersSource !== undefined && (mode !== "thread" || liveKey === undefined || liveKey !== answersSource)) {
+              throw new Error("This conversation's source changed since these answers were written; nothing was sent.");
             }
-            const answersGateway = answersSource !== undefined && bound ? bound.gateway : null;
+            const answersGateway =
+              answersSource !== undefined && rowsSourceRef.current ? rowsSourceRef.current.gateway : null;
             const usesPrompt =
               mode === "session" &&
               ui.sessionTextUsesPrompt(target, text, sessionAuthority);

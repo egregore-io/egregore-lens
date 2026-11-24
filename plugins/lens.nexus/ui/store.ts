@@ -28,6 +28,19 @@ export type NexusSnapshot = {
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
   errors: Readonly<Record<string, string>>;
   loading: boolean;
+  /**
+   * Advanced by this store in the very commit that publishes a different
+   * source or authority: connected or not, the Gateway, write authority,
+   * the local operator's name or project (and an operator identity change
+   * noted by the owner). Never derived from renders: A, B and back to A are
+   * two advances even if nothing paints in between. (Optional only so
+   * hand-built snapshots stay valid; this store always sets it.)
+   */
+  sourceEpoch?: number;
+  /** The source epoch whose own members read produced `members`, or null
+   * when the current epoch has not read its roster (an older roster may
+   * still be shown, but proves no author for this source). */
+  rosterEpoch?: number | null;
 };
 
 const EMPTY: NexusSnapshot = {
@@ -39,7 +52,20 @@ const EMPTY: NexusSnapshot = {
   conversationRevisions: {},
   errors: {},
   loading: false,
+  sourceEpoch: 0,
+  rosterEpoch: null,
 };
+
+/** What a source epoch is: connected or not, and to what, as whom. */
+function sourceAuthorityKey(status: NexusStatus | null): string | null {
+  if (status?.connected !== true || !status.gatewayUrl) return null;
+  return JSON.stringify([
+    status.gatewayUrl,
+    status.writeAuthenticated === true,
+    status.localOperatorName ?? null,
+    status.localOperatorProject ?? null,
+  ]);
+}
 
 export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
@@ -64,8 +90,26 @@ export class NexusStore {
     return () => this.listeners.delete(listener);
   };
 
-  private commit(patch: Partial<NexusSnapshot>): void {
-    this.snapshot = { ...this.snapshot, ...patch };
+  private commit(
+    patch: Partial<NexusSnapshot>,
+    options: { rosterRead?: boolean } = {},
+  ): void {
+    let next = { ...this.snapshot, ...patch };
+    if (
+      "status" in patch &&
+      sourceAuthorityKey(patch.status ?? null) !== sourceAuthorityKey(this.snapshot.status)
+    ) {
+      next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
+    }
+    if (options.rosterRead) next = { ...next, rosterEpoch: next.sourceEpoch ?? 0 };
+    this.snapshot = next;
+    for (const listener of this.listeners) listener();
+  }
+
+  /** An operator identity change the owner knows of (sign-in as someone
+   * else): a new source epoch, with no roster proved for it yet. */
+  noteAuthorityChange(): void {
+    this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
   }
 
@@ -223,14 +267,18 @@ export class NexusStore {
           : {}),
       };
     });
-    this.commit({
-      loading: false,
-      status,
-      threads: threads?.threads ?? this.snapshot.threads,
-      members: reconciledMembers,
-      avatars: buildAvatars(reconciledMembers),
-      errors,
-    });
+    this.commit(
+      {
+        loading: false,
+        status,
+        threads: threads?.threads ?? this.snapshot.threads,
+        members: reconciledMembers,
+        avatars: buildAvatars(reconciledMembers),
+        errors,
+      },
+      // Only this refresh's own members read proves its roster.
+      { rosterRead: members !== null },
+    );
   }
 
   /** `expectedGatewayUrl`: a linked thread's captured Gateway. The backend

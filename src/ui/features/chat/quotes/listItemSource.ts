@@ -56,10 +56,12 @@ export type MessageListSource = {
 const LINE_BREAK = /\r\n|\r|\n/;
 const MARKER = /^([ \t]*)([-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
 
-// Whether any token, at any depth, is raw HTML (a whole HTML section or an inline tag).
+// Whether any token, at any depth, is raw HTML (a whole HTML section or an
+// inline tag) or a table (whose cells this walk does not read: a list holding
+// one is not proved, so none of its items is offered).
 function holdsHtml(tokens: readonly Token[] | undefined): boolean {
   for (const token of tokens ?? []) {
-    if (token.type === "html") return true;
+    if (token.type === "html" || token.type === "table") return true;
     const nested = token as Token & { tokens?: Token[]; items?: Token[] };
     if (holdsHtml(nested.tokens) || holdsHtml(nested.items)) return true;
   }

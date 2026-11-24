@@ -61,6 +61,8 @@ export type NexusConversationIdentity = Readonly<{
   agentId?: string;
   /** The source visit the shown transcript was read in (ChatIdentityContract.sourceKey). */
   sourceKey?: string;
+  /** That visit as the store holds it now (ChatIdentityContract.sourceKeyNow). */
+  sourceKeyNow?(): string | undefined;
 }>;
 
 export function deriveNexusConversationIdentity(input: {
@@ -696,6 +698,9 @@ export class NexusUi {
   }
 
   private notifyIdentity(): void {
+    // Another operator identity is another source authority: the store
+    // advances its source epoch (list item answers of the old one retire).
+    this.store.noteAuthorityChange();
     for (const listener of this.identityListeners) listener();
   }
 

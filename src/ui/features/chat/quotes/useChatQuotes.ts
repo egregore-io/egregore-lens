@@ -41,6 +41,13 @@ function itemOwnerOf(contract: ChatContract): string | null {
   return sourceKey ? `${contract.core.identity.chatId}\u0000${sourceKey}` : null;
 }
 
+/** Whether the visit this contract was drawn for is still the owner's visit NOW. */
+function stillBound(contract: ChatContract): boolean {
+  const identity = contract.core.identity;
+  if (!identity.sourceKey) return false;
+  return identity.sourceKeyNow ? identity.sourceKeyNow() === identity.sourceKey : true;
+}
+
 /**
  * What one send carries, captured once: the quote blocks and answers it is
  * composed from are exactly the ones it clears when it is accepted.
@@ -74,7 +81,7 @@ export function withChatQuotes(
   const itemOwner = itemOwnerOf(contract);
   const owned = (): ChatQuotePayload => {
     const payload = capture();
-    const ownItems = itemOwner !== null && payload.itemOwner === itemOwner;
+    const ownItems = itemOwner !== null && payload.itemOwner === itemOwner && stillBound(contract);
     return {
       chatId,
       quotes: payload.chatId === chatId ? payload.quotes : NO_QUOTES,
@@ -211,7 +218,8 @@ export function useChatQuotes({
     (from: Element, messageId: string, item: ListItemSourceText) => {
       const current = live.current;
       const owner = current.itemOwner;
-      if (owner === null) return;
+      // A click counts only in the visit the owner holds now.
+      if (owner === null || !stillBound(current.contract)) return;
       const rowId = from.closest(`[${CHAT_ROW_ATTRIBUTE}]`)?.getAttribute(CHAT_ROW_ATTRIBUTE) ?? null;
       const row = rowId ? messageRow(rowId) : undefined;
       if (!row || !rowId) return;

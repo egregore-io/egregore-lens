@@ -246,6 +246,43 @@ export function scanReferences(text: string, limit = REFERENCE_LINK_LIMIT): Refe
   return kept;
 }
 
+// Markdown text as its parsed text nodes can read it: backslash escapes of
+// ASCII punctuation dropped, character references decoded. Scanning this
+// finds every reference any parse of the source could link (and more).
+const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~])/g;
+const CHARACTER_REFERENCE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g;
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+function readableText(markdown: string): string {
+  return markdown
+    .replace(MARKDOWN_ESCAPE, "$1")
+    .replace(CHARACTER_REFERENCE, (whole, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
+      if (name) return NAMED[name] ?? whole;
+      const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex ?? "", 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    });
+}
+
+/**
+ * An upper bound of the references one Markdown text could link, counted up
+ * to `limit` (the scan stops there): every kind's matches in the readable
+ * text, before any URL, path or code is set aside. When it is at most the
+ * bound, no rendering of the text can link more than the bound in total.
+ */
+export function referenceCandidateCount(markdown: string, limit = REFERENCE_LINK_LIMIT + 1): number {
+  if (!markdown) return 0;
+  const text = readableText(markdown);
+  // A code span that is exactly a path links in documents: count every code span opening on a path.
+  let count = Math.min(text.match(/`+\s*\//g)?.length ?? 0, limit);
+  if (count >= limit) return limit;
+  for (const kind of kinds.values()) {
+    if (!kind.scan) continue;
+    count += Math.min(kind.scan(text, limit - count).length, limit - count);
+    if (count >= limit) return limit;
+  }
+  return count;
+}
+
 export type ReferenceMarkdownOptions = {
   /** A code span that is exactly a file path becomes a link (documents); chat keeps it literal. */
   pathsInCode?: boolean;

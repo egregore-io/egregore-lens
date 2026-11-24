@@ -212,6 +212,8 @@ def _project_status_digest_payload(project_id: str) -> ProjectStatusDigestResult
                 "id": item.get("id"),
                 "title": item.get("title"),
                 "status": item.get("status"),
+                # The KIND of the column it is in (C37): a custom column's id says nothing.
+                "kind": item.get("_kind"),
                 "priority": item.get("priority"),
                 "waiting_on": (item.get("metadata") or {}).get("waiting_on"),
             }

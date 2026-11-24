@@ -1180,4 +1180,38 @@ describe("successor 4: the click's exact link, the whole chosen set, the local g
     await flush(); await flush();
     expect(await stopped(th.id, host)).toEqual(NOTHING);
   });
+
+  it("sweep: a saved row's Send to a registered member keeps the clicked link: replaced during its proof read, nothing is admitted", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(BOB));
+    const port = createRuntimeCommentsPort(domainCommentsRuntime())!;
+    const read = port.listRecipientContext!.bind(port);
+    let arm = false;
+    let held = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const adapter: CommentsPort = {
+      ...port,
+      listRecipientContext: async (...args: Parameters<NonNullable<typeof port.listRecipientContext>>) => {
+        const result = await read(...args);
+        if (arm) { held += 1; await gate; }
+        return result;
+      },
+    };
+    const host = delivery();
+    const { rerender } = panel(host, adapter);
+    const action = await screen.findByRole("button", { name: "Send TH-1#1 to bob" });
+    arm = true;
+    fireEvent.click(action);
+    await waitFor(() => expect(held).toBeGreaterThan(0));
+    const relinked = delivery({ targets: [TRISHA, BOB_L2, RAY] });
+    rerender(rerendered(relinked, adapter));
+    await flush();
+    arm = false;
+    await act(async () => release());
+    await flush(); await flush();
+    await waitFor(() => expect(rowIssues().some((text) => RESELECT.test(text))).toBe(true));
+    expect({ admits: wire("comments.entry_admit").length, sends: host.send.mock.calls.length + relinked.send.mock.calls.length })
+      .toEqual({ admits: 0, sends: 0 });
+  });
 });

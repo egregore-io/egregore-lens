@@ -141,13 +141,22 @@ derived from the subject at creation that never changes afterwards.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
   source view) and the chosen lines' text as `anchor`.
-  Project: `projectId` when given, else the project whose linked workspace
-  folder (C44) holds the path, deepest first (string rules, no file I/O).
-  A `file` thread with neither has no project until a recipient is first
-  added (`comments.recipient_add`): that recipient's project, if it exists,
-  becomes the thread's, once, and is never changed after (the file reader
-  offers the active project's agents for a file in no linked folder). A
-  task thread never takes a project this way.
+  Project: the project the file belongs to, whatever project the reader
+  names: an existing project whose own Lens folder (`<data home>/projects/
+  <id>/`, its Nerve Center) holds the path; else the project whose linked
+  workspace folder (C44) holds it, deepest first (string rules on the data
+  home as Lens resolved it and the stored paths, no file I/O). Only a file
+  in no project takes the `projectId` given (the reader's active project).
+  `comments.file_observe` reports the same project (`project_id`: null
+  only when the file is in none).
+  A `file` thread with no project (a file in none, or one saved before its
+  file had an owner, such as a Nerve Center document before that rule) has
+  none until a recipient is first added (`comments.recipient_add`). In
+  that same transaction the store resolves the file's owner now: when the
+  file has one, a first recipient of any other project is refused before
+  anything is written, and the owner becomes the thread's project; when it
+  has none, the recipient's project (if it exists) does. Either way once,
+  never changed after. A task thread never takes a project this way.
   The subject is the placement as captured and never changes. Where the
   comment is NOW is the thread's `file_anchor` (`{start_line, end_line,
   state, change_id, change_ref, updated_at}`, table `file_comment_anchors`):

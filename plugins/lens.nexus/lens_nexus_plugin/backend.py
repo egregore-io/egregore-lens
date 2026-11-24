@@ -31,7 +31,7 @@ import httpx
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.errors import NexusAuthError, NexusProtocolError
-from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, submission_scope
+from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
 
@@ -2242,21 +2242,38 @@ class NexusBackend:
             bearer=self._scoped_bearer(gateway), human_cookie=cookie,
             csrf_token=csrf, gateway=gateway))
 
+    def _dismissal_viewer(self, gateway: str) -> str:
+        """Who a dismissal belongs to: this Gateway and its operator.
+
+        The proved local operator (login and whoami: name and project) keeps
+        their dismissals across restarts and token rotation; its access token
+        is minted again on every start, so a credential digest never matched
+        after a restart. Explicit credentials, or an operator whose identity
+        is not proved, keep the narrower credential digest. Never exposed.
+        """
+        scope = getattr(self, "_control_scope", None)
+        if (not self._has_explicit_credentials() and scope is not None and scope.gateway == gateway
+                and scope.generation == self._session_source_generation):
+            identity = self._control_auth.identity(scope)
+            if identity is not None:
+                return dismissal_viewer(gateway, ["local-operator", identity[0], identity[1]])
+        return dismissal_viewer(gateway, ["credentials", self._submission_scope(gateway)])
+
     async def queue_dismiss(
         self, body: NexusQueueDismissArgs, app_handle: "AppHandle"
     ) -> NexusQueueDismissResult:
-        """Persist viewport cleanup only; never call a runtime mutation."""
+        """Persist the user's acknowledgement only; never call a runtime mutation."""
         client = await self._nexus()
         gateway = client.configured_gateway
         generation = client.sessions.source_generation
         if gateway != body.gateway.rstrip("/") or generation != body.source_generation:
             raise PluginCommandError("Dismissal source changed", kind="user")
         self._require_portable_session_write_auth(gateway)
-        scope = self._submission_scope(gateway)
+        viewer = self._dismissal_viewer(gateway)
         journal = SubmissionJournal(self._host.storage_dir)
-        journal.dismiss(scope, body.agent_id, body.session_id,
-                        body.command_id, body.client_message_id)
-        selector = {"commandId": body.command_id}
+        journal.dismiss(viewer, body.agent_id, body.session_id, body.command_id,
+                        body.client_message_id, body.evidence, now=int(time.time() * 1000))
+        selector = {"commandId": body.command_id, "evidence": body.evidence}
         if body.client_message_id is not None:
             selector["clientMessageId"] = body.client_message_id
         return NexusQueueDismissResult(sourceGeneration=generation,
@@ -2339,7 +2356,7 @@ class NexusBackend:
             raise PluginCommandError("Recovery authentication changed", kind="user")
         return NexusSubmissionRecoveryResult(sourceGeneration=generation,
             sessionId=body.session_id, entries=entries,
-            dismissed=journal.dismissed(scope, body.agent_id, body.session_id, selectors))
+            dismissed=journal.dismissed(self._dismissal_viewer(gateway), body.agent_id, body.session_id, selectors))
 
     @staticmethod
     def _validate_session_reply(

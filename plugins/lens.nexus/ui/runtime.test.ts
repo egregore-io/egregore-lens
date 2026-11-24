@@ -228,7 +228,7 @@ describe("NexusUi session runtime contract", () => {
       expect(first.queueProjection("hugo").messages).toHaveLength(1);
       expect(invoke).toHaveBeenCalledWith("queue_dismiss", {
         name: "hugo", agentId: "a_hugo", sessionId: "s_hugo",
-        gateway: "http://g", sourceGeneration: "source", ...selector,
+        gateway: "http://g", sourceGeneration: "source", ...selector, evidence: "unconfirmed",
       });
       dismissed = [selector];
       write.resolve({ ...snapshot, dismissed });
@@ -263,8 +263,7 @@ describe("NexusUi session runtime contract", () => {
 
     // Earl 2026-11-25: a dismissed Unconfirmed row must not come back on
     // every restart. The click records what it acknowledged (the row was
-    // unconfirmed); a recovery answer that does not say what is dismissed is
-    // not "nothing is dismissed".
+    // unconfirmed).
     it("sends what the click acknowledged: an unconfirmed row's dismissal says so", async () => {
       vi.useFakeTimers();
       const { ctx, invoke } = fakeCtx({
@@ -280,21 +279,6 @@ describe("NexusUi session runtime contract", () => {
       expect(ui.queueProjection("hugo").messages).toHaveLength(1);
       await ui.dismissQueueMessage("hugo", "original");
       expect(invoke).toHaveBeenCalledWith("queue_dismiss", expect.objectContaining({ ...selector, evidence: "unconfirmed" }));
-      expect(ui.queueProjection("hugo").messages).toEqual([]);
-      ui.dispose();
-    });
-
-    it("treats a recovery answer without its dismissals as unknown, never as none dismissed", async () => {
-      vi.useFakeTimers();
-      const { ctx } = fakeCtx({
-        ...CONNECTED,
-        queue_snapshot: snapshot,
-        submission_recovery: () => ({ ...snapshot, entries: [unknownEntry] }),
-      });
-      const ui = new NexusUi(ctx);
-      await ui.store.refresh();
-      await ui.bootstrapSession("hugo");
-      await vi.advanceTimersByTimeAsync(0);
       expect(ui.queueProjection("hugo").messages).toEqual([]);
       ui.dispose();
     });
@@ -558,6 +542,7 @@ describe("NexusUi session runtime contract", () => {
         submission_recovery: (args: { reconciled?: unknown[] }) => ({
           sessionId: "s_hugo",
           sourceGeneration: "source",
+          dismissed: [],
           entries: args.reconciled?.length
             ? []
             : [

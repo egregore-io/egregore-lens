@@ -802,6 +802,7 @@ def test_forbidden_git_calls_never_start_a_process(home: Path, monkeypatch: pyte
         ("log", ("--", "logs/run.log"), {}),
         ("check-ignore", ("--stdin",), {}),
         ("cat-file", ("-p", ZERO), {}),
+        ("cat-file", ("blob", ZERO), {}),  # reading blobs back is only for Lens's own sibling
         ("log", ("-c", "core.pager=sh"), {}),
         ("log", (), {"git_dir": home.parent / "other" / fx.GIT_DIR}),
         ("log", (), {"git_dir": home / "sub" / fx.GIT_DIR}),

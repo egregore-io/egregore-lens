@@ -404,7 +404,9 @@ def _write_args(subcommand: str, args: list[str], kind: str, index_file: Path | 
     if subcommand == "cat-file":
         if len(args) == 2 and args[0] in ("-e", "-t", "-s") and _REV.match(args[1]):
             return args
-        raise _forbid("git cat-file runs only with -e, -t or -s")
+        if len(args) == 2 and args[0] == "blob" and _OID.match(args[1]) and kind == "sibling":
+            return args  # Lens reading back a blob of the repository it is building
+        raise _forbid("git cat-file runs only with -e, -t or -s, and as `blob <id>` in Lens's own sibling")
     raise _forbid(f"git {subcommand} is not on Lens's list")  # pragma: no cover - guarded by _WRITES
 
 
@@ -1371,9 +1373,16 @@ def _write_new(dir_fd: int, name: str, data: bytes) -> None:
 class _Stage:
     """Lens's own temporary sibling, pinned by a descriptor held from just after it was made.
 
-    While the descriptor is open the folder's inode cannot be reused, so
-    device and inode read through it identify the folder through
-    publication and clean-up, with or without a birth time.
+    What the descriptor guarantees starts when it is acquired: it is
+    opened by name right after mkdir and checked once against the name.
+    If someone replaced the name in between, it pins their folder, and the
+    proof before publication fails because their folder lacks what Lens
+    wrote. From acquisition on, while it is open, the folder's inode cannot
+    be reused, so device and inode read through it identify the folder
+    through publication and clean-up, with or without a birth time, and
+    every write Lens makes itself goes through it. git writes by path; what
+    git wrote is read back through the descriptor and through git before
+    the rename.
     """
 
     name: str
@@ -1416,8 +1425,12 @@ def _remove_own(home_fd: int, stage: _Stage) -> str:
     """Remove this run's own stage, only while its name still names the pinned folder. Returns a note.
 
     The contents are removed through the held descriptor, so nothing
-    outside the pinned folder is touched; the folder itself is removed by
-    name only after one more identity check.
+    outside the pinned folder is touched. The folder itself is removed by
+    name after one more identity check, and that last rmdir is not
+    conditional on identity at the instant it runs: if an unrelated rename
+    puts another empty folder under the name between the check and the
+    rmdir, that empty folder is removed. Only an empty folder can be lost
+    this way.
     """
     def is_ours() -> bool | None:
         try:
@@ -1640,7 +1653,12 @@ def _prove_stage(
         raise incomplete("HEAD does not name main")
     lens_fd = _open_dir_at(fd, "lens")
     try:
-        written = _read_at(lens_fd, "ledger.jsonl", None, 8 * 1024 * 1024, "lens/ledger.jsonl")
+        # Confirmed absence (ENOENT) and a regular file are told apart from
+        # everything else: a folder, a link or a fifo is neither.
+        receipt_entry = _lstat_at(lens_fd, "ledger.jsonl", "lens/ledger.jsonl")
+        written = None
+        if receipt_entry is not None and stat.S_ISREG(receipt_entry.st_mode) and receipt_entry.st_nlink == 1:
+            written = _read_at(lens_fd, "ledger.jsonl", receipt_entry, 8 * 1024 * 1024, "lens/ledger.jsonl")
     finally:
         os.close(lens_fd)
     has_index = _lstat_at(fd, "index", "index") is not None
@@ -1652,8 +1670,8 @@ def _prove_stage(
                 raise
         else:
             raise incomplete("main is not unborn")
-        if has_index or written is not None or _lstat_at(fd, "packed-refs", "packed-refs") is not None:
-            raise incomplete("set-up holds an index, a receipt or packed refs")
+        if has_index or receipt_entry is not None or _lstat_at(fd, "packed-refs", "packed-refs") is not None:
+            raise incomplete("set-up holds an index, something at the receipt's path, or packed refs")
         return
     if not has_index:
         raise incomplete("no index")
@@ -1687,15 +1705,21 @@ def _prove_stage(
         index_rows.append((path, mode, oid))
     if sorted(index_rows) != want:
         raise incomplete("the stage-0 index")
-    objects_fd = _open_dir_at(fd, "objects")
-    try:
-        for _path, _mode, oid in want:
-            if _lstat_at(objects_fd, f"{oid[:2]}/{oid[2:]}", "a page's object") is None:
-                raise incomplete("a page's object")
-    finally:
-        os.close(objects_fd)
-    if written != _receipt_lines(baseline.receipt):
-        raise incomplete("the enrollment receipt")
+    # Every distinct approved blob, read back by git as a blob: its bytes must hash to its id and to the
+    # approved SHA-256. A name in objects/ proves nothing; two pages with the same bytes share one blob.
+    approved: dict[str, str] = {}
+    for path, _mode, oid, sha256 in baseline.rows:
+        if approved.setdefault(oid, sha256) != sha256:
+            raise incomplete(f"two approved digests for one object ({path})")
+    for oid, sha256 in sorted(approved.items()):
+        try:
+            data = runner.run("cat-file", "blob", oid, git_dir=sibling)
+        except GitFailed as exc:
+            raise incomplete(f"git cannot read {oid} as a blob: {exc.detail}") from exc
+        if _blob_id(data, len(oid)) != oid or hashlib.sha256(data).hexdigest() != sha256:
+            raise incomplete(f"the blob {oid} does not hold the approved bytes")
+    if written is None or written != _receipt_lines(baseline.receipt):
+        raise incomplete("the enrollment receipt, as a regular file with exactly what was written")
 
 
 def _build(

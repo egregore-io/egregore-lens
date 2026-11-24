@@ -170,6 +170,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C45 second pin, after Bob's hold at 9c95b30e on the final
+  check (same branch, not landed): before the rename every distinct
+  approved blob is read back by git as a blob (`cat-file blob`, sibling
+  only) and must hash to its id and to the approved SHA-256; the
+  enrollment receipt must be a regular file with exactly what was written;
+  set-up requires a confirmed absence at the receipt's path. Section 4
+  now says what the stage descriptor guarantees from its acquisition, and
+  that the last by-name `rmdir` is not identity-conditional against an
+  unrelated concurrent rename.
+
 - 2026-11-24 — C45 second pin revised after Bob's hold at aa05b964 (same
   branch, not landed). Birth time: a `statx` failure is an inspection
   failure, never "unsupported"; where no birth time is kept for the home

@@ -437,11 +437,17 @@ source `baseline`.
   refused, nothing built). A file system that rejects the flag at
   publication (`EINVAL`) is refused the same way, after Lens removes its
   own sibling.
-- The sibling is opened right after it is made, and that descriptor is
-  held until the run ends: while it is open the folder's inode cannot be
-  reused, so its device and inode identify it through publication and
-  clean-up. If it cannot be opened, the result names the folder, says it
-  is left for a person, and stops; it never says nothing was written.
+- The sibling is opened by name right after it is made, checked once
+  against the name, and that descriptor is held until the run ends. Its
+  guarantee starts at that acquisition: if the name was replaced between
+  mkdir and the open, the descriptor pins the replacement, and the proof
+  before the rename fails because it lacks what Lens wrote. From then on
+  the folder's inode cannot be reused while the descriptor is open, so
+  device and inode read through it identify the folder through
+  publication and clean-up; Lens's own writes go through it, and what git
+  writes by path is read back through it and through git. If it cannot be
+  opened, the result names the folder, says it is left for a person, and
+  stops; it never says nothing was written.
 - Inside the sibling: `init -q --template=` (no hooks, samples or
   template excludes); `core.worktree`, which git writes for a git dir
   outside `<home>/.git`, is dropped so the published repository is an
@@ -469,15 +475,24 @@ source `baseline`.
   no receipt. Enrollment: HEAD names `main`, `main` is the baseline
   commit, whose tree, parents (none) and identities are the promised ones;
   the tree and the stage-0 index hold exactly the approved entries; every
-  page's object is present; the receipt is exactly the one written.
+  distinct approved blob, read back by git as a blob (`cat-file blob`),
+  hashes to its object id and to the approved SHA-256 (a blob two pages
+  share is read once); the receipt is a regular file holding exactly what
+  was written. For set-up, nothing may exist at the receipt's path: only
+  a confirmed absence counts, and a folder, link or fifo there is
+  incomplete.
   Anything less is incomplete and never published. An edit after this
   last look and before the rename is not prevented: the baseline still
   holds the approved bytes, and git reports the page as modified.
 - After the rename, `.git` must be the held folder; if it is not, the
   result says so and Lens leaves what was published as it is.
 - A failure that is an `Exception` removes only this run's own sibling,
-  and only while its name still names the held folder (the contents are
-  removed through the held descriptor); a process that dies leaves it.
+  and only while its name still names the held folder: the contents are
+  removed through the held descriptor; the folder itself is removed by
+  name after one more check, and that last `rmdir` is not conditional on
+  identity at the instant it runs, so an unrelated rename that puts
+  another empty folder under the name between the check and the `rmdir`
+  loses that empty folder. A process that dies leaves the sibling.
 
 **Failure model.** Before step 4 nothing is published: a process that dies
 leaves only the sibling, which is no one's repository. The inventory then
@@ -771,7 +786,8 @@ take no lock and never retry, recover or publish.
   `update-index -q --refresh` may record stat data in the index being
   built, and Lens's proof of the result may read the sibling whole
   (`ls-tree -r -z --full-tree <tree>`, `ls-files -s -z`, `log
-  --max-count=1 --format=... <commit>`); capture and finish:
+  --max-count=1 --format=... <commit>`, `cat-file blob <id>`); capture and
+  finish:
   `hash-object -w --no-filters --stdin`,
   `read-tree`/`write-tree` (a Lens index file only), `update-index --add
   --cacheinfo` and `update-index --force-remove` (a Lens index file, one

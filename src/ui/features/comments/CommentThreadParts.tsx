@@ -81,6 +81,7 @@ import {
   targetStateWord,
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
+import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 
 /**
  * Marks density (a narrow side panel): words that repeat what an icon,
@@ -497,7 +498,7 @@ export function CommentEntryRow({
           </span>
         </span>
       </div>
-      <p className="lens-comments-body">{entry.body}</p>
+      <p className="lens-comments-body"><ReferenceText text={entry.body} /></p>
       {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
   );

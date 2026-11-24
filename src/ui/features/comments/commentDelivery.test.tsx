@@ -311,6 +311,104 @@ describe("CommentThreads: choosing who a comment goes to", () => {
   });
 });
 
+describe("CommentThreads: the recipient control in the compact panel (file and document comments)", () => {
+  const RAY: CommentDeliveryTarget = {
+    linkId: "link-r",
+    label: "ray",
+    recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_ray" },
+    state: "online",
+  };
+  const compact = (host: CommentDelivery) => (
+    <CommentThreads subject={subject} delivery={host} presentation="discussion" marks />
+  );
+  async function openPicker() {
+    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
+    return screen.findByRole("group", { name: "Send to" });
+  }
+  const checkbox = (group: HTMLElement, name: string) => within(group).getByRole("checkbox", { name }) as HTMLInputElement;
+
+  it("shows who it goes to (the project manager by default), listed first and marked", async () => {
+    const host = delivery({ targets: [BOB, RAY, TRISHA], projectManagerLinkId: TRISHA.linkId });
+    render(compact(host));
+    const control = await screen.findByRole("button", { name: /^Change recipient/ });
+    expect(control.textContent).toContain("trisha");
+    const group = await openPicker();
+    const names = within(group).getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"));
+    expect(names).toEqual(["trisha", "bob", "ray"]);
+    expect(checkbox(group, "trisha").checked).toBe(true);
+    expect(checkbox(group, "bob").checked).toBe(false);
+    expect(within(group).getByTitle("Project manager")).toBeTruthy();
+  });
+
+  it("sends to one other chosen agent instead", async () => {
+    const host = delivery({ targets: [TRISHA, BOB, RAY], projectManagerLinkId: TRISHA.linkId });
+    render(compact(host));
+    const group = await openPicker();
+    fireEvent.click(checkbox(group, "trisha"));
+    fireEvent.click(checkbox(group, "ray"));
+    fireEvent.keyDown(group, { key: "Escape" });
+    expect((await screen.findByRole("button", { name: /^Change recipient/ })).textContent).toContain("ray");
+    await startThread("For Ray", "Send to ray");
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(host.send.mock.calls[0][0]).toEqual(RAY);
+    expect(wire("comments.entry_admit")).toHaveLength(1);
+  });
+
+  it("sends one comment to several chosen agents in one admission", async () => {
+    const host = delivery({ targets: [TRISHA, BOB, RAY], projectManagerLinkId: TRISHA.linkId });
+    render(compact(host));
+    const group = await openPicker();
+    fireEvent.click(checkbox(group, "ray"));
+    fireEvent.keyDown(group, { key: "Escape" });
+    await startThread("For both", "Send to trisha and ray");
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls.map((call) => call[0].label).sort()).toEqual(["ray", "trisha"]);
+    const admits = wire("comments.entry_admit");
+    expect(admits).toHaveLength(1);
+    expect((admits[0]!.recipients as unknown[]).length).toBe(2);
+    const keys = host.send.mock.calls.map((call) => call[1].key);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  it("an existing thread shows its recipients on the same control; changing them adds the new one and sends there", async () => {
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await addCommentRecipient(thread.id, {
+      project_id: "p1", kind: BOB.recipient.kind, source: BOB.recipient.source, target_id: BOB.recipient.targetId,
+    });
+    const host = delivery({ targets: [TRISHA, BOB, RAY], projectManagerLinkId: TRISHA.linkId });
+    render(compact(host));
+    const control = await waitFor(() => {
+      const button = screen.getByRole("button", { name: /^Change recipient/ });
+      expect(button.textContent).toContain("bob");
+      return button;
+    });
+    fireEvent.click(control);
+    const group = await screen.findByRole("group", { name: "Send to" });
+    expect(checkbox(group, "bob").checked).toBe(true);
+    fireEvent.click(checkbox(group, "bob"));
+    fireEvent.click(checkbox(group, "ray"));
+    fireEvent.keyDown(group, { key: "Escape" });
+    const draft = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(draft, { target: { value: "Ray, take this" } });
+    fireEvent.keyDown(draft, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(host.send.mock.calls[0][0]).toEqual(RAY);
+    expect(wire("comments.recipient_add").map((args) => (args.recipient as { target_id: string }).target_id)).toContain("a_ray");
+  });
+
+  it("Save only when nothing is chosen", async () => {
+    const host = delivery({ targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId });
+    render(compact(host));
+    const group = await openPicker();
+    fireEvent.click(checkbox(group, "trisha"));
+    fireEvent.keyDown(group, { key: "Escape" });
+    await startThread("Just a note", "Save comment");
+    await flush();
+    await flush();
+    expect(host.send).not.toHaveBeenCalled();
+  });
+});
+
 describe("CommentThreads: sending to an agent", () => {
   it("shows sending, then the receipt; the agent gets the exact message with a stable key", async () => {
     let answer: (outcome: CommentDeliveryOutcome) => void = () => undefined;

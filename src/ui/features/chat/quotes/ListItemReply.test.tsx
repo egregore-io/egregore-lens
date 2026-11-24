@@ -106,8 +106,8 @@ describe("list item reply buttons", () => {
     expect(added).toEqual([
       { start: 3, end: 3, depth: 1, marker: "1.", text: "1. Ship the fix now (see /home/x/a.ts)" },
       { start: 4, end: 4, depth: 1, marker: "2.", text: "2. Hold for Bob" },
-      { start: 5, end: 5, depth: 2, marker: "-", text: "2. Hold for Bob\n   - nested a" },
-      { start: 6, end: 6, depth: 2, marker: "-", text: "2. Hold for Bob\n   - nested b" },
+      { start: 5, end: 5, depth: 2, marker: "-", parentStart: 4, text: "2. Hold for Bob\n   - nested a" },
+      { start: 6, end: 6, depth: 2, marker: "-", parentStart: 4, text: "2. Hold for Bob\n   - nested b" },
       { start: 7, end: 7, depth: 1, marker: "3.", text: "3. Revert the references merge" },
       { start: 11, end: 11, depth: 1, marker: "-", text: "- [ ] task item" },
       { start: 12, end: 16, depth: 1, marker: "-", text: "- with code:\n\n  ```ts\n  const x = 1;\n  ```" },
@@ -138,6 +138,8 @@ describe("list item reply buttons", () => {
       item.classList.remove(...rendererOwn);
       if (item.classList.length === 0) item.removeAttribute("class");
     }
+    // The same for the quote, which marks what it holds as quoted words.
+    for (const quote of expected.querySelectorAll("blockquote")) quote.removeAttribute("class");
     mount({ enabled: false });
     await waitFor(() => expect(screen.getByTestId("body").querySelectorAll("li").length).toBeGreaterThan(0));
     const drawn = screen.getByTestId("body");

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext, SurfaceRender } from "./plugin-api";
 import plugin from "./index";
+import { NexusStore } from "./store";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -52,6 +53,7 @@ async function harness(options: {
   threads?: Record<string, Entry[]>;
   dms?: Record<string, Entry[]>;
   post?: (args: Record<string, unknown>) => Promise<unknown>;
+  gateway?: () => string;
 } = {}) {
   const threads = options.threads ?? { Nexus: [entry("m_7c41d2e9", "trisha", AT, LIST)] };
   // History is answered once the roster is: an author is proved an agent only
@@ -67,7 +69,7 @@ async function harness(options: {
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status":
-        return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://gateway" };
+        return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: options.gateway?.() ?? "http://gateway" };
       case "members":
         setTimeout(rosterServed, 0);
         return {
@@ -157,6 +159,72 @@ afterEach(() => {
 });
 
 describe("answering an agent's list item by item", () => {
+  it("probe Gateway same-name", async () => {
+    let gateway = "http://A";
+    const accepted: unknown[] = [];
+    const threads = { Nexus: [entry("m_A", "trisha", AT, LIST)] };
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    const { Surface } = await harness({ gateway: () => gateway, threads, post: async (args) => { accepted.push({ gateway, ...args }); return { ok: true } } });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [first] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "private A answer" } });
+    const store = refresh.mock.contexts[0] as NexusStore;
+    gateway = "http://B";
+    threads.Nexus = [entry("m_B", "trisha", AT, "Gateway B post:\n\n- replacement")];
+    await act(async () => { await store.refresh(); store.applyBusEvent({kind: "message", thread:"Nexus"}) });
+    await rowWith("Gateway B post:");
+    fireEvent.click(sendButton());
+    console.log("CROSS-SOURCE", accepted);
+    expect(accepted).toEqual([]);
+  });
+  it("review: a known agent's history row with no bus id is readable but offers no source-addressed replies",async()=>{
+    const {messageId:_,...missing}=entry("", "trisha", AT, LIST);
+    const {Surface}=await harness({threads:{Nexus:[missing as Entry]}});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const row=await rowWith("Three options for the build:");
+    expect(within(row).queryAllByRole("button",{name:/^Reply to item /})).toHaveLength(0);
+  });
+  it("review: selecting a valid slightly-more-indented nested sibling opens its answer",async()=>{
+    const {Surface}=await harness({threads:{Nexus:[entry("m_nested","trisha",AT,"Nested:\n\n- parent\n  - first\n   - second")]}});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const row=await rowWith("Nested:");
+    fireEvent.click(await within(row).findByRole("button",{name:"Reply to item - second"}));
+    expect(answers()).toHaveLength(1);
+  });
+  it("review: CRLF lists offer the same replies as LF lists",async()=>{
+    const {Surface}=await harness({threads:{Nexus:[entry("m_crlf","trisha",AT,LIST.replaceAll("\n","\r\n"))]}});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const row=await rowWith("Three options for the build:");
+    expect(within(row).queryAllByRole("button",{name:/^Reply to item /})).toHaveLength(3);
+  });
+  it("review: accepting an old post cannot clear an answer removed and re-added during the post", async () => {
+    const gate=deferred();
+    const { Surface,invoke }=await harness({post:()=>gate.promise.then(()=>({ok:true}))});
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const [first]=await itemButtons(await rowWith("Three options for the build:"));
+    const name="1. Ship the fix now";
+    fireEvent.click(first!);
+    fireEvent.change(answerFor(name),{target:{value:"before"}});
+    fireEvent.click(sendButton());
+    await waitFor(()=>expect(sent(invoke,"post")).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button",{name:"Remove reply to "+name}));
+    fireEvent.click(first!);
+    fireEvent.change(answerFor(name),{target:{value:"different answer"}});
+    await act(async()=>gate.resolve());
+    expect(answers().map(a=>a.value)).toEqual(["different answer"]);
+  });
+  it.each([{isComposing:true},{keyCode:229}])("review: an IME commit in the empty main composer must not post waiting answers %o",async (event)=>{
+    const { Surface,invoke }=await harness();
+    render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
+    const [first]=await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"),{target:{value:"still drafting"}});
+    const box=await screen.findByPlaceholderText("Message # Nexus…");
+    box.focus();
+    fireEvent.keyDown(box,{key:"Enter",...event});
+    expect(sent(invoke,"post")).toHaveLength(0);
+  });
   it("posts one message with each answer under its item, in source order, through the ordinary Send", async () => {
     const { Surface, invoke } = await harness();
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
@@ -179,6 +247,8 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]).toEqual({
       thread: "Nexus",
+      // Answers are posted only to the Gateway their transcript was read from.
+      expectedGatewayUrl: "http://gateway",
       message: [HEADER, "> 1. Ship the fix now", "", "yes, today", "", HEADER, "> 3. Revert the references merge", "", "no, keep it held"].join("\n"),
     });
     await waitFor(() => expect(answers()).toEqual([]));
@@ -414,5 +484,136 @@ describe("answering an agent's list item by item", () => {
     expect(sendButton(one).disabled).toBe(false);
     expect(answers(two)).toEqual([]);
     expect(sendButton(two).disabled).toBe(true);
+  });
+
+  it("pins Gateway replacement A → B → A: no answer crosses a source visit and no late acceptance clears another", async () => {
+    let gateway = "http://A";
+    const gate = deferred();
+    const accepted: Record<string, unknown>[] = [];
+    const threads = { Nexus: [entry("m_A", "trisha", AT, LIST)] };
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    const { Surface } = await harness({
+      gateway: () => gateway,
+      threads,
+      post: async (args) => {
+        accepted.push({ gateway, ...args });
+        await gate.promise;
+        return { ok: true };
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [first, second] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "sent on A" } });
+    fireEvent.click(second!);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(accepted).toHaveLength(1));
+    const store = refresh.mock.contexts[0] as NexusStore;
+    // A → B: the same channel name on another Gateway.
+    gateway = "http://B";
+    threads.Nexus = [entry("m_B", "trisha", AT, "Gateway B post:\n\n- replacement")];
+    await act(async () => {
+      await store.refresh();
+      store.applyBusEvent({ kind: "message", thread: "Nexus" });
+    });
+    await rowWith("Gateway B post:");
+    expect(answers()).toEqual([]);
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.keyDown(screen.getByPlaceholderText("Message # Nexus…"), { key: "Enter" });
+    // B → A: the first visit's waiting row does not come back.
+    gateway = "http://A";
+    threads.Nexus = [entry("m_A", "trisha", AT, LIST)];
+    await act(async () => {
+      await store.refresh();
+      store.applyBusEvent({ kind: "message", thread: "Nexus" });
+    });
+    const [again] = await itemButtons(await rowWith("Three options for the build:"));
+    expect(answers()).toEqual([]);
+    fireEvent.click(again!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "third visit" } });
+    // The first visit's post is accepted now: it clears nothing here.
+    await act(async () => gate.resolve());
+    expect(answers().map((box) => box.value)).toEqual(["third visit"]);
+    expect(accepted).toEqual([
+      {
+        gateway: "http://A",
+        thread: "Nexus",
+        expectedGatewayUrl: "http://A",
+        message: `${HEADER.replace("m_7c41d2e9", "m_A")}\n> 1. Ship the fix now\n\nsent on A`,
+      },
+    ]);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(accepted).toHaveLength(2));
+    expect(accepted[1]).toMatchObject({ gateway: "http://A", expectedGatewayUrl: "http://A" });
+    expect(String(accepted[1]!.message)).toContain("third visit");
+  });
+
+  it("answers by the parsed item: an unevenly indented nested sibling, a tab-indented child, a parent's own closing words", async () => {
+    const { Surface, invoke } = await harness({
+      threads: {
+        Nexus: [
+          entry("m_nested", "trisha", AT - 2_000, "Nested:\n\n- parent\n  - first\n   - second"),
+          entry("m_tab", "trisha", AT - 1_000, "Tabbed:\n\n- outer\n\t- inner"),
+          entry("m_close", "trisha", AT, "Closing:\n\n- step\n  - detail\n\n  Then report back"),
+        ],
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    fireEvent.click(await within(await rowWith("Nested:")).findByRole("button", { name: "Reply to item - second" }));
+    fireEvent.change(answerFor("- second"), { target: { value: "second answer" } });
+    fireEvent.click(await within(await rowWith("Tabbed:")).findByRole("button", { name: "Reply to item - inner" }));
+    fireEvent.change(answerFor("- inner"), { target: { value: "inner answer" } });
+    fireEvent.click(await within(await rowWith("Closing:")).findByRole("button", { name: "Reply to item - step" }));
+    fireEvent.change(answerFor("- step"), { target: { value: "step answer" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    const at = (id: string, when: number) =>
+      `> Quoting trisha in #Nexus, ${new Date(when).toISOString().slice(0, 10)} ${new Date(when).toISOString().slice(11, 16)} UTC, message ${id}:`;
+    expect(sent(invoke, "post")[0]!.message).toBe(
+      [
+        at("m_nested", AT - 2_000),
+        "> - parent",
+        ">    - second",
+        "",
+        "second answer",
+        "",
+        at("m_tab", AT - 1_000),
+        "> - outer",
+        "> \t- inner",
+        "",
+        "inner answer",
+        "",
+        at("m_close", AT),
+        "> - step",
+        ">",
+        ">   Then report back",
+        "",
+        "step answer",
+      ].join("\n"),
+    );
+  });
+
+  it("offers nothing inside an HTML blockquote, and answers a CRLF post exactly as its LF twin", async () => {
+    const { Surface, invoke } = await harness({
+      threads: {
+        Nexus: [
+          entry("m_html", "trisha", AT - 1_000, "Quoted for you:\n\n<blockquote>\n\n- quoted excerpt\n\n</blockquote>\n\nMine:\n\n- my own point"),
+          entry("m_crlf", "trisha", AT, LIST.replaceAll("\n", "\r\n")),
+        ],
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const html = await rowWith("Quoted for you:");
+    await within(html).findByRole("button", { name: "Reply to item - my own point" });
+    expect(within(html).getAllByRole("button", { name: /^Reply to item / })).toHaveLength(1);
+    expect(html.querySelector("blockquote li button")).toBeNull();
+    const [, second] = await itemButtons(await rowWith("Three options for the build:"));
+    fireEvent.click(second!);
+    fireEvent.change(answerFor("2. Hold for Bob"), { target: { value: "hold" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]!.message).toBe(
+      `${HEADER.replace("m_7c41d2e9", "m_crlf")}\n> 2. Hold for Bob\n\nhold`,
+    );
   });
 });

@@ -291,7 +291,7 @@ describe("which rows may offer list item replies", () => {
     metadata: {
       source: "nexus",
       author: { id: "s_trisha", name: "trisha", kind: "agent", harness: "claude" },
-      nexus: { mode: "thread", target: "Nexus", messageId: "m_7c41d2e9" },
+      nexus: { mode: "thread", target: "Nexus", messageId: "m_7c41d2e9", producerMessageId: "m_7c41d2e9" },
     },
   };
 
@@ -300,9 +300,18 @@ describe("which rows may offer list item replies", () => {
     expect(
       listItemAnswerProof({
         ...agentPost,
-        metadata: { ...agentPost.metadata, nexus: { mode: "dm", target: "trisha", messageId: "m_9" } },
+        metadata: { ...agentPost.metadata, nexus: { mode: "dm", target: "trisha", messageId: "m_9", producerMessageId: "m_9" } },
       }),
     ).toEqual({ messageId: "m_9" });
+  });
+
+  it("needs the producer's own message id, never a key Lens made up for a row without one", () => {
+    const meta = agentPost.metadata;
+    const synthesized = { mode: "thread", target: "Nexus", messageId: "history:2a:xyz" };
+    expect(listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: synthesized } })).toBeNull();
+    expect(
+      listItemAnswerProof({ ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, producerMessageId: "m_other" } } }),
+    ).toBeNull();
   });
 
   it("refuses what is not proved: his own posts, people, unknown authors, live or streaming rows, sessions, no message id", () => {

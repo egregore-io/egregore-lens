@@ -386,21 +386,32 @@ the same verbs):
     the literal id `done`. With no such column (or its columns not read),
     the gesture is refused and says so (the dashboard in its own line),
     before any side effect.
-  - **The coding panel's mirror.** The coding panel checks the done kind and
-    the owner again after each step of its task_list mirror. A column
-    re-kinded meanwhile is no completion. A partial mirror is rolled back and
-    said as it is.
+  - **The coding panel's mirror.** After each step of its task_list mirror,
+    the coding panel checks the owner, the ticket's CURRENT project (a ticket
+    moved to another project is never marked done from here) and the done
+    kind again. A column re-kinded meanwhile is no completion. A partial
+    mirror is rolled back and said as it is: the removal's OUTCOME decides
+    the words ("removed again" only for a confirmed removal; a refused or
+    unknown clean-up is said). Each ticket's board is its own scope ("" for
+    a ticket with no project).
   - **The plan-comment sync.** It creates and reopens in the board's fallback
     column, closes into its done-kind column, skips a ticket already
-    done-kind, writes nothing when the columns are not read, and writes
+    done-kind, writes nothing when the columns are not read, nothing to a
+    ticket that is now on another project (checked before any patch), and
     nothing once its project or visit is gone.
   - **Readers.** Rings and dots draw the KIND: a built-in id keeps its own
     stage only while its column keeps the built-in's kind. Waiting and
     dropped are read by kind too, never by the literal ids `blocked` or
-    `cancelled`.
-- **A delete takes its place in the write order.** A committed delete
-  supersedes every write of the same ticket sent BEFORE it (a late move reply
-  never puts it back), and nothing sent after it. A genuine same-id
+    `cancelled`. A missing or unrecognised local status is kept as it is
+    (never an invented `todo`) until the scope's columns resolve it.
+  - **The dashboard's optimistic tick.** It is keyed by the visit it was made
+    on, and cleared when its write settles after Lens moved on.
+- **A delete takes its place in the write order.** A delete's reply counts
+  only on the exact visit it was sent on, and only if no later write of the
+  ticket was applied meanwhile. Then, and only then, it supersedes every
+  write sent BEFORE it (a late move reply never puts the ticket back) and
+  the row leaves the cache. A stale reply (an A1 reply on A2, or one that
+  arrives after a same-id recreation) changes nothing. A genuine same-id
   recreation and its edits apply (wiki tickets use deterministic ids).
 - **Counting** goes through `countedActionItems` (core, via the host): the
   rail, the Overview widget and stats, and the dashboard's open and working

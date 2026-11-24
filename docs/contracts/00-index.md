@@ -169,6 +169,18 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-24 — C37 board successor 3 (Bob held fb0816ad).
+  - **Missing status:** a missing local status stays missing (no invented
+    "todo").
+  - **Delete replies:** a delete's reply counts only on its exact visit and
+    only before a later applied write, for both its order and the cache row.
+  - **Plan-comment sync:** it never patches a ticket now on another project.
+  - **Coding panel:**
+    - it resolves the ticket's current project before marking it done;
+    - it reports its clean-up by the removal's outcome;
+    - it reads a ticket with no project on its own board.
+  - **Dashboard:** its optimistic tick is keyed by visit.
+
 - 2026-11-24 — C37 board successor 2 (Bob held 920c3bf8).
   - **Opened controls** take their intent once, when they open, and keep it
     through rerenders: status menus, drags, the detail's edit form with

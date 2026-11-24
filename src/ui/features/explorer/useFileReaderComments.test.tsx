@@ -117,6 +117,20 @@ describe("the reader's comment panel", () => {
 });
 
 describe("file comment recipients", () => {
+  it("a retired visit's pending list cannot suppress the new visit's first project answer", async () => {
+    let finishOld!:()=>void, finishNew!:()=>void;
+    const first=portWith("p-old"), second=portWith("p-new",new Promise<void>(r=>{finishNew=r;}));
+    vi.mocked(first.listThreads).mockImplementation(async()=>{await new Promise<void>(r=>{finishOld=r;});return {threads:[],olderThreads:null};});
+    hoisted.port=first;
+    const {result,rerender}=renderReader();
+    await waitFor(()=>expect(first.listThreads).toHaveBeenCalled());
+    hoisted.port=second;
+    rerender();
+    await waitFor(()=>expect(second.observeFile).toHaveBeenCalledTimes(1));
+    await act(async()=>finishOld());
+    await act(async()=>finishNew());
+    expect((openPanel(result).delivery as unknown as {projectId:string}|null)?.projectId).toBe("p-new");
+  });
   it("does not reuse the first port's no-project answer on a second port which cannot observe the same path", async () => {
     const first = portWith(null);
     hoisted.port = first;

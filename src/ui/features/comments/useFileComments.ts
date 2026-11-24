@@ -88,12 +88,15 @@ export function useFileComments(
 
   const read = useCallback(async (owner: Visit) => {
     const { port: reader, path: shown } = owner;
-    if (!reader || !shown) return;
+    // A retired visit touches no counter and calls no port.
+    if (live.current !== owner || !reader || !shown) return;
     const mine = ++reads.current;
     const marks: FileCommentMark[] = [];
     let olderThan: number | undefined;
     try {
       do {
+        // Each next page only while this visit and this read are still the latest.
+        if (live.current !== owner || mine !== reads.current) return;
         const page = await reader.listThreads({ kind: "file", path: shown }, { entryLimit: 1, threadLimit: THREADS_PAGE, olderThan });
         for (const { thread, entries } of page.threads) marks.push({ thread, latest: entries.at(-1) ?? null });
         olderThan = page.olderThreads ?? undefined;
@@ -117,7 +120,9 @@ export function useFileComments(
    */
   const observe = useCallback(async (owner: Visit) => {
     const { port: observer, path: shown } = owner;
-    if (!observer || !shown || !observer.observeFile) return;
+    // A retired visit (its list answering after the switch) neither counts
+    // an observation, which would invalidate the live visit's, nor calls a port.
+    if (live.current !== owner || !observer || !shown || !observer.observeFile) return;
     const mine = ++observations.current;
     try {
       const result = await observer.observeFile(shown);
@@ -138,7 +143,11 @@ export function useFileComments(
   useEffect(() => {
     live.current = visit;
     hasMarks.current = false;
-    if (!visit.port || !visit.path) return () => { live.current = null; };
+    if (!visit.port || !visit.path) {
+      return () => {
+        if (live.current === visit) live.current = null;
+      };
+    }
     const { port: watched, path: shown } = visit;
     void read(visit).then(() => observe(visit));
     let unsubscribe: () => void = () => undefined;

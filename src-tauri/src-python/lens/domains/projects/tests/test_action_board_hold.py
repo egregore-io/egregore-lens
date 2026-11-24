@@ -129,7 +129,10 @@ def test_an_explicit_alias_is_refused_and_a_served_echo_keeps_the_stored_value(t
     assert _raw(tmp_path, ticket.id)[:2] == ("doing", "doing")
 
 
-def test_a_move_that_rewrites_a_stored_raw_value_reports_it(tmp_path: Path, events: Any) -> None:
+def test_a_move_resolves_the_actual_stored_id_in_the_destination(tmp_path: Path, events: Any) -> None:
+    # The stored id is unknown in Alpha (shown there as its start column) but
+    # is a real done column of Beta: moved to Beta it IS that column, with
+    # completion stamped and the change reported across the two kinds.
     a, b = _project("Alpha"), _project("Beta")
     real = _add(b, "Complete", "done").columns[-1].id
     ticket = _create(egregoreProjectId=a)
@@ -137,9 +140,22 @@ def test_a_move_that_rewrites_a_stored_raw_value_reports_it(tmp_path: Path, even
     assert (_list()[ticket.id].status, _list()[ticket.id].statusRaw) == ("todo", real)
     events.clear()
     moved = _update(ticket.id, {"egregoreProjectId": b})
-    assert (moved.status, moved.completedAt, _raw(tmp_path, ticket.id)[0]) == ("todo", None, "todo")
+    assert (moved.status, moved.statusRaw, _raw(tmp_path, ticket.id)[0]) == (real, None, real)
+    assert isinstance(moved.completedAt, int)
     assert events[-1][1]["statusChanged"] == {
-        "from": "todo", "to": "todo", "fromKind": "not_started", "toKind": "not_started", "fromRaw": real,
+        "from": "todo", "to": real, "fromKind": "not_started", "toKind": "done", "fromRaw": real,
+    }
+
+
+def test_a_move_that_must_rewrite_a_stored_raw_value_reports_it(tmp_path: Path, events: Any) -> None:
+    a, b = _project("Alpha"), _project("Beta")
+    ticket = _create(egregoreProjectId=a)
+    _store_raw_status(tmp_path, ticket.id, "nowhere")
+    events.clear()
+    moved = _update(ticket.id, {"egregoreProjectId": b})
+    assert (moved.status, _raw(tmp_path, ticket.id)[0]) == ("todo", "todo")
+    assert events[-1][1]["statusChanged"] == {
+        "from": "todo", "to": "todo", "fromKind": "not_started", "toKind": "not_started", "fromRaw": "nowhere",
     }
 
 

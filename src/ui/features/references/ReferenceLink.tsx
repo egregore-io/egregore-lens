@@ -3,6 +3,7 @@
 // names one (comment entries, board card text). Opening goes through the
 // reference's kind (one registry); it never replaces the view. A reference
 // whose kind cannot open it here stays plain text.
+import "./references.css";
 import { Fragment, type MouseEvent, type ReactNode } from "react";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";

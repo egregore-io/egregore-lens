@@ -464,7 +464,7 @@ def configure_signing_and_no_identity(home: Path, marker_dir: Path) -> None:
 
 
 def tree_snapshot(root: Path) -> dict[str, tuple[Any, ...]]:
-    """Every entry under root: kind, size, mtime_ns and content hash."""
+    """Every entry under root: kind, permission bits, and for files size, mtime_ns and content hash."""
     snap: dict[str, tuple[Any, ...]] = {}
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         for name in sorted(dirnames + filenames):
@@ -474,9 +474,12 @@ def tree_snapshot(root: Path) -> dict[str, tuple[Any, ...]]:
             if os.path.islink(full):
                 snap[rel] = ("link", os.readlink(full))
             elif full.is_dir():
-                snap[rel] = ("dir",)
+                snap[rel] = ("dir", stat.S_IMODE(st.st_mode))
             else:
-                snap[rel] = ("file", st.st_size, st.st_mtime_ns, hashlib.sha256(full.read_bytes()).hexdigest())
+                snap[rel] = (
+                    "file", stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns,
+                    hashlib.sha256(full.read_bytes()).hexdigest(),
+                )
     return snap
 
 
@@ -1027,3 +1030,310 @@ def many_pages(folder: Path, count: int) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     for n in range(count):
         (folder / f"p{n}.md").write_bytes(b"")
+
+
+# --- second implementation pin: set-up and enrollment (Bob, after CP1 passed at 07df00f9) ------
+
+# Section 3's block, copied from the contract text, not from the door.
+EXCLUDE_RULES = (
+    "/*",
+    "!/plans/",
+    "!/docs/",
+    "!/reports/",
+    "!/templates/",
+    "/plans/*",
+    "/docs/*",
+    "/reports/*",
+    "/templates/*",
+    "!/plans/*.md",
+    "!/docs/*.md",
+    "!/reports/*.md",
+    "!/templates/*.md",
+    "/plans/*.md/",
+    "/docs/*.md/",
+    "/reports/*.md/",
+    "/templates/*.md/",
+    "/plans/.*",
+    "/docs/.*",
+    "/reports/.*",
+    "/templates/.*",
+    "/plans/index.md",
+)
+EXPECTED_EXCLUDE_BLOCK = "\n".join((EXCLUDE_BEGIN, *EXCLUDE_RULES, EXCLUDE_END)) + "\n"
+UNKNOWN_WRITER = ("Unknown writer", "unknown@lens.invalid")
+LENS_COMMITTER = ("Lens", "lens@lens.invalid")
+
+
+def git_bytes(home: Path, *args: str) -> bytes:
+    """Independent test-side git on the folder's own repository: raw stdout bytes, nothing stripped."""
+    completed = subprocess.run(
+        [git_executable(), "-c", "core.hooksPath=/dev/null", f"--git-dir={home / GIT_DIR}", f"--work-tree={home}", *args],
+        cwd=str(home),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        env=_git_env({"GIT_CEILING_DIRECTORIES": str(home.parent)}, True),
+        timeout=20,
+        check=True,
+    )
+    return completed.stdout
+
+
+def tree_entries(home: Path, commit: str) -> dict[str, tuple[str, str, str]]:
+    """The commit's whole tree, recursively, as git reads it: path -> (mode, type, object)."""
+    entries: dict[str, tuple[str, str, str]] = {}
+    for record in git_bytes(home, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            mode, kind, oid = meta.decode("ascii").split()
+            entries[path.decode("utf-8")] = (mode, kind, oid)
+    return entries
+
+
+def stage0_index(home: Path) -> dict[str, tuple[str, str]]:
+    """The real index as git reads it: path -> (mode, object). An entry at any other stage raises."""
+    rows: dict[str, tuple[str, str]] = {}
+    for record in git_bytes(home, "ls-files", "-s", "-z").split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            mode, oid, stage_no = meta.decode("ascii").split()
+            if stage_no != "0":
+                raise AssertionError(f"{path!r} is in the index at stage {stage_no}")
+            rows[path.decode("utf-8")] = (mode, oid)
+    return rows
+
+
+def blob_bytes(home: Path, oid: str) -> bytes:
+    return git_bytes(home, "cat-file", "blob", oid)
+
+
+def commit_object(home: Path, commit: str) -> str:
+    """The raw commit object: headers (author, committer, any gpgsig) and message."""
+    return git_bytes(home, "cat-file", "commit", commit).decode("utf-8")
+
+
+def approved_pages(home: Path, paths: list[str] | set[str]) -> dict[str, tuple[str, bytes]]:
+    """What a person reviewed, read straight from the files: path -> (git mode, bytes)."""
+    pages: dict[str, tuple[str, bytes]] = {}
+    for rel in sorted(paths):
+        st = os.lstat(home / rel)
+        pages[rel] = ("100755" if st.st_mode & stat.S_IXUSR else "100644", (home / rel).read_bytes())
+    return pages
+
+
+def make_executable(home: Path, rel: str) -> None:
+    path = home / rel
+    os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | 0o111)
+
+
+def temporary_siblings(home: Path) -> list[str]:
+    return sorted(entry.name for entry in home.iterdir() if entry.name.startswith(".git.lens-tmp-"))
+
+
+LATE_GIT_KINDS = ("empty_folder", "file", "repository", "link")
+
+
+def late_git(home: Path, kind: str) -> None:
+    """Someone else makes <home>/.git while Lens is preparing its own."""
+    target = home / GIT_DIR
+    if kind == "empty_folder":
+        target.mkdir()
+    elif kind == "file":
+        target.write_text("gitdir: /somewhere/else\n", encoding="utf-8")
+    elif kind == "repository":
+        raw_git(home, "init", "-q", extra_env={"GIT_CEILING_DIRECTORIES": str(home.parent)})
+    elif kind == "link":
+        os.symlink(home.parent / "a-repository-elsewhere", target)
+    else:  # pragma: no cover - a malformed kind is a fixture bug
+        raise ValueError(kind)
+
+
+@dataclass
+class CallerEnvironment:
+    """A caller whose own git setup would leak into Lens's repository if Lens inherited it."""
+
+    env: dict[str, str]
+    markers: Path
+    files: list[Path]
+    elsewhere: Path
+
+
+def _marker_script(path: Path, marker: Path, tail: str) -> None:
+    _script(path, f'echo "$0" >> "{marker}"\n{tail}\n')
+
+
+def poisoned_caller(tmp_path: Path) -> CallerEnvironment:
+    """Hooks, templates, signing, filters, global ignores and a git dir elsewhere, in every place git looks.
+
+    Every hook, the signing program, the filter and the fsmonitor append to
+    one marker file, so the test can say none of them ran. The global and XDG
+    ignore lists ignore every .md file, and the template's info/exclude does
+    too, so a leak defers every page.
+    """
+    root = tmp_path / "caller"
+    markers = root / "markers"
+    markers.mkdir(parents=True)
+    marker = markers / "ran"
+    hooks = root / "hooks"
+    template = root / "template"
+    for directory in (hooks, template / "hooks", template / "info"):
+        directory.mkdir(parents=True)
+    for name in HOOK_NAMES:
+        _marker_script(hooks / name, marker, "exit 1")
+        _marker_script(template / "hooks" / name, marker, "exit 1")
+    (template / "info" / "exclude").write_text("*.md\n", encoding="utf-8")
+    gpg = root / "gpg"
+    _marker_script(gpg, marker, "exit 1")
+    clean = root / "clean"
+    _marker_script(clean, marker, "echo FILTERED")
+    fsmonitor = root / "fsmonitor"
+    _marker_script(fsmonitor, marker, "exit 1")
+    ignore_all = root / "ignore-all"
+    ignore_all.write_text("*.md\n", encoding="utf-8")
+    config = (
+        "[user]\n\tname = Caller Person\n\temail = caller@example.invalid\n"
+        f"[core]\n\thooksPath = {hooks}\n\tautocrlf = true\n\texcludesFile = {ignore_all}\n"
+        f"\tfsmonitor = {fsmonitor}\n\tattributesFile = {root / 'attributes'}\n"
+        f"[init]\n\ttemplateDir = {template}\n\tdefaultBranch = trunk\n"
+        f"[commit]\n\tgpgSign = true\n[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = {gpg}\n"
+        f'[filter "lensprobe"]\n\tclean = {clean}\n\tsmudge = {clean}\n\trequired = true\n'
+    )
+    (root / "attributes").write_text("*.md filter=lensprobe text eol=crlf\n", encoding="utf-8")
+    home_dir = root / "home"
+    xdg = root / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    home_dir.mkdir()
+    (home_dir / ".gitconfig").write_text(config, encoding="utf-8")
+    (xdg / "git" / "config").write_text(config, encoding="utf-8")
+    (xdg / "git" / "ignore").write_text("*.md\n", encoding="utf-8")
+    (xdg / "git" / "attributes").write_text("*.md filter=lensprobe text eol=crlf\n", encoding="utf-8")
+    system = root / "system-gitconfig"
+    system.write_text(config, encoding="utf-8")
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("someone else's folder\n", encoding="utf-8")
+    env = {
+        "HOME": str(home_dir),
+        "XDG_CONFIG_HOME": str(xdg),
+        "GIT_CONFIG_SYSTEM": str(system),
+        "GIT_CONFIG_NOSYSTEM": "0",
+        "GIT_CONFIG_GLOBAL": str(home_dir / ".gitconfig"),
+        "GIT_CONFIG_PARAMETERS": f"'core.hookspath'='{hooks}'",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "commit.gpgSign",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_TEMPLATE_DIR": str(template),
+        "GIT_DIR": str(elsewhere / ".git"),
+        "GIT_WORK_TREE": str(elsewhere),
+        "GIT_INDEX_FILE": str(elsewhere / "index"),
+        "GIT_OBJECT_DIRECTORY": str(elsewhere / "objects"),
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(elsewhere / "alternates"),
+        "GIT_AUTHOR_NAME": "Caller Person",
+        "GIT_AUTHOR_EMAIL": "caller@example.invalid",
+        "GIT_COMMITTER_NAME": "Caller Person",
+        "GIT_COMMITTER_EMAIL": "caller@example.invalid",
+        "GIT_ATTR_SOURCE": "HEAD",
+        "EMAIL": "caller@example.invalid",
+    }
+    files = [home_dir / ".gitconfig", xdg / "git" / "config", xdg / "git" / "ignore", xdg / "git" / "attributes", system,
+             root / "attributes", ignore_all, template / "info" / "exclude"]
+    return CallerEnvironment(env=env, markers=markers, files=files, elsewhere=elsewhere)
+
+
+_SETUP_CHILD = r'''
+import json, os, sys, time
+from pathlib import Path
+
+action, home, digest, pause_at, signals = sys.argv[1:6]
+home, signals = Path(home), Path(signals)
+
+
+def pause() -> None:
+    (signals / "paused").write_text(str(os.getpid()))
+    deadline = time.monotonic() + 30
+    while not (signals / "resume").exists():
+        if time.monotonic() > deadline:
+            sys.exit(3)
+        time.sleep(0.02)
+
+
+if action == "dummy":
+    pause()
+    print(json.dumps({"status": "dummy"}))
+    sys.exit(0)
+
+import lens.domains.projects.nerve_history as nh
+
+where, step = pause_at.split(":", 1)
+
+
+class Pausing:
+    def __init__(self, inner):
+        self.inner = inner
+
+    def run(self, subcommand, *args, **kwargs):
+        if where == "before" and subcommand == step:
+            pause()
+        out = self.inner.run(subcommand, *args, **kwargs)
+        if where == "after" and subcommand == step:
+            pause()
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+if step == "publish":
+    original = nh._renameat2
+
+    def renameat2(src_fd, src, dst_fd, dst):
+        if src and where == "before":
+            pause()
+        original(src_fd, src, dst_fd, dst)
+        if src and where == "after":
+            pause()
+
+    nh._renameat2 = renameat2
+
+runner = Pausing(nh.GitRunner(home))
+if action == "set_up":
+    result = nh.set_up_new(home, runner=runner)
+    print(json.dumps({"status": result.status, "reason": result.reason}))
+else:
+    result = nh.enroll(home, digest=digest, confirmed=True, runner=runner)
+    print(json.dumps({"status": result.status, "reason": result.reason,
+                      "baseline_commit": result.baseline_commit, "deferred": result.deferred}))
+'''
+
+
+def start_paused_setup(home: Path, work: Path, *, action: str, digest: str = "", pause_at: str = "after:init") -> PausedPublisher:
+    """A second Python process that sets up or enrolls the folder and pauses at the named point.
+
+    pause_at is "before:<git step>", "after:<git step>", "before:publish" (all
+    checks done, just before the no-replace rename) or "after:publish" (the
+    rename done, nothing after it). action "dummy" only exercises the signals.
+    """
+    import sys
+
+    work.mkdir(parents=True, exist_ok=True)
+    script = work / "paused_setup.py"
+    script.write_text(_SETUP_CHILD, encoding="utf-8")
+    signals = work / "signals"
+    signals.mkdir(exist_ok=True)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    process = subprocess.Popen(
+        [sys.executable, "-B", str(script), action, str(home), digest, pause_at, str(signals)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        cwd=str(work),
+    )
+    return PausedPublisher(process=process, signals=signals)
+
+
+def kill_process(publisher: PausedPublisher) -> int:
+    """SIGKILL: the process dies where it is paused; no Python cleanup runs. Returns its exit status."""
+    publisher.process.kill()
+    publisher.process.communicate(timeout=30)
+    return publisher.process.returncode

@@ -1,0 +1,862 @@
+"""C45 second implementation pin: set_up_new and enroll (docs/contracts/nerve-center.md, section 4).
+
+Bob passed the inventory pin at 07df00f9 and set this gate for set-up and
+enrollment together, domain only:
+
+1. Independent git reads compare the published tree and the stage-0 index
+   (paths, modes, blob bytes) with the pages a person approved, among them
+   an executable page, a page git ignores (left out and named as deferred)
+   and excluded files that stay out and unchanged. The baseline says
+   source baseline, writer unknown. Working files and the caller's own git
+   setup stay untouched; info/exclude holds exactly Lens's block.
+2. An approval is for this folder and this inventory: another folder with
+   identical contents, a replaced folder at the same path, no confirmation,
+   a changed page, ignore file or eligibility, or an edit while Lens builds
+   its private copy all refuse. Only approved bytes are ever baselined. A
+   refused, unknown or truncated inspection never authorises a write. A
+   runner for another folder is rejected.
+3. A real second process holding the home lock is refused promptly. A late
+   .git (an empty folder too), no no-replace rename, a leftover, an
+   enclosing or existing repository, links, no git and an inspection
+   failure publish nothing and change nothing of anyone's. A failure
+   cleans only its own stage. A process killed before publication leaves
+   only its own leftover, which reads report and leave; killed right after
+   it, the whole repository is there and the baseline is not repeated. (A
+   process kill says nothing about power loss.)
+4. Every git call goes through section 9's restricted runner: disallowed
+   calls are refused before a process starts, the environment is built
+   from scratch, and no hook, signer, filter or caller setting applies.
+
+These are ordinary tests: they belong to this pin. Every repository and
+folder is made under tmp_path.
+"""
+from __future__ import annotations
+
+import errno
+import inspect
+import os
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lens.domains.projects import nerve_history as nh
+from lens.domains.projects.tests import nerve_history_fixtures as fx
+
+ACTIONS = ["set_up", "enroll"]
+ZERO = "0" * 40
+LOCKED = "another Lens process is setting up this project"
+APPEARED = "something appeared at .git during set-up; nothing was published"
+NO_REPLACE = "this system cannot publish the repository without risking replacing something"
+CHANGED = "the folder changed since the inventory; review it again"
+
+
+def act(action: str, home: Path, runner: Any, digest: str | None = None) -> Any:
+    if action == "set_up":
+        return nh.set_up_new(home, runner=runner)
+    if digest is None:
+        digest = nh.inventory(home, runner=runner).digest
+    return nh.enroll(home, digest=digest, confirmed=True, runner=runner)
+
+
+def without_own_stage(snap: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in snap.items() if ".git.lens-tmp-" not in key}
+
+
+def outside_git(snap: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in snap.items() if key != ".git" and not key.startswith(".git/")}
+
+
+@pytest.fixture()
+def home(tmp_path: Path) -> Path:
+    return fx.make_home(tmp_path)
+
+
+# --- the new fixtures prove themselves ---------------------------------------------------------
+
+
+def test_fixture_paused_setup_child_pauses_and_dies_on_kill(home: Path, tmp_path: Path) -> None:
+    child = fx.start_paused_setup(home, tmp_path / "child", action="dummy")
+    child.wait_paused()
+    assert child.process.poll() is None, "alive and paused"
+    assert fx.kill_process(child) == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("kind", fx.LATE_GIT_KINDS)
+def test_fixture_late_git_kinds_are_what_they_say(home: Path, kind: str) -> None:
+    fx.late_git(home, kind)
+    target = home / fx.GIT_DIR
+    assert os.path.lexists(target)
+    assert {
+        "empty_folder": lambda: target.is_dir() and not any(target.iterdir()),
+        "file": lambda: target.is_file() and not target.is_symlink(),
+        "repository": lambda: (target / "HEAD").is_file() and not (target / "lens").exists(),
+        "link": lambda: target.is_symlink(),
+    }[kind]()
+
+
+def test_fixture_poisoned_caller_would_leak_into_an_unguarded_git(tmp_path: Path) -> None:
+    caller = fx.poisoned_caller(tmp_path)
+    location = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({k: v for k, v in caller.env.items() if k not in location})
+    scratch = tmp_path / "unguarded"
+    git = fx.git_executable()
+
+    def run(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run([git, *args], cwd=str(tmp_path), env=env, capture_output=True, check=check, timeout=20)
+
+    run("init", "-q", str(scratch))
+    assert (scratch / ".git" / "hooks" / "pre-commit").is_file(), "the caller's template applies"
+    assert (scratch / ".git" / "HEAD").read_text() == "ref: refs/heads/trunk\n", "the caller's default branch applies"
+    assert run("-C", str(scratch), "config", "user.name").stdout == b"Caller Person\n"
+    (scratch / "x.md").write_text("x\n", encoding="utf-8")
+    assert run("-C", str(scratch), "check-ignore", "x.md").stdout == b"x.md\n", "the caller's ignore lists apply"
+    run("-C", str(scratch), "commit", "-q", "--allow-empty", "-m", "x", check=False)
+    assert (caller.markers / "ran").exists(), "the caller's hooks run in an unguarded git"
+
+
+def test_fixture_independent_reads_see_tree_index_and_modes(home: Path) -> None:
+    fx.init_repository(home)
+    commit = fx.commit_executable_page(home, "plans/a.md")
+    tree = fx.tree_entries(home, commit)
+    assert tree["plans/a.md"][0] == "100755" and tree["docs/b.md"][0] == "100644"
+    assert fx.stage0_index(home) == {path: (mode, oid) for path, (mode, _kind, oid) in tree.items()}
+    assert fx.blob_bytes(home, tree["docs/b.md"][2]) == (home / "docs" / "b.md").read_bytes()
+    assert fx.approved_pages(home, ["plans/a.md"])["plans/a.md"][0] == "100755"
+
+
+# --- gate 1: what enrollment and set-up publish, read back by an independent git ---------------
+
+
+SENTINELS = {
+    "logs/run.log": "machine output\n",
+    "inbox/drop.md": "# agent drop\n",
+    ".links.json": "{}\n",
+    "plans/index.md": "# Plans Index\n",
+    "plans/.index.json": "{}\n",
+    "docs/nested/deep.md": "# nested\n",
+    "docs/Upper.md": "# fails the name rule\n",
+    "reports/data.csv": "a,b\n",
+    "templates/.draft.md": "# hidden\n",
+}
+
+
+def test_enrollment_publishes_exactly_the_approved_pages_at_once(tmp_path: Path) -> None:
+    home = fx.make_home(tmp_path)
+    fx.write_outside(home / "docs" / "run-book.md", "# Run book\n\n./deploy\n")
+    fx.make_executable(home, "docs/run-book.md")
+    fx.ignore_page_by_git(home)
+    for rel, text in SENTINELS.items():
+        fx.write_outside(home / rel, text)
+    before = fx.tree_snapshot(home)
+    eligible = set(fx.DEFAULT_PAGES) | {"docs/run-book.md"}
+    approved = fx.approved_pages(home, eligible)
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert {path for path, _size, _sha in inventory.tracked} == eligible | {"plans/secret.md"}
+
+    result = nh.enroll(home, digest=inventory.digest, confirmed=True, runner=runner)
+
+    assert (result.status, result.reason, result.deferred) == ("enrolled", None, ["plans/secret.md"])
+    commit = result.baseline_commit
+    assert fx.head_ref(home) == fx.BRANCH_REF and fx.branch_tip(home) == commit
+    assert fx.commit_count(home) == 1 and fx.parent_of(home, commit) is None, "one root commit"
+    tree = fx.tree_entries(home, commit)
+    assert {path: (mode, kind) for path, (mode, kind, _oid) in tree.items()} == {
+        path: (mode, "blob") for path, (mode, _data) in approved.items()
+    }, "exactly the approved pages, the executable one as 100755"
+    assert {path: fx.blob_bytes(home, oid) for path, (_m, _k, oid) in tree.items()} == {
+        path: data for path, (_mode, data) in approved.items()
+    }, "exactly the approved bytes"
+    assert fx.stage0_index(home) == {path: (mode, oid) for path, (mode, _kind, oid) in tree.items()}, "index = tree"
+    assert (home / fx.GIT_DIR / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
+    raw = fx.commit_object(home, commit)
+    assert "\nauthor Unknown writer <unknown@lens.invalid> " in raw and "\ncommitter Lens <lens@lens.invalid> " in raw
+    assert "gpgsig" not in raw
+    message = fx.message_of(home, commit)
+    assert message.splitlines()[0] == "Baseline at enrollment"
+    assert "Lens-Source: baseline" in message and "Lens-Writer: unknown" in message
+    config = (home / fx.GIT_DIR / "config").read_text(encoding="utf-8")
+    assert "worktree" not in config and "bare = false" in config, "a plain repository that survives a move"
+    fx.home_git(home, "fsck", "--strict", "--no-dangling", "--no-progress")
+    # The ratified block re-includes every *.md of a tracked folder, so a page
+    # that fails Lens's name rule shows as untracked; nothing else does.
+    assert fx.status_porcelain(home).splitlines() == ["?? docs/Upper.md"]
+    assert outside_git(fx.tree_snapshot(home)) == before, "every working file byte, mode and time untouched"
+    assert fx.temporary_siblings(home) == []
+
+
+def test_setup_publishes_an_unborn_main_with_no_index_and_no_commit(home: Path) -> None:
+    before = fx.tree_snapshot(home)
+    result = nh.set_up_new(home, runner=nh.GitRunner(home))
+    assert (result.status, result.reason) == ("set_up", None)
+    git = home / fx.GIT_DIR
+    assert fx.head_ref(home) == fx.BRANCH_REF and fx.branch_tip(home) is None
+    assert not (git / "index").exists() and fx.stage0_index(home) == {}
+    assert fx.git_bytes(home, "rev-list", "--all") == b"" and b"count: 0\n" in fx.git_bytes(home, "count-objects", "-v")
+    assert (git / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
+    fmt = (git / "lens" / "format").read_text(encoding="utf-8")
+    assert fmt.startswith("lens.nerve_history.v1 ") and len(fmt.split()[1]) == 32 and fmt.endswith("\n")
+    assert (git / "lens" / "branch").read_text(encoding="utf-8") == "main\n"
+    config = (git / "config").read_text(encoding="utf-8")
+    assert "worktree" not in config and "bare = false" in config
+    assert not (git / "hooks").exists() or not any((git / "hooks").iterdir()), "no hooks, not even samples"
+    assert outside_git(fx.tree_snapshot(home)) == before
+    assert fx.temporary_siblings(home) == []
+    assert nh.inventory(home, runner=nh.GitRunner(home)).state == "enrolled"
+
+
+@pytest.mark.parametrize("first", ACTIONS)
+def test_neither_door_adopts_a_repository_made_by_the_other(home: Path, first: str) -> None:
+    runner = nh.GitRunner(home)
+    assert act(first, home, runner).status in {"set_up", "enrolled"}
+    made = fx.tree_snapshot(home)
+    for second in ACTIONS:
+        got = act(second, home, runner)
+        assert got.status == "refused" and "already enrolled" in got.reason, (second, got.reason)
+    assert fx.tree_snapshot(home) == made
+
+
+# --- gate 2: the approval is for this folder and this inventory --------------------------------
+
+
+def test_an_approval_for_one_folder_does_not_enroll_an_identical_copy(tmp_path: Path) -> None:
+    a = fx.make_home(tmp_path / "a")
+    b = fx.make_home(tmp_path / "b")
+    inv_a = nh.inventory(a, runner=nh.GitRunner(a))
+    inv_b = nh.inventory(b, runner=nh.GitRunner(b))
+    assert (inv_a.tracked, inv_a.excluded) == (inv_b.tracked, inv_b.excluded), "identical contents"
+    assert inv_a.digest != inv_b.digest, "the digest names the folder it reviewed"
+    before = fx.tree_snapshot(tmp_path)
+    got = nh.enroll(b, digest=inv_a.digest, confirmed=True, runner=nh.GitRunner(b))
+    assert got.status == "refused" and CHANGED in got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("how", ["moved_aside", "deleted"])
+def test_an_approval_does_not_survive_a_replaced_home_at_the_same_path(tmp_path: Path, how: str) -> None:
+    home = fx.make_home(tmp_path)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    copy = tmp_path / "copy"
+    shutil.copytree(home, copy, copy_function=shutil.copy2)
+    if how == "moved_aside":
+        os.rename(home, tmp_path / "original")
+    else:
+        shutil.rmtree(home)
+    os.rename(copy, home)
+    assert nh.inventory(home, runner=nh.GitRunner(home)).tracked == approval.tracked, "same pages, same bytes"
+    before = fx.tree_snapshot(tmp_path)
+    got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=nh.GitRunner(home))
+    assert got.status == "refused" and CHANGED in got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("confirmed", [False, None, 1, "yes"])
+def test_enrollment_without_a_confirmation_writes_nothing(home: Path, tmp_path: Path, confirmed: Any) -> None:
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    before = fx.tree_snapshot(tmp_path)
+    got = nh.enroll(home, digest=approval.digest, confirmed=confirmed, runner=runner)
+    assert got.status == "refused" and "confirm" in got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+def _change(home: Path, change: str, tmp_path: Path) -> None:
+    """Something a person or program does to the folder; never through Lens."""
+    if change == "page_edit":
+        fx.write_outside(home / "reports" / "c.md", "# edited after the review\n")
+    elif change == "mode_change":
+        fx.make_executable(home, "plans/a.md")
+    elif change == "ignore_added":
+        fx.write_outside(home / "docs" / ".gitignore", "b.md\n")
+    elif change == "ignore_edited":
+        fx.write_outside(home / "plans" / ".gitignore", "secret.md\nother.md\n")
+    elif change == "page_added":
+        fx.write_outside(home / "docs" / "new-page.md", "# new\n")
+    elif change == "page_removed":
+        os.remove(home / "docs" / "b.md")
+    elif change == "hard_linked":
+        os.link(home / "docs" / "b.md", tmp_path / "outside-hard-link")
+    elif change == "page_replaced_by_link":
+        target = tmp_path / "outside-a.md"
+        target.write_bytes((home / "plans" / "a.md").read_bytes())
+        os.remove(home / "plans" / "a.md")
+        os.symlink(target, home / "plans" / "a.md")
+    elif change == "leftover_appeared":
+        (home / ".git.lens-tmp-0000aa").mkdir()
+    elif change == "enclosing_appeared":
+        (home.parent / fx.GIT_DIR).mkdir()
+    elif change == "folder_linked":
+        os.rename(home / "docs", tmp_path / "docs-real")
+        os.symlink(tmp_path / "docs-real", home / "docs")
+    else:  # pragma: no cover
+        raise ValueError(change)
+
+
+CHANGES = ["page_edit", "mode_change", "ignore_added", "ignore_edited", "page_added", "page_removed",
+           "hard_linked", "page_replaced_by_link"]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_changed_page_ignore_file_or_eligibility_voids_the_approval(tmp_path: Path, change: str) -> None:
+    home = fx.make_home(tmp_path)
+    fx.ignore_page_by_git(home)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    _change(home, change, tmp_path)
+    before = fx.tree_snapshot(tmp_path)
+    got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=runner)
+    assert got.status == "refused" and CHANGED in got.reason, got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+DURING = [
+    ("before", "hash-object", "page_edit"),
+    ("after", "init", "page_edit"),
+    ("after", "hash-object", "page_edit"),
+    ("after", "update-ref", "page_edit"),
+    ("after", "commit-tree", "mode_change"),
+    ("after", "check-ignore", "ignore_added"),
+    ("after", "update-ref", "page_added"),
+    ("after", "update-ref", "page_replaced_by_link"),
+    ("after", "update-ref", "leftover_appeared"),
+    ("after", "update-ref", "enclosing_appeared"),
+    ("after", "update-ref", "folder_linked"),
+]
+
+
+@pytest.mark.parametrize("when,step,change", DURING)
+def test_an_edit_during_private_preparation_publishes_nothing(tmp_path: Path, when: str, step: str, change: str) -> None:
+    home = fx.make_home(tmp_path)
+    fx.ignore_page_by_git(home)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    seen: dict[str, Any] = {}
+
+    def edit(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == step and not seen:
+            _change(home, change, tmp_path)
+            seen["snapshot"] = fx.tree_snapshot(tmp_path)
+
+    hooks = {"before": edit} if when == "before" else {"after": edit}
+    runner = fx.InterceptingRunner(nh.GitRunner(home), **hooks)
+    got = nh.enroll(home, digest=approval.digest, confirmed=True, runner=runner)
+    assert seen, f"the {step} step ran"
+    assert got.status == "refused" and got.baseline_commit is None, got.reason
+    assert CHANGED in got.reason or "is a link" in got.reason or "inside another git repository" in got.reason
+    assert not os.path.lexists(home / fx.GIT_DIR)
+    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"]), "only Lens's own stage went away"
+
+
+def _uninspectable(case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = fx.make_home(tmp_path)
+    if case == "unknown":
+        monkeypatch.setattr(nh, "_repository_kind", lambda _home_dir: ("unknown", None))
+    elif case == "contradiction":
+        scan = nh._sorted_entries
+
+        def listing(directory: Any) -> Any:
+            if directory == home:
+                (home / fx.GIT_DIR).mkdir()
+                try:
+                    return scan(directory)
+                finally:
+                    (home / fx.GIT_DIR).rmdir()
+            return scan(directory)
+
+        monkeypatch.setattr(nh, "_sorted_entries", listing)
+    elif case == "truncated":
+        fx.many_pages(home / "docs", nh.MAX_INVENTORY_ENTRIES + 1)
+    elif case == "inspection_failure":
+        real = nh._open_dir_at
+
+        def refuse_docs(fd: int, name: str) -> int:
+            if name == "docs":
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(fd, name)
+
+        monkeypatch.setattr(nh, "_open_dir_at", refuse_docs)
+    elif case == "existing_repository":
+        fx.init_repository(home)
+        fx.stage(home, "docs/b.md", "# staged by hand\n")
+    return home
+
+
+@pytest.mark.parametrize("case", ["unknown", "contradiction", "truncated", "inspection_failure", "existing_repository"])
+@pytest.mark.parametrize("action", ACTIONS)
+def test_an_unknown_refused_or_truncated_inspection_never_authorises_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, action: str
+) -> None:
+    home = _uninspectable(case, tmp_path, monkeypatch)
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert inventory.state == "refused" and inventory.reason, (inventory.state, inventory.reason)
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, runner, digest=inventory.digest)
+    assert got.status == "refused" and got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+    assert fx.temporary_siblings(home) == []
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_runner_for_another_folder_is_rejected(tmp_path: Path, action: str, wrapped: bool) -> None:
+    home = fx.make_home(tmp_path / "a")
+    other = fx.make_home(tmp_path / "b")
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    wrong: Any = nh.GitRunner(other)
+    if wrapped:
+        wrong = fx.InterceptingRunner(wrong)
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, wrong, digest=approval.digest)
+    assert got.status == "refused" and "different folder" in got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+    if wrapped:
+        assert wrong.calls == []
+
+
+# --- gate 3: concurrency, refusals and process death -------------------------------------------
+
+
+@pytest.mark.parametrize("holder,caller", [(h, c) for h in ACTIONS for c in ACTIONS])
+def test_a_second_process_holding_the_home_lock_is_refused_promptly(tmp_path: Path, holder: str, caller: str) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    child = fx.start_paused_setup(home, tmp_path / "child", action=holder, digest=approval.digest, pause_at="after:init")
+    try:
+        child.wait_paused()
+        assert len(fx.temporary_siblings(home)) == 1 and not os.path.lexists(home / fx.GIT_DIR)
+        held = fx.tree_snapshot(tmp_path)
+        started = time.monotonic()
+        got = act(caller, home, runner, digest=approval.digest)
+        elapsed = time.monotonic() - started
+        assert got.status == "refused" and LOCKED in got.reason, got.reason
+        assert elapsed < 1.0, f"refused without waiting ({elapsed:.3f} s)"
+        assert fx.tree_snapshot(tmp_path) == held, "the second caller changed nothing, the holder's stage included"
+        outcome = child.resume()
+    finally:
+        if child.process.poll() is None:
+            child.process.kill()
+            child.process.communicate(timeout=30)
+    assert outcome["status"] == ("set_up" if holder == "set_up" else "enrolled"), outcome
+    assert fx.temporary_siblings(home) == []
+
+
+@pytest.mark.parametrize("kind", fx.LATE_GIT_KINDS)
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_git_entry_appearing_at_publication_is_never_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, action: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    original = nh._renameat2
+    seen: dict[str, Any] = {}
+
+    def racing(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
+        if src and not seen:
+            fx.late_git(home, kind)  # after every check, just before the rename
+            seen["snapshot"] = fx.tree_snapshot(tmp_path)
+        original(src_fd, src, dst_fd, dst)
+
+    monkeypatch.setattr(nh, "_renameat2", racing)
+    got = act(action, home, runner, digest=approval.digest)
+    assert got.status == "refused" and got.reason == APPEARED
+    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"]), "the other .git exactly as made"
+    assert fx.temporary_siblings(home) == []
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_git_folder_appearing_during_preparation_is_never_replaced(tmp_path: Path, action: str) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    seen: dict[str, Any] = {}
+
+    def appear(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == "init" and not seen:
+            (home / fx.GIT_DIR).mkdir()
+            seen["snapshot"] = fx.tree_snapshot(tmp_path)
+
+    got = act(action, home, fx.InterceptingRunner(runner, after=appear), digest=approval.digest)
+    assert got.status == "refused" and got.reason == APPEARED
+    assert fx.tree_snapshot(tmp_path) == without_own_stage(seen["snapshot"])
+
+
+@pytest.mark.parametrize("where", ["probe", "publication"])
+@pytest.mark.parametrize("action", ACTIONS)
+def test_without_a_no_replace_rename_nothing_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, action: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    original = nh._renameat2
+
+    def unsupported(src_fd: int, src: str, dst_fd: int, dst: str) -> None:
+        if where == "probe":
+            raise OSError(errno.ENOSYS, "renameat2 is not available")
+        if not src:
+            original(src_fd, src, dst_fd, dst)
+            return
+        raise OSError(errno.EINVAL, "this file system cannot rename without replacing")
+
+    monkeypatch.setattr(nh, "_renameat2", unsupported)
+    spy = fx.InterceptingRunner(nh.GitRunner(home))
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, spy, digest=approval.digest)
+    assert got.status == "refused" and got.reason.startswith(NO_REPLACE), got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+    assert (spy.calls == []) == (where == "probe"), "refused before anything is built when the call is missing"
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_leftover_from_an_earlier_attempt_refuses_and_stays(home: Path, tmp_path: Path, action: str) -> None:
+    leftover = fx.leave_interrupted_setup(home)
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, runner, digest=inventory.digest)
+    assert got.status == "refused" and leftover.name in got.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+def _boundary(name: str, tmp_path: Path) -> Path:
+    if name == "enclosing":
+        return fx.parent_repository_with_staged_work(tmp_path).home
+    if name == "linked_home":
+        real = fx.make_home(tmp_path / "real")
+        projects = tmp_path / "data" / "projects"
+        projects.mkdir(parents=True)
+        os.symlink(real, projects / "p-linked")
+        return projects / "p-linked"
+    if name == "linked_projects":
+        real = fx.make_home(tmp_path / "real")
+        (tmp_path / "data").mkdir()
+        os.symlink(real.parent, tmp_path / "data" / "projects")
+        return tmp_path / "data" / "projects" / real.name
+    home = fx.make_home(tmp_path)
+    if name == "linked_folder":
+        fx.link_kind_directory(home, tmp_path / "elsewhere")
+    elif name == "linked_page":
+        (tmp_path / "outside.md").write_text("# outside\n", encoding="utf-8")
+        os.symlink(tmp_path / "outside.md", home / "plans" / "outside.md")
+    return home
+
+
+@pytest.mark.parametrize("name", ["enclosing", "linked_home", "linked_projects", "linked_folder"])
+@pytest.mark.parametrize("action", ACTIONS)
+def test_an_enclosing_repository_or_a_link_on_the_way_refuses_without_writing(
+    tmp_path: Path, name: str, action: str
+) -> None:
+    home = _boundary(name, tmp_path)
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert inventory.state == "refused"
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, runner, digest=inventory.digest)
+    assert got.status == "refused" and got.reason == inventory.reason
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+def test_a_linked_page_is_left_out_and_the_link_untouched(tmp_path: Path) -> None:
+    home = _boundary("linked_page", tmp_path)
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    assert ("plans/outside.md", "link") in inventory.excluded and inventory.state == "not_enrolled"
+    result = nh.enroll(home, digest=inventory.digest, confirmed=True, runner=runner)
+    assert result.status == "enrolled"
+    assert "plans/outside.md" not in fx.tree_entries(home, result.baseline_commit)
+    assert os.readlink(home / "plans" / "outside.md") == str(tmp_path / "outside.md")
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_without_git_nothing_is_written(tmp_path: Path, action: str) -> None:
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home, path_env=fx.path_without_git(tmp_path))
+    inventory = nh.inventory(home, runner=runner)
+    assert (inventory.state, inventory.reason) == ("refused", "git is not available")
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, runner, digest=inventory.digest)
+    assert (got.status, got.reason) == ("refused", "git is not available")
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+SET_UP_STEPS = ["init", "symbolic-ref"]
+ENROLL_STEPS = ["init", "symbolic-ref", "check-ignore", "read-tree", "hash-object", "update-index", "write-tree",
+                "commit-tree", "update-ref"]
+
+
+@pytest.mark.parametrize("action,step", [("set_up", s) for s in SET_UP_STEPS] + [("enroll", s) for s in ENROLL_STEPS])
+@pytest.mark.parametrize("error", ["git_failed", "os_error"])
+def test_a_failing_step_publishes_nothing_and_cleans_only_its_own_stage(
+    tmp_path: Path, action: str, step: str, error: str
+) -> None:
+    home = fx.make_home(tmp_path)
+    fx.ignore_page_by_git(home)
+
+    def failure() -> Exception:
+        return nh.GitFailed(step, 128, "injected") if error == "git_failed" else OSError(errno.EIO, "injected")
+
+    spy = fx.failing_at(nh.GitRunner(home), step, failure)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    before = fx.tree_snapshot(tmp_path)
+    got = act(action, home, spy, digest=approval.digest)
+    assert got.status == "refused" and "nothing was published" in got.reason, got.reason
+    assert step in [sub for sub, _args in spy.calls]
+    assert fx.tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("action,step", [("set_up", "symbolic-ref"), ("enroll", "commit-tree")])
+def test_a_failure_never_removes_a_stage_that_is_no_longer_its_own(tmp_path: Path, action: str, step: str) -> None:
+    home = fx.make_home(tmp_path)
+    approval = nh.inventory(home, runner=nh.GitRunner(home))
+    taken: dict[str, str] = {}
+
+    def swap(sub: str, _args: tuple[str, ...]) -> None:
+        if sub == step and not taken:
+            [name] = fx.temporary_siblings(home)
+            taken["name"] = name
+            os.rename(home / name, tmp_path / "taken-away")
+            (home / name).mkdir()
+            (home / name / "someone-else.txt").write_text("not Lens's\n", encoding="utf-8")
+            raise OSError(errno.EIO, "injected after the swap")
+
+    got = act(action, home, fx.InterceptingRunner(nh.GitRunner(home), before=swap), digest=approval.digest)
+    assert got.status == "refused"
+    assert (home / taken["name"] / "someone-else.txt").read_text(encoding="utf-8") == "not Lens's\n"
+    assert (tmp_path / "taken-away").is_dir(), "Lens does not chase a folder someone moved"
+    assert not os.path.lexists(home / fx.GIT_DIR)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("pause_at", ["after:init", "after:symbolic-ref", "after:update-ref", "before:publish"])
+def test_a_process_killed_before_publication_leaves_only_its_own_leftover(
+    tmp_path: Path, action: str, pause_at: str
+) -> None:
+    if action == "set_up" and pause_at == "after:update-ref":
+        pytest.skip("set-up makes no commit")
+    home = fx.make_home(tmp_path)
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    before = fx.tree_snapshot(home)
+    child = fx.start_paused_setup(home, tmp_path / "child", action=action, digest=approval.digest, pause_at=pause_at)
+    child.wait_paused()
+    assert fx.kill_process(child) == -signal.SIGKILL
+    assert not os.path.lexists(home / fx.GIT_DIR), "nothing published"
+    [leftover] = fx.temporary_siblings(home)
+    left = fx.tree_snapshot(home)
+    assert without_own_stage(left) == before, "only its own leftover"
+    again = nh.inventory(home, runner=runner)
+    assert again.state == "enrollment_interrupted" and leftover in again.reason
+    for second in ACTIONS:
+        got = act(second, home, runner, digest=again.digest)
+        assert got.status == "refused" and leftover in got.reason
+    assert fx.tree_snapshot(home) == left, "reads report it and leave it; Lens never removes it"
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_process_killed_right_after_publication_leaves_the_whole_repository(tmp_path: Path, action: str) -> None:
+    home = fx.make_home(tmp_path)
+    fx.make_executable(home, "docs/b.md")
+    approved = fx.approved_pages(home, set(fx.DEFAULT_PAGES))
+    runner = nh.GitRunner(home)
+    approval = nh.inventory(home, runner=runner)
+    before = fx.tree_snapshot(home)
+    child = fx.start_paused_setup(home, tmp_path / "child", action=action, digest=approval.digest, pause_at="after:publish")
+    child.wait_paused()
+    assert fx.kill_process(child) == -signal.SIGKILL
+    assert (home / fx.GIT_DIR).is_dir() and fx.temporary_siblings(home) == []
+    assert fx.head_ref(home) == fx.BRANCH_REF
+    assert (home / fx.GIT_DIR / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
+    if action == "enroll":
+        tip = fx.branch_tip(home)
+        assert fx.commit_count(home) == 1
+        tree = fx.tree_entries(home, tip)
+        assert {p: (m, fx.blob_bytes(home, o)) for p, (m, _k, o) in tree.items()} == approved
+        assert fx.stage0_index(home) == {p: (m, o) for p, (m, _k, o) in tree.items()}
+        fx.home_git(home, "fsck", "--strict", "--no-dangling", "--no-progress")
+    else:
+        tip = None
+        assert fx.branch_tip(home) is None and not (home / fx.GIT_DIR / "index").exists()
+    assert outside_git(fx.tree_snapshot(home)) == before
+    published = fx.tree_snapshot(home)
+    assert nh.inventory(home, runner=runner).state == "enrolled"
+    for second in ACTIONS:
+        got = act(second, home, runner)
+        assert got.status == "refused" and "already enrolled" in got.reason
+    assert fx.tree_snapshot(home) == published and fx.branch_tip(home) == tip, "the baseline is not repeated"
+
+
+# --- gate 4: section 9's restricted runner -------------------------------------------------------
+
+
+def test_forbidden_git_calls_never_start_a_process(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spawned: list[Any] = []
+    real_popen = subprocess.Popen
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        spawned.append(args)
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    runner = nh.GitRunner(home)
+    sibling = home / ".git.lens-tmp-0123456789abcdef"
+    lens_index = home / fx.GIT_DIR / "lens" / "index.build"
+    author = ("Unknown writer", "unknown@lens.invalid")
+    cases: list[tuple[str, tuple[str, ...], dict[str, Any]]] = [
+        ("push", (), {}),
+        ("add", ("plans/a.md",), {}),
+        ("config", ("user.name",), {}),
+        ("init", ("-q", "--template="), {}),
+        ("init", (), {"git_dir": sibling}),
+        ("init", ("-q", f"--template={home}"), {"git_dir": sibling}),
+        ("symbolic-ref", ("HEAD", fx.BRANCH_REF), {}),
+        ("symbolic-ref", ("HEAD", "refs/heads/other"), {"git_dir": sibling}),
+        ("hash-object", ("-w", "plans/a.md"), {}),
+        ("hash-object", ("-w", "--stdin"), {}),
+        ("update-index", ("--add", "--cacheinfo", f"100644,{ZERO},plans/a.md", "--cacheinfo", f"100644,{ZERO},docs/b.md"),
+         {"index_file": lens_index}),
+        ("update-index", ("--add", "--cacheinfo", f"120000,{ZERO},plans/a.md"), {"index_file": lens_index}),
+        ("update-index", ("--add", "plans/a.md"), {"index_file": lens_index}),
+        ("update-index", ("--add", "--cacheinfo", f"100644,{ZERO},plans/a.md"), {"index_file": home / fx.GIT_DIR / "index"}),
+        ("read-tree", (ZERO,), {}),
+        ("read-tree", ("-u", "-m", ZERO), {"index_file": lens_index}),
+        ("write-tree", (), {}),
+        ("commit-tree", (ZERO, "-m", "x"), {}),
+        ("commit-tree", (ZERO, "-S", "-m", "x"), {"author": author, "author_time_ms": 1}),
+        ("commit-tree", (ZERO, "-p", ZERO, "-p", ZERO, "-m", "x"), {"author": author, "author_time_ms": 1}),
+        ("update-ref", (fx.BRANCH_REF, ZERO, ZERO), {}),
+        ("update-ref", ("--stdin",), {}),
+        ("update-ref", ("-m", "x", "HEAD", ZERO, ZERO), {}),
+        ("update-ref", ("-m", "x", "--no-deref", fx.BRANCH_REF, ZERO, ZERO), {}),
+        ("log", ("--output=/tmp/elsewhere", "--", "plans/a.md"), {}),
+        ("log", ("--ext-diff", "-p"), {}),
+        ("diff", ("--no-index", "/etc/hostname", "/etc/hosts"), {}),
+        ("log", ("--", "../outside.md"), {}),
+        ("log", ("--", ":(top)plans/a.md"), {}),
+        ("log", ("--", "logs/run.log"), {}),
+        ("check-ignore", ("--stdin",), {}),
+        ("cat-file", ("-p", ZERO), {}),
+        ("log", ("-c", "core.pager=sh"), {}),
+        ("log", (), {"git_dir": home.parent / "other" / fx.GIT_DIR}),
+        ("log", (), {"git_dir": home / "sub" / fx.GIT_DIR}),
+        ("log", (), {"git_dir": home / ".git.lens-tmp-../x"}),
+        ("write-tree", (), {"index_file": home / "plans" / "index"}),
+        ("log", ("--max-count=1",), {"input": b"x"}),
+    ]
+    for sub, args, kwargs in cases:
+        with pytest.raises(nh.ForbiddenGitCommand):
+            runner.run(sub, *args, **kwargs)
+    assert spawned == [], "every refusal came before a process started"
+    with pytest.raises(nh.GitFailed):
+        runner.run("rev-parse", "--verify", "-q", "HEAD")  # allowed; this folder has no repository
+    assert spawned, "an allowed call does start git"
+
+
+def test_the_runner_environment_is_built_from_scratch(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    caller = fx.poisoned_caller(tmp_path)
+    for key, value in caller.env.items():
+        monkeypatch.setenv(key, value)
+    runner = nh.GitRunner(home)
+    base = {"PATH", "LC_ALL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS",
+            "GIT_CEILING_DIRECTORIES"}
+    env = runner.env()
+    assert set(env) == base
+    assert (env["PATH"], env["LC_ALL"], env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"]) == (
+        os.environ["PATH"], "C", "1", "/dev/null",
+    )
+    lens_index = home / fx.GIT_DIR / "lens" / "index.build"
+    assert runner.env(lens_index) == {**env, "GIT_INDEX_FILE": str(lens_index)}
+    identity = runner.env(author=("Unknown writer", "unknown@lens.invalid"), author_time_ms=1_795_500_000_000)
+    assert identity == {
+        **env,
+        "GIT_AUTHOR_NAME": "Unknown writer",
+        "GIT_AUTHOR_EMAIL": "unknown@lens.invalid",
+        "GIT_AUTHOR_DATE": "@1795500000 +0000",
+        "GIT_COMMITTER_NAME": "Lens",
+        "GIT_COMMITTER_EMAIL": "lens@lens.invalid",
+    }
+    assert runner.env(committer=True) == {**env, "GIT_COMMITTER_NAME": "Lens", "GIT_COMMITTER_EMAIL": "lens@lens.invalid"}
+    argv = runner.argv("rev-parse", "--verify", "-q", "HEAD")
+    assert argv[1:5] == [f"--git-dir={home / fx.GIT_DIR}", f"--work-tree={home}", "--no-pager", "--no-optional-locks"]
+    assert "core.autocrlf=false" in argv and "core.untrackedCache=false" in argv
+
+
+def _assert_untouched_caller(caller: fx.CallerEnvironment, files: dict[Path, bytes], elsewhere: Any) -> None:
+    assert not (caller.markers / "ran").exists(), "no hook, signer, filter or fsmonitor ran"
+    assert {path: path.read_bytes() for path in caller.files} == files, "the caller's configuration is unchanged"
+    assert fx.tree_snapshot(caller.elsewhere) == elsewhere, "the caller's GIT_DIR is untouched"
+
+
+def test_enrollment_ignores_the_callers_git_setup_hooks_signing_filters_and_ignores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = fx.make_home(tmp_path)
+    fx.write_outside(home / ".gitattributes", "*.md filter=lensprobe text eol=crlf\n")
+    (home / "docs" / "crlf.md").write_bytes(b"# CRLF page\r\n\r\nkept exactly\r\n")
+    approved = fx.approved_pages(home, set(fx.DEFAULT_PAGES) | {"docs/crlf.md"})
+    caller = fx.poisoned_caller(tmp_path)
+    files = {path: path.read_bytes() for path in caller.files}
+    elsewhere = fx.tree_snapshot(caller.elsewhere)
+    for key, value in caller.env.items():
+        monkeypatch.setenv(key, value)
+    environ = dict(os.environ)
+    runner = nh.GitRunner(home)
+    inventory = nh.inventory(home, runner=runner)
+    result = nh.enroll(home, digest=inventory.digest, confirmed=True, runner=runner)
+    assert dict(os.environ) == environ, "the caller's environment is unchanged"
+    monkeypatch.undo()  # the reads below are an independent person's, with an isolated configuration
+    assert (result.status, result.deferred) == ("enrolled", []), "no global, XDG or template ignore list applied"
+    _assert_untouched_caller(caller, files, elsewhere)
+    tree = fx.tree_entries(home, result.baseline_commit)
+    assert {p: (m, fx.blob_bytes(home, o)) for p, (m, _k, o) in tree.items()} == approved, "no filter, eol or autocrlf"
+    raw = fx.commit_object(home, result.baseline_commit)
+    assert "\nauthor Unknown writer <unknown@lens.invalid> " in raw and "\ncommitter Lens <lens@lens.invalid> " in raw
+    assert "gpgsig" not in raw and "Caller" not in raw
+    reflog = (home / fx.GIT_DIR / "logs" / "refs" / "heads" / "main").read_text(encoding="utf-8")
+    assert "Lens <lens@lens.invalid>" in reflog and "Caller" not in reflog
+    assert fx.head_ref(home) == fx.BRANCH_REF, "not the caller's default branch"
+    assert (home / fx.GIT_DIR / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
+    hooks = home / fx.GIT_DIR / "hooks"
+    assert not hooks.exists() or not any(hooks.iterdir())
+    config = (home / fx.GIT_DIR / "config").read_text(encoding="utf-8")
+    assert "Caller" not in config and "hooks" not in config.lower() and "gpg" not in config and "filter" not in config
+
+
+def test_setup_ignores_the_callers_git_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = fx.make_home(tmp_path)
+    caller = fx.poisoned_caller(tmp_path)
+    files = {path: path.read_bytes() for path in caller.files}
+    elsewhere = fx.tree_snapshot(caller.elsewhere)
+    for key, value in caller.env.items():
+        monkeypatch.setenv(key, value)
+    environ = dict(os.environ)
+    result = nh.set_up_new(home, runner=nh.GitRunner(home))
+    assert dict(os.environ) == environ
+    monkeypatch.undo()
+    assert result.status == "set_up", result.reason
+    _assert_untouched_caller(caller, files, elsewhere)
+    assert fx.head_ref(home) == fx.BRANCH_REF
+    assert (home / fx.GIT_DIR / "info" / "exclude").read_text(encoding="utf-8") == fx.EXPECTED_EXCLUDE_BLOCK
+    hooks = home / fx.GIT_DIR / "hooks"
+    assert not hooks.exists() or not any(hooks.iterdir())
+    assert "Caller" not in (home / fx.GIT_DIR / "config").read_text(encoding="utf-8")
+
+
+def test_the_two_doors_have_the_contract_signatures() -> None:
+    keyword = inspect.Parameter.KEYWORD_ONLY
+    positional = inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert [(p.name, p.kind) for p in inspect.signature(nh.set_up_new).parameters.values()] == [
+        ("home", positional), ("runner", keyword),
+    ]
+    assert [(p.name, p.kind) for p in inspect.signature(nh.enroll).parameters.values()] == [
+        ("home", positional), ("digest", keyword), ("confirmed", keyword), ("runner", keyword),
+    ]
+    assert list(nh.SetUpResult.__dataclass_fields__) == ["status", "reason"]
+    assert list(nh.EnrollResult.__dataclass_fields__) == ["status", "reason", "baseline_commit", "deferred"]
+    assert (nh.EXCLUDE_BEGIN, nh.EXCLUDE_END) == (fx.EXCLUDE_BEGIN, fx.EXCLUDE_END)

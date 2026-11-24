@@ -41,7 +41,7 @@ export default function CodeMirrorViewer({
   /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
   lineComments?: LineComments;
   /** Comments on line ranges from the gutter: off while absent. */
-  onLineRangeComment?: (range: LineRange, threadAlias?: string) => void;
+  onLineRangeComment?: (range: LineRange, threadAliases?: readonly string[]) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);

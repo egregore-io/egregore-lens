@@ -33,6 +33,7 @@ export type CodeLineThread = {
 /** Why a new comment cannot be placed on these lines (hover and spoken text). */
 export const CODE_LINE_REFUSALS = {
   unsaved: "Save the file to comment on its lines",
+  unreadable: "Lens could not read the file to check these lines. Try again.",
   changedOnDisk: "The file changed on disk while you edit it. Discard your edits to comment on it.",
   truncated: "The end of this file is not loaded, so its last line is incomplete. Choose earlier lines.",
   blank: "Blank lines cannot hold a comment. Choose lines with text.",
@@ -136,6 +137,7 @@ export function codeLineFocus({
   marks,
   kind = "code",
   threadAlias,
+  threadAliases,
   truncated = false,
 }: {
   path: string;
@@ -145,11 +147,16 @@ export function codeLineFocus({
   marks: readonly FileCommentMark[];
   kind?: CommentFileBlockKind;
   threadAlias?: string;
+  /** Open these threads (a range's Open comments): the panel shows exactly this set. */
+  threadAliases?: readonly string[];
   /** The saved file was read cut short: its last line is not exact source. */
   truncated?: boolean;
 }): Extract<FileCommentFocus, { kind: "place" }> {
-  const located = threadAlias ? locationOf(marks, threadAlias) : null;
-  const wanted = located ? { start: located.startLine, end: located.endLine } : range;
+  const opened = threadAliases?.length ? threadAliases : threadAlias ? [threadAlias] : [];
+  const located = opened.flatMap((alias) => locationOf(marks, alias) ?? []);
+  const wanted = located.length
+    ? { start: Math.min(...located.map((at) => at.startLine)), end: Math.max(...located.map((at) => at.endLine)) }
+    : range;
   const lines = sourceLines(contents);
   const end = Math.min(Math.max(wanted.end, wanted.start), Math.max(lines.length, 1));
   const start = Math.min(Math.max(wanted.start, 1), end);
@@ -168,7 +175,9 @@ export function codeLineFocus({
     blocks: [block, ...others],
     placement: exactLinesPlacement(lines, block, { truncated }),
     exact: true,
-    ...(threadAlias ? { threadAlias } : {}),
+    intent: opened.length ? "open" : "create",
+    ...(opened.length ? { threadAlias: opened[0] } : {}),
+    ...(opened.length > 1 ? { threadAliases: opened } : {}),
   };
 }
 
@@ -198,7 +207,8 @@ export function syncedCodeLineFocus({
     if (!locationOf(marks, focus.threadAlias)) return null;
     return codeLineFocus({ path, contents, range: { start: 1, end: 1 }, marks, kind, threadAlias: focus.threadAlias, truncated });
   }
-  if (focus.kind !== "place" || !focus.exact || !focus.threadAlias) return null;
+  // A set of threads is shown by identity: its panel is never narrowed to one of them.
+  if (focus.kind !== "place" || !focus.exact || !focus.threadAlias || (focus.threadAliases?.length ?? 0) > 1) return null;
   const location = locationOf(marks, focus.threadAlias);
   if (!location) return null;
   const next = codeLineFocus({ path, contents, range: focus.block, marks, kind, threadAlias: focus.threadAlias, truncated });

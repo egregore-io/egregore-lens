@@ -58,6 +58,7 @@ const BOB: CommentDeliveryTarget = {
 };
 
 type ReaderProps = {
+  readSaved?: () => Promise<{contents: string; truncated: boolean}>;
   contents: string;
   /** The saved file was read cut short (its last line is incomplete). */
   cutShort?: boolean;
@@ -67,7 +68,7 @@ type ReaderProps = {
 };
 
 /** The reader's host as useFileReaderComments wires it: margin, panel and watch over one port. */
-function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus }: ReaderProps) {
+function Reader({ contents, cutShort = false, delivery = null, initial = null, onFocus, readSaved }: ReaderProps) {
   const port = useMemo(() => createRuntimeCommentsPort(domainCommentsRuntime()), []);
   const comments = useFileComments(port, PATH);
   const [focus, setFocus] = useState<FileCommentFocus | null>(initial);
@@ -89,7 +90,7 @@ function Reader({ contents, cutShort = false, delivery = null, initial = null, o
           port={port}
           delivery={delivery}
           {...saved}
-          readSaved={async () => saved}
+          readSaved={readSaved ?? (async () => saved)}
           onClose={() => setFocus(null)}
           onFocus={focusOn}
         />
@@ -155,6 +156,79 @@ afterEach(async () => {
 });
 
 describe("the placement a person chose", () => {
+  it("review: a quote containing only a table still opens a header range on the table", async () => {
+    const doc = ["> | Key | Value |", "> | --- | --- |", "> | Apple | Red |", "> | Pear | Green |"].join("\n");
+    const onFocus = vi.fn();
+    render(<Reader contents={doc} onFocus={onFocus}/>);
+    await chooseRows("Comment on this header row (L1)", "Comment on this row (L3)");
+    expect(onFocus.mock.lastCall![0].block.kind).toBe("table");
+  });
+  it("review: an exact row found only in a fenced code example cannot silently become a table comment there", async () => {
+    const view = render(<Reader contents={DOC}/>);
+    fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L5)"}));
+    const changed = "# Notes\n\n```md\n| Build | Ada |\n```\n";
+    view.rerender(<Reader contents={changed}/>);
+    await remeasure(); await settle();
+    fireEvent.change(await composer(), { target:{ value:"This was a table row" } });
+    expect.soft(save().disabled).toBe(true);
+    fireEvent.keyDown(await composer(), {key:"Enter",ctrlKey:true}); await settle();
+    expect(opened()).toHaveLength(0);
+  });
+  it("audit repro: a pending check validates a different row than the write", async () => {
+    let resolve!: (value: {contents:string;truncated:boolean}) => void;
+    const readSaved = vi.fn(() => new Promise<{contents:string;truncated:boolean}>(r => {resolve = r;}));
+    const view = render(<Reader contents={DOC} readSaved={readSaved} />);
+    fireEvent.click(await screen.findByRole("button", {name: "Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target: {value: "Grace, please verify"}});
+    fireEvent.click(save());
+    expect(readSaved).toHaveBeenCalledOnce();
+    const after = DOC.replace("| Test | Grace |", "| Print | Other |");
+    view.rerender(<Reader contents={after} readSaved={readSaved} />);
+    await screen.findByText("Print");
+    await remeasure();
+    fireEvent.click(screen.getByRole("button", {name: "Comment on this row (L6)"}));
+    await act(async () => {resolve({contents:DOC,truncated:false});});
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({startLine:6,endLine:6,anchor:"| Print | Other |"});
+  });
+  it("audit repro: reassigned draft after a move", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", {name: "Comment on this row (L6)"}));
+    fireEvent.change(await composer(), {target: {value: "for Grace"}});
+    const moved = DOC.replace("| Build | Ada |", "| New | Here |\n| Build | Ada |");
+    view.rerender(<Reader contents={moved} />);
+    await screen.findByText("New");
+    await remeasure();
+    expect(screen.getByText("L7")).toBeTruthy();
+    expect((await composer()).value).toBe("");
+    fireEvent.click(screen.getByRole("button", {name: "Comment on this row (L6)"}));
+    expect((await composer()).value).toBe("for Grace");
+  });
+  it("audit repro: exact whole table refusal leaks to weaker composer", async () => {
+    const wide = DOC.replace("| Test | Grace |", "| Test | " + "g".repeat(5001) + " |");
+    render(<Reader contents={wide} />);
+    await chooseRows("Comment on this header row (L3)", "Comment on this row (L7)");
+    fireEvent.change(await composer(), { target: { value: "All rows only" } });
+    expect(save().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this table (L3–7)" }));
+    expect((await composer()).value).toBe("All rows only");
+    expect(save().disabled).toBe(false);
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).not.toMatchObject({anchor: lineText(wide,3,7)});
+  });
+  it("audit repro: row follows text into fenced code", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", {name: "Comment on this row (L6)"}));
+    const moved = DOC.replace("| Test | Grace |", "| Test | Grace H. |") + "\n\n~~~\n| Test | Grace |\n~~~";
+    view.rerender(<Reader contents={moved} />);
+    await screen.findByText("Grace H.");
+    await remeasure();
+    fireEvent.change(await composer(), {target: {value: "for Grace"}});
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({startLine:12, endLine:12, block:"table"});
+  });
   it("is what a new thread is opened on, after the document re-renders", async () => {
     const view = render(<Reader contents={DOC} />);
     await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
@@ -226,9 +300,9 @@ describe("the placement a person chose", () => {
     expect(opened()).toEqual([]);
     expect((await composer()).value).toBe("Check these");
 
-    // A row of the same text appearing twice is no place to guess.
+    // Its text gone from its row and found in two rendered rows elsewhere: no place to guess.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
-    const twice = DOC.replace("| Build | Ada |", "| Test | Grace |\n| Build | Ada |");
+    const twice = `${DOC.replace("| Test | Grace |", "| Test | Hopper |")}\n\n| Who | Name |\n| --- | ---- |\n| Test | Grace |\n| Test | Grace |`;
     view.rerender(<Reader contents={twice} onFocus={onFocus} />);
     await waitFor(() => expect(screen.getAllByText("Grace")).toHaveLength(2));
     await remeasure();
@@ -338,5 +412,203 @@ describe("rows that cannot be stored whole", () => {
     fireEvent.click(save());
     await waitFor(() => expect(opened()).toHaveLength(1));
     expect(opened()[0]!.args.subject).toMatchObject({ startLine: 6, endLine: 6, anchor: "| Test | Grace |" });
+  });
+});
+
+describe("a placement's own identity", () => {
+  const delivery = (): CommentDelivery => ({
+    targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId, assigneeLinkId: null, unavailableReason: null,
+    send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" })),
+  });
+  async function chooseBob() {
+    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
+    const group = await screen.findByRole("group", { name: "Send to" });
+    fireEvent.click(within(group).getByRole("checkbox", { name: "trisha" }));
+    fireEvent.click(within(group).getByRole("checkbox", { name: "bob" }));
+    fireEvent.keyDown(group, { key: "Escape" });
+    expect(await screen.findByRole("button", { name: "Send to bob" })).toBeTruthy();
+  }
+
+  it("moves a draft and its recipient choice with their row on a proved move, never to the row now at its old line", async () => {
+    const host = delivery();
+    const view = render(<Reader contents={DOC} delivery={host} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "for Grace" } });
+    await chooseBob();
+    const moved = DOC.replace("| Build | Ada |", "| New | Here |\n| Build | Ada |");
+    view.rerender(<Reader contents={moved} delivery={host} />);
+    await screen.findByText("New");
+    await remeasure();
+    expect(screen.getByText("L7")).toBeTruthy();
+    expect((await composer()).value).toBe("for Grace");
+    expect(screen.getByRole("button", { name: "Send to bob" })).toBeTruthy();
+    // The row now at L6 is another row: its own empty draft, the default recipient.
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    expect((await composer()).value).toBe("");
+    expect(await screen.findByRole("button", { name: "Send to trisha" })).toBeTruthy();
+  });
+
+  it("follows a row past an identical row inserted above it, by the unchanged lines around the edit", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "for Grace" } });
+    const twin = DOC.replace("| Build | Ada |", "| Test | Grace |\n| Build | Ada |");
+    view.rerender(<Reader contents={twin} />);
+    await waitFor(() => expect(screen.getAllByText("Grace")).toHaveLength(2));
+    await remeasure();
+    expect(screen.getByText("L7")).toBeTruthy();
+    expect((await composer()).value).toBe("for Grace");
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({ startLine: 7, endLine: 7, anchor: "| Test | Grace |" });
+  });
+
+  it("keeps an exact range and the whole-table control apart with the same lines: a refused range draft is never sendable from the table", async () => {
+    const wide = DOC.replace("| Test | Grace |", `| Test | ${"g".repeat(5001)} |`);
+    render(<Reader contents={wide} />);
+    await chooseRows("Comment on this header row (L3)", "Comment on this row (L7)");
+    fireEvent.change(await composer(), { target: { value: "All rows only" } });
+    expect(save().disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this table (L3–7)" }));
+    expect((await composer()).value).toBe("");
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    // The range again: its own draft, still refused.
+    await chooseRows("Comment on this header row (L3)", "Comment on this row (L7)");
+    expect((await composer()).value).toBe("All rows only");
+    expect(save().disabled).toBe(true);
+  });
+
+  it("opens nothing when the row a pending save checked was replaced and another row chosen before the read returned", async () => {
+    let resolve!: (value: { contents: string; truncated: boolean }) => void;
+    const readSaved = vi.fn(() => new Promise<{ contents: string; truncated: boolean }>((done) => {
+      resolve = done;
+    }));
+    const view = render(<Reader contents={DOC} readSaved={readSaved} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "Grace, please verify" } });
+    fireEvent.click(save());
+    expect(readSaved).toHaveBeenCalledOnce();
+    const after = DOC.replace("| Test | Grace |", "| Print | Other |");
+    view.rerender(<Reader contents={after} readSaved={readSaved} />);
+    await screen.findByText("Print");
+    await remeasure();
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
+    await act(async () => {
+      resolve({ contents: DOC, truncated: false });
+    });
+    await settle();
+    expect(opened()).toEqual([]);
+    // The replacement row is another placement: the old words never reach it.
+    expect((await composer()).value).toBe("");
+  });
+
+  it("opens nothing when a proved move happens while a save's read is pending; the draft stays and the next save goes to the moved row", async () => {
+    let resolve!: (value: { contents: string; truncated: boolean }) => void;
+    let reads = 0;
+    const moved = DOC.replace("| Build | Ada |", "| New | Here |\n| Build | Ada |");
+    const readSaved = vi.fn(() => {
+      reads += 1;
+      return reads === 1
+        ? new Promise<{ contents: string; truncated: boolean }>((done) => {
+          resolve = done;
+        })
+        : Promise.resolve({ contents: moved, truncated: false });
+    });
+    const view = render(<Reader contents={DOC} readSaved={readSaved} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "Grace, please verify" } });
+    fireEvent.click(save());
+    view.rerender(<Reader contents={moved} readSaved={readSaved} />);
+    await screen.findByText("New");
+    await remeasure();
+    await act(async () => {
+      resolve({ contents: DOC, truncated: false });
+    });
+    await settle();
+    expect(opened()).toEqual([]);
+    expect((await composer()).value).toBe("Grace, please verify");
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect(opened()[0]!.args.subject).toMatchObject({ startLine: 7, endLine: 7, anchor: "| Test | Grace |" });
+  });
+
+  it("does not follow a row whose text now exists only in a fenced example; the draft stays and nothing opens", async () => {
+    const view = render(<Reader contents={DOC} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    const moved = `${DOC.replace("| Test | Grace |", "| Test | Grace H. |")}\n\n~~~\n| Test | Grace |\n~~~`;
+    view.rerender(<Reader contents={moved} />);
+    await screen.findByText("Grace H.");
+    await remeasure();
+    fireEvent.change(await composer(), { target: { value: "for Grace" } });
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+    fireEvent.keyDown(await composer(), { key: "Enter", ctrlKey: true });
+    await settle();
+    expect(opened()).toEqual([]);
+    expect((await composer()).value).toBe("for Grace");
+  });
+
+  it("opens nothing when the fresh read at save is not the document shown, even with the row's text still on its line", async () => {
+    // On disk the table now sits inside an open code fence: line 6 reads the same, but it is no table row.
+    const fenced = DOC.replace("# Plan\n\n", "# Plan\n```md\n");
+    render(<Reader contents={DOC} readSaved={async () => ({ contents: fenced, truncated: false })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this row (L6)" }));
+    fireEvent.change(await composer(), { target: { value: "Grace tests" } });
+    fireEvent.click(save());
+    await settle();
+    expect(opened()).toEqual([]);
+    expect(screen.getByRole("img", { name: CODE_LINE_REFUSALS.changed })).toBeTruthy();
+    expect((await composer()).value).toBe("Grace tests");
+  });
+});
+
+describe("a table told from its container by its own source span", () => {
+  it("stores a table thread and a whole-quote thread with different block kinds when a quote holds only a table", async () => {
+    const quote = ["> | Key | Value |", "> | --- | --- |", "> | Apple | Red |", "> | Pear | Green |"].join("\n");
+    render(<Reader contents={quote} />);
+    await chooseRows("Comment on this header row (L1)", "Comment on this row (L4)");
+    fireEvent.change(await composer(), { target: { value: "The table" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this quote (L1–4)" }));
+    fireEvent.change(await composer(), { target: { value: "The quote" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(2));
+    expect(opened().map((call) => (call.args.subject as { block: string }).block)).toEqual(["table", "blockquote"]);
+    // Each shows on its own mark, and its panel holds only its own thread.
+    const table = await screen.findByRole("button", { name: /^1 comment on this table \(L1–4\)/ });
+    const whole = await screen.findByRole("button", { name: /^1 comment on this quote \(L1–4\)/ });
+    fireEvent.click(table);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(1));
+    expect(panel.textContent).toContain("The table");
+    fireEvent.click(whole);
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(1));
+    await waitFor(() => expect(panel.textContent).toContain("The quote"));
+  });
+
+  it("keeps a list that holds only a table apart from that table", async () => {
+    const list = ["- | Key | Value |", "  | --- | --- |", "  | Apple | Red |"].join("\n");
+    const onFocus = vi.fn();
+    render(<Reader contents={list} onFocus={onFocus} />);
+    await chooseRows("Comment on this header row (L1)", "Comment on this row (L3)");
+    expect(onFocus.mock.lastCall![0]).toEqual(expect.objectContaining({
+      block: expect.objectContaining({ start: 1, end: 3, kind: "table", inner: true }),
+    }));
+    expect(screen.getByRole("button", { name: "Comment on this list (L1–3)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Comment on this table (L1–3)" })).toBeTruthy();
+  });
+
+  it("gives a table with no body rows one table control spanning its delimiter, alone or in a quote", async () => {
+    const view = render(<Reader contents={["| A | B |", "| - | - |", "", "Done."].join("\n")} />);
+    expect(await screen.findByRole("button", { name: "Comment on this header row (L1)" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /^Comment on this table/ }).map((button) => button.getAttribute("aria-label")))
+      .toEqual(["Comment on this table (L1–2)"]);
+    view.unmount();
+    render(<Reader contents={["> | A | B |", "> | - | - |", "", "Done."].join("\n")} />);
+    expect(await screen.findByRole("button", { name: "Comment on this table (L1–2)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Comment on this quote (L1–2)" })).toBeTruthy();
   });
 });

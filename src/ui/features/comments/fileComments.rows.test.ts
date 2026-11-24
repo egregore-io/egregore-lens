@@ -3,7 +3,7 @@
 // shows on its first row), and a thread over the whole table (starting at its
 // header row, several lines) stays the table's, even after rows are added.
 import { describe, expect, it } from "vitest";
-import type { CommentThreadView } from "@/ports/comments/CommentsPort";
+import type { CommentFileBlockKind, CommentThreadView } from "@/ports/comments/CommentsPort";
 import { threadInBlock, type SourceBlock } from "./fileComments";
 
 const PATH = "/repo/docs/plan.md";
@@ -100,5 +100,36 @@ describe("tables inside a quote are sections of their own", () => {
   it("rows stay their own", () => {
     expect(homesIn(thread(11, 11))).toEqual([NESTED[7]]);
     expect(homesIn(thread(3, 3))).toEqual([NESTED[3]]);
+  });
+});
+
+describe("a quote that holds only a table", () => {
+  // > | Key | Value |   1
+  // > | --- | --- |
+  // > | Apple | Red |   3
+  // > | Pear | Green |  4
+  const QUOTE: SourceBlock = { start: 1, end: 4, kind: "blockquote" };
+  const TABLE: SourceBlock = { start: 1, end: 4, kind: "table", inner: true, table: { start: 1, end: 4 } };
+  const ONLY = [
+    QUOTE, TABLE,
+    { start: 1, end: 1, kind: "table", row: "header", table: { start: 1, end: 4 } },
+    { start: 3, end: 3, kind: "table", row: "body", table: { start: 1, end: 4 } },
+    { start: 4, end: 4, kind: "table", row: "body", table: { start: 1, end: 4 } },
+  ] satisfies SourceBlock[];
+  const as = (block: CommentFileBlockKind) =>
+    (startLine: number, endLine: number): CommentThreadView => {
+      const base = thread(startLine, endLine);
+      return { ...base, location: { ...base.location!, block } };
+    };
+  const homesOf = (subject: CommentThreadView) => ONLY.filter((block) => threadInBlock(subject, block, ONLY));
+
+  it("tells a table thread from a whole-quote thread on the same lines by the kind it stored", () => {
+    expect(homesOf(as("table")(1, 4))).toEqual([TABLE]);
+    expect(homesOf(as("table")(1, 3))).toEqual([TABLE]);
+    expect(homesOf(as("blockquote")(1, 4))).toEqual([QUOTE]);
+  });
+
+  it("keeps rows their own", () => {
+    expect(homesOf(as("table")(3, 3))).toEqual([ONLY[3]]);
   });
 });

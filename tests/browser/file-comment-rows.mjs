@@ -5,10 +5,13 @@
 //
 // It checks, also with a wide table scrolled sideways inside its own
 // container: the document never scrolls sideways; no comment control covers
-// a table cell or another control; a control stays visible while the
-// pointer moves from its row (or table) onto it, and a real click opens it;
-// the keyboard reaches a row's control, Enter opens that row and Shift+Enter
-// on another row extends to it.
+// a table cell or another control (also a quote holding only a table and a
+// table with no body rows); a real mouse text selection across two rows
+// offers its Comment button inside the reader, without sideways scrolling,
+// and opens those rows; a control stays visible while the pointer moves from
+// its row (or table) onto it, and a real click opens it; the keyboard reaches
+// a row's control, Enter opens that row and Shift+Enter on another row
+// extends to it.
 //
 // Run: timeout 300s node tests/browser/file-comment-rows.mjs
 import assert from "node:assert/strict";
@@ -195,6 +198,35 @@ try {
       const table = document.querySelector('[data-source-row="5"]').closest("table").parentElement;
       table.scrollLeft = 0;
     });
+
+    // A real text selection with the mouse across two rows of the wide table:
+    // its Comment button stays inside the reader and the reader never scrolls sideways.
+    const from = await cellCenter(5, 0);
+    const to = await cellCenter(6, 1);
+    await page.mouse.move(from.x - 8, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    const selectedRows = control("Comment on the selected rows");
+    const offered = await selectedRows.count();
+    check("a cross-row text selection offers Comment on the selected rows", () => assert.equal(offered, 1));
+    if (offered) {
+      const button = await box(selectedRows);
+      const reader = await box(page.locator(".lens-file-comments-scroll"));
+      check("the selection's Comment button is inside the reader", () => assert.ok(
+        button.x >= reader.x - 0.5 && button.x + button.width <= reader.x + reader.width + 0.5,
+        `button ${button.x}–${button.x + button.width} in reader ${reader.x}–${reader.x + reader.width}`,
+      ));
+      const overflow = await sideways();
+      check("a cross-row selection does not make the reader scroll sideways", () => assert.ok(
+        overflow.reader <= 1, `reader overflow ${overflow.reader}px`));
+      await selectedRows.click();
+      const chosen = await page.evaluate(() => window.__focus?.placement ?? null);
+      check("Comment on the selected rows opens those rows", () => assert.deepEqual(
+        chosen && [chosen.startLine, chosen.endLine], [5, 6]));
+    }
+
     const toRow = await visibleAlong(await cellCenter(6, 1), "Comment on this row (L6)");
     check("a row's control stays visible while the pointer moves onto it", () => assert.deepEqual(toRow.hidden, [], toRow.hidden.join("; ")));
     await page.mouse.click(toRow.to.x, toRow.to.y);

@@ -102,8 +102,16 @@
     color: var(--lens-warning);
   }
 
-  /* The add mark: present for every block (reachable by keyboard), shown on
-     the block under the pointer or when focused. */
+  /* A table's own marks sit at its bottom edge (its header row has marks of
+     its own beside it): a quarter above the edge, clear of the last row's
+     mark and of the next block's. */
+  .lens-file-comment-mark[data-edge="end"],
+  .lens-file-comment-add[data-edge="end"] {
+    transform: translateY(-25%);
+  }
+
+  /* The add mark: present for every block and table row (reachable by
+     keyboard), shown on the block or row under the pointer or when focused. */
   .lens-file-comment-add {
     opacity: 0;
   }

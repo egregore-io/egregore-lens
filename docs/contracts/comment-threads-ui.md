@@ -686,7 +686,18 @@ this window.", "No agent is linked to this project yet."
   reader's right gutter (absolutely placed, never moving the document), a
   counted mark beside each block with comments (avatar of an agent's last
   word, warning tone when drifted or edited) and an add mark on the block
-  under the pointer. Words selected inside one block show a Comment button
+  under the pointer. A Markdown table row is one source line, so each
+  rendered row (the header row and body rows, never the delimiter; in a list
+  or quote too; not an HTML table's) also carries `data-source-row` (its line,
+  from the renderer's position of the row in its block) and is a section of
+  its own with the same marks beside it: a row comment is the same `file`
+  placement on that line (`block` `table`, the row's source as `anchor`),
+  relocated, edited and drifted by the same anchors (C39). A thread shows on
+  the row its first line is, except several lines from the header row down,
+  which are the table's; the table's own marks sit at its bottom edge. Words
+  selected across rows of one table, or Shift (Shift+Enter) on another row's
+  mark, place a comment on those rows' lines; the open thread's rows are
+  highlighted. Words selected inside one block show a Comment button
   beside the selection; it places a highlight comment on the lines holding
   the words (markup characters ignored; the whole block when they cannot be
   placed) with the exact `quote`. Open, located comments with a quote stay

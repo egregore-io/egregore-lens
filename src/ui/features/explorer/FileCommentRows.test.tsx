@@ -3,7 +3,7 @@
 // reader's source-mapped Markdown inside the comment margin. A row is one
 // source line, so a row comment is an ordinary file comment on that line
 // (block `table`, the row's source as its anchor); whole-table comments stay
-// on the table. jsdom has no layout: positions come from a fixed 30 px per
+// on the table. jsdom has no layout: positions come from a set 30 px per
 // source line, read from the elements' own source attributes.
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";

@@ -10,6 +10,11 @@ export type MarkdownSourceSpan = {
   start: number;
   end: number;
   kind: CommentFileBlockKind;
+  /**
+   * The document line of `content`'s first line (it may be blank): a line
+   * the renderer numbers within the block is `origin + line - 1` here.
+   */
+  origin: number;
 } | null;
 
 function blockKind(body: string): CommentFileBlockKind {
@@ -65,6 +70,7 @@ export function markdownSourceSpans(markdown: string): MarkdownSourceSpan[] {
           start: line + first,
           end: line + last,
           kind: blockKind(rows.slice(first, last + 1).join("\n")),
+          origin: line,
         };
     line += rows.length - 1;
     return span;

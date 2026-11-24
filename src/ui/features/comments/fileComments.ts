@@ -5,6 +5,11 @@
 // source lines it came from (`data-source-start`/`data-source-end`, 1-based
 // inclusive) and what it is (`data-block-kind`). Comments are placed on
 // those lines; nothing here reads a file.
+//
+// A Markdown table row is one source line, so each rendered row also carries
+// its line (`data-source-row`) and is a section of its own: a row comment is
+// an ordinary placement on that line (block `table`, the row's source as the
+// anchor), relocated by the same anchors as any other.
 import type {
   CommentFileBlockKind,
   CommentFilePlacement,
@@ -15,6 +20,9 @@ export const SOURCE_START_ATTRIBUTE = "data-source-start";
 export const SOURCE_END_ATTRIBUTE = "data-source-end";
 export const BLOCK_KIND_ATTRIBUTE = "data-block-kind";
 export const SOURCE_BLOCK_SELECTOR = `[${SOURCE_START_ATTRIBUTE}]`;
+/** A table row's 1-based source line (inside a block that carries its span). */
+export const SOURCE_ROW_ATTRIBUTE = "data-source-row";
+export const SOURCE_ROW_SELECTOR = `[${SOURCE_ROW_ATTRIBUTE}]`;
 
 /** Stored bounds (the backend allows a little more). */
 export const ANCHOR_MAX_CHARS = 5000;
@@ -24,8 +32,11 @@ const BLOCK_KINDS = new Set<CommentFileBlockKind>([
   "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
 ]);
 
-/** One rendered block's source lines. */
-export type SourceBlock = { start: number; end: number; kind: CommentFileBlockKind };
+/**
+ * One rendered block's source lines. `row`: a table's header or body row
+ * inside a block (one line), or adjacent body rows being commented on.
+ */
+export type SourceBlock = { start: number; end: number; kind: CommentFileBlockKind; row?: "header" | "body" };
 
 export type FileCommentFocus =
   | {
@@ -75,6 +86,12 @@ export function blockName(kind: SourceBlock["kind"]): string {
   return BLOCK_NAMES[kind] ?? "block";
 }
 
+/** What the reader calls this section: its kind's name, or a table's row. */
+export function sectionName(block: Pick<SourceBlock, "kind" | "row">): string {
+  if (block.row === "header") return "header row";
+  return block.row ? "row" : blockName(block.kind);
+}
+
 export function blockKey(block: Pick<SourceBlock, "start" | "end">): string {
   return `${block.start}-${block.end}`;
 }
@@ -90,6 +107,12 @@ export function readSourceBlock(element: Element): SourceBlock | null {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return null;
   const kind = element.getAttribute(BLOCK_KIND_ATTRIBUTE) as CommentFileBlockKind | null;
   return { start, end, kind: kind && BLOCK_KINDS.has(kind) ? kind : "block" };
+}
+
+/** A rendered table row element's source line, or null when it carries none. */
+export function readSourceRow(element: Element): number | null {
+  const line = Number(element.getAttribute(SOURCE_ROW_ATTRIBUTE));
+  return Number.isSafeInteger(line) && line >= 1 ? line : null;
 }
 
 /** Lines `start`..`end` as one anchor, cut on a line boundary to fit. */
@@ -181,16 +204,38 @@ export function blockForLine<T extends Pick<SourceBlock, "start" | "end">>(
   return next ?? blocks.at(-1) ?? null;
 }
 
-/** The thread belongs to `block` (where its comment is now). */
+type Section = Pick<SourceBlock, "start" | "end" | "row">;
+
+/**
+ * The section a comment on these lines shows on now: the table row its first
+ * line is (several rows show on the first), else its block. Several lines
+ * from a header row down are the whole table's (a table comment stays the
+ * table's when rows are added under it).
+ */
+export function threadHome<T extends Section>(
+  blocks: readonly T[],
+  location: { startLine: number; endLine: number },
+): T | null {
+  const row = blocks.find((block) => block.row && block.start === location.startLine);
+  if (row && !(row.row === "header" && location.endLine > location.startLine)) return row;
+  return blockForLine(blocks.filter((block) => !block.row), location.startLine);
+}
+
+/**
+ * The thread belongs to `block` (where its comment is now). On rows (one, or
+ * adjacent ones): the row threads that start in them.
+ */
 export function threadInBlock(
   thread: CommentThreadView,
-  block: Pick<SourceBlock, "start" | "end">,
-  blocks: readonly Pick<SourceBlock, "start" | "end">[],
+  block: Section,
+  blocks: readonly Section[],
 ): boolean {
   const location = thread.location;
   if (!location) return false;
-  const home = blockForLine(blocks, location.startLine);
-  return home !== null && home.start === block.start && home.end === block.end;
+  const home = threadHome(blocks, location);
+  if (!home) return false;
+  if (block.row) return Boolean(home.row) && home.start >= block.start && home.start <= block.end;
+  return !home.row && home.start === block.start && home.end === block.end;
 }
 
 export function lineLabel(start: number, end: number): string {

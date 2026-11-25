@@ -686,6 +686,7 @@ export function ProjectsDashboardSurface({
             ) : dashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
                 <ProjectNeedsYouPanel
+                  key={scope.projectId}
                   decisions={openDecisions}
                   discuss={renderDecisionDiscuss}
                   useNoteSender={useDecisionCardSender}

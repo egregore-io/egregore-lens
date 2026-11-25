@@ -71,9 +71,22 @@ function words(notice: CommentNotice): string {
   return notice.detail ? `${notice.message} ${notice.detail}` : notice.message;
 }
 
-/** Who is told and how: the default's link, and whether the send also adds them to the thread. */
-function recipientKeyOf(target: CommentDeliveryTarget | null, registers: boolean): string | null {
-  return target ? `${registers ? "add" : "send"}:${target.linkId}` : null;
+/**
+ * Who is told and how, as the panel binds a pick (link, exact identity,
+ * row): send or add, the default's link id, its exact identity, the thread it
+ * goes to (none: a new one) and the registered row it goes through (none:
+ * it is added). Opaque; NUL-separated.
+ */
+function recipientKeyOf(
+  target: CommentDeliveryTarget | null,
+  registers: boolean,
+  threadId: string | null,
+  rowId: string | null,
+): string | null {
+  if (!target) return null;
+  const { projectId, kind, source, targetId } = target.recipient;
+  return [registers ? "add" : "send", target.linkId, projectId, kind, source, targetId, threadId ?? "", rowId ?? ""]
+    .join("\u0000");
 }
 
 /** `TH-<n>` from a comment's `TH-<n>#<m>`. */
@@ -108,7 +121,11 @@ export function useDecisionNoteSender({
   const ready = settled && decision.targets !== undefined;
   const target = ready ? decision.targets![0] ?? null : null;
   const registers = Boolean(target && decision.registers);
-  const recipientKey = recipientKeyOf(target, registers);
+  // The rows registered recipients are sent through: the same map builds the key and the intent.
+  const registered = usable ? registeredOf(usable.targets, open) : {};
+  const recipientKey = recipientKeyOf(
+    target, registers, open?.thread.id ?? null, target ? registered[target.linkId] ?? null : null,
+  );
   const note = state.storeUnavailable?.reason
     ?? (state.unavailable ? "This decision is no longer available." : null)
     ?? (state.loadError ? words(state.loadError) : null)
@@ -123,8 +140,8 @@ export function useDecisionNoteSender({
   }), []);
 
   // What the person sees now: a call captures it, as a click does.
-  const shownRef = useRef({ threads, ready, target, recipientKey, usable, delivery, open, note, projectId, decisionRef });
-  shownRef.current = { threads, ready, target, recipientKey, usable, delivery, open, note, projectId, decisionRef };
+  const shownRef = useRef({ threads, ready, target, recipientKey, registered, usable, delivery, open, note, projectId, decisionRef });
+  shownRef.current = { threads, ready, target, recipientKey, registered, usable, delivery, open, note, projectId, decisionRef };
   const sending = useRef(false);
 
   const send = useMemo(() => async (
@@ -156,7 +173,7 @@ export function useDecisionNoteSender({
         ? {
             targets: [shown.target],
             delivery: shown.usable,
-            registered: registeredOf(shown.usable.targets, shown.open),
+            registered: shown.registered,
             ...roster,
             onSent: (sent) => {
               tracked.sent = sent;

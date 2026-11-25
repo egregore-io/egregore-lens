@@ -863,11 +863,15 @@ this window.", "No agent is linked to this project yet."
   `@/ui/features/comments` with `DecisionNoteSender`,
   `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
   recipientLabel, recipientKey, registers, note, send(text, expected?)}` for
-  a host with its own note box. `recipientKey` is opaque: the default's link
-  AND whether the send adds them (`send:<link>` or `add:<link>`), null for
-  nobody. A host holds it from the click and passes `{recipientKey}`: when the
-  key at the call differs (another agent, someone where there was nobody, or
-  the same agent now to be added), `send` returns "Not sent: who this goes to
+  a host with its own note box. `recipientKey` is opaque, bound as the
+  panel binds a pick (link, identity, row): send or add, the default's link
+  id, its exact identity (project, kind, source, target id), the thread it
+  goes to (empty for a new one) and the registered row (empty when it adds
+  them), NUL-separated; null for nobody. A host holds it from the click and
+  passes `{recipientKey}`: when the key at the call differs (another agent,
+  someone where there was nobody, the same agent now to be added, a link id
+  re-pointed to another agent, a recipient removed and added back as a new
+  row, another thread), `send` returns "Not sent: who this goes to
   changed after you clicked. Nothing was written." before any thread, append,
   registration or delivery; the target compared is the one the call then
   uses, and the store's expected links and membership refuse any later

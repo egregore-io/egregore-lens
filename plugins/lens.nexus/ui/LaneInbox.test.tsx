@@ -434,6 +434,25 @@ describe("the quiet mark beside the conversation", () => {
     expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");
   });
 
+  it("shows inline code (and references) in the gutter peek and the list as elsewhere, never literal backticks or markup", () => {
+    const items = ITEMS.map((item) => (item.id === "m_neon"
+      ? { ...item, body: "Merged `c41b7476` for `T-242` <img src=x onerror=\"window.__pwned=1\">" }
+      : item));
+    render(<Harness items={items} landings={landings}><Row /></Harness>);
+    fireEvent.mouseEnter(screen.getByTestId("nexus-inbox-mark"));
+    const peek = screen.getByRole("tooltip");
+    expect(peek.textContent).not.toContain("`");
+    expect([...peek.querySelectorAll("code")].map((code) => code.textContent)).toContain("c41b7476");
+    expect(peek.querySelector("img")).toBeNull();
+    fireEvent.mouseLeave(screen.getByTestId("nexus-inbox-mark"));
+    fireEvent.click(tab());
+    const row = screen.getByRole("list").querySelector("[data-item-id='m_neon']")!;
+    expect(row.textContent).not.toContain("`");
+    expect(row.querySelector("code")?.textContent).toBe("c41b7476");
+    expect(row.querySelector("img")).toBeNull();
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  });
+
   it("is hidden in a lane with no gutter for it", () => {
     width = 610;
     render(<Harness landings={landings}><Row /></Harness>);

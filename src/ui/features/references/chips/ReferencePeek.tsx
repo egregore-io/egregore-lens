@@ -75,6 +75,7 @@ export function ReferencePeek({
   children,
   label,
   anchor,
+  pinnable = true,
 }: {
   target: PeekTarget;
   actions: PeekActions;
@@ -87,6 +88,8 @@ export function ReferencePeek({
    * button) or as a full-width row, so both popups place correctly.
    */
   anchor?: "inline" | "row";
+  /** False for something unavailable: its peek offers nothing, so it cannot be pinned either. */
+  pinnable?: boolean;
 }) {
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);
@@ -118,7 +121,7 @@ export function ReferencePeek({
       return;
     }
     // P pins the peek while it shows (and moves focus into it).
-    if ((event.key === "p" || event.key === "P") && open && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (pinnable && (event.key === "p" || event.key === "P") && open && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       focusPin.current = true;
       setPinned(true);

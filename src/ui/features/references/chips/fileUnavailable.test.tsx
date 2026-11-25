@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+// Hand check 2026-11-25: the peek of an UNAVAILABLE file (missing, or
+// outside the project folders) still said "click to open". It must say the
+// file is unavailable and offer nothing: no "click to open", no pin, no
+// Open or Copy, and clicking the chip opens nothing.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { resetProjectFileRootsForTests } from "./localFileGuard";
+import { resetReferenceDataForTests } from "./referenceData";
+
+const opened = vi.hoisted(() => ({ files: [] as string[] }));
+vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => ({
+  ...(await original<object>()),
+  requestExplorerFileOpen: (path: string) => { opened.files.push(path); },
+}));
+
+const ROOT = "/home/u/proj";
+
+beforeEach(() => {
+  resetReferenceDataForTests();
+  resetProjectFileRootsForTests();
+  opened.files.length = 0;
+  installLensRuntime(createTestRuntime({
+    projects: {
+      list: async () => ({ projects: [{ id: "p1", name: "Proj" }] }),
+      get: async () => ({ resources: [{ kind: "repo", role: "primary", path: ROOT }] }),
+      lookupRef: async () => { throw new Error("reference not found"); },
+    },
+    workspace: {
+      getUserHomePath: async () => "/home/u",
+      readFile: async (path: string) => {
+        if (path.endsWith("here.ts")) return { path, contents: "x", lines: 1, tokens: 0, size_bytes: 1, binary: false };
+        throw new Error(`No file at ${path}`);
+      },
+    },
+  } as never));
+});
+
+afterEach(async () => {
+  cleanup();
+  await act(async () => undefined);
+});
+
+const chip = (text: string) => [...document.querySelectorAll<HTMLElement>(".lens-refchip--file")].find((element) => element.textContent?.includes(text))!;
+
+async function peekOf(element: HTMLElement) {
+  fireEvent.pointerEnter(element, { pointerType: "mouse" });
+  fireEvent.pointerMove(element, { pointerType: "mouse" });
+  const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+  await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
+  return peek;
+}
+
+describe("an unavailable file offers nothing", () => {
+  for (const [label, path, state] of [
+    ["missing", `${ROOT}/gone.rs`, "missing"],
+    ["outside the project folders", "/home/u/Downloads/temp/notes.md", "blocked"],
+  ] as const) {
+    it(`${label}: the peek says it is unavailable, with no open, pin, Open or Copy; a click opens nothing`, async () => {
+      render(<StreamdownMarkdown content={`see ${path} and ${ROOT}/here.ts`} />);
+      await waitFor(() => expect(chip(path).dataset.chipState).toBe(state));
+      const peek = await peekOf(chip(path));
+      expect(peek.textContent).toContain("File unavailable");
+      expect(peek.textContent).not.toContain("click to open");
+      expect(peek.querySelectorAll("button")).toHaveLength(0);
+      fireEvent.keyDown(chip(path), { key: "p" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(chip(path));
+      expect(opened.files).toEqual([]);
+      expect(chip(path).getAttribute("href")).toBeNull();
+      expect(chip(path).getAttribute("aria-disabled")).toBe("true");
+      // An available file still opens.
+      fireEvent.click(chip("here.ts"));
+      expect(opened.files).toEqual([`${ROOT}/here.ts`]);
+    });
+  }
+});

@@ -957,8 +957,10 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const { task, loaded } = useActionBoardTask(taskRef);
   const taskId = task?.id ?? null;
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
-  // The tab is the ticket's number; its title is in the panel (v3: "the tab is the ring and the number").
-  const title = task?.ref ?? null;
+  // The tab is the ticket's number (v3: "the tab is the ring and the number"),
+  // set at once, also while the ticket loads or when it is not on this board:
+  // never a previous ticket's (hand check 2026-11-25).
+  const title = task?.ref ?? (contract.title === taskRef ? null : taskRef);
   const { updateParams, close } = contract.actions;
   useEffect(() => {
     if (title && title !== contract.title) updateParams({}, { title });

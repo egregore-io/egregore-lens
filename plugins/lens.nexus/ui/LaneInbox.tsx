@@ -36,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { Identicon } from "./identicon";
 import {
   firstLine,
@@ -195,7 +196,7 @@ function Row({
         </span>
         <span className="nx-inbox-snip">
           {item.category === "notification" ? <span className="nx-inbox-srcname">{item.from}</span> : null}
-          {firstLine(item.body)}
+          <ReferenceText code text={firstLine(item.body)} />
         </span>
       </span>
       {narrow ? <ChevronRight aria-hidden="true" className="nx-inbox-drill" /> : null}
@@ -451,7 +452,8 @@ function MarkPeek({ mark, owner }: { mark: InboxMark; owner: string }) {
         <span key={item.id} className="nx-inbox-mark-peek-row">
           <span className="nx-inbox-mark-peek-who">{item.failure ? inboxTitle(item) : item.from}</span>
           {inboxPlace(item).kind !== "source" ? <span className="nx-inbox-place" data-kind={inboxPlace(item).kind}>{inboxPlace(item).label}</span> : null}
-          <span className="nx-inbox-mark-peek-snip">{firstLine(item.body, 60)}</span>
+          {/* Inline code and references as everywhere else (the safe plain-text path, never markup). */}
+          <span className="nx-inbox-mark-peek-snip"><ReferenceText code text={firstLine(item.body, 60)} /></span>
         </span>
       ))}
     </div>

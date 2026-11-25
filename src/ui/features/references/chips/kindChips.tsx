@@ -160,12 +160,16 @@ export function FileChip({
   const blocked = state?.status === "blocked";
   const missing = state?.status === "missing" || blocked;
   const folder = state?.status === "ready" && state.data.folder;
-  const open = () => openFileInApp(path);
+  // Unavailable (missing, or outside the project folders): the chip opens nothing.
+  const open = missing ? () => undefined : () => openFileInApp(path);
   return (
     <ReferencePeek
       target={{ kind: "file", path, ...(line ? { line } : {}) }}
-      actions={{ place: line ? `Files, line ${line}` : "Files", open, copy: written, extra: { label: "External", run: () => openFileExternally(path) } }}
+      actions={missing
+        ? { place: "File unavailable" }
+        : { place: line ? `Files, line ${line}` : "Files", open, copy: written, extra: { label: "External", run: () => openFileExternally(path) } }}
       label={`${path} preview`}
+      pinnable={!missing}
     >
       <ReferenceChip
         as="a"
@@ -178,8 +182,13 @@ export function FileChip({
         description={blocked ? "not readable here" : missing ? "not found" : undefined}
         className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
         data-lens-local-path-link="true"
-        href={href ?? path}
+        {...(missing ? { "aria-disabled": true } : { href: href ?? path })}
         onClick={(event: MouseEvent<HTMLElement>) => {
+          if (missing) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
           onClick?.(event as MouseEvent<HTMLAnchorElement>);
           if (event.defaultPrevented) return;
           event.preventDefault();

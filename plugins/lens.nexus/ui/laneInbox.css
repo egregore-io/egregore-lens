@@ -768,3 +768,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Inline code in a snippet (a row or the gutter peek): the chat's code ink on a
+   raised chip, sized to the snippet; never a literal backtick. */
+.nx-inbox-snip code,
+.nx-inbox-mark-peek-snip code {
+  padding: 0 3px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs);
+  background: var(--lens-surface-raised);
+  color: var(--lens-md-code);
+  font-family: var(--lens-font-mono);
+  font-size: 0.92em;
+}

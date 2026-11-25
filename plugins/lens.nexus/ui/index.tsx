@@ -288,7 +288,12 @@ const plugin: LensPlugin = {
     // The Nexus native references (@agent, #channel, message id): declared
     // kinds, resolved against the surface's exact Gateway or project links.
     if (ctx.references) {
-      const owners = createNexusReferenceOwners({ store: ui.store, messages: loadedMessagesOf(ui) });
+      const owners = createNexusReferenceOwners({
+        store: ui.store,
+        messages: loadedMessagesOf(ui),
+        // A full message id written anywhere is read by id (the existing read_message verb).
+        readMessage: (id) => ctx.backend.invoke("read_message", { id }),
+      });
       ctx.references.bind("agent", owners.agent);
       ctx.references.bind("channel", owners.channel);
       ctx.references.bind("message", owners.message);

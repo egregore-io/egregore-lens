@@ -3,20 +3,20 @@
 // existence when drawn and its peek reads lines on hover, so a path is read
 // ONLY when it is plainly inside a folder the user gave Lens: a project's
 // registered or linked folder (its repo, workspace and folder resources).
-// Never the whole home folder, never a dot file or dot folder (.env, .git,
-// .ssh, .aws, .npmrc), never a `..` step, never a system folder. Anything
-// else is an unavailable chip with no filesystem call at all.
+// Never the whole home folder, never a dot file or dot folder below such a
+// folder (.env, .git, .ssh, .aws, .npmrc), never a `..` step, never a system
+// folder. Anything else is an unavailable chip with no filesystem call.
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { getLensRuntime } from "@/runtime/LensRuntimeProvider";
 
 const SYSTEM = ["/etc", "/proc", "/sys", "/dev", "/root", "/boot", "/run", "/var", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/srv", "/snap"];
 const FOLDER_KINDS = new Set(["repo", "workspace", "folder"]);
 
-/** A path's own shape, before any root: absolute, plain, no dot step, no system folder. */
+/** A path's own shape, before any root: absolute, plain, no `.` or `..` step, no system folder. */
 export function plainLocalPath(path: string): boolean {
   if (!path.startsWith("/") || path.length > 4096 || /[\0\r\n\\]/.test(path)) return false;
   const segments = path.split("/").slice(1);
-  if (segments.some((segment) => segment === "" || segment.startsWith("."))) return false;
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return false;
   return !SYSTEM.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
@@ -26,9 +26,18 @@ function normalRoot(path: unknown): string | null {
   return root && plainLocalPath(root) ? root : null;
 }
 
-/** Whether `path` is one of `roots` or inside one (by whole path segments). */
+/**
+ * Whether `path` is one of `roots` or inside one (by whole path segments),
+ * with no dot file or dot folder below that root. A folder the user linked
+ * may itself live under a dot folder (agents' worktrees under
+ * ~/.local/state); nothing hidden inside it (.env, .git, .ssh) is read.
+ */
 export function insideRoots(path: string, roots: readonly string[]): boolean {
-  return roots.some((root) => path === root || path.startsWith(`${root}/`));
+  return roots.some((root) => {
+    if (path === root) return true;
+    if (!path.startsWith(`${root}/`)) return false;
+    return !path.slice(root.length + 1).split("/").some((segment) => segment.startsWith("."));
+  });
 }
 
 /** The guard both file loaders use: a plain path inside a known project folder. */

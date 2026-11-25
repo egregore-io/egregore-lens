@@ -249,12 +249,46 @@ function scopeKey(scope: ReferenceScope): string {
 
 const title = (mode: "thread" | "dm", target: string) => (mode === "thread" ? `# ${target}` : `✉ ${target}`);
 
+/** One bus message read by id through the existing `read_message` verb. */
+export type ReadMessage = (id: string) => Promise<{
+  from?: string | null;
+  scope?: string | null;
+  thread?: string | null;
+  body?: string | null;
+  createdAt?: number | null;
+} | null>;
+
+/** A full Gateway message id (`m_` and 32 hex digits) names a message wherever it is written. */
+const FULL_MESSAGE_ID = /^[0-9a-f]{32}$/;
+
 /** The three owners this plugin binds (ctx.references.bind). */
 export function createNexusReferenceOwners(deps: {
   store: StoreView;
   messages: NexusLoadedMessages;
+  /** Reads a message by id (a full id written outside the conversation that loaded it). */
+  readMessage?: ReadMessage;
 }): { agent: ScopedReferenceProvider; channel: ScopedReferenceProvider; message: ScopedReferenceProvider } {
-  const { store, messages } = deps;
+  const { store, messages, readMessage } = deps;
+  // Full ids read by id, per Gateway: the message, or null when this operator cannot read it.
+  type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
+  const readById = new Map<string, ReadOne | null>();
+  const reading = new Set<string>();
+  const readListeners = new Set<() => void>();
+  let readVersion = 0;
+  const readOnce = (gateway: string, id: string) => {
+    const key = `${gateway}\n${id}`;
+    if (!readMessage || readById.has(key) || reading.has(key)) return;
+    reading.add(key);
+    void readMessage(id)
+      .then((message) => readById.set(key, message && typeof message.body === "string" ? message : null))
+      .catch(() => readById.set(key, null))
+      .finally(() => {
+        reading.delete(key);
+        readVersion += 1;
+        for (const listener of readListeners) listener();
+      });
+  };
+  const readMessageOf = (gateway: string, id: string) => readById.get(`${gateway}\n${id}`) ?? null;
   // One answer per snapshot and scope: drawing many references costs one build.
   const memo = new WeakMap<object, Map<string, Built | null>>();
   const cached = (kind: string, scope: ReferenceScope, build: (snapshot: NexusSnapshot) => Built | null): Built | null => {
@@ -264,16 +298,18 @@ export function createNexusReferenceOwners(deps: {
       bySnapshot = new Map();
       memo.set(snapshot, bySnapshot);
     }
-    const key = `${kind}:${kind === "message" ? messages.version : ""}:${scopeKey(scope)}`;
+    const key = `${kind}:${kind === "message" ? `${messages.version}.${readVersion}` : ""}:${scopeKey(scope)}`;
     if (!bySnapshot.has(key)) bySnapshot.set(key, build(snapshot));
     return bySnapshot.get(key) ?? null;
   };
   const subscribeAll = (listener: () => void) => {
     const offStore = store.subscribe(listener);
     const offMessages = messages.subscribe(listener);
+    readListeners.add(listener);
     return () => {
       offStore();
       offMessages();
+      readListeners.delete(listener);
     };
   };
 
@@ -364,12 +400,28 @@ export function createNexusReferenceOwners(deps: {
       const gateway = readGateway(snapshot);
       // Only inside a conversation of the connected Gateway, never by project alone.
       if (!gateway || scope.gateway !== gateway) return null;
-      const entries = new Map<string, ScopedReferenceEntry>();
+      const entries = new FullIdIndex(gateway);
       for (const [id, row] of messages.forGateway(gateway)) {
         entries.set(id.slice(MESSAGE_PREFIX.length), { id, label: title(row.mode, row.target) });
       }
       return { gateway, entries };
     });
+  // Loaded messages, and any full id this operator can read on the Gateway
+  // (read once, by id, the first time it is drawn; a chip once it answers).
+  class FullIdIndex extends Map<string, ScopedReferenceEntry> {
+    constructor(private readonly gateway: string) {
+      super();
+    }
+    override get(token: string): ScopedReferenceEntry | undefined {
+      const loadedHit = super.get(token);
+      if (loadedHit || !FULL_MESSAGE_ID.test(token)) return loadedHit;
+      const id = `${MESSAGE_PREFIX}${token}`;
+      readOnce(this.gateway, id);
+      const message = readMessageOf(this.gateway, id);
+      if (!message) return undefined;
+      return { id, label: message.thread ? title("thread", message.thread) : title("dm", message.from ?? "") };
+    }
+  }
   const message: ScopedReferenceProvider = {
     index: (scope) => loaded(scope)?.entries ?? null,
     confirm(token, entry, scope) {
@@ -377,7 +429,14 @@ export function createNexusReferenceOwners(deps: {
       const now = built?.entries.get(token);
       if (!built || !now || now.id !== entry.id) return null;
       const row = messages.forGateway(built.gateway).get(now.id);
-      if (!row) return null;
+      if (!row) {
+        // A full id read by id: its channel (or the DM with its sender), landing on it.
+        const read = readMessageOf(built.gateway, now.id);
+        const target = read?.thread || read?.from || "";
+        if (!read || !target) return null;
+        landing += 1;
+        return { mode: read.thread ? "thread" : "dm", target, focusMessage: now.id, focusLanding: landing };
+      }
       landing += 1;
       return { mode: row.mode, target: row.target, focusMessage: row.messageId, focusLanding: landing };
     },
@@ -387,7 +446,18 @@ export function createNexusReferenceOwners(deps: {
       const built = loaded(scope);
       if (!built || built.entries.get(token)?.id !== entry.id) return null;
       const row = messages.forGateway(built.gateway).get(entry.id);
-      if (!row?.from || !row.text) return null;
+      if (!row) {
+        const read = readMessageOf(built.gateway, entry.id);
+        if (!read?.body) return null;
+        return {
+          type: "message",
+          from: read.from || "someone",
+          where: read.thread ? `&${read.thread}` : "DM",
+          when: read.createdAt ?? null,
+          text: read.body.slice(0, PEEK_TEXT),
+        };
+      }
+      if (!row.from || !row.text) return null;
       return {
         type: "message",
         from: row.from,

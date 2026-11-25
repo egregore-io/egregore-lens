@@ -118,3 +118,25 @@ it("finds the requested alias beyond the first page and selects it for replies",
   expect(discussion.querySelector("details")?.open).toBe(true);
   expect(within(discussion).getByRole("textbox", { name: "Comment on " + chosen.ref })).toBeTruthy();
 });
+
+// Hand check 2026-11-25: a chip opened another ticket in the right rail but the
+// tab title stayed on the previous ticket. The title follows the ticket the
+// tab shows (its number) at once, also when the ticket is still loading or is
+// not on this board.
+it("a tab that shows another ticket than its title names is re-titled to that ticket, even when it is not on the board", async () => {
+  const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
+  for (const [ref, expected] of [["T-99", "T-99"], ["T-12", "T-12"]] as const) {
+    const updateParams = vi.fn();
+    const props = {
+      extension, surface, updateParams,
+      pane: { chatBinding: { resolverId: "lens.comments.task-thread", target: { taskRef: ref } } },
+      contract: { params: { taskRef: ref }, title: "T-31 · Other task", actions: { close: vi.fn(), updateParams } },
+    } as unknown as ExtensionSurfaceRenderProps;
+    const Render = surface.Render;
+    const view = render(<Render {...props} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(updateParams.mock.calls.map((call) => call[1]?.title)).toContain(expected);
+    expect(updateParams.mock.calls.every((call) => !String(call[1]?.title ?? "").startsWith("T-31"))).toBe(true);
+    view.unmount();
+  }
+});

@@ -372,7 +372,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(open.title).toBe("Open Agents and channels");
     expect(open.textContent).toBe("");
     expect(open.querySelector("svg")).toBeTruthy();
-    for (const region of [board, agents, screen.getByRole("region", { name: "Needs you" })]) {
+    for (const region of [board, agents]) {
       expect(region.querySelector("header")?.classList.contains("lens-projects-widget-head")).toBe(true);
       expect(region.querySelector("h2")?.classList.contains("lens-projects-widget-title")).toBe(true);
     }
@@ -474,9 +474,10 @@ describe("ProjectsDashboardSurface navigation", () => {
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
     expect(decisionsTab.textContent).toBe("Decisions3");
     expect(owners).toHaveLength(1);
-    // On the Overview, Needs you is the rail widget (the same owner).
-    const railNeedsYou = await screen.findByRole("region", { name: "Needs you" });
-    expect(railNeedsYou.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
+    // On the Overview the open decisions are Actionables rows (one "needs you", Earl 2026-11-25);
+    // the decisions panel is off the Overview by default.
+    expect(await screen.findByRole("button", { name: /^Open D-3 Ship the rail fix\?: decide$/ })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
     const metricsTab = screen.getByRole("tab", { name: "Metrics" });
     fireEvent.click(metricsTab);
     fireEvent.keyDown(metricsTab, { key: "ArrowRight" });
@@ -484,13 +485,13 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(document.activeElement).toBe(decisionsTab);
     const panel = screen.getByRole("tabpanel");
     expect(panel.getAttribute("aria-labelledby")).toBe("project-dashboard-tab-decisions");
-    expect(screen.getByRole("region", { name: "Needs you" }).closest("[data-slot]")).toBeNull();
+    expect(screen.getByRole("region", { name: "Open decisions" }).closest("[data-slot]")).toBeNull();
     expect(screen.getByRole("article", { name: "D-3 Ship the rail fix?" })).toBeTruthy();
     expect(screen.queryByText("NOW")).toBeNull();
     expect(owners).toHaveLength(1);
     fireEvent.keyDown(decisionsTab, { key: "Home" });
     expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("region", { name: "Needs you" }).closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
+    expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
     expect(owners).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
     const threads = screen.getByRole("tab", { name: /comment threads/i });
@@ -1754,13 +1755,16 @@ describe("ProjectsDashboardSurface navigation", () => {
       "Action Board",
       "Trackers",
       "Activity",
-      "Needs you",
+      "Open decisions",
       "Agents and channels",
       "Folders",
       "Metrics",
     ];
-    // Agents and channels moved to the Projects bar: off the Overview by default.
-    const DEFAULT_TITLES = WIDGET_TITLES.filter((title) => title !== "Agents and channels");
+    // Agents and channels moved to the Projects bar, and open decisions are Actionables rows:
+    // both off the Overview by default.
+    const DEFAULT_TITLES = WIDGET_TITLES.filter((title) => title !== "Agents and channels" && title !== "Open decisions");
+    // Agents and channels shows here once added back (an earlier test's saved layout); Open decisions does not.
+    const SHOWN_TITLES = WIDGET_TITLES.filter((title) => title !== "Open decisions");
     const removeButtons = () =>
       screen.queryAllByRole("button", { name: /^Remove .* widget$/ }).map((button) => button.getAttribute("aria-label"));
 
@@ -1814,7 +1818,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
-      for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+      for (const title of SHOWN_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
       const column = document.querySelector(".lens-projects-overview-column");
       expect(column?.querySelector("[data-slot=main]")).toBeTruthy();
       expect(column?.querySelector("[data-slot=below]")).toBeTruthy();
@@ -1831,14 +1835,14 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      expect(removeButtons()).toEqual(WIDGET_TITLES.map((title) => `Remove ${title} widget`));
+      expect(removeButtons()).toEqual(SHOWN_TITLES.map((title) => `Remove ${title} widget`));
       // Each control sits in its own widget.
-      for (const title of WIDGET_TITLES) {
+      for (const title of SHOWN_TITLES) {
         expect(within(screen.getByRole("region", { name: title })).getByRole("button", { name: `Remove ${title} widget` })).toBeTruthy();
       }
       const tray = screen.getByRole("region", { name: "Add widget" });
-      expect(within(tray).queryAllByRole("button")).toEqual([]);
-      expect(tray.textContent).toContain("All shown");
+      // Only the off-by-default decisions panel waits in the tray.
+      expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Add Open decisions widget"]);
       fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
       expect(removeButtons()).toEqual([]);
       expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
@@ -1866,6 +1870,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
         "Add Action Board widget",
         "Add Trackers widget",
+        "Add Open decisions widget",
       ]);
 
       fireEvent.click(within(tray).getByRole("button", { name: "Add Trackers widget" }));
@@ -1874,6 +1879,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(document.activeElement).toBe(within(trackers).getByRole("button", { name: "Remove Trackers widget" }));
       expect(within(tray).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
         "Add Action Board widget",
+        "Add Open decisions widget",
       ]);
 
       // Leaving edit mode keeps the layout: the removed widget stays away.
@@ -1943,14 +1949,16 @@ describe("ProjectsDashboardSurface navigation", () => {
       storageState.set(key, { invalid: true });
       const view = renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
-      for (const title of WIDGET_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
+      for (const title of DEFAULT_TITLES) expect(screen.getByRole("region", { name: title })).toBeTruthy();
 
       view.unmount();
       storageState.set(key, ["retired-widget", "repos", null, "repos"]);
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      expect(within(screen.getByRole("region", { name: "Add widget" })).getAllByRole("button")).toHaveLength(1);
+      expect(within(screen.getByRole("region", { name: "Add widget" })).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(
+        expect.arrayContaining(["Add Folders widget", "Add Open decisions widget"]),
+      );
       fireEvent.click(screen.getByRole("button", { name: "Add Folders widget" }));
       expect(storageState.get(key)).toEqual([]);
     });
@@ -1960,7 +1968,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
-      for (const title of ["Needs you", "Agents and channels", "Folders", "Metrics"]) {
+      for (const title of ["Agents and channels", "Folders", "Metrics"]) {
         fireEvent.click(screen.getByRole("button", { name: `Remove ${title} widget` }));
       }
       expect(document.querySelector("[data-slot=rail]")).toBeNull();
@@ -1968,7 +1976,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(document.querySelector(".lens-projects-overview-grid")?.getAttribute("data-rail")).toBe("none");
     });
 
-    it("puts Needs you in the rail with its open count, reusing the Decisions tab's cards", async () => {
+    it("lists open decisions as Actionables; the Open decisions panel comes back from the tray with the Decisions tab's cards", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       decisionsReader.current = vi.fn();
       const decision = {
@@ -2012,7 +2020,12 @@ describe("ProjectsDashboardSurface navigation", () => {
         },
       });
       renderProject();
-      const needsYou = await screen.findByRole("region", { name: "Needs you" });
+      // One "needs you": the decision is an Actionables row, the panel is off by default.
+      expect(await screen.findByRole("button", { name: /^Open D-10 Standard set-option call: accept as a stated limit\?: decide$/ })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Open decisions widget" }));
+      const needsYou = await screen.findByRole("region", { name: "Open decisions" });
       expect(needsYou.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
       expect(within(needsYou).getByRole("img", { name: "3 open decisions" }).textContent).toBe("3 open");
       const card = within(needsYou).getByRole("article", { name: "D-10 Standard set-option call: accept as a stated limit?" });

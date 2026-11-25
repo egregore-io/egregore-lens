@@ -169,9 +169,11 @@ export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from 
 // the Overview, the inbox and a header mark (Earl 2026-11-25).
 export {
   PERSON_ASSIGNEES,
+  entryAsksPerson,
   formatWaited,
   isPersonAssignee,
   projectActionables,
+  ticketWaitsOnPerson,
   type Actionable,
   type ActionableAction,
   type ActionableDecision,

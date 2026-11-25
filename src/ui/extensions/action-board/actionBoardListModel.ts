@@ -30,13 +30,13 @@ const DAY = 24 * HOUR;
 
 // Who "you" is: the one rule, shared with the Overview's Actionables.
 export { PERSON_ASSIGNEES, isPersonAssignee } from "@/ui/extensions/host";
-import { isPersonAssignee } from "@/ui/extensions/host";
+import { entryAsksPerson, isPersonAssignee, ticketWaitsOnPerson } from "@/ui/extensions/host";
 
 /** What a ticket's discussion tells the list (C39 summaries): its count, whether it is open, and whether it waits on the person. */
 export type DiscussionState = {
   count: number;
   open: boolean;
-  /** Open, and the latest entry came from an agent (or a reply door): a question to the person, unanswered. */
+  /** Open, and the latest entry was addressed to the person, who has not answered since (the Actionables' rule). */
   waitingOnYou: boolean;
   latestId: string | null;
   preview: string | null;
@@ -47,11 +47,10 @@ export function discussionState(summary: TaskDiscussionSummaryLike | null | unde
   if (!summary || !summary.count) return null;
   const open = summary.state !== "closed";
   const author = summary.latest?.author as { kind?: string; label?: string } | undefined;
-  const incoming = author?.kind === "agent" || author?.kind === "reply_door";
   return {
     count: summary.count,
     open,
-    waitingOnYou: open && incoming,
+    waitingOnYou: entryAsksPerson(summary.state, summary.latest),
     latestId: summary.latest?.id ?? null,
     preview: summary.latest?.preview ?? null,
     from: author?.label || null,
@@ -63,14 +62,15 @@ export type NeedsYouReason = "owner" | "question";
 const OPEN_KINDS: ReadonlySet<ActionColumnKind> = new Set(["not_started", "active", "waiting", "review"]);
 
 /**
- * Why a ticket waits on the person, or null. Real signals only: an open
- * ticket owned by the person (not in the backlog), or an open ticket whose
- * open discussion last spoke from an agent (an unanswered question).
+ * Why a ticket waits on the person, or null: the Overview's Actionables rule,
+ * from the same source. A ticket assigned to the person that is not done or
+ * dropped, or an open ticket whose discussion's last entry was addressed to
+ * the person and not answered. An agent's note sent to nobody never counts.
  */
 export function needsYouReason(item: ActionItem, discussion: DiscussionState | null | undefined): NeedsYouReason | null {
-  if (!OPEN_KINDS.has(itemKind(item))) return null;
-  if (isPersonAssignee(item.assignee.id) && item.status !== "backlog") return "owner";
-  if (discussion?.waitingOnYou) return "question";
+  const kind = itemKind(item);
+  if (ticketWaitsOnPerson(kind, item.assignee.id)) return "owner";
+  if (OPEN_KINDS.has(kind) && discussion?.waitingOnYou) return "question";
   return null;
 }
 
@@ -225,9 +225,9 @@ export function statusGroups(cards: readonly ActionItem[], all: readonly ActionI
   const groups: ListGroup[] = [];
   if (pinned.length) {
     groups.push({
-      id: "needs-you", kind: "you", label: "Needs you", rows: pinned, rest: [], count: pinned.length,
+      // One number (the strip's "need you" counts the same tickets): every waiting ticket, subtasks drawn under their story included.
+      id: "needs-you", kind: "you", label: "Needs you", rows: pinned, rest: [], count: waiting.length,
       foldedByDefault: false, marks: marksOf(pinned, signals),
-      note: `${waiting.length} ${waiting.length === 1 ? "ticket waits" : "tickets wait"} for your move`,
     });
   }
   const order = columnOrder(ctx.scope);

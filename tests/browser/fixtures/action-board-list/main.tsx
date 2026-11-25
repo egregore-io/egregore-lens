@@ -162,7 +162,7 @@ const DECISIONS = {
 } as unknown as ProjectOpenDecisions;
 const THREADS = EMPTY ? [] : items.filter((item) => item.status === "in_progress").slice(0, 2).map((item, index) => ({
   taskId: item.id, threadId: `th${index}`, state: "open", count: 2, createdAt: now - 6 * HOUR,
-  latest: { id: `e${index}`, preview: "Is the 4 GB window per agent, or for the whole daemon? It changes the eviction order.", author: { kind: "agent", label: "helper-agent" }, createdAt: now - (3 + index) * HOUR },
+  latest: { id: `e${index}`, preview: "Is the 4 GB window per agent, or for the whole daemon? It changes the eviction order.", author: { kind: "agent", label: "helper-agent" }, createdAt: now - (3 + index) * HOUR, addressedToPerson: true },
 })) as never;
 
 function Widget() {

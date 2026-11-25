@@ -57,7 +57,7 @@ export function ProjectNeedsYouPanel({
         </>
       ) : (
         <HomeConsolePanel
-          title="Needs you"
+          title="Open decisions"
           meta="decisions · oldest first"
           headingId={headingId}
           adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
@@ -292,9 +292,9 @@ export function EmptyNeedsYou({ controls }: { controls?: ReactNode }) {
   return (
     <OverviewWidgetFrame
       widgetId="needs-you"
-      title="Needs you"
-      count={{ text: "0", name: "Nothing needs you" }}
-      emptyMessage={`Nothing needs you. ${EMPTY_REASON}`}
+      title="Open decisions"
+      count={{ text: "0", name: "No open decisions" }}
+      emptyMessage={`No open decisions. ${EMPTY_REASON}`}
       controls={controls}
     />
   );

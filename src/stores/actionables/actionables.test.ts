@@ -48,6 +48,12 @@ describe("projectActionables", () => {
     expect(list[1]!.why).toMatch(/review/i);
   });
 
+  it("names no asker for a decision the person put on the board themself", () => {
+    const [entry] = projectActionables({ projectId: "p1", now: NOW, tickets: [], discussions: [],
+      decisions: [{ id: "d2", ref: "D-4", title: "Ship it?", askedBy: { type: "user", label: "User" }, createdAt: NOW - HOUR }] });
+    expect(entry!.askedBy).toBeNull();
+  });
+
   it("is empty when nothing waits, and keeps a slot for terminal requests (T-118, not built)", () => {
     expect(projectActionables({ projectId: "p1", now: NOW, tickets: [], decisions: [], discussions: [] })).toEqual([]);
     const withTerminal = projectActionables({

@@ -2706,7 +2706,8 @@
     .lens-actionables-row { gap: 6px; padding-inline: 8px; }
   }
   .lens-actionables-popup-layer { position: fixed; z-index: 60; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding: 44px 16px 24px; background: rgba(0, 0, 0, .58); }
-  .lens-actionables-popup { position: relative; inline-size: min(640px, 100%); max-block-size: calc(100vh - 68px); overflow: auto; padding: 12px; border: 1px solid var(--lens-border-strong); border-radius: 14px; background: var(--lens-bg-secondary); box-shadow: var(--lens-shadow-popover); }
-  .lens-actionables-popup-close { position: absolute; z-index: 1; inset-block-start: 8px; inset-inline-end: 8px; }
+  .lens-actionables-popup { position: relative; inline-size: min(640px, 100%); max-block-size: calc(100vh - 68px); overflow: auto; padding: 0 12px 12px; border: 1px solid var(--lens-border-strong); border-radius: 14px; background: var(--lens-bg-secondary); box-shadow: var(--lens-shadow-popover); }
+  /* The pop-up's own close, on a strip of its own: never over the card's controls. */
+  .lens-actionables-popup-close { display: flex; justify-content: flex-end; padding-block: 6px 2px; }
   .lens-actionables-popup-note { margin: 0; padding: 16px; color: var(--lens-text-muted); }
 }

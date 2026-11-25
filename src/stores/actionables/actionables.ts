@@ -77,7 +77,7 @@ export type ActionableDecision = Readonly<{
   id: string;
   ref: string;
   title: string;
-  askedBy?: Readonly<{ label?: string; id?: string }> | null;
+  askedBy?: Readonly<{ type?: string; label?: string; id?: string }> | null;
   createdAt: number;
 }>;
 
@@ -132,7 +132,9 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
   for (const decision of input.decisions) {
     add({
       key: `decision:${decision.id}`, kind: "decision", ref: decision.ref, title: decision.title,
-      askedBy: decision.askedBy?.label || decision.askedBy?.id || null, since: decision.createdAt,
+      // A decision the person put on the board themself names no asker.
+      askedBy: decision.askedBy?.type === "user" ? null : decision.askedBy?.label || decision.askedBy?.id || null,
+      since: decision.createdAt,
       action: "decide", why: "An open decision: it waits for your answer",
       target: { kind: "decision", decisionId: decision.id, ref: decision.ref },
     });

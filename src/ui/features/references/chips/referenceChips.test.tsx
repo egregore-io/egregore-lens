@@ -20,6 +20,7 @@ import {
   type ReferencePeekData,
   type ScopedReferenceEntry,
 } from "../references";
+import { resetProjectFileRootsForTests } from "./localFileGuard";
 import { resetReferenceDataForTests } from "./referenceData";
 
 const opened = vi.hoisted(() => ({ files: [] as string[] }));
@@ -86,8 +87,14 @@ beforeEach(() => {
   files = {};
   lookupRef = makeLookup();
   readFile = makeRead();
+  resetProjectFileRootsForTests();
   installLensRuntime(createTestRuntime({
-    projects: { lookupRef: (ref: string) => lookupRef(ref) },
+    projects: {
+      lookupRef: (ref: string) => lookupRef(ref),
+      // The project folders a file chip may read under (localFileGuard).
+      list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
+      get: async () => ({ resources: ["/home/u/nexus", "/home/u/shots", "/home/u/x", "/home/u/proj"].map((path) => ({ kind: "folder", role: "linked", path })) }),
+    },
     workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
   } as never));
 });
@@ -234,8 +241,8 @@ describe("in inline code", () => {
 
 describe("streaming does not flicker", () => {
   it("once a chip has its data, later renders of the lengthening message draw it ready at once, read once", async () => {
-    const full = "Ready to launch !T-242 r4 Builder the moment D-45 clears; plan in /home/u/plan.md and more words follow here.";
-    files["/home/u/plan.md"] = { contents: "# Plan", size_bytes: 10 };
+    const full = "Ready to launch !T-242 r4 Builder the moment D-45 clears; plan in /home/u/proj/plan.md and more words follow here.";
+    files["/home/u/proj/plan.md"] = { contents: "# Plan", size_bytes: 10 };
     const view = render(<StreamdownMarkdown content={full.slice(0, 40)} mode="streaming" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     const states: string[] = [];
@@ -256,7 +263,7 @@ describe("injection safety", () => {
     records["T-242"] = task({ title: evil, description: `Now: ${evil}\n\n[x](javascript:alert(1))`, assignee: { type: "profile", id: evil } });
     records["D-45"] = decision({ title: evil, context: evil, answer: { option_label: evil, note: evil, by: { type: "user", label: evil } } });
     nexusKinds({ message: () => ({ type: "message", from: evil, where: evil, text: evil }) });
-    const path = `/home/u/"><img src=x onerror=alert(1)>.md`;
+    const path = `/home/u/proj/"><img src=x onerror=alert(1)>.md`;
     files[path] = { contents: evil, size_bytes: 10 };
     render(<Scoped><ReferenceText text={`T-242 D-45 m_${"ab".repeat(8)} ${path}`} /></Scoped>);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));

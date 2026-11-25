@@ -22,7 +22,7 @@ import { ticketStage } from "./ticketStatus";
 import "./chips.css";
 
 export type ChipKind = "ticket" | "decision" | "channel" | "agent" | "file" | "link";
-export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing";
+export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing" | "blocked";
 
 const ROLE: Record<ChipKind, string> = {
   ticket: "ticket",

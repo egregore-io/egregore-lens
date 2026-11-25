@@ -84,9 +84,9 @@ export function ReferencePeek({
   /**
    * The element is itself another popup's trigger (a menu or context-menu
    * button): the peek anchors on a wrapper around it, inline (a chip or
-   * button) or block (a full-width row), so both popups place correctly.
+   * button) or as a full-width row, so both popups place correctly.
    */
-  anchor?: "inline" | "block";
+  anchor?: "inline" | "row";
 }) {
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);

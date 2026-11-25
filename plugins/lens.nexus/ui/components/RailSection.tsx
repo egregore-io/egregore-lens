@@ -775,7 +775,7 @@ function AgentRow({
     <div className="nx-sess-row">
       <ContextMenu>
         {/* Hovering an agent peeks at it (state, current work); click and the menu are unchanged. */}
-        <PeekFor person={{ name: member.name }} scope={peekScope} anchor="block">
+        <PeekFor person={{ name: member.name }} scope={peekScope} anchor="row">
         <ContextMenuTrigger asChild>
           <button
             type="button"

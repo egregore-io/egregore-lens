@@ -156,7 +156,9 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path));
-  const missing = state?.status === "missing";
+  // A path outside the project folders draws the unavailable chip: nothing was read.
+  const blocked = state?.status === "blocked";
+  const missing = state?.status === "missing" || blocked;
   const folder = state?.status === "ready" && state.data.folder;
   const open = () => openFileInApp(path);
   return (
@@ -172,8 +174,8 @@ export function FileChip({
         label={label ?? fileChipLabel(path)}
         {...(line && !label ? { suffix: `:${line}` } : {})}
         mark={<FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(path)} />}
-        state={missing ? "missing" : null}
-        description={missing ? "not found" : undefined}
+        state={blocked ? "blocked" : missing ? "missing" : null}
+        description={blocked ? "not readable here" : missing ? "not found" : undefined}
         className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
         data-lens-local-path-link="true"
         href={href ?? path}
@@ -269,7 +271,7 @@ export function PeekFor({
   channel?: string;
   scope?: ReferenceScope | null;
   /** The element is another popup's trigger (a menu button, a context-menu row). */
-  anchor?: "inline" | "block";
+  anchor?: "inline" | "row";
   children: ReactElement;
 }) {
   const context = useOpenContext();

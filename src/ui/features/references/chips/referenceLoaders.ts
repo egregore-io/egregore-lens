@@ -4,7 +4,6 @@
 // (`workspace.read_workspace_file`, a few bytes for the chip, the first lines
 // for the peek), the desktop bridge's image thumbnail, and a plugin kind's
 // own peek for agents, channels and messages.
-import type { WorkspaceFileReadResult } from "@/lib/types";
 import { getLensRuntime } from "@/runtime/LensRuntimeProvider";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
@@ -15,6 +14,7 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import type { ReferenceDataState, ReferenceLoader } from "./referenceData";
+import { plainLocalPath, projectFileRoots, readableLocalPath } from "./localFileGuard";
 
 export type AliasTarget =
   | { kind: "task"; task: PersistedActionItem }
@@ -56,75 +56,105 @@ export function aliasLoader(alias: string, want: "task" | "decision"): Reference
 
 export type FileFacts = { folder: boolean; size: number | null };
 
-/** Whether a path names a file now (one byte read): the chip's missing state. */
+const FOLDER_ERROR = /is a folder|is a directory/i;
+const message = (error: unknown) => String(error instanceof Error ? error.message : error);
+
+/**
+ * Whether a path names a file now (one byte read): the chip's missing
+ * state. Only a plain path inside a project's folders is probed at all;
+ * any other path is `blocked` with no filesystem call (localFileGuard).
+ */
 export const fileKey = (path: string) => `file:${path}`;
 
 export function fileLoader(path: string): ReferenceLoader<FileFacts> {
   return async () => {
+    if (!plainLocalPath(path)) return { status: "blocked" };
     const read = runtimeOrNull()?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
+    if (!readableLocalPath(path, await projectFileRoots())) return { status: "blocked" };
     try {
       const file = await read(path, null, 1);
+      // The host resolves links: what it read must still be inside the project folders.
+      if (typeof file?.path === "string" && file.path !== path && !readableLocalPath(file.path, await projectFileRoots())) {
+        return { status: "blocked" };
+      }
       return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
     } catch (error) {
-      if (/is a folder|is a directory/i.test(String(error instanceof Error ? error.message : error))) {
-        return { status: "ready", data: { folder: true, size: null } };
-      }
+      if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
       return failure(error);
     }
   };
 }
 
+/** What a file peek keeps: only the lines it shows (never the file), or a capped thumbnail. */
 export type FilePeek =
-  | { type: "text"; file: WorkspaceFileReadResult }
+  | { type: "text"; lines: readonly string[]; start: number; size: number | null; binary: boolean; empty: boolean }
   | { type: "image"; src: string | null; size: number | null }
   | { type: "folder" };
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+const TEXT_DOC = /\.(md|mdx|txt|rst|adoc)$/i;
+/** The most a peek reads of a text file, and the largest thumbnail it keeps. */
+export const FILE_PEEK_MAX_BYTES = 65_536;
+export const THUMBNAIL_MAX_CHARS = 1_500_000;
 
 export function isImagePath(path: string): boolean {
   return IMAGE.test(path);
 }
 
-type ImageBridge = {
-  readToolImageThumbnail?: (path: string) => Promise<string>;
-  readWorkspaceImageDataUrl?: (path: string) => Promise<string>;
-};
+type ThumbnailBridge = { readToolImageThumbnail?: (path: string) => Promise<string> };
 
 /** The peek's file read: the lines at the reference (or the first lines), or an image thumbnail. */
 export const filePeekKey = (path: string, line: number | undefined) => `filepeek:${path}:${line ?? 0}`;
 
 export function filePeekLoader(path: string, line: number | undefined): ReferenceLoader<FilePeek> {
   return async (signal) => {
+    if (!plainLocalPath(path)) return { status: "blocked" };
     const runtime = runtimeOrNull();
+    const read = runtime?.workspace?.readFile;
+    if (!read) return { status: "unavailable" };
+    if (!readableLocalPath(path, await projectFileRoots())) return { status: "blocked" };
+    if (signal.aborted) return { status: "unavailable" };
+    let size: number | null = null;
     if (isImagePath(path)) {
-      const bridge = (typeof window !== "undefined" ? window.lensElectron : undefined) as unknown as ImageBridge | undefined;
-      const thumbnail = bridge?.readToolImageThumbnail ?? bridge?.readWorkspaceImageDataUrl;
-      let size: number | null = null;
       try {
-        const facts = await runtime?.workspace?.readFile(path, null, 1);
+        const facts = await read(path, null, 1);
+        if (typeof facts?.path === "string" && facts.path !== path && !readableLocalPath(facts.path, await projectFileRoots())) {
+          return { status: "blocked" };
+        }
         size = typeof facts?.size_bytes === "number" ? facts.size_bytes : null;
       } catch (error) {
         return failure(error);
       }
-      if (signal.aborted || !thumbnail) return { status: "ready", data: { type: "image", src: null, size } };
+      // Images only through the desktop bridge's thumbnail (never the full image), capped.
+      const bridge = (typeof window !== "undefined" ? window.lensElectron : undefined) as unknown as ThumbnailBridge | undefined;
+      if (signal.aborted || !bridge?.readToolImageThumbnail) return { status: "ready", data: { type: "image", src: null, size } };
       try {
-        const src = await thumbnail(path);
-        return { status: "ready", data: { type: "image", src: src.startsWith("data:image/") ? src : null, size } };
+        const src = await bridge.readToolImageThumbnail(path);
+        const ok = typeof src === "string" && src.startsWith("data:image/") && src.length <= THUMBNAIL_MAX_CHARS;
+        return { status: "ready", data: { type: "image", src: ok ? src : null, size } };
       } catch {
         return { status: "ready", data: { type: "image", src: null, size } };
       }
     }
-    const read = runtime?.workspace?.readFile;
-    if (!read) return { status: "unavailable" };
-    // Enough for the lines at a referenced line far down a file, never more than 256 KB.
-    const bytes = line ? Math.min(262_144, Math.max(16_384, line * 160)) : 8_192;
+    // Enough for the lines at a referenced line, never more than 64 KB.
+    const bytes = line ? Math.min(FILE_PEEK_MAX_BYTES, Math.max(8_192, line * 120)) : 8_192;
     try {
-      return { status: "ready", data: { type: "text", file: await read(path, null, bytes) } };
-    } catch (error) {
-      if (/is a folder|is a directory/i.test(String(error instanceof Error ? error.message : error))) {
-        return { status: "ready", data: { type: "folder" } };
+      const file = await read(path, null, bytes);
+      if (typeof file?.path === "string" && file.path !== path && !readableLocalPath(file.path, await projectFileRoots())) {
+        return { status: "blocked" };
       }
+      const all = String(file?.contents ?? "").split(/\r?\n/);
+      size = typeof file?.size_bytes === "number" ? file.size_bytes : null;
+      if (TEXT_DOC.test(path) && !line) {
+        const first = all.filter((text) => text.trim()).slice(0, 3).map((text) => text.slice(0, 220));
+        return { status: "ready", data: { type: "text", lines: first, start: 0, size, binary: Boolean(file?.binary), empty: first.length === 0 } };
+      }
+      const start = line && line <= all.length ? line : 1;
+      const lines = all.slice(start - 1, start + 4).map((text) => text.slice(0, 400));
+      return { status: "ready", data: { type: "text", lines, start, size, binary: Boolean(file?.binary), empty: !lines.some((text) => text.trim()) } };
+    } catch (error) {
+      if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { type: "folder" } };
       return failure(error);
     }
   };

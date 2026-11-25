@@ -308,12 +308,13 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
     return <Missing {...props} lead={<FileMark type="missing" />} title={name} note="No file at this path now." />;
   }
   const data = state.status === "ready" ? state.data : null;
-  const type = data?.type === "folder" ? "folder" : fileMarkType(path);
-  const size = data?.type === "text" ? sizeText(data.file.size_bytes) : data?.type === "image" ? sizeText(data.size) : null;
+  const blocked = state.status === "blocked";
+  const type = blocked ? "missing" : data?.type === "folder" ? "folder" : fileMarkType(path);
+  const size = data?.type === "text" || data?.type === "image" ? sizeText(data.size) : null;
   return (
     <>
       <div className="lens-peek-row">
-        <span className="lens-peek-lead" data-lead="file"><FileMark type={type} /></span>
+        <span className="lens-peek-lead" data-lead={blocked ? "missing" : "file"}><FileMark type={type} /></span>
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
             <span className="lens-peek-who">{name}</span>
@@ -323,49 +324,46 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
+      {/* Outside the project folders (or a dot file, a system folder): nothing was read. */}
+      {blocked ? <div className="lens-peek-note">Lens previews files only inside this project&apos;s folders.</div> : null}
       {data ? <FileBody data={data} path={path} line={line} /> : null}
       <Foot {...props} />
     </>
   );
 }
 
-const TEXT_DOC = /\.(md|mdx|txt|rst|adoc)$/i;
-
 function FileBody({ data, path, line }: { data: FilePeek; path: string; line?: number }) {
   if (data.type === "folder") return <div className="lens-peek-note">A folder.</div>;
   if (data.type === "image") {
     return data.src ? <img className="lens-peek-thumb" src={data.src} alt="" /> : null;
   }
-  if (data.file.binary) return <div className="lens-peek-note">A binary file.</div>;
-  const lines = data.file.contents.split(/\r?\n/);
+  if (data.binary) return <div className="lens-peek-note">A binary file.</div>;
+  if (data.empty) return null;
   if (TEXT_DOC.test(path) && !line) {
-    const first = lines.filter((text) => text.trim()).slice(0, 3);
-    if (!first.length) return <div className="lens-peek-note">An empty file.</div>;
     return (
       <div className="lens-peek-md">
-        {first.map((text, index) => (
+        {data.lines.map((text, index) => (
           <span key={index}>
             {index ? "\n" : null}
-            {/^#{1,6}\s/.test(text) ? <b>{text.replace(/^#{1,6}\s+/, "")}</b> : text.slice(0, 220)}
+            {/^#{1,6}\s/.test(text) ? <b>{text.replace(/^#{1,6}\s+/, "")}</b> : text}
           </span>
         ))}
       </div>
     );
   }
-  const start = line && line <= lines.length ? line : 1;
-  const shown = lines.slice(start - 1, start + 4);
-  if (!shown.some((text) => text.trim())) return null;
   return (
-    <div className="lens-peek-code" aria-label={`Lines ${start} to ${start + shown.length - 1}`}>
-      {shown.map((text, index) => (
-        <div key={index} className="lens-peek-code-line" data-hit={line && start + index === line ? "true" : "false"}>
-          <i>{start + index}</i>
-          <span>{text.slice(0, 400)}</span>
+    <div className="lens-peek-code" aria-label={`Lines ${data.start} to ${data.start + data.lines.length - 1}`}>
+      {data.lines.map((text, index) => (
+        <div key={index} className="lens-peek-code-line" data-hit={line && data.start + index === line ? "true" : "false"}>
+          <i>{data.start + index}</i>
+          <span>{text}</span>
         </div>
       ))}
     </div>
   );
 }
+
+const TEXT_DOC = /\.(md|mdx|txt|rst|adoc)$/i;
 
 // ---- agents, channels, messages (a plugin kind's own peek) -------------------
 

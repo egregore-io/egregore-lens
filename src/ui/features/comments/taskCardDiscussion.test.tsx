@@ -1,0 +1,256 @@
+// @vitest-environment jsdom
+// A task card's discussion (presentation "card", the task card mock-up,
+// screen 05) and the recipient shown once. Through the REAL comments port
+// and runtime bindings, with the fake backend behind `window.lensElectron`.
+// Who a comment goes to and what is sent are the panel's rules, unchanged:
+// these tests check how they are drawn.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import {
+  addCommentRecipient,
+  admitComment,
+  appendComment,
+  listCommentRecipients,
+  openCommentThread,
+  recordCommentReceipt,
+  removeCommentRecipient,
+  type PersistedActionItem,
+} from "@/runtime/implementations/tauriDomains";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+  domainCommentsRuntime,
+} from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { CommentThreads } from "./CommentThreads";
+
+const backend = createFakeActionItemsBackend();
+const subject: CommentSubjectInput = { kind: "task", taskId: "a1", alias: "T-1", title: "Plan release" };
+const SOURCE = "http://127.0.0.1:4100";
+
+function agent(name: string, targetId = `a_${name}`, linkId = `link-${name}`, extra: { source?: string } = {}): CommentDeliveryTarget {
+  return {
+    linkId, label: name, state: "online",
+    recipient: { projectId: "p1", kind: "nexus-agent", source: extra.source ?? SOURCE, targetId },
+  };
+}
+const TRISHA = agent("trisha");
+const BOB = agent("bob");
+const RAY = agent("ray");
+const SEVERAL = "Several agents are on this thread. Choose who this comment goes to.";
+
+function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
+  const send = vi.fn(async (_target: CommentDeliveryTarget, _message: { text: string; key: string }) =>
+    ({ status: "accepted" as const, providerId: "lens.nexus", messageId: `m_${send.mock.calls.length}` }));
+  return { targets: [TRISHA, BOB, RAY], projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null, ...fields, send } as never;
+}
+
+function identity(target: CommentDeliveryTarget) {
+  const { projectId, kind, source, targetId } = target.recipient;
+  return { project_id: projectId, kind, source, target_id: targetId };
+}
+
+function wire(command: string) {
+  return backend.state.calls.filter((call) => call.command === command).map((call) => call.args);
+}
+
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+function Bridge({ children }: { children?: ReactNode }) {
+  useGlobalAguiBridge();
+  return <>{children}</>;
+}
+
+function panel(host: CommentDelivery, port?: CommentsPort) {
+  return render(
+    <Bridge>
+      <CommentThreads subject={subject} delivery={host} presentation="discussion" marks {...(port ? { port } : {})} />
+    </Bridge>,
+  );
+}
+
+/** The open composer's send button, by what it visibly says. */
+async function sendButton(text: string) {
+  return waitFor(() => {
+    const composers = [...document.querySelectorAll<HTMLElement>(".lens-comments-composer")];
+    if (composers.length !== 1) throw new Error(`${composers.length} composers are open`);
+    const buttons = within(composers[0]!).getAllByRole("button");
+    const button = buttons.find((candidate) => candidate.textContent?.trim() === text);
+    if (!button) {
+      const read = buttons.map((candidate) => candidate.textContent?.trim()).filter(Boolean).join(" | ");
+      throw new Error(`the composer has no button reading "${text}" (it reads: ${read})`);
+    }
+    return button as HTMLButtonElement;
+  });
+}
+
+async function savedThread(body = "Is this gate right?") {
+  const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+  await appendComment(thread.id, { kind: "note", body });
+  return thread;
+}
+
+async function reply(threadAlias: string, body: string) {
+  fireEvent.change(await screen.findByRole("textbox", { name: `Comment on ${threadAlias}` }), { target: { value: body } });
+}
+
+async function checklist() {
+  fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
+  return screen.findByRole("group", { name: "Send to" });
+}
+
+function closePopover() {
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+}
+
+async function members(threadId: string): Promise<string[]> {
+  const { recipients } = await listCommentRecipients(threadId);
+  return recipients.filter((row) => !row.removed_at).map((row) => row.recipient.target_id);
+}
+
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  backend.reset();
+  backend.install();
+  installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+  backend.table.set("a1", {
+    id: "a1", ref: "T-1", title: "Plan release", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, metadata: {},
+  } as unknown as PersistedActionItem);
+});
+
+afterEach(async () => {
+  backend.comments.reset();
+  cleanup();
+  await flush();
+  delete window.lensElectron;
+  vi.restoreAllMocks();
+});
+
+function card(host: CommentDelivery | null) {
+  return render(<Bridge><CommentThreads subject={subject} delivery={host} presentation="card" /></Bridge>);
+}
+
+function replyRow(): HTMLElement {
+  const rows = document.querySelectorAll<HTMLElement>(".lens-comments-reply-row");
+  if (rows.length !== 1) throw new Error(`${rows.length} reply rows`);
+  return rows[0]!;
+}
+
+describe("the recipient is shown once (Earl 2026-11-25: \"trisha\" twice on T-141)", () => {
+  // A records agent opened the thread with no recipient and replied through
+  // the script door; the project manager is that same agent. The reply's
+  // author used to be offered as an "Add to thread" chip beside the
+  // recipient control that already names it.
+  it.each(["discussion", "card"] as const)("%s: the project manager who replied is named once, and the send still adds and sends once", async (presentation) => {
+    const th = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Assigned to Bob", author: { type: "agent", label: "trisha", id: "trisha" } });
+    const host = delivery({ projectManagerLinkId: TRISHA.linkId });
+    render(<Bridge><CommentThreads subject={subject} delivery={host} presentation={presentation} /></Bridge>);
+    await reply("TH-1", "Who has this?");
+    const send = await screen.findByRole("button", { name: "Add trisha to thread and send" });
+    expect(screen.queryByRole("button", { name: /^Add trisha to thread \(suggested/ })).toBeNull();
+    const control = screen.getByRole("button", { name: /^Change recipient/ });
+    expect(control.textContent).toContain("trisha");
+    fireEvent.click(send);
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(await members(th.id)).toEqual(["a_trisha"]);
+  });
+
+  it("still offers an agent who replied when the comment goes to someone else", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    backend.comments.storeEntry(th.id, { kind: "reply", source: "local_script", body: "Seen", author: { type: "agent", label: "bob", id: "bob" } });
+    card(delivery());
+    await reply("TH-1", "Draft");
+    expect(await screen.findByRole("button", { name: "Add bob to thread (suggested from reply name)" })).toBeTruthy();
+  });
+});
+
+describe("a task card's discussion", () => {
+  it("shows the latest two comments in full, the earlier ones one click away", async () => {
+    const th = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    for (let n = 1; n <= 9; n += 1) await appendComment(th.id, { kind: "note", body: `Comment ${n}` });
+    card(delivery());
+    await screen.findByText("Comment 9");
+    const thread = screen.getByRole("article", { name: "Comment thread TH-1" });
+    expect(within(thread).getAllByRole("listitem").map((entry) => entry.getAttribute("aria-label"))).toEqual(["Comment TH-1#8", "Comment TH-1#9"]);
+    expect(within(thread).getByText("Discussion")).toBeTruthy();
+    fireEvent.click(within(thread).getByRole("button", { name: "Show 7 earlier comments" }));
+    await waitFor(() => expect(within(thread).getAllByRole("listitem")).toHaveLength(9));
+  });
+
+  it("names the user's own comments You, with the comment's id as the time's hover text", async () => {
+    await savedThread("Is this gate right?");
+    card(delivery());
+    const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    expect(within(entry).getByText("You")).toBeTruthy();
+    expect(entry.querySelector("time")!.getAttribute("title")).toMatch(/· TH-1#1$/);
+  });
+
+  it("replies in one row: the field, who it goes to and Send", async () => {
+    const th = await savedThread();
+    await addCommentRecipient(th.id, identity(TRISHA));
+    const host = delivery();
+    card(host);
+    await reply("TH-1", "Next step?");
+    const row = within(replyRow());
+    expect(row.getByRole("textbox", { name: "Comment on TH-1" }).getAttribute("placeholder")).toBe("Reply");
+    expect(row.getByRole("button", { name: /^Change recipient/ }).textContent).toContain("trisha");
+    const send = row.getByRole("button", { name: "Send to trisha" });
+    fireEvent.click(send);
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(await members(th.id)).toEqual(["a_trisha"]);
+  });
+
+  it("says on the action itself when a send also adds the agent to the thread (ruling 1)", async () => {
+    await savedThread();
+    card(delivery({ projectManagerLinkId: RAY.linkId }));
+    await reply("TH-1", "First ask");
+    const send = within(replyRow()).getByRole("button", { name: "Add ray to thread and send" });
+    expect(send.textContent).toBe("Add & send");
+  });
+
+  it("with no thread, starts one from the same row, addressed to the project manager", async () => {
+    const host = delivery({ projectManagerLinkId: RAY.linkId });
+    card(host);
+    const field = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    expect(replyRow().contains(field)).toBe(true);
+    expect(field.getAttribute("placeholder")).toBe("Comment or ask ray about this");
+    expect(document.querySelector(".lens-comments-card-head")).toBeNull();
+    fireEvent.change(field, { target: { value: "Please look" } });
+    fireEvent.click(within(replyRow()).getByRole("button", { name: "Add ray to thread and send" }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+  });
+
+  it("with no delivery host, saves here only and says so", async () => {
+    await savedThread();
+    card(null);
+    await reply("TH-1", "Kept here");
+    const save = within(replyRow()).getByRole("button", { name: "Save comment" });
+    expect(save.textContent).toBe("Save");
+    const appends = wire("comments.entry_append").length;
+    fireEvent.click(save);
+    await waitFor(() => expect(wire("comments.entry_append")).toHaveLength(appends + 1));
+  });
+
+  it("lists the task's other threads, each one click away", async () => {
+    await savedThread("First topic");
+    const second = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await appendComment(second.id, { kind: "note", body: "Second topic" });
+    card(delivery());
+    const other = await screen.findByRole("button", { name: /^Show comment thread TH-/ });
+    const shown = screen.getByRole("article", { name: /^Comment thread TH-/ }).getAttribute("aria-label");
+    fireEvent.click(other);
+    await waitFor(() => expect(screen.getByRole("article", { name: /^Comment thread TH-/ }).getAttribute("aria-label")).not.toBe(shown));
+  });
+});

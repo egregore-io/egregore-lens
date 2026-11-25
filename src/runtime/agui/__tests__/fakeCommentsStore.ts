@@ -30,7 +30,7 @@ type StoredThread = CommentThread & {
 export type FakeCommentsStore = ReturnType<typeof createFakeCommentsStore>;
 
 /** What the comments backend reads of a decision row: its alias and project. */
-type DecisionRow = { ref: string; project_id: string | null };
+type DecisionRow = { ref: string; project_id: string | null; title?: string };
 
 export function createFakeCommentsStore({
   emitFrame,
@@ -248,12 +248,31 @@ export function createFakeCommentsStore({
         return clone({ summaries });
       }
       case "comments.decision_summaries": {
-        const ids = args.decision_ids;
-        if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 decision ids");
-        const summaries: CommentDecisionSummary[] = summariesOf("decision", ids)
-          .map(({ key, ...row }) => ({ decision_id: key, ...row }));
+        // As threads.comment_decision_summaries: ids, or a project's discussed decisions.
+        const byProject = typeof args.project_id === "string";
+        if (byProject === (args.decision_ids !== undefined)) fail(command, "decision summaries take decision_ids or project_id, not both");
+        let ids: unknown[];
+        if (byProject) {
+          const activity = new Map<string, number>();
+          for (const thread of threads.values()) {
+            if (thread.subject_kind !== "decision" || thread.project_id !== args.project_id) continue;
+            const at = Math.max(thread.created_at, ...thread.entries.map((entry) => entry.created_at));
+            activity.set(thread.subject_key, Math.max(activity.get(thread.subject_key) ?? 0, at));
+          }
+          ids = [...activity].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([key]) => key);
+        } else {
+          ids = args.decision_ids as unknown[];
+          if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail(command, "expected 1 to 200 decision ids");
+        }
+        const order = new Map(ids.map((id, index) => [String(id), index]));
+        const summaries: CommentDecisionSummary[] = summariesOf("decision", ids.slice(0, 200))
+          .sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0))
+          .map(({ key, ...row }) => {
+            const decision = decisions.get(key);
+            return { decision_id: key, ref: decision?.ref ?? null, title: decision?.title ?? null, ...row };
+          });
         await maybeHold(command);
-        return clone({ summaries });
+        return clone({ summaries, has_more: byProject && ids.length > 200 });
       }
       case "comments.threads_list": {
         if (args.subject === undefined && args.project_id === undefined) {

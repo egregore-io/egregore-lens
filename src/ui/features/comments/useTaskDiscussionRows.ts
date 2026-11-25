@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import type { CommentsPort, ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type {
+  CommentsPort,
+  DecisionDiscussionSummary,
+  ProjectTaskCommentThread,
+} from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 
 type DiscussionRows<Row> = { rows: readonly Row[] | null; unavailable: boolean };
@@ -13,10 +17,15 @@ export function useTaskDiscussionRows<Row extends { taskId: string }>(
   scope: string | null,
   port: CommentsPort | null,
   read: ((ids: readonly string[]) => Promise<Row[]>) | undefined,
+  /** Bumped by a Retry: a new owner, so everything is read again. */
+  attempt = 0,
 ): DiscussionRows<Row> {
   // Reordering or renaming tasks leaves the read valid.
   const idsKey = useMemo(() => JSON.stringify([...new Set(tasks.map(({ id }) => id))].sort()), [tasks]);
-  const owner = useMemo(() => ({ ids: JSON.parse(idsKey) as string[], scope, port, read }), [idsKey, scope, port, read]);
+  const owner = useMemo(
+    () => ({ ids: JSON.parse(idsKey) as string[], scope, port, read, attempt }),
+    [idsKey, scope, port, read, attempt],
+  );
   const [page, setPage] = useState<{ owner: typeof owner; result: DiscussionRows<Row> }>();
 
   useEffect(() => {
@@ -78,9 +87,85 @@ export function useTaskDiscussionRows<Row extends { taskId: string }>(
   return page?.owner === owner ? page.result : loading;
 }
 
-/** Project membership follows the current Action Board tasks, including tasks moved between projects. */
+/**
+ * Project membership follows the current Action Board tasks, including tasks
+ * moved between projects. `retry` reads everything again after a failure.
+ */
 export function useProjectCommentThreads(projectId: string | null, tasks: readonly { id: string }[]) {
   const port = useRuntimeCommentsPort();
-  const result = useTaskDiscussionRows<ProjectTaskCommentThread>(tasks, projectId, port, port?.listTaskCommentThreads);
-  return { threads: result.unavailable ? null : result.rows, unavailable: result.unavailable };
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const result = useTaskDiscussionRows<ProjectTaskCommentThread>(tasks, projectId, port, port?.listTaskCommentThreads, attempt);
+  return { threads: result.unavailable ? null : result.rows, unavailable: result.unavailable, retry };
+}
+
+export type ProjectDecisionDiscussions = {
+  /** Newest activity first; null while reading or after a failed read (never "none"). */
+  rows: readonly DecisionDiscussionSummary[] | null;
+  /** The read is bounded and more discussed decisions exist. */
+  more: boolean;
+  /** The last read failed: offer `retry`. */
+  failed: boolean;
+  retry: () => void;
+};
+
+const NO_DECISION_THREADS: readonly DecisionDiscussionSummary[] = [];
+
+/**
+ * A project's decisions that have a comment thread (the Threads tab): one
+ * read per owner (port, project, attempt), reread on that project's decision
+ * thread changes and external appends; a late answer for another owner, or
+ * one superseded by a newer read, is dropped. A port without the read has no
+ * decision threads to list.
+ */
+export function useProjectDecisionDiscussions(projectId: string | null): ProjectDecisionDiscussions {
+  const port = useRuntimeCommentsPort();
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const owner = useMemo(() => ({ port, projectId, attempt }), [port, projectId, attempt]);
+  const [page, setPage] = useState<{
+    owner: typeof owner;
+    rows: readonly DecisionDiscussionSummary[] | null;
+    more: boolean;
+    failed: boolean;
+  }>();
+  useEffect(() => {
+    const { port: current, projectId: id } = owner;
+    if (!current?.listProjectDecisionSummaries || !id) return;
+    let active = true;
+    let latest = 0;
+    const refresh = async () => {
+      const sequence = ++latest;
+      try {
+        const read = await current.listProjectDecisionSummaries!(id);
+        if (active && sequence === latest) setPage({ owner, rows: read.rows, more: read.more, failed: false });
+      } catch {
+        if (active && sequence === latest) setPage({ owner, rows: null, more: false, failed: true });
+      }
+    };
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = current.subscribe(({ subjectKind, change }) => {
+        if (!active || (subjectKind && subjectKind !== "decision")) return;
+        if (change === "receipt" || change === "admitted" || change === "recipient_added" || change === "recipient_removed") return;
+        void refresh();
+      });
+    } catch {
+      // A disconnected event stream can still have a readable snapshot.
+    }
+    void refresh();
+    return () => {
+      active = false;
+      try {
+        unsubscribe?.();
+      } catch {
+        // A disconnected subscription must not interrupt navigation.
+      }
+    };
+  }, [owner]);
+  if (!projectId || !port?.listProjectDecisionSummaries) {
+    return { rows: NO_DECISION_THREADS, more: false, failed: false, retry };
+  }
+  if (page?.owner !== owner) return { rows: null, more: false, failed: false, retry };
+  return { rows: page.rows, more: page.more, failed: page.failed, retry };
 }

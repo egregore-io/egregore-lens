@@ -200,6 +200,8 @@ export interface LensCommentsRuntime {
   listTaskSummaries: typeof Domain.listCommentTaskSummaries;
   /** Decision cards' summaries, as tasks', with each decision's open-thread count. */
   listDecisionSummaries: typeof Domain.listCommentDecisionSummaries;
+  /** A project's decisions that have a comment thread (the project page's Threads tab). */
+  listProjectDecisionSummaries: typeof Domain.listProjectCommentDecisionSummaries;
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;
   openThread: typeof Domain.openCommentThread;

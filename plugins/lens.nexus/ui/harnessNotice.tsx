@@ -1,7 +1,7 @@
 // Harness notices in an agent session lane (background-task notifications
 // and agent messages, alone or in a system reminder) render as the SAME
-// D5 signal tile as bus messages: the shared SignalTileShell, collapsed by
-// default (an agent message's own text shows under its head). A notice shares the shell, not broker provenance: an agent
+// D5 signal tile shell: collapsed by default. A subagent's report is folded
+// too (D-45): its text is one click away, never an expanded block. A notice shares the shell, not broker provenance: an agent
 // message's `from` is reported text (a plain monospace chip, no person
 // chip, no lane link, no side chat). The complete original row is kept
 // once, verbatim, in a `source` row.
@@ -142,16 +142,24 @@ function TaskTile({
   );
 }
 
+function noticeTime(timestamp: number | undefined): string | null {
+  return typeof timestamp === "number" && timestamp > 0
+    ? new Date(timestamp).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : null;
+}
+
 function AgentTile({
   agent,
   context,
   layoutWidth,
   original,
+  when,
 }: {
   agent: HarnessAgentMessage;
   context: string | null;
   layoutWidth?: number;
   original: string | null;
+  when: string | null;
 }) {
   // Reported sender: plain monospace text, not a person chip or a link.
   const reported = (
@@ -159,6 +167,10 @@ function AgentTile({
       <span className="u-truncate">{shortId(agent.from)}</span>
     </StatusBadge>
   );
+  // D-45 (Earl, 2026-11-25): "the pm makes the report". A subagent's report
+  // is a quiet, folded row: which subagent, that it reported, when. Its text
+  // is one click away; the parent agent's own message after it is what
+  // reads as the report. Never drawn as the person's own text.
   return (
     <SignalTileShell
       tone="dm"
@@ -168,25 +180,28 @@ function AgentTile({
       summary={
         <>
           {/* Both shrink in a narrow pane; the full id stays in the title. */}
-          <span className="u-min-w-0 u-truncate">from subagent</span>
+          <span className="u-min-w-0 u-truncate">subagent</span>
           {reported}
+          <span className="u-shrink-0 nx-signal-chan">reported{when ? ` · ${when}` : ""}</span>
         </>
       }
-      // The report reads as a conversation row without opening the tile;
-      // the harness framing and the verbatim row stay behind the toggle.
-      preview={<AssistantMarkdown content={agent.body.trim()} layoutWidth={layoutWidth} />}
       body={() => (
-        <dl className="lens-tool-envelope" data-variant="notice">
-          <dt>reported</dt>
-          <dd className="lens-tool-envelope-sent">{agent.attrs}</dd>
-          <TrailingRows context={context} layoutWidth={layoutWidth} original={original} />
-        </dl>
+        <>
+          <div className="nx-signal-preview" data-testid="nexus-subagent-report">
+            <AssistantMarkdown content={agent.body.trim()} layoutWidth={layoutWidth} />
+          </div>
+          <dl className="lens-tool-envelope" data-variant="notice">
+            <dt>reported</dt>
+            <dd className="lens-tool-envelope-sent">{agent.attrs}</dd>
+            <TrailingRows context={context} layoutWidth={layoutWidth} original={original} />
+          </dl>
+        </>
       )}
     />
   );
 }
 
-export function HarnessNoticeTurn({ content, layoutWidth }: SpecialChatRowRendererProps) {
+export function HarnessNoticeTurn({ content, layoutWidth, timestamp }: SpecialChatRowRendererProps) {
   const notice = parseHarnessNotice(content);
   if (!notice) {
     // Not a supported notice after all: readable markdown, never blank.
@@ -218,6 +233,7 @@ export function HarnessNoticeTurn({ content, layoutWidth }: SpecialChatRowRender
             context={context}
             layoutWidth={layoutWidth}
             original={original}
+            when={noticeTime(timestamp)}
           />
         );
       })}

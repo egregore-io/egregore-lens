@@ -3,7 +3,8 @@
 // a transcript): bus messages leave the conversation for the lane inbox and
 // leave one trace (T-248); a subagent's report is a quiet agent row; pasted
 // text is the user's text. No envelope markup is ever drawn.
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { rowInboxItems } from "./laneInbox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
@@ -154,20 +155,32 @@ describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, e
     expect(text.textContent).toContain("I think we can use this? can we?");
   });
 
-  it("draws a subagent's queued report as a quiet agent row, never as the user", () => {
-    const row = projectRow(QUEUED_AGENT_MESSAGE_TURN, extra);
+  it("draws a subagent's report as a quiet folded row; expanding shows its text; nothing is the user's (D-45)", () => {
+    const row = projectRow(QUEUED_AGENT_MESSAGE_TURN, { ...extra, when: new Date(2026, 10, 25, 14, 39).getTime() });
     expect(row.renderKind).toBe(NEXUS_HARNESS_NOTICE_KIND);
-    const { container } = renderRow(row);
+    expect(rowInboxItems({ key: "r1", author: "Earl Tan", authorKind: "human", sessionId: null, mine: true, when: 1, body: row.content })).toEqual([]);
+    disposers.push(registerChatRowRenderer(NEXUS_HARNESS_NOTICE_KIND, HarnessNoticeTurn));
+    const { container } = render(
+      <ChatTurn role={row.role} content={row.content} renderKind={row.renderKind} metadata={row.metadata}
+        timestamp={new Date(2026, 10, 25, 14, 39).getTime()} onEdit={async () => {}} />,
+    );
     expectNoEnvelope(container);
-    expect(container.querySelector(".lens-chat-user-text")).toBeNull();
+    // Nothing in it is drawn as the user's own text.
+    expect(container.querySelector(".lens-chat-user-text, .lens-chat-user-bubble")).toBeNull();
     const tile = container.querySelector(".nx-signal-tile")!;
     const head = tile.querySelector(".nx-signal-head")!;
+    // Folded: which subagent, that it reported, when.
     expect(head.textContent).toContain("subagent");
     expect(head.textContent).toContain("a92353a51fb90c00c");
-    // Readable as markdown without expanding; harness boilerplate hidden.
+    expect(head.textContent).toContain("reported");
+    expect(head.textContent).toMatch(/2:39/);
+    expect(tile.textContent).not.toContain("Interim finding on trisha");
+    // One click away.
+    fireEvent.click(screen.getByRole("button", { name: /Agent message, reported sender/ }));
     expect(tile.textContent).toContain("Interim finding on trisha");
     expect(tile.textContent).toContain("I am continuing with the wrapper fix.");
     expect(container.textContent).not.toContain("other Claude session");
+    expect(container.querySelector(".lens-chat-user-text, .lens-chat-user-bubble")).toBeNull();
   });
 
   it.each([

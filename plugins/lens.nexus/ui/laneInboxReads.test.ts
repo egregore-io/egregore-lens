@@ -35,6 +35,7 @@ function fakeStore(initial: NexusSnapshot) {
 /** The backend's store: survives a "restart" (a new tracker). */
 function fakeBackend(now = 1_500) {
   const views = new Map<string, number>();
+  const anchors = new Map<string, string>();
   const items = new Map<string, Map<string, "read" | "dismissed">>();
   const calls: Array<[string, Record<string, unknown>]> = [];
   const invoke = vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -44,10 +45,14 @@ function fakeBackend(now = 1_500) {
       if (!views.has(key)) views.set(key, now);
       const marks = items.get(key) ?? new Map();
       return {
-        gatewayUrl: A, state: "known", since: views.get(key),
+        gatewayUrl: A, state: "known", since: views.get(key), anchor: anchors.get(key) ?? null,
         read: [...marks].filter(([, state]) => state === "read").map(([id]) => id),
         dismissed: [...marks].filter(([, state]) => state === "dismissed").map(([id]) => id),
       };
+    }
+    if (command === "inbox_seen" && args.state === "anchor") {
+      if (!anchors.has(key)) anchors.set(key, (args.items as string[])[0]!);
+      return { recorded: true };
     }
     if (command === "inbox_seen") {
       const marks = items.get(key) ?? new Map();
@@ -97,6 +102,22 @@ describe("lane inbox read state", () => {
     expect(after.since).toBe(1_500);
   });
 
+  it("the first sight's anchor is placed once, kept across a restart, never moved", async () => {
+    const backend = fakeBackend();
+    const first = new LaneInboxReads({ invoke: backend.invoke, store: fakeStore(snapshot()) });
+    first.ensure("a1", "s1");
+    await settle();
+    expect(first.get("a1", "s1")!.anchor).toBeNull();
+    first.placeAnchor("a1", "s1", "m_newest");
+    first.placeAnchor("a1", "s1", "m_later");
+    expect(first.get("a1", "s1")!.anchor).toBe("m_newest");
+    await settle();
+    const restarted = new LaneInboxReads({ invoke: backend.invoke, store: fakeStore(snapshot()) });
+    restarted.ensure("a1", "s1");
+    await settle();
+    expect(restarted.get("a1", "s1")!.anchor).toBe("m_newest");
+  });
+
   it("opens made before the stored state arrives are kept and stored", async () => {
     const backend = fakeBackend();
     const reads = new LaneInboxReads({ invoke: backend.invoke, store: fakeStore(snapshot()) });
@@ -138,6 +159,20 @@ describe("lane inbox read state", () => {
     release({ gatewayUrl: A, state: "known", since: 1, read: ["m_1"], dismissed: [] });
     await settle();
     expect(reads.get("a1", "s1")).toBeNull();
+  });
+
+  it("asks under the source in force now, even before the tracker's own listener has run (a lane seen in the live copy)", async () => {
+    const backend = fakeBackend();
+    let current = snapshot({ connected: false, gatewayUrl: null } as never, 0);
+    const listeners = new Set<() => void>();
+    const store = { getSnapshot: () => current, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); } };
+    const reads = new LaneInboxReads({ invoke: backend.invoke, store });
+    // The store has moved; a lane renders and asks before listeners fire.
+    current = snapshot({}, 1);
+    reads.ensure("a1", "s1");
+    for (const listener of listeners) listener();
+    await settle();
+    expect(reads.get("a1", "s1")).toMatchObject({ since: 1_500 });
   });
 
   it("an unproved operator gets an inbox for this run that stores nothing", async () => {

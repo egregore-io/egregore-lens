@@ -52,12 +52,17 @@ export type InboxItem = {
   discussion?: DiscussionMessage | null;
 };
 
-/** What this viewer has read: items that arrived before `since` (the first
- * time the inbox saw this agent for the viewer) are not new; after it, an
- * item is new until opened. A failed delivery needs the viewer until
- * dismissed. */
+/** What this viewer has read. New is worked out from the ORDER items
+ * arrived in, after `anchor` (the newest item the inbox had to show at its
+ * first sight of this chat); a Lens restart replays a live lane with fresh
+ * arrival times, so time alone cannot tell old from new. `anchor` null: the
+ * first sight has not placed it yet, nothing is new. `anchor` absent, or not
+ * among the items (it fell out of the loaded window): items that arrived
+ * after `since`. An opened item is not new. A failed delivery needs the
+ * viewer until dismissed. */
 export type InboxReads = {
   since: number;
+  anchor?: string | null;
   read: ReadonlySet<string>;
   dismissed: ReadonlySet<string>;
 };
@@ -151,9 +156,35 @@ export function mergeHeld(items: readonly InboxItem[], held: readonly InboxItem[
   return [...items, ...held.filter((item) => !arrived.has(item.id)).map((item) => ({ ...item, delivery: "held" as const }))];
 }
 
-export function isNewItem(item: InboxItem, reads: InboxReads | null): boolean {
-  if (!reads || item.delivery === "held") return false;
-  return item.when > reads.since && !reads.read.has(item.id);
+/** The ids of the new items (held messages are never new). */
+export function freshIds(items: readonly InboxItem[], reads: InboxReads | null): Set<string> {
+  const fresh = new Set<string>();
+  if (!reads) return fresh;
+  const delivered = items.filter((item) => item.delivery !== "held");
+  let start = 0;
+  let byTime = true;
+  if (reads.anchor !== undefined) {
+    if (reads.anchor === null) return fresh;
+    const at = delivered.findIndex((item) => item.id === reads.anchor);
+    if (at >= 0) {
+      start = at + 1;
+      byTime = false;
+    }
+  }
+  for (const item of delivered.slice(start)) {
+    if (byTime && item.when <= reads.since) continue;
+    if (reads.read.has(item.id) || reads.dismissed.has(item.id)) continue;
+    fresh.add(item.id);
+  }
+  return fresh;
+}
+
+/** The anchor to place at the inbox's first sight: the newest item it has. */
+export function anchorFor(items: readonly InboxItem[]): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (items[index]!.delivery !== "held") return items[index]!.id;
+  }
+  return null;
 }
 
 export function needsYou(item: InboxItem, reads: InboxReads | null): boolean {
@@ -173,9 +204,10 @@ export type InboxCounts = {
 
 export function inboxCounts(items: readonly InboxItem[], reads: InboxReads | null): InboxCounts {
   const counts: InboxCounts = { messages: 0, notifications: 0, held: 0, failed: 0 };
+  const fresh = freshIds(items, reads);
   for (const item of items) {
     if (item.delivery === "held") counts.held += 1;
-    else if (isNewItem(item, reads)) counts[item.category === "message" ? "messages" : "notifications"] += 1;
+    else if (fresh.has(item.id)) counts[item.category === "message" ? "messages" : "notifications"] += 1;
     if (needsYou(item, reads)) counts.failed += 1;
   }
   return counts;

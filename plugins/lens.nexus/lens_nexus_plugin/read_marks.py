@@ -27,9 +27,11 @@ least recently seen dropped first, and ``VIEWER_CAPACITY`` viewers, the
 oldest dropped with their marks. Never exposes the viewer key.
 
 The lane inbox (card T-248) keeps its read state in the same store, for the
-same viewer: per agent chat, when the inbox first saw it (``since``: what
-arrived before is not new) and which delivered items the viewer opened or,
-for a failed delivery, dismissed. Item ids are the Gateway's message ids.
+same viewer: per agent chat, when the inbox first saw it (``since``), the
+newest item it had to show then (``anchor``: what came before it is not new;
+a Lens restart replays a live lane, so arrival times alone cannot say this)
+and which delivered items the viewer opened or, for a failed delivery,
+dismissed. Item ids are the Gateway's message ids.
 Bounded the same way: ``READ_MARK_CAPACITY`` agent chats per viewer and
 ``INBOX_ITEM_CAPACITY`` items per chat, the least recently marked dropped
 first (a dropped item that arrived after ``since`` shows as new again).
@@ -178,7 +180,7 @@ class ReadMarks:
             # and the items that viewer opened or dismissed there.
             connection.execute("""CREATE TABLE IF NOT EXISTS inbox_views (
                 viewer TEXT NOT NULL, conversation TEXT NOT NULL,
-                since INTEGER NOT NULL, seen INTEGER NOT NULL,
+                since INTEGER NOT NULL, seen INTEGER NOT NULL, anchor TEXT,
                 PRIMARY KEY(viewer, conversation))""")
             connection.execute("""CREATE TABLE IF NOT EXISTS inbox_items (
                 viewer TEXT NOT NULL, conversation TEXT NOT NULL, item TEXT NOT NULL,
@@ -258,7 +260,7 @@ class ReadMarks:
         row = db.execute("SELECT since FROM inbox_views WHERE viewer=? AND conversation=?",
                          (viewer, conversation)).fetchone()
         since = row[0] if row is not None else now
-        db.execute("""INSERT INTO inbox_views VALUES (?,?,?,?)
+        db.execute("""INSERT INTO inbox_views VALUES (?,?,?,?,NULL)
             ON CONFLICT(viewer, conversation) DO UPDATE SET seen=excluded.seen""",
                    (viewer, conversation, since, now))
         dropped = [value for (value,) in db.execute(
@@ -278,29 +280,39 @@ class ReadMarks:
             if not current():
                 raise StaleReadMark("Gateway or operator changed; nothing recorded")
             since = self._inbox_view(db, viewer, conversation, now)
+            anchor = db.execute("SELECT anchor FROM inbox_views WHERE viewer=? AND conversation=?",
+                                (viewer, conversation)).fetchone()[0]
             read: list[str] = []
             dismissed: list[str] = []
             for item, state in db.execute(
                     "SELECT item, state FROM inbox_items WHERE viewer=? AND conversation=? ORDER BY seen, rowid",
                     (viewer, conversation)).fetchall():
                 (dismissed if state == "dismissed" else read).append(item)
-            return {"since": since, "read": read, "dismissed": dismissed}
+            return {"since": since, "anchor": anchor, "read": read, "dismissed": dismissed}
 
     def inbox_mark(self, viewer: str, conversation: str, items: Iterable[str], state: str, *,
                    now: int, current: Callable[[], bool]) -> None:
         """Record items as opened (``read``) or, for a failed delivery,
         ``dismissed`` (which is also read). A dismissal is never undone by a
         later open. Bounded per chat, the least recently marked dropped."""
-        if state not in ("read", "dismissed"):
+        if state not in ("read", "dismissed", "anchor"):
             raise ValueError("inbox mark state is malformed")
         ids = list(dict.fromkeys(items))
         if not ids or len(ids) > INBOX_MARK_LIMIT or any(
                 not isinstance(item, str) or not item or len(item) > 256 for item in ids):
             raise ValueError("inbox mark items are malformed")
+        if state == "anchor" and len(ids) != 1:
+            raise ValueError("an inbox anchor is one item")
         with self._db() as db:
             if not current():
                 raise StaleReadMark("Gateway or operator changed; nothing recorded")
             self._inbox_view(db, viewer, conversation, now)
+            if state == "anchor":
+                # The newest item when the inbox first had items to show:
+                # what came before it is not new. Kept once, never moved.
+                db.execute("""UPDATE inbox_views SET anchor=? WHERE viewer=? AND conversation=?
+                    AND anchor IS NULL""", (ids[0], viewer, conversation))
+                return
             for item in ids:
                 db.execute("""INSERT INTO inbox_items VALUES (?,?,?,?,?)
                     ON CONFLICT(viewer, conversation, item) DO UPDATE

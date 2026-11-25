@@ -46,7 +46,7 @@ import {
   inboxTabLabel,
   inboxTime,
   inboxTitle,
-  isNewItem,
+  freshIds,
   itemsOf,
   needsYou,
   peekItems,
@@ -161,10 +161,11 @@ function When({ item, now }: { item: InboxItem; now: number }) {
 }
 
 function Row({
-  item, reads, selected, traced, narrow, now, onSelect, rowRef,
+  item, reads, fresh, selected, traced, narrow, now, onSelect, rowRef,
 }: {
   item: InboxItem;
   reads: InboxReads | null;
+  fresh: boolean;
   selected: boolean;
   traced?: boolean;
   narrow: boolean;
@@ -172,7 +173,6 @@ function Row({
   onSelect(): void;
   rowRef?: (node: HTMLButtonElement | null) => void;
 }) {
-  const fresh = isNewItem(item, reads);
   const failed = item.failure && needsYou(item, reads);
   return (
     <button
@@ -361,6 +361,7 @@ export function LaneInbox({
   const narrow = place.width > 0 && place.width < LANE_INBOX_NARROW_PX;
   const now = (clock ?? Date.now)();
   const counts = useMemo(() => inboxCounts(items, reads), [items, reads]);
+  const fresh = useMemo(() => freshIds(items, reads), [items, reads]);
   const quiet = inboxQuiet(counts);
   const [peek, setPeek] = useState(false);
   const peekTimer = useRef<number | null>(null);
@@ -428,8 +429,8 @@ export function LaneInbox({
   useEffect(() => {
     if (!open || !selected) return;
     if (narrow && !showingItem) return;
-    if (isNewItem(selected, reads)) onRead([selected.id]);
-  }, [open, selected, narrow, showingItem, reads, onRead]);
+    if (fresh.has(selected.id)) onRead([selected.id]);
+  }, [open, selected, narrow, showingItem, fresh, onRead]);
 
   // Focus moves into the panel when it opens.
   useEffect(() => {
@@ -602,7 +603,7 @@ export function LaneInbox({
           onMouseLeave={peekOff}
         >
           {peekList.length ? peekList.map((item) => (
-            <Row key={item.id} item={item} reads={reads} selected={false} narrow={false} now={now}
+            <Row key={item.id} item={item} reads={reads} fresh={fresh.has(item.id)} selected={false} narrow={false} now={now}
               onSelect={() => openPanel("message", item.id)} />
           )) : <p className="nx-inbox-empty">No messages yet.</p>}
           <div className="nx-inbox-peek-foot">
@@ -662,6 +663,7 @@ export function LaneInbox({
                     <Row
                       item={item}
                       reads={reads}
+                      fresh={fresh.has(item.id)}
                       selected={item.id === selectedId && !(narrow && !showingItem)}
                       traced={group.tone === "highlight"}
                       narrow={narrow}

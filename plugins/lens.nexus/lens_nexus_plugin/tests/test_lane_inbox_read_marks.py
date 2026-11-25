@@ -47,7 +47,7 @@ def test_the_first_sight_is_kept_and_what_came_before_is_not_new(tmp_path):
     store = ReadMarks(tmp_path)
     viewer = read_viewer(_A, _ME, "default")
     first = store.inbox(viewer, _KEY, now=1_000, current=_always)
-    assert first == {"since": 1_000, "read": [], "dismissed": []}
+    assert first == {"since": 1_000, "anchor": None, "read": [], "dismissed": []}
     # A later look keeps the first sight.
     assert store.inbox(viewer, _KEY, now=9_000, current=_always)["since"] == 1_000
 
@@ -61,6 +61,16 @@ def test_opened_and_dismissed_items_are_kept_and_a_dismissal_is_never_undone(tmp
     state = store.inbox(viewer, _KEY, now=3_000, current=_always)
     assert sorted(state["read"]) == ["m_1", "m_2"]
     assert state["dismissed"] == ["m_fail"]
+
+
+def test_the_anchor_is_kept_once_and_never_moved(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    store.inbox_mark(viewer, _KEY, ["m_newest"], "anchor", now=1_000, current=_always)
+    store.inbox_mark(viewer, _KEY, ["m_later"], "anchor", now=2_000, current=_always)
+    assert store.inbox(viewer, _KEY, now=3_000, current=_always)["anchor"] == "m_newest"
+    with pytest.raises(ValueError):
+        store.inbox_mark(viewer, _KEY, ["a", "b"], "anchor", now=1, current=_always)
 
 
 def test_it_lives_in_the_rail_marks_file_beside_the_rail_marks(tmp_path):
@@ -80,7 +90,7 @@ def test_identity_is_rechecked_inside_the_write_and_a_stale_mark_stores_nothing(
         store.inbox_mark(viewer, _KEY, ["m_1"], "read", now=2_000, current=lambda: False)
     with pytest.raises(StaleReadMark):
         store.inbox(viewer, _KEY, now=2_000, current=lambda: False)
-    assert store.inbox(viewer, _KEY, now=3_000, current=_always) == {"since": 3_000, "read": [], "dismissed": []}
+    assert store.inbox(viewer, _KEY, now=3_000, current=_always) == {"since": 3_000, "anchor": None, "read": [], "dismissed": []}
 
 
 def test_items_are_bounded_per_chat_oldest_marks_dropped(tmp_path):
@@ -101,7 +111,7 @@ def test_chats_are_bounded_per_viewer_least_recently_used_dropped(tmp_path):
         store.inbox_mark(viewer, inbox_key("a", f"s{index}"), ["m_1"], "read", now=1_000 + index, current=_always)
     # The oldest chat was dropped with its items: it starts again from now.
     assert store.inbox(viewer, inbox_key("a", "s0"), now=5_000, current=_always) == {
-        "since": 5_000, "read": [], "dismissed": []}
+        "since": 5_000, "anchor": None, "read": [], "dismissed": []}
     assert store.inbox(viewer, inbox_key("a", "s3"), now=5_001, current=_always)["read"] == ["m_1"]
     assert READ_MARK_CAPACITY >= 3
 
@@ -134,6 +144,7 @@ def test_read_state_survives_a_restart(monkeypatch, tmp_path):
     assert _marks(first)["since"] == state["now"]
     assert _seen(first, ["m_1", "m_2"]).recorded is True
     assert _seen(first, ["m_fail"], state="dismissed").recorded is True
+    assert _seen(first, ["m_9"], state="anchor").recorded is True
     restarted, later, requests = _backend(monkeypatch, tmp_path)
     later["now"] = 9_999
     marks = _marks(restarted)
@@ -141,6 +152,7 @@ def test_read_state_survives_a_restart(monkeypatch, tmp_path):
     assert marks["since"] == 1_500
     assert sorted(marks["read"]) == ["m_1", "m_2"]
     assert marks["dismissed"] == ["m_fail"]
+    assert marks["anchor"] == "m_9"
     # Read state is local: no Gateway read is made for it.
     assert requests == []
 

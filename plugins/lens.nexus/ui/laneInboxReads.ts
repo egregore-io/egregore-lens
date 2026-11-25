@@ -50,18 +50,27 @@ function stringList(value: unknown): string[] {
 export class LaneInboxReads {
   private readonly listeners = new Set<() => void>();
   private readonly entries = new Map<string, Entry>();
-  private sourceKey: string;
+  private lastSource: string;
 
   constructor(private readonly deps: LaneInboxReadsDeps) {
-    this.sourceKey = sourceOf(deps.store.getSnapshot()).key;
+    this.lastSource = this.sourceKey;
     deps.store.subscribe(() => {
-      const next = sourceOf(deps.store.getSnapshot()).key;
-      if (next === this.sourceKey) return;
-      // Another Gateway, operator or epoch: nothing from the last one is shown.
-      this.sourceKey = next;
-      this.entries.clear();
+      const next = this.sourceKey;
+      if (next === this.lastSource) return;
+      // Another Gateway, operator or epoch: nothing from the last one is
+      // shown (entries are keyed by source; the old ones are dropped).
+      this.lastSource = next;
+      for (const key of [...this.entries.keys()]) {
+        if (!key.startsWith(`${next}\u0000`)) this.entries.delete(key);
+      }
       this.emit();
     });
+  }
+
+  /** The source NOW, read from the store (never a cached copy that a
+   * listener has not updated yet). */
+  private get sourceKey(): string {
+    return sourceOf(this.deps.store.getSnapshot()).key;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -97,7 +106,7 @@ export class LaneInboxReads {
     };
     this.entries.set(key, entry);
     const local = () => {
-      entry.reads = { since: this.now(), read: new Set(entry.pendingRead), dismissed: new Set(entry.pendingDismissed) };
+      entry.reads = { since: this.now(), anchor: null, read: new Set(entry.pendingRead), dismissed: new Set(entry.pendingDismissed) };
       this.emit();
     };
     if (!source.proved || !source.gateway) {
@@ -116,7 +125,8 @@ export class LaneInboxReads {
         entry.persisted = true;
         const read = new Set([...stringList(value.read), ...entry.pendingRead]);
         const dismissed = new Set([...stringList(value.dismissed), ...entry.pendingDismissed]);
-        entry.reads = { since: value.since as number, read, dismissed };
+        const anchor = typeof value.anchor === "string" && value.anchor ? value.anchor : null;
+        entry.reads = { since: value.since as number, anchor, read, dismissed };
         // Opens made while the answer was on its way are stored now.
         if (entry.pendingRead.size) this.record(entry, [...entry.pendingRead], "read");
         if (entry.pendingDismissed.size) this.record(entry, [...entry.pendingDismissed], "dismissed");
@@ -133,6 +143,20 @@ export class LaneInboxReads {
   /** The viewer opened these items. */
   markRead(agentId: string, sessionId: string, ids: readonly string[]): void {
     this.mark(agentId, sessionId, ids, "read");
+  }
+
+  /** The inbox's first sight placed: the newest item it had to show. What
+   * came before it is never new. Placed once; never moved. */
+  placeAnchor(agentId: string, sessionId: string, id: string): void {
+    const entry = this.entries.get(this.key(agentId, sessionId));
+    if (!entry?.reads || entry.reads.anchor || !id) return;
+    entry.reads = { ...entry.reads, anchor: id };
+    if (entry.persisted && entry.gateway) {
+      void this.deps.invoke("inbox_seen", {
+        expectedGatewayUrl: entry.gateway, agentId, sessionId, items: [id], state: "anchor",
+      }).catch(() => {});
+    }
+    this.emit();
   }
 
   /** The viewer dismissed a failed delivery (it is read as well). */
@@ -154,6 +178,7 @@ export class LaneInboxReads {
     }
     entry.reads = {
       since: reads.since,
+      anchor: reads.anchor ?? null,
       read: new Set([...reads.read, ...fresh]),
       dismissed: state === "dismissed" ? new Set([...reads.dismissed, ...fresh]) : reads.dismissed,
     };

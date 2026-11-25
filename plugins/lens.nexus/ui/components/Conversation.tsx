@@ -60,7 +60,11 @@ import {
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
-import { inboxItemsFromRows, type InboxItem } from "../laneInbox";
+import { anchorFor, inboxItemsFromRows, type InboxItem } from "../laneInbox";
+
+/** How long a lane's rows must stay unchanged before the inbox's first sight
+ * places its anchor (a live lane replays its history when it attaches). */
+const INBOX_ANCHOR_SETTLE_MS = 2_000;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 import { LaneInboxContext } from "../laneInboxTrace";
 
@@ -870,14 +874,25 @@ export function makeConversation(
     const laneInbox = useLaneInboxState(inboxItems);
     const inboxAgentId = mode === "session" ? sessionAuthority?.agentId ?? null : null;
     const inboxSessionId = mode === "session" ? sessionAuthority?.sessionId ?? null : null;
-    useEffect(() => {
-      if (inboxAgentId && inboxSessionId) ui.inbox.ensure(inboxAgentId, inboxSessionId);
-    }, [inboxAgentId, inboxSessionId, snapshot.sourceEpoch, ui]);
     const readInboxReads = useCallback(
       () => (inboxAgentId && inboxSessionId ? ui.inbox.get(inboxAgentId, inboxSessionId) : null),
       [inboxAgentId, inboxSessionId, ui],
     );
     const inboxReads = useSyncExternalStore(ui.inbox.subscribe, readInboxReads, readInboxReads);
+    // Asked once per chat and source; asked again whenever the state is not
+    // known under the current source (ensure is idempotent).
+    useEffect(() => {
+      if (inboxAgentId && inboxSessionId && inboxReads === null) ui.inbox.ensure(inboxAgentId, inboxSessionId);
+    });
+    // The inbox's first sight of this chat: once the lane's rows have
+    // settled, the newest item is the anchor; what came before is not new.
+    const inboxAnchor = anchorFor(inboxItems);
+    const anchorPending = inboxReads !== null && inboxReads.anchor === null && inboxAnchor !== null;
+    useEffect(() => {
+      if (!anchorPending || !inboxAgentId || !inboxSessionId || !inboxAnchor) return;
+      const timer = window.setTimeout(() => ui.inbox.placeAnchor(inboxAgentId, inboxSessionId, inboxAnchor), INBOX_ANCHOR_SETTLE_MS);
+      return () => window.clearTimeout(timer);
+    }, [anchorPending, inboxAgentId, inboxSessionId, inboxAnchor, ui]);
     const markInboxRead = useCallback((ids: string[]) => {
       if (inboxAgentId && inboxSessionId) ui.inbox.markRead(inboxAgentId, inboxSessionId, ids);
     }, [inboxAgentId, inboxSessionId, ui]);

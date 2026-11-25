@@ -417,6 +417,7 @@ class NexusInboxMarksResult(_Camel):
     gateway_url: StrictStr = Field(alias="gatewayUrl")
     state: Literal["known", "unknown"]
     since: StrictInt | None = None
+    anchor: StrictStr | None = None
     read: list[StrictStr] = Field(default_factory=list)
     dismissed: list[StrictStr] = Field(default_factory=list)
     reason: StrictStr | None = None
@@ -424,13 +425,14 @@ class NexusInboxMarksResult(_Camel):
 
 class NexusInboxSeenArgs(_GatewaySelectorArgs):
     """`inbox_seen`: items the operator opened (``read``) or, a failed
-    delivery, dismissed, in one agent chat's lane inbox."""
+    delivery, dismissed, in one agent chat's lane inbox; or (``anchor``, one
+    item) the newest item the inbox had to show at its first sight."""
 
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
     agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
     session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
     items: list[Annotated[StrictStr, Field(min_length=1, max_length=256)]] = Field(min_length=1, max_length=256)
-    state: Literal["read", "dismissed"] = "read"
+    state: Literal["read", "dismissed", "anchor"] = "read"
 
 
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):

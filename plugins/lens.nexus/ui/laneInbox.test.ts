@@ -13,7 +13,8 @@ import {
   inboxItemsFromRows,
   inboxQuiet,
   inboxTabLabel,
-  isNewItem,
+  freshIds,
+  anchorFor,
   mergeHeld,
   needsYou,
   parseDeliveryFailure,
@@ -168,8 +169,30 @@ describe("counts and read state", () => {
 
   it("nothing is new before the read state is known", () => {
     const list = items();
-    expect(list.some((item) => isNewItem(item, null))).toBe(false);
+    expect(freshIds(list, null).size).toBe(0);
     expect(inboxCounts(list, null).messages).toBe(0);
+  });
+
+  it("new is what arrived after the anchor, in order, whatever the arrival times (a restart replays a live lane)", () => {
+    // A replayed lane: every row carries the same fresh arrival time.
+    const list = inboxItemsFromRows([
+      row(batch(DM, THREAD), { key: "a", when: 9_000 }),
+      row(batch(REMINDER, PR, FAILED), { key: "b", when: 9_000 }),
+    ]);
+    const reads = (anchor: string | null, read: string[] = []): InboxReads => ({ since: 5_000, anchor, read: new Set(read), dismissed: new Set() });
+    expect([...freshIds(list, reads("m_thread1"))]).toEqual(["m_rem1", "m_pr1", "m_fail1"]);
+    expect([...freshIds(list, reads("m_thread1", ["m_pr1"]))]).toEqual(["m_rem1", "m_fail1"]);
+    expect(inboxCounts(list, reads("m_fail1"))).toMatchObject({ messages: 0, notifications: 0 });
+    // Not placed yet: nothing is new.
+    expect(freshIds(list, reads(null)).size).toBe(0);
+    // An anchor no longer among the loaded items: arrival after the first sight.
+    expect(freshIds(list, reads("m_gone")).size).toBe(5);
+  });
+
+  it("the anchor placed at first sight is the newest delivered item", () => {
+    const list = items();
+    expect(anchorFor(list)).toBe("m_fail1");
+    expect(anchorFor([])).toBeNull();
   });
 
   it("quiet means nothing new and nothing held; a failed delivery does not wake it", () => {

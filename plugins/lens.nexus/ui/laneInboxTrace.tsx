@@ -43,7 +43,7 @@ export function InboxTraceTurn({ metadata, timestamp }: SpecialChatRowRendererPr
   const label = traceLabel(owner, trace.items);
   const senders = traceSenders(trace.items);
   const ids = trace.items.map((item) => item.id);
-  const when = typeof timestamp === "number" ? timestamp : trace.when;
+  const when = typeof timestamp === "number" && timestamp > 0 ? timestamp : trace.when;
   const on = !!inbox?.tracedIds && ids.some((id) => inbox.tracedIds!.has(id));
   return (
     <div className="nx-inbox-trace" data-testid="nexus-inbox-trace" data-on={on ? "true" : undefined}>

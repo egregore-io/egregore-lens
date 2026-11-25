@@ -7,6 +7,7 @@
 // CONNECTED Gateway (and, in a document, the project's own Nexus links); a
 // token it cannot name exactly is plain text.
 import type {
+  ReferencePeekData,
   ReferenceScope,
   ReferenceScopeLink,
   ScopedReferenceEntry,
@@ -21,9 +22,25 @@ import type { NexusSnapshot } from "./store";
 type StoreView = {
   getSnapshot(): NexusSnapshot;
   subscribe(listener: () => void): () => void;
+  /** The existing `thread_history` read (a channel peek's latest messages). */
+  threadHistory?(
+    name: string,
+    limit?: number,
+    expectedGatewayUrl?: string,
+  ): Promise<readonly { from: string; when: number; summary: string | null; body: string }[]>;
 };
 
-type LoadedMessage = Readonly<{ messageId: string; mode: "thread" | "dm"; target: string }>;
+/** A loaded message; `from`, `when` and `text` feed its hover peek (sender, when, first lines). */
+type LoadedMessage = Readonly<{
+  messageId: string;
+  mode: "thread" | "dm";
+  target: string;
+  from?: string;
+  when?: number;
+  text?: string;
+}>;
+
+const PEEK_TEXT = 600;
 
 // At most this many loaded messages per mounted conversation are linkable.
 const LOADED_PER_SURFACE = 500;
@@ -105,7 +122,7 @@ function sameRows(a: ReadonlyMap<string, LoadedMessage>, b: ReadonlyMap<string, 
   if (a.size !== b.size) return false;
   for (const [id, row] of b) {
     const other = a.get(id);
-    if (!other || other.mode !== row.mode || other.target !== row.target) return false;
+    if (!other || other.mode !== row.mode || other.target !== row.target || other.from !== row.from || other.when !== row.when || other.text !== row.text) return false;
   }
   return true;
 }
@@ -283,6 +300,20 @@ export function createNexusReferenceOwners(deps: {
       return { mode: "session", target: token, agentId, sessionId, gatewayUrl: built.gateway };
     },
     subscribe: subscribeAll,
+    // The hover peek: the member as the roster has it (harness, presence, current work).
+    peek(token, entry, scope): ReferencePeekData | null {
+      const found = agentsFor(store.getSnapshot(), scope);
+      const [, agentId, sessionId] = entry.id.split("\n");
+      const member = found?.members.find((candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId);
+      if (!member) return null;
+      return {
+        type: "agent",
+        name: member.name,
+        harness: member.agent || null,
+        state: member.presence || null,
+        work: member.currentWork?.trim() || null,
+      };
+    },
   };
 
   const channels = (scope: ReferenceScope) =>
@@ -300,6 +331,31 @@ export function createNexusReferenceOwners(deps: {
       return { mode: "thread", target: token };
     },
     subscribe: subscribeAll,
+    // The hover peek: the channel's latest two messages, read only when the peek opens.
+    async peek(token, entry, scope, signal): Promise<ReferencePeekData | null> {
+      const built = channels(scope);
+      if (!built || built.entries.get(token)?.id !== entry.id) return null;
+      const thread = store.getSnapshot().threads.find((candidate) => candidate.name === token);
+      let rows: readonly { from: string; when: number; summary: string | null; body: string }[] = [];
+      if (store.threadHistory) {
+        try {
+          rows = await store.threadHistory(token, 2, built.gateway);
+        } catch {
+          rows = [];
+        }
+      }
+      if (signal.aborted) return null;
+      return {
+        type: "channel",
+        name: token,
+        members: thread ? thread.members.length : null,
+        messages: rows.slice(-2).map((row) => ({
+          from: row.from,
+          when: row.when,
+          text: (row.summary?.trim() || row.body).slice(0, PEEK_TEXT),
+        })),
+      };
+    },
   };
 
   let landing = 0;
@@ -326,6 +382,20 @@ export function createNexusReferenceOwners(deps: {
       return { mode: row.mode, target: row.target, focusMessage: row.messageId, focusLanding: landing };
     },
     subscribe: subscribeAll,
+    // The hover peek: who sent it, where, and its first lines, as the conversation loaded it.
+    peek(token, entry, scope): ReferencePeekData | null {
+      const built = loaded(scope);
+      if (!built || built.entries.get(token)?.id !== entry.id) return null;
+      const row = messages.forGateway(built.gateway).get(entry.id);
+      if (!row?.from || !row.text) return null;
+      return {
+        type: "message",
+        from: row.from,
+        where: row.mode === "thread" ? `&${row.target}` : `DM → ${row.target}`,
+        when: row.when ?? null,
+        text: row.text,
+      };
+    },
   };
 
   return { agent, channel, message };

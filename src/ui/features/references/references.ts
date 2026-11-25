@@ -304,7 +304,8 @@ function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: Re
   if (grammar.type === "sigil-name") {
     // A channel is written `&name` now and `#name` before (Earl: "for now we
     // parse all"): the `#` grammar reads both.
-    const sigil = grammar.sigil === "#" ? "[#&]" : escapeRegExp(grammar.sigil);
+    // An HTML entity (`&amp;`, `&lt;`) is never a channel.
+    const sigil = grammar.sigil === "#" ? "(?:#|&(?![A-Za-z0-9]+;))" : escapeRegExp(grammar.sigil);
     // Not after a word, a sigil, a slash, a dot or `&` (an address, `@@x`,
     // a URL fragment, `C#`); not followed by `@` (an e-mail's local part).
     return {

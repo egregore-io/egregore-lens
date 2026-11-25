@@ -6,6 +6,7 @@
 // click the pop-up); the card stays as it is, outlined as the open one.
 import type { HTMLAttributes } from "react";
 import { Ban, Eye, MessageCircle, Play } from "lucide-react";
+import { ReferenceText } from "@/ui/extensions/host";
 import { PRIORITY_LABEL, actionDisplayTitle, taskType, type ActionItem } from "./actionBoardModel";
 import { itemKind } from "./actionBoardColumns";
 import { formatAge, isBlocked, nowLine, subtaskProgress, timeInStatusMs, type DiscussionState, type ListSignals } from "./actionBoardListModel";
@@ -80,7 +81,7 @@ export function BoardTicketCard({
           {update && kind === "review" ? <Eye aria-hidden="true" className="lens-abl-i lens-abl-km" data-kind="review" /> : null}
           {update && kind === "active" ? <Play aria-hidden="true" className="lens-abl-i lens-abl-km" data-kind="active" /> : null}
           {reason === "question" ? <MessageCircle aria-hidden="true" className="lens-abl-i" /> : null}
-          <span className="lens-abl-nt">{update ?? quiet}</span>
+          <span className="lens-abl-nt"><ReferenceText text={update ?? quiet ?? ""} /></span>
         </div>
       ) : null}
       <div className="lens-abc-foot">

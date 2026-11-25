@@ -167,6 +167,29 @@ describe("the summary strip and groups", () => {
   });
 });
 
+describe("references in the latest update", () => {
+  it("are chips, not raw text, in the update column and the Needs you line", async () => {
+    const items = [
+      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install !T-25 after review" }),
+      ticket("in_progress", { title: "Other", description: "**Now:** Round 3 waits for !T-25" }),
+    ];
+    render(<Tab items={items} />);
+    await act(async () => undefined);
+    // The text outside the chips (a chip keeps the written form for copying).
+    const plain = (node: Element) => {
+      const copy = node.cloneNode(true) as Element;
+      copy.querySelectorAll(".lens-refchip").forEach((chip) => chip.remove());
+      return copy.textContent ?? "";
+    };
+    const now = screen.getByRole("button", { name: "Open T-2 Other" }).querySelector(".lens-abl-now")!;
+    expect(now.querySelector(".lens-refchip--ticket")).not.toBeNull();
+    expect(plain(now)).toBe("Round 3 waits for ");
+    const second = document.querySelector('.lens-abl-group[data-kind="you"] .lens-abl-l2')!;
+    expect(second.querySelector(".lens-refchip--ticket")).not.toBeNull();
+    expect(plain(second)).not.toContain("T-25");
+  });
+});
+
 describe("the Board card", () => {
   it("opens the ticket in the rail, outlined, with nothing unfolding in its column", () => {
     const items = [ticket("todo", { title: "Card one" }), ticket("in_review", { title: "Card two" })];

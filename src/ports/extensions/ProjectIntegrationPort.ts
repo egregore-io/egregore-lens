@@ -387,6 +387,12 @@ export type ProjectIntegrationContribution = {
   version: number;
   title: string;
   goToLabel: string;
+  /**
+   * The link's visible words where they should be short (the Action Board:
+   * "Open board"); `goToLabel` stays its accessible name and hover text.
+   * Absent: `goToLabel` is shown.
+   */
+  goToShortLabel?: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
   /** Host-only. A shared right-panel surface for one local task discussion. */
@@ -450,6 +456,7 @@ export type ProjectIntegrationBinding = Omit<
   | "version"
   | "title"
   | "goToLabel"
+  | "goToShortLabel"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
   | "projectManagerDeclaration"

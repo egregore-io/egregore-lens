@@ -39,6 +39,8 @@ import type {
 } from "@/ui/extensions/host";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { OverviewActionablesBlock, useOverviewActionables, type OverviewActionables } from "./OverviewActionables";
+import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { DecisionNoticeLine, EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
@@ -75,6 +77,8 @@ export type ProjectOverviewProps = {
   actionsUnavailable: boolean;
   session: DashboardSessionCapability;
   decisions: ProjectOpenDecisions;
+  /** The project's ticket comment threads (the Threads tab's read); null while unread or unavailable. */
+  discussionThreads?: readonly ProjectTaskCommentThread[] | null;
   integrations: readonly OwnedProjectIntegration[];
   /** The shown project visit and the surface's commit-time ref to it (runtime link writers retire on a switch). */
   visit: object;
@@ -85,7 +89,8 @@ export type ProjectOverviewProps = {
   onSelectAction(id: string): void;
   onSelectThread(id: string): void;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
-  onOpenActionBoardTab(selectedId: string | null): void;
+  /** With a comment thread: the ticket opens at that thread. */
+  onOpenActionBoardTab(selectedId: string | null, threadId?: string): void;
   onOpenSession(sessionId: string): void;
   onOpenPlan(slug: string): void;
   onBrowseFolder(): Promise<FolderLinkOutcome | null>;
@@ -306,11 +311,14 @@ export function ProjectOverview(props: ProjectOverviewProps) {
       ?.querySelector<HTMLElement>(`[data-widget-control="${focus.control}:${focus.id}"]`)
       ?.focus();
   }, [removed, added]);
+  // Everything waiting on the person (Actionables): one list for the Action
+  // Board widget's top block and the stats strip's count.
+  const actionables = useOverviewActionables(props);
   const removeControl = (id: ProjectOverviewWidgetId) =>
     props.editing ? <WidgetRemoveButton id={id} onRemove={() => remove(id)} /> : null;
   const widgets: Record<ProjectOverviewWidgetId, (control: ReactNode) => ReactNode> = {
-    stats: (control) => <StatsWidget {...props} running={running} control={control} />,
-    "action-board": (control) => <ActionBoardWidget {...props} control={control} />,
+    stats: (control) => <StatsWidget {...props} running={running} needYou={actionables} control={control} />,
+    "action-board": (control) => <ActionBoardWidget {...props} actionables={actionables} control={control} />,
     trackers: (control) => (
       <TrackersWidget statusDigest={props.statusDigest} onOpenPlan={props.onOpenPlan} control={control} />
     ),
@@ -435,7 +443,8 @@ function StatsWidget({
   statusDigest,
   running,
   control,
-}: ProjectOverviewProps & { running: number | null; control: ReactNode }) {
+  needYou,
+}: ProjectOverviewProps & { running: number | null; control: ReactNode; needYou: OverviewActionables }) {
   useActionColumns(projectId);
   const live = countedActionItems(actions).filter((item) => actionItemKind(item) !== "dropped");
   const cells: StatCell[] = [
@@ -446,6 +455,9 @@ function StatsWidget({
     },
     { label: "Draft plans", value: statusDigest?.draft_plans ?? null },
     { label: "Actions total", value: actionsUnavailable ? null : live.length },
+    // Everything waiting on the person, of every kind (Actionables).
+    // Unknown (a source unread) with none known: a dash, as the other counts.
+    { label: "need you", value: needYou.unknown && needYou.items.length === 0 ? null : needYou.items.length },
   ];
   return (
     <section className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
@@ -462,7 +474,7 @@ function StatsWidget({
   );
 }
 
-function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode }) {
+function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode; actionables: OverviewActionables }) {
   const { integrations, projectId, visit, currentVisit, refreshProjectDetail } = props;
   const state = useProjectDependency(integrations, "action-board");
   // With the provider's own project view, "Go to Action Board" selects the
@@ -487,6 +499,7 @@ function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode })
       onSelect={props.onSelectAction}
       onNavigate={props.onNavigate}
       headerEnd={props.control}
+      bodyTop={<OverviewActionablesBlock actionables={props.actionables} decisions={props.decisions} onOpenActionBoardTab={props.onOpenActionBoardTab} />}
       {...(hasTab ? { onGoTo: props.onOpenActionBoardTab } : {})}
     />
   );

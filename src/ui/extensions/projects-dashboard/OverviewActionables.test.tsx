@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+// The Overview's Actionables, wired: a ticket opens in the right rail, a
+// decision as its answer card in a pop-up, a question at its comment (the
+// ticket opened at that thread). Sources unread: the count says so.
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const openTaskTab = vi.fn();
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useOpenTaskTabOptional: () => openTaskTab,
+}));
+vi.mock("./DecisionDiscussSlot", () => ({ useDecisionCardSender: () => null }));
+
+import { OverviewActionablesBlock, useOverviewActionables } from "./OverviewActionables";
+import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
+
+const HOUR = 3_600_000;
+const now = Date.now();
+const decision = {
+  id: "d1", ref: "D-45", projectId: "p1", title: "Which recorder owns the window?", context: "", recommendation: "",
+  options: [{ key: "a", label: "The daemon", description: "", recommended: true }, { key: "b", label: "The Gateway", description: "", recommended: false }],
+  askedBy: { type: "agent" as const, id: "trisha", label: "trisha" }, createdAt: now - 8 * HOUR, revision: 1,
+};
+const decisions = (state: "current" | "loading" = "current") => ({
+  view: state === "current" ? { state, decisions: [decision], openTotal: 1, readAt: now } : { state },
+  retry: null,
+  answer: vi.fn(async () => ({ ok: true })),
+  remove: null,
+}) as unknown as ProjectOpenDecisions;
+const actions = [
+  { id: "t1", ref: "T-1", title: "Gateway r9 fixes", description: "", status: "in_review", egregoreProjectId: "p1",
+    assignee: { type: "user", id: "earl" }, origin: { type: "agent", id: "trisha" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR, statusChangedAt: now - 5 * HOUR },
+  { id: "t2", ref: "T-2", title: "Recorder window", description: "", status: "todo", egregoreProjectId: "p1",
+    assignee: { type: "user", id: "neon" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR },
+] as never;
+const threads = [{ taskId: "t2", threadId: "th1", state: "open", count: 1, createdAt: now - 4 * HOUR,
+  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: now - 3 * HOUR } }] as never;
+
+afterEach(() => {
+  cleanup();
+  openTaskTab.mockClear();
+});
+
+describe("the Overview's Actionables", () => {
+  it("reads every source, and says when one is unread", () => {
+    const read = renderHook(() => useOverviewActionables({ projectId: "p1", actions, actionsUnavailable: false, decisions: decisions(), discussionThreads: threads }));
+    expect(read.result.current.items.map((item) => item.kind)).toEqual(["decision", "ticket", "discussion"]);
+    expect(read.result.current.unknown).toBe(false);
+    const partial = renderHook(() => useOverviewActionables({ projectId: "p1", actions, actionsUnavailable: false, decisions: decisions("loading"), discussionThreads: null }));
+    expect(partial.result.current.items.map((item) => item.kind)).toEqual(["ticket"]);
+    expect(partial.result.current.unknown).toBe(true);
+  });
+
+  it("opens a ticket in the rail, a question at its comment, a decision as its card in a pop-up", async () => {
+    const onOpenActionBoardTab = vi.fn();
+    const owned = decisions();
+    function Block() {
+      const actionables = useOverviewActionables({ projectId: "p1", actions, actionsUnavailable: false, decisions: owned, discussionThreads: threads });
+      return <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={onOpenActionBoardTab} />;
+    }
+    render(<Block />);
+    fireEvent.click(screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ }));
+    expect(openTaskTab).toHaveBeenCalledWith("T-1");
+    fireEvent.click(screen.getByRole("button", { name: /^Open T-2 Recorder window: answer/ }));
+    expect(onOpenActionBoardTab).toHaveBeenCalledWith("t2", "th1");
+    fireEvent.click(screen.getByRole("button", { name: /^Open D-45/ }));
+    const popup = await screen.findByRole("dialog", { name: "D-45 Which recorder owns the window?" });
+    expect(within(popup).getByText("The daemon")).toBeTruthy();
+    act(() => void fireEvent.keyDown(window, { key: "Escape" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

@@ -28,16 +28,9 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/**
- * Who "you" is on the board. The store keeps no identity for the person
- * using Lens; the board's agents assign the person's tickets to this name
- * (`assignee.id`), so it is the one signal there is.
- */
-export const PERSON_ASSIGNEES: ReadonlySet<string> = new Set(["earl", "you", "me", "operator"]);
-
-export function isPersonAssignee(id: string | null | undefined): boolean {
-  return Boolean(id) && PERSON_ASSIGNEES.has(String(id).trim().toLowerCase());
-}
+// Who "you" is: the one rule, shared with the Overview's Actionables.
+export { PERSON_ASSIGNEES, isPersonAssignee } from "@/ui/extensions/host";
+import { isPersonAssignee } from "@/ui/extensions/host";
 
 /** What a ticket's discussion tells the list (C39 summaries): its count, whether it is open, and whether it waits on the person. */
 export type DiscussionState = {

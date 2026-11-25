@@ -12,6 +12,7 @@ operator), so:
 
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 import hashlib
 import json
@@ -48,6 +49,23 @@ def channel_viewer(gateway: str, name: str, project: str) -> str:
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def encode_cursor(when: int, message_id: str) -> str:
+    """The Gateway's opaque message cursor for one message (its forward
+    ``after`` / backward ``before`` history parameter)."""
+    raw = json.dumps({"v": 1, "at": int(when), "id": message_id}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def is_after(entry: dict[str, Any], when: int, message_id: str) -> bool:
+    """True when ``entry`` sorts strictly after the anchor message, in the
+    Gateway's own order (time, then message id)."""
+    entry_when = int(entry.get("when", 0))
+    if entry_when != when:
+        return entry_when > when
+    mid = entry.get("messageId")
+    return isinstance(mid, str) and mid > message_id
 
 
 def _entry_key(entry: dict[str, Any]) -> str:

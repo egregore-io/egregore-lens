@@ -19,9 +19,11 @@ class ThreadsResource(Resource):
         name: str,
         *,
         limit: int | None = None,
-        after: int | None = None,
-        before: int | None = None,
+        after: str | None = None,
+        before: str | None = None,
     ) -> HistoryPage:
+        """``after`` / ``before``: the Gateway's opaque message cursor (rows
+        strictly newer / older than that message)."""
         transport = await self._transport()
         params: dict[str, Any] = {}
         if limit is not None:

@@ -405,12 +405,54 @@ class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     shared NexusHistoryArgs carries no selector, so a selector is never
     silently ignored by a route that does not honour it."""
 
-    after: int | None = None
-    before: int | None = None
 
 
 class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
-    """Read-only lookup of Lens's persisted channel history copy (no Gateway call)."""
+    """Lens's kept copy of a channel (T-200): never contacts the Gateway.
+    Only for a captured Gateway: the copy is keyed by it."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+
+
+class NexusChannelAnchor(_Camel):
+    """One message the renderer holds: the newest (sync) or oldest (scroll
+    back). The Gateway's forward/backward cursor is made from it."""
+
+    message_id: StrictStr = Field(alias="messageId", min_length=1)
+    when: int
+
+
+class NexusThreadHistorySyncArgs(_GatewaySelectorArgs):
+    """Bring the kept channel copy up to date: only what is newer than
+    ``anchor``; the newest window when there is no anchor or on ``verify``."""
+
+    name: str
+    limit: int | None = None
+    anchor: NexusChannelAnchor | None = None
+    verify: bool = False
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+
+
+class NexusThreadHistorySyncResult(_Camel):
+    gateway_url: str = Field(alias="gatewayUrl")
+    #: ``append``: entries are only messages newer than the anchor.
+    #: ``replace``: entries are the channel's whole newest window.
+    mode: Literal["append", "replace"]
+    entries: list[NexusHistoryEntry]
+    stored: bool = False
+
+
+class NexusThreadHistoryBeforeArgs(_GatewaySelectorArgs):
+    name: str
+    limit: int | None = None
+    anchor: NexusChannelAnchor
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+
+
+class NexusThreadHistoryBeforeResult(_Camel):
+    gateway_url: str = Field(alias="gatewayUrl")
+    entries: list[NexusHistoryEntry]
+    has_before: bool = Field(alias="hasBefore")
 
 
 class NexusPostArgs(_GatewaySelectorArgs):

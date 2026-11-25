@@ -194,78 +194,164 @@ def _proved_backend(tmp_path: Path, monkeypatch, gateway: str = "http://127.0.0.
     return backend
 
 
-def test_backend_thread_history_cached_reads_without_gateway_and_reconciles_for_proved_operator(
-    tmp_path: Path, monkeypatch
-):
-    from lens_nexus_plugin.bridge_models import NexusThreadHistoryArgs, NexusThreadHistoryCachedArgs
+def _portable(backend, gateway: str, bearer: str | None = "tok_op"):
+    """The captured source a bound read uses (`_captured_source`)."""
+    from lens_nexus import Nexus
+
+    async def nexus():
+        backend._portable_scope = (gateway, bearer, None, None)
+        return Nexus(gateway=gateway)
+
+    return nexus
+
+
+def _gateway(entries_by_call):
+    """A fake Gateway history route recording each request's params."""
+    calls: list[dict] = []
+
+    async def get(path, params=None, **_kwargs):
+        calls.append({"path": path, **(params or {})})
+        answer = entries_by_call[min(len(calls) - 1, len(entries_by_call) - 1)]
+        return {"entries": answer(params or {}) if callable(answer) else answer}
+
+    return calls, get
+
+
+def _sync(backend, gateway: str, **kwargs):
+    from lens_nexus_plugin.bridge_models import NexusThreadHistorySyncArgs
+
+    return asyncio.run(backend.thread_history_sync(
+        NexusThreadHistorySyncArgs.model_validate({"name": "Nexus", "expectedGatewayUrl": gateway, **kwargs}),
+        SimpleNamespace(),
+    ))
+
+
+def _cached(backend, gateway: str):
+    from lens_nexus_plugin.bridge_models import NexusThreadHistoryCachedArgs
+
+    return asyncio.run(backend.thread_history_cached(
+        NexusThreadHistoryCachedArgs.model_validate({"name": "Nexus", "limit": 200, "expectedGatewayUrl": gateway}),
+        SimpleNamespace(),
+    ))
+
+
+def test_encode_cursor_matches_the_gateway_cursor():
+    from lens_nexus_plugin.channel_history import encode_cursor
+
+    # As the Gateway itself answers it for this message (cursor.opaque).
+    assert encode_cursor(1795596685201, "m_41666d98597a442fb9fc5778ea947517") == (
+        "eyJ2IjoxLCJhdCI6MTc5NTU5NjY4NTIwMSwiaWQiOiJtXzQxNjY2ZDk4NTk3YTQ0MmZiOWZjNTc3OGVhOTQ3NTE3In0"
+    )
+
+
+def test_cached_copy_never_contacts_the_gateway_and_survives_a_restart(tmp_path: Path, monkeypatch):
+    gateway = "http://127.0.0.1:7777"
+    backend = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    calls, get = _gateway([[_msg("m_1", 1000, "one"), _msg("m_2", 2000, "two")]])
+    monkeypatch.setattr(backend, "_get", get)
+    first = _sync(backend, gateway)
+    assert first.mode == "replace" and first.stored is True
+    assert len(calls) == 1 and "after" not in calls[0]
+
+    # A new backend over the same storage (Lens restarted): the copy is there
+    # and reading it makes no Gateway request.
+    restarted = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(restarted, "_nexus", _portable(restarted, gateway))
+
+    async def no_gateway(*_args, **_kwargs):
+        raise AssertionError("the kept copy must not contact the Gateway")
+
+    monkeypatch.setattr(restarted, "_get", no_gateway)
+    assert [e.message_id for e in _cached(restarted, gateway).entries] == ["m_1", "m_2"]
+
+
+def test_sync_with_an_anchor_asks_only_for_newer_messages_and_appends(tmp_path: Path, monkeypatch):
+    from lens_nexus_plugin.channel_history import encode_cursor
 
     gateway = "http://127.0.0.1:7777"
     backend = _proved_backend(tmp_path, monkeypatch, gateway)
-
-    # Pre-seed SQLite copy for proved operator.
-    viewer = channel_viewer(gateway, "Earl Tan", "default")
-    ChannelHistoryStore(tmp_path).reconcile_window(
-        viewer,
-        "Nexus",
-        [_msg("m_1", 1000, "cached-first"), _msg("m_2", 2000, "cached-second")],
-        limit=200,
-    )
-
-    gateway_calls = 0
-
-    async def fake_get(*_args, **_kwargs):
-        nonlocal gateway_calls
-        gateway_calls += 1
-        raise AssertionError("thread_history_cached must never contact the Gateway")
-
-    monkeypatch.setattr(backend, "_get", fake_get)
-
-    cached = asyncio.run(
-        backend.thread_history_cached(
-            NexusThreadHistoryCachedArgs(name="Nexus", limit=200, expected_gateway_url=gateway),
-            SimpleNamespace(),
-        )
-    )
-    assert gateway_calls == 0
-    assert [e.message_id for e in cached.entries] == ["m_1", "m_2"]
-    assert [e.body for e in cached.entries] == ["cached-first", "cached-second"]
-
-    # Now live thread_history reconciles an edited/deleted/new window into SQLite.
-    async def live_get(path, params=None, **_kwargs):
-        nonlocal gateway_calls
-        gateway_calls += 1
-        assert path == "/api/v1/threads/Nexus/history"
-        return {
-            "entries": [
-                _msg("m_1", 1000, "cached-first"),
-                _msg("m_3", 3000, "live-newest"),
-            ]
-        }
-
-    monkeypatch.setattr(backend, "_get", live_get)
-    live = asyncio.run(
-        backend.thread_history(
-            NexusThreadHistoryArgs(name="Nexus", limit=200, expected_gateway_url=gateway),
-            SimpleNamespace(),
-        )
-    )
-    assert gateway_calls == 1
-    assert [e.message_id for e in live.entries] == ["m_1", "m_3"]
-
-    # Re-reading cache reflects the reconciled window with 0 new Gateway calls.
-    after_reconcile = asyncio.run(
-        backend.thread_history_cached(
-            NexusThreadHistoryCachedArgs(name="Nexus", limit=200, expected_gateway_url=gateway),
-            SimpleNamespace(),
-        )
-    )
-    assert gateway_calls == 1
-    assert [e.message_id for e in after_reconcile.entries] == ["m_1", "m_3"]
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    calls, get = _gateway([
+        [_msg("m_1", 1000, "one"), _msg("m_2", 2000, "two")],
+        [_msg("m_3", 3000, "three")],
+    ])
+    monkeypatch.setattr(backend, "_get", get)
+    _sync(backend, gateway)
+    result = _sync(backend, gateway, anchor={"messageId": "m_2", "when": 2000})
+    assert calls[1]["after"] == encode_cursor(2000, "m_2")
+    assert result.mode == "append"
+    assert [e.message_id for e in result.entries] == ["m_3"]
+    assert [e.message_id for e in _cached(backend, gateway).entries] == ["m_1", "m_2", "m_3"]
 
 
-def test_backend_thread_history_skips_persistence_for_unproved_operator(tmp_path: Path, monkeypatch):
+def test_sync_replaces_when_the_anchor_was_removed_upstream(tmp_path: Path, monkeypatch):
+    gateway = "http://127.0.0.1:7777"
+    backend = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    # The anchor m_2 is gone: the Gateway answers its newest page instead.
+    calls, get = _gateway([
+        [_msg("m_1", 1000, "one"), _msg("m_2", 2000, "two")],
+        [_msg("m_1", 1000, "one"), _msg("m_3", 3000, "three")],
+    ])
+    monkeypatch.setattr(backend, "_get", get)
+    _sync(backend, gateway)
+    result = _sync(backend, gateway, anchor={"messageId": "m_2", "when": 2000})
+    assert result.mode == "replace"
+    assert [e.message_id for e in result.entries] == ["m_1", "m_3"]
+    assert [e.message_id for e in _cached(backend, gateway).entries] == ["m_1", "m_3"]
+
+
+def test_sync_reads_the_newest_window_when_a_full_page_is_newer(tmp_path: Path, monkeypatch):
+    gateway = "http://127.0.0.1:7777"
+    backend = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    newer = [_msg(f"m_{i:03d}", 3000 + i, f"n{i}") for i in range(2)]
+    calls, get = _gateway([newer, [_msg("m_x", 9000, "newest")]])
+    monkeypatch.setattr(backend, "_get", get)
+    result = _sync(backend, gateway, limit=2, anchor={"messageId": "m_2", "when": 2000})
+    assert len(calls) == 2 and "after" not in calls[1]
+    assert result.mode == "replace"
+    assert [e.message_id for e in result.entries] == ["m_x"]
+
+
+def test_verify_reconciles_an_edit_and_a_removal(tmp_path: Path, monkeypatch):
+    gateway = "http://127.0.0.1:7777"
+    backend = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    calls, get = _gateway([
+        [_msg("m_1", 1000, "one"), _msg("m_2", 2000, "two"), _msg("m_3", 3000, "three")],
+        [_msg("m_1", 1000, "one (edited)"), _msg("m_3", 3000, "three")],
+    ])
+    monkeypatch.setattr(backend, "_get", get)
+    _sync(backend, gateway)
+    result = _sync(backend, gateway, verify=True, anchor={"messageId": "m_3", "when": 3000})
+    assert "after" not in calls[1]
+    assert result.mode == "replace"
+    kept = _cached(backend, gateway).entries
+    assert [(e.message_id, e.body) for e in kept] == [("m_1", "one (edited)"), ("m_3", "three")]
+
+
+def test_copy_is_isolated_by_gateway_and_operator(tmp_path: Path, monkeypatch):
+    a, b = "http://127.0.0.1:7777", "http://127.0.0.1:8888"
+    backend_a = _proved_backend(tmp_path, monkeypatch, a)
+    monkeypatch.setattr(backend_a, "_nexus", _portable(backend_a, a))
+    _calls, get = _gateway([[_msg("m_a", 1000, "on A")]])
+    monkeypatch.setattr(backend_a, "_get", get)
+    _sync(backend_a, a)
+    backend_b = _proved_backend(tmp_path, monkeypatch, b)
+    monkeypatch.setattr(backend_b, "_nexus", _portable(backend_b, b))
+    assert _cached(backend_b, b).entries == []
+    # Another operator on the same Gateway sees nothing either.
+    other = _proved_backend(tmp_path, monkeypatch, a)
+    monkeypatch.setattr(other, "_nexus", _portable(other, a))
+    monkeypatch.setattr(other._control_auth, "identity", lambda _s: ("Someone Else", "default"))
+    assert _cached(other, a).entries == []
+    assert [e.message_id for e in _cached(backend_a, a).entries] == ["m_a"]
+
+
+def test_sync_keeps_no_copy_for_an_unproved_operator(tmp_path: Path, monkeypatch):
     from lens_nexus_plugin.backend import NexusBackend
-    from lens_nexus_plugin.bridge_models import NexusThreadHistoryArgs, NexusThreadHistoryCachedArgs
 
     gateway = "http://127.0.0.1:7777"
     backend = NexusBackend(_Host(tmp_path))
@@ -273,30 +359,34 @@ def test_backend_thread_history_skips_persistence_for_unproved_operator(tmp_path
     async def resolve_gateway():
         return gateway, "discovery"
 
-    async def noop_auth(*_args, **_kwargs):
-        pass
-
-    async def live_get(path, params=None, **_kwargs):
-        return {"entries": [_msg("m_unproved", 1000, "do-not-persist")]}
-
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
-    monkeypatch.setattr(backend, "_ensure_local_operator_auth", noop_auth)
     monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args, **kwargs: None)
-    monkeypatch.setattr(backend, "_get", live_get)
-
-    live = asyncio.run(
-        backend.thread_history(
-            NexusThreadHistoryArgs(name="Nexus", limit=200, expected_gateway_url=gateway),
-            SimpleNamespace(),
-        )
-    )
-    assert [e.message_id for e in live.entries] == ["m_unproved"]
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway, None))
+    _calls, get = _gateway([[_msg("m_unproved", 1000, "do-not-keep")]])
+    monkeypatch.setattr(backend, "_get", get)
+    result = _sync(backend, gateway)
+    assert [e.message_id for e in result.entries] == ["m_unproved"]
+    assert result.stored is False
     assert not (tmp_path / "channel-history.sqlite3").exists()
+    assert _cached(backend, gateway).entries == []
 
-    cached = asyncio.run(
-        backend.thread_history_cached(
-            NexusThreadHistoryCachedArgs(name="Nexus", limit=200, expected_gateway_url=gateway),
-            SimpleNamespace(),
-        )
-    )
-    assert cached.entries == []
+
+def test_before_reads_one_older_page_by_cursor(tmp_path: Path, monkeypatch):
+    from lens_nexus_plugin.bridge_models import NexusThreadHistoryBeforeArgs
+    from lens_nexus_plugin.channel_history import encode_cursor
+
+    gateway = "http://127.0.0.1:7777"
+    backend = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    calls, get = _gateway([[_msg("m_0", 500, "zero"), _msg("m_1", 900, "one")]])
+    monkeypatch.setattr(backend, "_get", get)
+    result = asyncio.run(backend.thread_history_before(
+        NexusThreadHistoryBeforeArgs.model_validate({
+            "name": "Nexus", "limit": 2, "expectedGatewayUrl": gateway,
+            "anchor": {"messageId": "m_2", "when": 1000},
+        }),
+        SimpleNamespace(),
+    ))
+    assert calls[0]["before"] == encode_cursor(1000, "m_2")
+    assert [e.message_id for e in result.entries] == ["m_0", "m_1"]
+    assert result.has_before is True

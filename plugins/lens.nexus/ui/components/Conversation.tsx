@@ -56,6 +56,42 @@ import {
 } from "@/ui/design/primitives/overlays";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
+import type { RailConversation, RailSeenAnchor } from "../railUnread";
+
+/** The Lens window is visible and focused: what is on screen is being seen. */
+function windowAttended(): boolean {
+  return typeof document.hasFocus === "function" && document.visibilityState === "visible" && document.hasFocus();
+}
+
+function useWindowAttended(): boolean {
+  const [attended, setAttended] = useState(windowAttended);
+  useEffect(() => {
+    const update = () => setAttended(windowAttended());
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    document.addEventListener("visibilitychange", update);
+    update();
+    return () => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  return attended;
+}
+
+/** The newest shown channel message, by time then id; none without an id. */
+function newestShownMessage(rows: readonly NexusConversationRow[] | null): { messageId: string; when: number } | null {
+  let newest: { messageId: string; when: number } | null = null;
+  for (const row of rows ?? []) {
+    const messageId = row.messageId;
+    if (typeof messageId !== "string" || !messageId || !Number.isSafeInteger(row.when) || row.when <= 0) continue;
+    if (!newest || row.when > newest.when || (row.when === newest.when && messageId > newest.messageId)) {
+      newest = { messageId, when: row.when };
+    }
+  }
+  return newest;
+}
 
 export function makeConversation(
   ui: NexusUi,
@@ -230,6 +266,9 @@ export function makeConversation(
     // history read was bound to, and the visit that read started in. Answers
     // to list items are bound to it. (DM reads and sends carry no Gateway
     // binding, so DM rows never get one.)
+    // The Gateway the shown CHANNEL rows were read from (a read bound to it),
+    // or null when not known: the rail's read mark is recorded only for it.
+    const [rowsGateway, setRowsGateway] = useState<string | null>(null);
     const [rowsSource, setRowsSource] = useState<{
       gateway: string;
       visit: number;
@@ -492,6 +531,7 @@ export function makeConversation(
             : null;
         let nextRows: readonly NexusConversationRow[];
         let readBoundTo: string | null = null;
+        let readFrom: string | null = null;
         let boundRoster: readonly { name: string; kind?: string | null }[] | null = null;
         if (boundTo !== null) {
           const [history, roster] = await Promise.allSettled([
@@ -501,6 +541,7 @@ export function makeConversation(
           if (history.status === "fulfilled") {
             nextRows = history.value;
             readBoundTo = boundTo;
+            readFrom = boundTo;
             boundRoster = roster.status === "fulfilled" ? roster.value : null;
           } else {
             if (!isCurrent()) return;
@@ -509,6 +550,7 @@ export function makeConversation(
           }
         } else {
           nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined);
+          readFrom = linkedThreadGateway;
         }
         if (!isCurrent()) return;
         // Reads started under an authority the store has since retired never
@@ -520,6 +562,7 @@ export function makeConversation(
             : null;
         setRows(nextRows);
         setRowsSource(stamped);
+        setRowsGateway(mode === "thread" && readFrom !== null && after.gateway === readFrom ? readFrom : null);
         setLoadError(null);
       } catch (error) {
         if (!isCurrent()) return;
@@ -537,6 +580,7 @@ export function makeConversation(
         if (mode !== "session") {
           setRows([]);
           setRowsSource(null);
+          setRowsGateway(null);
         }
       }
     }, [
@@ -566,9 +610,53 @@ export function makeConversation(
     useEffect(() => {
       setRows(null);
       setRowsSource(null);
+      setRowsGateway(null);
       setLoadError(null);
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
+
+    // The project rail's unread mark (C35 rail rows): while this conversation
+    // is on screen in an attended window it shows no mark, and its newest
+    // shown message (a channel) or the saved-history head it shows (an
+    // agent's chat) is recorded as seen, for the Gateway it was read from.
+    // Nothing is recorded when that is not known.
+    const attended = useWindowAttended();
+    const railGateway =
+      status?.connected === true && status.gatewayUrl && !linkedSourceBlocked
+        ? mode === "thread"
+          ? rowsGateway === status.gatewayUrl ? rowsGateway : null
+          : mode === "session" && sessionAuthority && (linkedGatewayUrl ?? status.gatewayUrl) === status.gatewayUrl
+            ? status.gatewayUrl
+            : null
+        : null;
+    const railConversation = useMemo<RailConversation | null>(
+      () =>
+        mode === "thread" && target
+          ? { kind: "thread", name: target }
+          : mode === "session" && sessionAuthority
+            ? { kind: "agent", agentId: sessionAuthority.agentId, sessionId: sessionAuthority.sessionId }
+            : null,
+      [mode, sessionAuthority, target],
+    );
+    const newestShown = mode === "thread" ? newestShownMessage(rows) : null;
+    const railAnchor: RailSeenAnchor | null =
+      railConversation?.kind === "thread" && newestShown
+        ? { kind: "thread", name: railConversation.name, ...newestShown }
+        : railConversation?.kind === "agent" && streamSnapshot.pactRootId && streamSnapshot.pactRevision !== null &&
+            Number.isSafeInteger(streamSnapshot.pactRevision) && streamSnapshot.pactRevision >= 0
+          ? { ...railConversation, rootId: streamSnapshot.pactRootId, revision: streamSnapshot.pactRevision }
+          : null;
+    const railAnchorKey = railAnchor ? JSON.stringify(railAnchor) : null;
+    useEffect(() => {
+      if (!attended || !railGateway || !railConversation) return;
+      return ui.unread.looking(railGateway, railConversation);
+    }, [attended, railConversation, railGateway, ui]);
+    useEffect(() => {
+      if (!attended || !railGateway || !railAnchor) return;
+      ui.unread.seen(railGateway, railAnchor);
+      // railAnchorKey carries the anchor's identity.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [attended, railAnchorKey, railGateway, ui]);
 
     // Channel rows not stamped for the published (epoch, Gateway) pair are
     // read again, bound, once per pair: never a loop on refusal. Keyed by the

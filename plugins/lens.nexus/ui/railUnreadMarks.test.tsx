@@ -128,7 +128,7 @@ describe("rail unread marks", () => {
     expect(team.getAttribute("aria-label")).toContain("unread");
     expect(team.querySelector(".nx-project-unread")!.getAttribute("data-kind")).toBe("dot");
     expect(team.querySelector(".nx-project-unread")!.textContent).toBe("");
-    expect(team.getAttribute("title")).toContain("More than 50 unread messages");
+    expect(team.getAttribute("title")).toContain("At least 50 unread messages");
 
     const trisha = screen.getByRole("button", { name: /^trisha,/ });
     expect(trisha.querySelector(".nx-project-unread")!.getAttribute("data-kind")).toBe("dot");

@@ -2754,6 +2754,35 @@ button.nx-project-link-main:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Unread since the operator last looked: a small accent count pill when the
+   count is exact, an accent dot when it is not. Sits at the row's end, before
+   the member count or presence; no mark at all when unread is not known. */
+.nx-project-unread {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-accent, #2563eb);
+  color: var(--lens-text-on-accent, #ffffff);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.nx-project-unread[data-kind="count"] {
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding-inline: var(--lens-space-1);
+}
+
+.nx-project-unread[data-kind="dot"] {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+
 /* Presence: a filled dot for online, a ring for offline, faint when it
    cannot be established, amber when the link needs relinking. */
 .nx-project-presence {

@@ -6,6 +6,7 @@ import { NexusStore } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
+import { RailUnreadTracker } from "./railUnread";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -267,6 +268,8 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
+  /** Unread marks for the project rail's linked conversations (C35). */
+  readonly unread: RailUnreadTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -434,6 +437,10 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.unread = new RailUnreadTracker({
+      invoke: (command, args) => this.ctx.backend.invoke(command, args),
+      store: this.store,
+    });
     this.sessionStream = new NexusSessionStreamStore(
       (receipt) => this.acceptSessionModelReceipt(receipt),
       (laneKey, command) => {
@@ -502,6 +509,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.unread.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;
     this.submissionRecovery.dispose();

@@ -95,10 +95,11 @@ function openThread(ui: NexusUi) {
 it("records the newest shown channel message for the rail once it is on screen", async () => {
   const { ui, invoke } = await harness();
   openThread(ui);
-  await wait();
-  expect(seen(invoke)).toEqual([
+  await vi.waitFor(() => expect(seen(invoke)).toEqual([
     { expectedGatewayUrl: GATEWAY, kind: "thread", name: "Nexus", messageId: "m_2", when: 2_000 },
-  ]);
+  ]), { timeout: 3_000 });
+  await wait();
+  expect(seen(invoke)).toHaveLength(1);
 });
 
 it("records nothing while Lens is not attended, and records when the window comes back", async () => {

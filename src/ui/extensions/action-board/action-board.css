@@ -2955,6 +2955,35 @@
     font-size: var(--lens-text-xs);
   }
 
+  .lens-task-edit-bar {
+    position: sticky;
+    z-index: 1;
+    inset-block-end: 0;
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: var(--task-edit-bar-bg, var(--lens-panel-quiet));
+    padding-block: var(--lens-space-2);
+  }
+
+  .lens-task-open[data-placement="nested"] {
+    --task-edit-bar-bg: var(--lens-bg-secondary);
+  }
+
+  .lens-task-open[data-placement="card"] {
+    --task-edit-bar-bg: var(--lens-panel-quiet);
+  }
+
+  .lens-task-edit-bar .lens-task-cancel {
+    border: 1px solid var(--lens-border-default);
+  }
+
+  .lens-task-edit-ask {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
   .lens-task-edit-actions {
     display: inline-flex;
     flex-wrap: wrap;

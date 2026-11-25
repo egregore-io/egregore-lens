@@ -214,8 +214,12 @@ export function ActionDetail({
   // further ("More fields").
   const [fullForm, setFullForm] = useState(false);
   if (!editing && fullForm) setFullForm(false);
+  // Escape with unsaved text asks first: "Discard" or "Keep editing".
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  if (!editing && confirmDiscard) setConfirmDiscard(false);
   const form = editing && fullForm;
   const inPlace = editing && !fullForm;
+  const escape = () => (dirty ? setConfirmDiscard(true) : onCancel());
   // Read: the meta line carries the status and Edit. Form: this header names the form's status.
   const showHeader = showHeading || (form && placement !== "card");
   const [tab, setTab] = useState("Details");
@@ -292,7 +296,7 @@ export function ActionDetail({
             )}
             {showHeading && inPlace ? (
               <span className="u-min-w-0 u-flex-1">
-                <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={onCancel} autoFocus />
+                <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={escape} autoFocus />
               </span>
             ) : null}
             {placement !== "card" && form && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
@@ -702,7 +706,7 @@ export function ActionDetail({
           {/* The read card stays mounted under the full form, so a reply being written is kept. */}
           <div className="lens-task-read" hidden={form}>
               {inPlace && !showHeading ? (
-                <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={onCancel} autoFocus />
+                <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={escape} autoFocus />
               ) : null}
               <TaskMetaLine
                 item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
@@ -710,7 +714,7 @@ export function ActionDetail({
                 busy={changingStatus || pendingSave}
                 editBusy={changingStatus}
                 showStatus={placement !== "card"}
-                dirty={dirty && !form}
+                dirty={dirty && !form && !inPlace}
                 owner={ownerControl}
                 onStatusChange={onStatusChange}
                 onOpenOwn={depth > 0 && onOpenOwn && selected.ref ? () => onOpenOwn(selected) : null}
@@ -718,19 +722,14 @@ export function ActionDetail({
                   setTab("Details");
                   onEdit();
                 }}
-                editActions={inPlace ? (
-                  <span className="lens-task-edit-actions" role="group" aria-label="Edit in place">
-                    <Button size="xs" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
-                    <Button size="xs" variant="ghost" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
-                    <Button size="xs" variant="ghost" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
-                  </span>
-                ) : undefined}
+                // Editing in place, Save and Cancel sit under the edited text (below), never off screen.
+                editActions={inPlace ? <></> : undefined}
               />
               <div className="lens-task-cols" data-wide={placement === "overview-row" || placement === "list-row" ? "true" : undefined}>
                 <div className="lens-task-col-text">
                   {inPlace ? (
                     <TaskTextField label="Description" placeholder="Add a description" value={draft.description}
-                      onChange={(description) => onChange({ description })} onSave={onSave} onCancel={onCancel} />
+                      onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
                   ) : stored.description.trim() ? (
                     <TaskCut cut={placement === "card" || placement === "nested"}>
                       <TaskDescription text={stored.description} />
@@ -739,10 +738,30 @@ export function ActionDetail({
                   {inPlace && stored.acceptance_criteria.trim() ? (
                     <TaskTextField label="Acceptance criteria" placeholder="What must be true for this ticket to be done..."
                       value={draft.acceptance_criteria} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
-                      onSave={onSave} onCancel={onCancel} />
+                      onSave={onSave} onCancel={escape} />
                   ) : inPlace ? null : (
                     <TaskCriteria text={stored.acceptance_criteria} />
                   )}
+                  {inPlace ? (
+                    // Right under the edited text and held at the bottom of the view while the text is
+                    // taller than it: Save and Cancel are always in reach (Earl 2026-11-25).
+                    <div className="lens-task-edit-bar">
+                      {confirmDiscard ? (
+                        <span className="lens-task-edit-actions" role="group" aria-label="Discard changes">
+                          <span className="lens-task-edit-ask">Discard your changes?</span>
+                          <Button size="xs" variant="destructive" onClick={onCancel}>Discard</Button>
+                          <Button size="xs" variant="ghost" autoFocus onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+                        </span>
+                      ) : (
+                        <span className="lens-task-edit-actions" role="group" aria-label="Edit in place">
+                          <Button size="xs" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
+                          <Button size="xs" variant="ghost" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
+                          {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
+                          <Button size="xs" variant="ghost" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
+                        </span>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
                 {renderSubtask && subtasks.length ? (
                   <div className="lens-task-col-side">

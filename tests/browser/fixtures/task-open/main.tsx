@@ -17,14 +17,16 @@ import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { ActionBoardProjectIntegrationView } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
-import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
-import { projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardDetailSurface, ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { globalActionBoardSelection, projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 
 const PROJECT = "p1";
 const PANEL_VIEW_KEY = "lens:extension:action-board:overview-panel:view:v1";
 const query = new URLSearchParams(window.location.search);
-const surface = query.get("surface") === "tab" ? "tab" : "widget";
+// `?pane=1`: the page is one window-high scrolling pane, as the app's dashboard and right rail are.
+const PANE = query.get("pane") === "1" ? { height: "100vh", boxSizing: "border-box" as const } : {};
+const surface = query.get("surface") === "tab" ? "tab" : query.get("surface") === "companion" ? "companion" : "widget";
 const view = query.get("view") === "board" ? "kanban" : "list";
 
 const TITLE = "Hooks redesign: write events down first; observers read from the record, and nothing an observer does can hold up a send";
@@ -118,15 +120,25 @@ async function seedThread() {
 }
 
 function Page() {
+  // `?surface=companion`: the task on its own, as the right rail's task tab shows it.
+  if (surface === "companion") {
+    globalActionBoardSelection.write("t209");
+    const props = { contract: { actions: { close: () => undefined, updateParams: () => undefined }, params: {}, title: "" } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0];
+    return (
+      <main className="lens-projects-dashboard" style={{ padding: 16, ...PANE }}>
+        <aside style={{ maxWidth: 520, height: query.get("pane") === "1" ? "calc(100vh - 32px)" : undefined }}><ActionBoardDetailSurface {...props} /></aside>
+      </main>
+    );
+  }
   if (surface === "tab") {
     return (
-      <main className="lens-projects-dashboard" style={{ padding: 16 }}>
+      <main className="lens-projects-dashboard" style={{ padding: 16, ...PANE }}>
         <ActionBoardProjectView projectId={PROJECT} projectName="Nexus" />
       </main>
     );
   }
   return (
-    <main className="lens-projects-dashboard" style={{ padding: 16 }}>
+    <main className="lens-projects-dashboard" style={{ padding: 16, ...PANE }}>
       <section className="lens-project-integration-bento" data-slotted="true" data-status="ready">
         <header className="lens-projects-widget-head">
           <h2 className="lens-projects-widget-title">Action Board</h2>

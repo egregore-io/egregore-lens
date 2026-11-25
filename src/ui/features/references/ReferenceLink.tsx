@@ -22,6 +22,7 @@ import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
 import {
   REFERENCE_LINK_LIMIT,
   codeSpanReferences,
@@ -30,7 +31,6 @@ import {
   isHomePath,
   isScopedReferenceKind,
   openReference,
-  openScopedReference,
   referenceKind,
   referenceKindsRevision,
   registerReferenceKind,
@@ -130,6 +130,10 @@ function KindReferenceLink({ reference, children }: { reference: Reference; chil
   const navigation = useNavigationOptional();
   const openable = Boolean(referenceKind(reference.kind)?.open);
   if (!openable) return <>{children}</>;
+  // Tickets and decisions are chips with a peek (the approved reference styles).
+  const alias = reference.alias ?? reference.value;
+  if (reference.kind === "ticket") return <TicketChip alias={alias} written={reference.text} />;
+  if (reference.kind === "decision") return <DecisionChip alias={alias} written={reference.text} />;
   const hint = describeReference(reference) ?? `Open ${reference.text}`;
   return (
     <button
@@ -159,21 +163,8 @@ function ScopedReferenceLink({ reference, children }: { reference: Reference; ch
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
   const entry = resolveScopedReference(reference, scope);
   if (!entry) return <>{children}</>;
-  return (
-    <button
-      type="button"
-      className="lens-ref-link"
-      data-kind={reference.kind}
-      title={`Open ${entry.label}`}
-      onClick={(event: MouseEvent) => {
-        event.preventDefault();
-        event.stopPropagation();
-        openScopedReference(reference, entry, scope);
-      }}
-    >
-      {children}
-    </button>
-  );
+  // An agent, a channel or a message: its chip, its peek (the owner's own answer).
+  return <ScopedChip reference={reference} entry={entry} scope={scope} />;
 }
 
 // The user's home, read once PER RUNTIME (a replaced runtime reads its own), for `~/` paths.

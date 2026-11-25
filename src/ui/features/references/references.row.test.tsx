@@ -115,9 +115,11 @@ describe("a code span that is exactly one reference", () => {
     ].join("\n\n");
     const view = render(row(content, "settled"));
 
-    await waitFor(() => expect(view.container.querySelectorAll("a code, button code").length).toBe(6));
-    expect(screen.getByRole("button", { name: "T-7" }).querySelector("code")).not.toBeNull();
-    const hrefs = [...view.container.querySelectorAll("a")].filter((a) => a.querySelector("code")).map((a) => a.getAttribute("href"));
+    // A whole-span reference is its chip (approved styles); a web address stays a link around its code.
+    const whole = () => [...view.container.querySelectorAll(".lens-chip, a")].filter((node) => !node.closest("code") && (node.classList.contains("lens-chip") || node.querySelector("code")));
+    await waitFor(() => expect(whole().length).toBe(6));
+    expect(screen.getByRole("button", { name: "T-7" }).classList.contains("lens-chip--ticket")).toBe(true);
+    const hrefs = whole().filter((node) => node.tagName === "A").map((a) => a.getAttribute("href"));
     expect(hrefs).toEqual([
       "/home/earl/x/plan.md",
       "/home/earl/x/plan.md:12",

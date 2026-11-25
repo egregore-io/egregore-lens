@@ -124,6 +124,7 @@ import {
   registerScopedReferenceKind,
   type ReferenceGrammar,
   type ReferenceScope,
+  type ScopedReferenceEntry,
   type ScopedReferenceProvider,
 } from "@/ui/features/references/references";
 import type { PluginReferenceKindContribution } from "./schema/generated";
@@ -263,6 +264,7 @@ function bindReferenceKinds(
           index: (scope) => (live() ? owner.index(ownScope(scope)) : null),
           confirm: (token, entry, scope) => (live() ? owner.confirm(token, entry, ownScope(scope)) : null),
           ...(owner.subscribe ? { subscribe: owner.subscribe } : {}),
+          ...(owner.peek ? { peek: (token, entry, scope, signal) => (live() ? owner.peek!(token, entry, ownScope(scope), signal) : null) } : {}),
         },
         open: (params, entry) => {
           const plain = live() ? plainParams(params) : null;
@@ -810,12 +812,19 @@ function buildCtx(
         // Read once into a plain owner; the plugin's object is not read again.
         let owner: ScopedReferenceProvider | null = null;
         try {
-          const { index, confirm, subscribe } = rawOwner;
-          if (typeof index === "function" && typeof confirm === "function" && (subscribe === undefined || typeof subscribe === "function")) {
+          const { index, confirm, subscribe, peek } = rawOwner;
+          if (
+            typeof index === "function" &&
+            typeof confirm === "function" &&
+            (subscribe === undefined || typeof subscribe === "function") &&
+            (peek === undefined || typeof peek === "function")
+          ) {
             owner = {
               index: (scope) => index.call(rawOwner, scope),
               confirm: (token, entry, scope) => confirm.call(rawOwner, token, entry, scope),
               ...(subscribe ? { subscribe: (listener: () => void) => subscribe.call(rawOwner, listener) } : {}),
+              // The hover peek (read-only, plain data the host cleans and draws as text).
+              ...(peek ? { peek: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => peek.call(rawOwner, token, entry, scope, signal) } : {}),
             };
           }
         } catch {

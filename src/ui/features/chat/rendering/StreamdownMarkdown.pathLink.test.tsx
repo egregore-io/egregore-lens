@@ -81,7 +81,7 @@ describe("StreamdownMarkdown local file links", () => {
     ).toBeNull();
   });
 
-  it("shows the shared hover contract and routes both file actions", async () => {
+  it("is a file chip whose peek names the file and line, opens in Files on click, and keeps the external editor when pinned", async () => {
     const { requestExplorerFileOpen } = await import(
       "@/stores/workbench/explorer"
     );
@@ -98,27 +98,24 @@ describe("StreamdownMarkdown local file links", () => {
       />,
     );
 
-    fireEvent.pointerEnter(screen.getByRole("link"), {
-      pointerType: "mouse",
-    });
+    const chip = screen.getByRole("link");
+    expect(chip.classList.contains("lens-chip--file")).toBe(true);
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
 
-    await waitFor(() =>
-      expect(document.querySelector(".lens-path-link-hovercard")).toBeTruthy(),
-    );
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 3000 });
+    await waitFor(() => expect(peek.textContent).toContain("App.tsx"));
+    expect(peek.textContent).toContain(":90");
+    expect(peek.querySelector(".lens-peek-path")?.textContent).toBe("/home/user/Projects/app/src/");
 
-    const hovercard = document.querySelector(".lens-path-link-hovercard");
-    expect(hovercard?.textContent).toContain(
-      "/home/user/Projects/app/src/App.tsx",
-    );
-    expect(hovercard?.textContent).toContain("line 90");
-
-    fireEvent.click(screen.getByRole("button", { name: "Open in app" }));
+    fireEvent.click(chip);
     expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(
       "/home/user/Projects/app/src/App.tsx",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Open external" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pin this peek" }));
+    fireEvent.click(await screen.findByRole("button", { name: "External" }));
     expect(openExternalEditor).toHaveBeenCalledWith(
       "/home/user/Projects/app/src/App.tsx",
     );

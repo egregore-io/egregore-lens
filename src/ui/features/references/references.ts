@@ -10,7 +10,7 @@
 import {
   isLinkableLocalPath,
   parseLocalFileLink,
-} from "@/ui/features/chat/rendering/MarkdownPathLink";
+} from "@/ui/features/chat/rendering/localFileLink";
 
 /** One reference: its kind, the text as written, and the value its kind resolves. */
 export type Reference = {
@@ -89,7 +89,27 @@ export type ScopedReferenceProvider = {
   confirm(token: string, entry: ScopedReferenceEntry, scope: ReferenceScope): Readonly<Record<string, unknown>> | null;
   /** Called when what `index` answers may have changed (members loaded, a message arrived). */
   subscribe?(listener: () => void): () => void;
+  /**
+   * What the hover peek shows for this identity, read when the peek opens
+   * (never before): plain values only, which the host draws as text. Null:
+   * nothing to show. The signal aborts when the peek closes first.
+   */
+  peek?(
+    token: string,
+    entry: ScopedReferenceEntry,
+    scope: ReferenceScope,
+    signal: AbortSignal,
+  ): ReferencePeekData | null | Promise<ReferencePeekData | null>;
 };
+
+/** One message line in a peek. `when`: epoch milliseconds (or seconds). */
+export type ReferencePeekMessage = Readonly<{ from: string; when?: number | null; text: string }>;
+
+/** What a plugin kind's peek shows (C-references peek, Earl 2026-11-25): plain data, never markup. */
+export type ReferencePeekData =
+  | Readonly<{ type: "agent"; name: string; harness?: string | null; state?: string | null; work?: string | null }>
+  | Readonly<{ type: "channel"; name: string; members?: number | null; messages: readonly ReferencePeekMessage[] }>
+  | Readonly<{ type: "message"; from: string; where: string; when?: number | null; text: string }>;
 
 /**
  * The link target prefix for references that are not plain URLs or paths. A
@@ -100,11 +120,20 @@ export const REFERENCE_SCHEME = "#lens-ref:";
 
 const KIND_ID = /^[a-z][a-z0-9._/-]{0,63}$/i;
 
-/** A store-wide alias (`T-24`, `D-8`): the alias is the identity the store looks up on click. */
+/**
+ * A store-wide alias (`T-24`, `D-8`): the alias is the identity the store
+ * looks up on click. Written with or without the `!` prefix (Earl
+ * 2026-11-25: "for now we parse all"): `!T-24` names T-24; the text keeps
+ * the prefix (copying a chip gives what was written), the value never has it.
+ */
 function aliasKind(id: string, letter: string): ReferenceKind {
-  const exact = new RegExp(`^${letter}-[1-9]\\d*$`);
-  const inText = new RegExp(`(?<![\\w-])${letter}-[1-9]\\d*(?![\\w-])`, "g");
-  const ref = (text: string): Reference => ({ kind: id, text, value: text, alias: text });
+  const exact = new RegExp(`^!?${letter}-[1-9]\\d*$`);
+  // The `!` only when it starts a word (`wow!T-2` is the bare `T-2`).
+  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])${letter}-[1-9]\\d*(?![\\w-])`, "g");
+  const ref = (text: string): Reference => {
+    const alias = text.startsWith("!") ? text.slice(1) : text;
+    return { kind: id, text, value: alias, alias };
+  };
   return {
     id,
     exact(token) {
@@ -273,7 +302,9 @@ function escapeRegExp(value: string): string {
 
 function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: RegExp } {
   if (grammar.type === "sigil-name") {
-    const sigil = escapeRegExp(grammar.sigil);
+    // A channel is written `&name` now and `#name` before (Earl: "for now we
+    // parse all"): the `#` grammar reads both.
+    const sigil = grammar.sigil === "#" ? "[#&]" : escapeRegExp(grammar.sigil);
     // Not after a word, a sigil, a slash, a dot or `&` (an address, `@@x`,
     // a URL fragment, `C#`); not followed by `@` (an e-mail's local part).
     return {
@@ -407,6 +438,111 @@ export function openScopedReference(ref: Reference, entry: ScopedReferenceEntry,
     return false;
   }
   return params ? behaviour.open(params, now) !== false : false;
+}
+
+/** How a plugin kind is drawn: an `@name` is a person or agent, a `#name`/`&name` a channel, an id a quiet Nexus link. */
+export function scopedReferenceStyle(kind: string): "agent" | "channel" | "link" | null {
+  const grammar = scoped.get(kind)?.grammar;
+  if (!grammar) return null;
+  if (grammar.type === "prefixed-hex") return "link";
+  return grammar.sigil === "@" ? "agent" : "channel";
+}
+
+/**
+ * A name the app shows on its own (an assignee, a sender) read as a plugin
+ * kind of this style in this scope (`@name`): the reference and what its
+ * owner resolves it to, or null when no owner knows that name here.
+ */
+export function resolveScopedName(
+  style: "agent" | "channel",
+  name: string,
+  scope: ReferenceScope | null,
+): { reference: Reference; entry: ScopedReferenceEntry } | null {
+  const token = name.trim();
+  if (!token || !scope) return null;
+  for (const [kind, behaviour] of scoped) {
+    if (behaviour.grammar.type !== "sigil-name") continue;
+    if ((behaviour.grammar.sigil === "@") !== (style === "agent")) continue;
+    const reference: Reference = { kind, text: `${style === "agent" ? "@" : "&"}${token}`, value: token };
+    const entry = resolveScopedReference(reference, scope);
+    if (entry) return { reference, entry };
+  }
+  return null;
+}
+
+const PEEK_TEXT = 1200;
+const PEEK_NAME = 160;
+
+function peekString(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text ? text.slice(0, max) : null;
+}
+
+function peekWhen(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** An owner's peek answer, read once into plain, bounded values; anything else is null. */
+export function cleanReferencePeek(raw: unknown): ReferencePeekData | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  if (value.type === "agent") {
+    const name = peekString(value.name, PEEK_NAME);
+    if (!name) return null;
+    return Object.freeze({
+      type: "agent",
+      name,
+      harness: peekString(value.harness, PEEK_NAME),
+      state: peekString(value.state, PEEK_NAME),
+      work: peekString(value.work, PEEK_TEXT),
+    });
+  }
+  if (value.type === "channel") {
+    const name = peekString(value.name, PEEK_NAME);
+    if (!name) return null;
+    const rows = Array.isArray(value.messages) ? value.messages.slice(-2) : [];
+    const messages: ReferencePeekMessage[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const from = peekString((row as Record<string, unknown>).from, PEEK_NAME);
+      const text = peekString((row as Record<string, unknown>).text, PEEK_TEXT);
+      if (from && text) messages.push(Object.freeze({ from, text, when: peekWhen((row as Record<string, unknown>).when) }));
+    }
+    const members = typeof value.members === "number" && Number.isInteger(value.members) && value.members >= 0 ? value.members : null;
+    return Object.freeze({ type: "channel", name, members, messages: Object.freeze(messages) });
+  }
+  if (value.type === "message") {
+    const from = peekString(value.from, PEEK_NAME);
+    const where = peekString(value.where, PEEK_NAME);
+    const text = peekString(value.text, PEEK_TEXT);
+    if (!from || !where || !text) return null;
+    return Object.freeze({ type: "message", from, where, text, when: peekWhen(value.when) });
+  }
+  return null;
+}
+
+/**
+ * The peek for a plugin kind's reference: only while the token still names
+ * the SAME identity in this scope, and only what its owner answers (cleaned).
+ * An owner without `peek`, one that throws or answers nonsense: null.
+ */
+export async function peekScopedReference(
+  ref: Reference,
+  entry: ScopedReferenceEntry,
+  scope: ReferenceScope | null,
+  signal: AbortSignal,
+): Promise<ReferencePeekData | null> {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour?.provider.peek || !scope) return null;
+  const now = resolveScopedReference(ref, scope);
+  if (!now || now.id !== entry.id) return null;
+  try {
+    const raw = await behaviour.provider.peek(ref.value, now, scope, signal);
+    return signal.aborted ? null : cleanReferencePeek(raw);
+  } catch {
+    return null;
+  }
 }
 
 // A built-in kind keeps its recognisers; only how it opens and describes itself is added.

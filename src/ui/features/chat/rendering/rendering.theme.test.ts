@@ -2,19 +2,19 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./rendering.css", import.meta.url), "utf8");
+const chips = readFileSync(new URL("../../references/chips/chips.css", import.meta.url), "utf8");
 
 describe("Markdown local-path link theme", () => {
-  it("preserves the file affordance while inheriting shared Markdown link ink", () => {
+  // A local file link is a file chip now (approved reference styles, Earl
+  // 2026-11-25): the old cyan outline applies only to anything that is not one,
+  // and the chip takes the file kind's gold tint from --lens-md-code.
+  it("keeps the old outline off chips; a file chip is tinted by the file kind's token", () => {
     const rule = css.match(
-      /\.markdown-body a\[data-lens-local-path-link="true"\],[\s\S]*?\{([^}]*)\}/,
+      /\.markdown-body a\[data-lens-local-path-link="true"\]:not\(\.lens-chip\),[\s\S]*?\{([^}]*)\}/,
     )?.[1];
-    const hover = css.match(
-      /\.markdown-body a\[data-lens-local-path-link="true"\]:hover,[\s\S]*?\{([^}]*)\}/,
-    )?.[1];
-
-    expect(rule).toContain("color: var(--lens-md-link)");
     expect(rule).toContain("var(--lens-md-link) 38%");
-    expect(rule).not.toContain("color: var(--lens-text-primary)");
-    expect(hover).toContain("color: var(--lens-md-link)");
+    const file = chips.match(/\.lens-chip--file \{([^}]*)\}/)?.[1];
+    expect(file).toContain("var(--lens-md-code) 12%");
+    expect(file).toContain("--lens-chip-ink: var(--lens-md-code)");
   });
 });

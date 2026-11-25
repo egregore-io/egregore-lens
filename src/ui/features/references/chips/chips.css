@@ -1,0 +1,831 @@
+/* Reference chips and their peek (Earl 2026-11-25, approved reference-styles
+   mock-ups, direction A: filled, one tint per kind, no outline). Kind hues
+   come from existing tokens: decision --lens-project-pink, channel
+   --lens-tool-nexus, file --lens-md-code; ticket and agent stay neutral
+   because the ring and the identicon carry colour. */
+
+/* ---- shared geometry: shorter than the line box, so a line with chips is
+   exactly as tall as a line without ---- */
+.lens-chip {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
+  --lens-chip-ink: var(--lens-text-primary);
+  --lens-chip-mark: currentColor;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 1.3em;
+  margin: -0.15em 0;
+  padding: 0 5px;
+  vertical-align: -0.22em;
+  border: 1px solid transparent;
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-chip-fill);
+  color: var(--lens-chip-ink);
+  font: inherit;
+  font-size: 0.8667em;
+  font-weight: inherit;
+  line-height: 1;
+  letter-spacing: normal;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 120ms ease;
+  user-select: text;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.lens-chip:hover,
+.lens-chip[data-state="open"] {
+  filter: brightness(1.35);
+}
+
+:root[data-theme="light"] .lens-chip:hover,
+:root[data-theme="light"] .lens-chip[data-state="open"] {
+  filter: brightness(0.94);
+}
+
+.lens-chip:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 1px;
+}
+
+span.lens-chip {
+  cursor: default;
+}
+
+/* What was written: the chip's text for copying and for assistive
+   technology, not shown (the label below is). */
+.lens-chip-written {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  border: 0;
+  white-space: nowrap;
+}
+
+.lens-chip-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--lens-chip-mark);
+}
+
+.lens-chip-mark svg,
+.lens-chip-mark .lens-board-status-ring {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.lens-chip-label {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.lens-chip-label::after,
+.lens-chip-suffix::after {
+  content: attr(data-label);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-chip-suffix {
+  flex: none;
+  color: var(--lens-text-faint);
+  font-family: var(--lens-font-mono);
+  font-size: 0.9em;
+}
+
+/* ---- kinds: square with mono text (ticket, decision, file, ids), pills in
+   the UI font (channel, agent) ---- */
+.lens-chip--ticket .lens-chip-label,
+.lens-chip--decision .lens-chip-label,
+.lens-chip--file .lens-chip-label,
+.lens-chip--link .lens-chip-label {
+  flex-shrink: 0;
+  font-family: var(--lens-font-mono);
+  font-size: 0.95em;
+  font-weight: 500;
+}
+
+.lens-chip--file .lens-chip-label {
+  flex-shrink: 1;
+  max-width: 15em;
+}
+
+.lens-chip--channel,
+.lens-chip--agent {
+  border-radius: var(--lens-radius-full);
+  font-weight: 500;
+  vertical-align: -0.17em;
+}
+
+.lens-chip--agent {
+  gap: 5px;
+  padding-left: 2px;
+}
+
+.lens-chip-avatar {
+  display: block;
+  width: 1.05em;
+  height: 1.05em;
+  border-radius: var(--lens-radius-full);
+}
+
+.lens-chip-mark .lens-chip-avatar {
+  width: 1.05em;
+  height: 1.05em;
+}
+
+.lens-chip--channel {
+  gap: 3px;
+}
+
+.lens-chip-amp::before {
+  content: "&";
+  font-family: var(--lens-font-mono);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.lens-chip--decision {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-project-pink) 16%, transparent);
+  --lens-chip-ink: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
+  --lens-chip-mark: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
+}
+
+.lens-chip--channel {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-tool-nexus) 22%, transparent);
+  --lens-chip-ink: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
+  --lens-chip-mark: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
+}
+
+.lens-chip--file {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-md-code) 12%, transparent);
+  --lens-chip-ink: var(--lens-md-code);
+}
+
+.lens-chip--link {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+  --lens-chip-ink: var(--lens-text-muted);
+  --lens-chip-mark: var(--lens-text-faint);
+  vertical-align: -0.17em;
+}
+
+:root[data-theme="light"] .lens-chip--decision {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-project-pink) 12%, transparent);
+  --lens-chip-ink: color-mix(in srgb, var(--lens-project-pink) 78%, var(--lens-text-primary));
+  --lens-chip-mark: var(--lens-project-pink);
+}
+
+:root[data-theme="light"] .lens-chip--channel {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-tool-nexus) 13%, transparent);
+  --lens-chip-ink: color-mix(in srgb, var(--lens-tool-nexus) 80%, var(--lens-text-primary));
+  --lens-chip-mark: var(--lens-tool-nexus);
+}
+
+:root[data-theme="light"] .lens-chip--file {
+  --lens-chip-fill: color-mix(in srgb, var(--lens-md-code) 11%, transparent);
+}
+
+/* ---- states ---- */
+.lens-chip.is-done {
+  opacity: 0.55;
+}
+
+.lens-chip.is-cancelled,
+.lens-chip.is-withdrawn {
+  opacity: 0.55;
+}
+
+.lens-chip.is-cancelled .lens-chip-label::after,
+.lens-chip.is-withdrawn .lens-chip-label::after {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+/* Missing (not struck: struck means cancelled): a dashed red outline, the name faint and italic. */
+.lens-chip.is-missing {
+  border: 1px dashed color-mix(in srgb, var(--lens-danger) 45%, transparent);
+  background: transparent;
+}
+
+.lens-chip.is-missing .lens-chip-label {
+  color: var(--lens-text-faint);
+  font-style: italic;
+}
+
+.lens-chip.is-missing .lens-chip-mark {
+  color: var(--lens-danger);
+}
+
+/* ---- inside a longer code span: no chip inside the code box; the kind's
+   mark and a dotted underline only, the text as written, and it still peeks ---- */
+code .lens-chip {
+  display: inline;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  vertical-align: baseline;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  filter: none;
+}
+
+code .lens-chip.is-done,
+code .lens-chip.is-cancelled,
+code .lens-chip.is-withdrawn {
+  opacity: 1;
+}
+
+code .lens-chip--ticket {
+  text-decoration-color: var(--lens-text-muted);
+}
+
+code .lens-chip--channel {
+  color: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
+}
+
+code .lens-chip--agent {
+  color: var(--lens-text-primary);
+}
+
+code .lens-chip--decision {
+  color: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
+}
+
+code .lens-chip--file {
+  color: var(--lens-md-code);
+}
+
+code .lens-chip .lens-chip-written {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: inherit;
+}
+
+code .lens-chip .lens-chip-label,
+code .lens-chip .lens-chip-suffix,
+code .lens-chip--channel .lens-chip-mark {
+  display: none;
+}
+
+code .lens-chip .lens-chip-mark {
+  display: inline-block;
+  margin-right: 2px;
+  vertical-align: -1px;
+}
+
+code .lens-chip .lens-chip-mark svg,
+code .lens-chip .lens-chip-mark .lens-board-status-ring,
+code .lens-chip .lens-chip-avatar {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+}
+
+/* ---- the peek: the inbox peek's shape and row grammar ---- */
+.lens-hovercard-content.lens-peek {
+  width: min(340px, calc(100vw - 16px));
+  max-width: none;
+  overflow: visible;
+  padding: 5px;
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-bg-tertiary);
+  box-shadow: var(--lens-shadow-popover);
+  color: var(--lens-text-secondary);
+  font-family: var(--lens-font-ui);
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: left;
+  animation: lens-peek-in 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.lens-hovercard-content.lens-peek[data-pinned="true"] {
+  border-color: color-mix(in srgb, var(--lens-text-primary) 26%, transparent);
+}
+
+@keyframes lens-peek-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-hovercard-content.lens-peek {
+    animation: none;
+  }
+}
+
+.lens-peek-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 9px 6px 6px;
+  border-radius: var(--lens-radius-control);
+}
+
+.lens-peek-lead {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-secondary);
+}
+
+.lens-peek-lead svg,
+.lens-peek-lead .lens-board-status-ring {
+  width: 16px;
+  height: 16px;
+}
+
+.lens-peek-lead .lens-chip-amp {
+  color: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
+  font-size: 16px;
+}
+
+.lens-peek-lead[data-lead="decision"] {
+  color: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
+}
+
+.lens-peek-lead[data-lead="file"] {
+  color: var(--lens-md-code);
+}
+
+.lens-peek-lead[data-lead="missing"] {
+  color: var(--lens-danger);
+}
+
+.lens-peek-lead[data-lead="avatar"] {
+  border: 0;
+  background: none;
+}
+
+.lens-peek-lead[data-lead="avatar"] svg {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+}
+
+.lens-peek-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lens-peek-l1 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lens-peek-who {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lens-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-peek-who[data-quiet="true"] {
+  color: var(--lens-text-secondary);
+  font-weight: 500;
+}
+
+.lens-peek-scope {
+  flex: none;
+  color: var(--lens-text-muted);
+  font-family: var(--lens-font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lens-peek-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.lens-peek-when {
+  flex: none;
+  margin-left: auto;
+  color: var(--lens-text-muted);
+  font-family: var(--lens-font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lens-peek-title {
+  color: var(--lens-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.lens-peek-snip {
+  overflow: hidden;
+  color: var(--lens-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-peek-text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--lens-text-secondary);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.lens-peek-text[data-lines="3"] {
+  color: var(--lens-text-muted);
+  -webkit-line-clamp: 3;
+}
+
+.lens-peek-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 3px;
+  color: var(--lens-text-muted);
+  font-size: 12.5px;
+}
+
+.lens-peek-meta .lens-chip,
+.lens-peek-answer .lens-chip {
+  font-size: 12px;
+}
+
+.lens-peek-desc {
+  position: relative;
+  max-height: 13.2em;
+  margin: 0 6px 2px;
+  padding: 6px 4px 0;
+  overflow: hidden;
+  border-top: 1px solid var(--lens-border-default);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-mask-image: linear-gradient(to bottom, var(--lens-text-primary) 72%, transparent);
+  mask-image: linear-gradient(to bottom, var(--lens-text-primary) 72%, transparent);
+}
+
+.lens-peek-desc[data-full="true"] {
+  max-height: 22em;
+  overflow: auto;
+  padding-right: 6px;
+  -webkit-mask-image: none;
+  mask-image: none;
+  scrollbar-width: thin;
+}
+
+.lens-peek-desc .markdown-body,
+.lens-peek-desc .lens-task-text {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.lens-peek-desc p {
+  margin: 0 0 5px;
+}
+
+.lens-peek-desc ul,
+.lens-peek-desc ol {
+  margin: 0 0 5px;
+  padding-left: 16px;
+}
+
+.lens-peek-desc li {
+  margin: 0;
+}
+
+.lens-peek-desc .lens-chip {
+  font-size: 12px;
+}
+
+.lens-peek-answer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 6px;
+  padding: 6px 4px 4px;
+  border-top: 1px solid var(--lens-border-default);
+  color: var(--lens-text-primary);
+  font-weight: 500;
+}
+
+.lens-peek-answer > svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--lens-good);
+}
+
+.lens-peek-answer > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.lens-peek-answer[data-quiet="true"] {
+  color: var(--lens-text-muted);
+  font-weight: 400;
+}
+
+.lens-peek-suggest {
+  color: var(--lens-text-secondary);
+  font-weight: 400;
+}
+
+.lens-peek-suggest b {
+  color: var(--lens-text-primary);
+  font-weight: 600;
+}
+
+.lens-peek-keys {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+.lens-peek-keys i {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-xs);
+  color: var(--lens-text-secondary);
+  font-family: var(--lens-font-mono);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.lens-peek-keys i[data-suggested="true"] {
+  border-color: var(--lens-warning);
+  color: var(--lens-warning);
+}
+
+.lens-peek-note {
+  margin: 0 10px 4px;
+  color: var(--lens-text-muted);
+  font-size: 12.5px;
+}
+
+.lens-peek-msgs {
+  margin: 0 2px;
+  padding-top: 2px;
+  border-top: 1px solid var(--lens-border-default);
+}
+
+.lens-peek-msgs .lens-peek-lead[data-lead="avatar"],
+.lens-peek-msgs .lens-peek-lead[data-lead="avatar"] svg {
+  width: 30px;
+  height: 30px;
+}
+
+.lens-peek-code {
+  margin: 2px 6px 4px;
+  padding: 4px 0;
+  overflow: hidden;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-surface-inset);
+  color: var(--lens-syntax-plain);
+  font-family: var(--lens-font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.lens-peek-code-line {
+  display: flex;
+  gap: 8px;
+  padding-right: 8px;
+  white-space: pre;
+}
+
+.lens-peek-code-line > i {
+  flex: none;
+  width: 2.6em;
+  color: var(--lens-text-faint);
+  font-style: normal;
+  text-align: right;
+}
+
+.lens-peek-code-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lens-peek-code-line[data-hit="true"] {
+  background: var(--lens-accent-faint);
+  box-shadow: inset 2px 0 0 var(--lens-accent);
+}
+
+.lens-peek-md {
+  display: -webkit-box;
+  margin: 2px 10px 4px;
+  overflow: hidden;
+  color: var(--lens-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-line;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.lens-peek-md b {
+  color: var(--lens-text-primary);
+}
+
+.lens-peek-thumb {
+  display: block;
+  width: calc(100% - 12px);
+  height: 150px;
+  margin: 2px 6px 4px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+  object-fit: cover;
+  object-position: top left;
+}
+
+.lens-peek-path {
+  overflow: hidden;
+  color: var(--lens-text-faint);
+  font-family: var(--lens-font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+}
+
+.lens-peek-path bdi {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.lens-peek-stack {
+  display: inline-flex;
+}
+
+.lens-peek-stack svg {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--lens-radius-xs);
+}
+
+.lens-peek-stack svg + svg {
+  margin-left: -4px;
+  box-shadow: -1px 0 0 var(--lens-bg-tertiary);
+}
+
+.lens-peek-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 7px 8px 4px;
+  border-top: 1px solid var(--lens-border-default);
+  color: var(--lens-text-muted);
+  font-size: 12.5px;
+}
+
+.lens-peek-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.lens-peek-go > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-peek-go svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.lens-peek-hint {
+  margin-left: auto;
+  color: var(--lens-text-faint);
+  font-family: var(--lens-font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.lens-peek-pin {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: none;
+  color: var(--lens-text-faint);
+  cursor: pointer;
+}
+
+.lens-peek-pin:hover,
+.lens-peek-pin[aria-pressed="true"] {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.lens-peek-pin svg {
+  width: 13px;
+  height: 13px;
+}
+
+.lens-peek-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-md);
+  background: none;
+  color: var(--lens-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lens-peek-btn:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.lens-peek-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.lens-peek-loading {
+  height: 46px;
+  margin: 4px;
+  border-radius: var(--lens-radius-control);
+  background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+}
+
+.lens-peek-st-back { color: var(--lens-text-faint); }
+.lens-peek-st-todo { color: var(--lens-text-muted); }
+.lens-peek-st-doing { color: var(--lens-warning); }
+.lens-peek-st-review { color: var(--lens-accent-hover); }
+.lens-peek-st-blocked { color: var(--lens-danger); }
+.lens-peek-st-done { color: var(--lens-good); }
+.lens-peek-st-cancel { color: var(--lens-text-faint); }
+.lens-peek-st-wait { color: var(--lens-warning); }

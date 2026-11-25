@@ -232,10 +232,14 @@ export function inboxTabLabel(counts: InboxCounts): string {
   return parts.join(", ");
 }
 
-const newestFirst = (a: InboxItem, b: InboxItem) => b.when - a.when;
-
+/** Newest first: by time, and among equal (or unknown) times by arrival
+ * order, the later first. */
 export function itemsOf(items: readonly InboxItem[], category: InboxCategory): InboxItem[] {
-  return items.filter((item) => item.category === category).sort(newestFirst);
+  return items
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => item.category === category)
+    .sort((a, b) => (b.item.when - a.item.when) || (b.index - a.index))
+    .map(({ item }) => item);
 }
 
 /** The peek: the newest few messages (held and delivered). Marks nothing. */

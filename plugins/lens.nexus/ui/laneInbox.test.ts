@@ -226,7 +226,7 @@ describe("held messages", () => {
     const groups = groupItems(mergeHeld(items(), [held]), "message", READS(), "trisha");
     expect(groups.map((group) => [group.label, group.tone, group.items.map((item) => item.id)])).toEqual([
       ["Held, trisha is busy", "wait", ["m_held1"]],
-      ["Delivered", "plain", ["m_dm1", "m_thread1"]],
+      ["Delivered", "plain", ["m_thread1", "m_dm1"]],
     ]);
   });
 
@@ -247,7 +247,7 @@ describe("groups, peek and trace", () => {
     const groups = groupItems(items(), "notification", READS(), "trisha");
     expect(groups.map((group) => [group.label, group.tone, group.items.map((item) => item.id)])).toEqual([
       ["Needs you", "danger", ["m_fail1"]],
-      ["Earlier", "plain", ["m_rem1", "m_pr1"]],
+      ["Earlier", "plain", ["m_pr1", "m_rem1"]],
     ]);
     const dismissed = groupItems(items(), "notification", READS([], 500, ["m_fail1"]), "trisha");
     expect(dismissed.map((group) => group.label)).toEqual([null]);
@@ -265,6 +265,12 @@ describe("groups, peek and trace", () => {
     const many = inboxItemsFromRows([1, 2, 3, 4].map((n) =>
       row(bus({ from: `a${n}`, kind: "agent", scope: "dm", id: `m_${n}` }, `hi ${n}`), { key: `k${n}`, when: n * 1_000 })));
     expect(peekItems([...many, ...items()]).map((item) => item.id)).toEqual(["m_4", "m_3", "m_2"]);
+  });
+
+  it("newest first even when times are equal or unknown: the later arrival first", () => {
+    const same = inboxItemsFromRows([1, 2, 3].map((n) =>
+      row(bus({ from: `a${n}`, kind: "agent", scope: "dm", id: `m_${n}` }, `hi ${n}`), { key: `k${n}`, when: 0 })));
+    expect(peekItems(same).map((item) => item.id)).toEqual(["m_3", "m_2", "m_1"]);
   });
 
   it("the trace says who and how many", () => {

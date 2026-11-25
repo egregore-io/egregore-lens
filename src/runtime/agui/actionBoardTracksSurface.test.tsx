@@ -100,7 +100,13 @@ function selectedTab() {
     .find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
 }
 
+// Done starts folded in the List view; open it so its rows can be read.
+function unfoldAll(): void {
+  for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
+}
+
 function rowTitles() {
+  unfoldAll();
   return Array.from(document.querySelectorAll(".lens-board-triage-title")).map((node) => node.textContent);
 }
 

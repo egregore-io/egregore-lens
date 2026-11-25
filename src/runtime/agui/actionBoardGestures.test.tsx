@@ -86,6 +86,11 @@ function install(overrides: Record<string, unknown> = {}) {
 const list = { view: "list", projectId: "p1", project: "Project One" };
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
 
+// Done starts folded in the List view; open it so its rows can be read.
+function unfoldAll(): void {
+  for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
+}
+
 beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
@@ -121,7 +126,7 @@ describe("an intent never outlives its visit", () => {
     install({update,listColumns:async(scope:string)=>builtInColumns(scope)});
     render(<GlobalBoard initial={list}/>);
     await flush();
-    const button=await screen.findByRole("button",{name:"Reopen Wire it"});
+    const button=await waitFor(()=>{ unfoldAll(); return screen.getByRole("button",{name:"Reopen Wire it"}); });
     act(()=>{__actionColumnsTest.publish({...builtInColumns("p1"),fallback_id:"backlog"});fireEvent.click(button)});
     await flush();
     expect(update.mock.calls.map(([,patch])=>patch.status)).not.toContain("todo");

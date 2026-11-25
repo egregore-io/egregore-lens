@@ -7,8 +7,7 @@
 // open one. The pop-up is a dedicated overlay over the board (one at a time,
 // drawn by the board instance that opened it: see ActionBoardTicketPopup).
 import { useCallback, useEffect, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
-import { registerTicketOpener } from "@/plugin/ticketOpenDoor";
-import { useOpenTaskTabReplacing } from "@/ui/extensions/host";
+import { registerTicketOpener, useOpenTaskTabReplacing } from "@/ui/extensions/host";
 import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
 

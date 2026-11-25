@@ -133,6 +133,10 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     formatWaited: original.formatWaited,
     isPersonAssignee: original.isPersonAssignee,
     PERSON_ASSIGNEES: original.PERSON_ASSIGNEES,
+    ticketWaitsOnPerson: original.ticketWaitsOnPerson,
+    entryAsksPerson: original.entryAsksPerson,
+    openTicketAnywhere: original.openTicketAnywhere,
+    registerTicketOpener: original.registerTicketOpener,
     useTaskDiscussionSummaryMap: original.useTaskDiscussionSummaryMap,
     useTaskDiscussionUnread: original.useTaskDiscussionUnread,
     listProjectActivity: vi.fn(async () => ({

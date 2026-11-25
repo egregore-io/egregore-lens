@@ -30,13 +30,13 @@ const webLinks = (root: Element) =>
 const SCREENSHOT = [
   "`T-242 r4 Research Scout` (`f483b093`) completed with `paul`'s exact 4 failing sequences and an airtight",
   "`vte::Parser` **canonical** `DimStreamRewriter` blueprint (`vte 0.11.1` is already in `Cargo.lock` — zero new",
-  "crates; never forwards raw escape bytes so genuine italic can never reach `non_dim`'s `italic` bit).",
+  "crates; never forwards raw escape bytes so genuine emphasis can never reach `non_dim`'s `emph` bit).",
   "",
   "Ready to launch `T-242 r4 Builder` the moment `T-156 r2 Builder` (`c8b81b14`) clears the Rust slot.",
 ].join("\n");
 
 describe("a reference inside an inline code span links, still code", () => {
-  for (const [label, props] of [["streamed blocks", {}], ["settled (static)", { mode: "static" as const }]] as const) {
+  for (const [label, props] of [["with the streaming repair", {}], ["without the streaming repair", { parseIncompleteMarkdown: false }]] as const) {
     it(`the screenshot's message: T-242 and T-156 link, nothing else does (${label})`, async () => {
       const root = await rendered(SCREENSHOT, props);
       expect(buttonTexts(root)).toEqual(["T-242", "T-242", "T-156"]);
@@ -45,18 +45,18 @@ describe("a reference inside an inline code span links, still code", () => {
       const codes = [...root.querySelectorAll("code")].map((code) => code.textContent);
       expect(codes).toEqual(expect.arrayContaining(["T-242 r4 Research Scout", "T-242 r4 Builder", "T-156 r2 Builder"]));
       // The non-references are plain code: no link anywhere near them.
-      for (const plain of ["f483b093", "paul", "vte::Parser", "DimStreamRewriter", "vte 0.11.1", "Cargo.lock", "non_dim", "italic", "c8b81b14"]) {
+      for (const plain of ["f483b093", "paul", "vte::Parser", "DimStreamRewriter", "vte 0.11.1", "Cargo.lock", "non_dim", "emph", "c8b81b14"]) {
         const code = [...root.querySelectorAll("code")].find((node) => node.textContent === plain);
         expect(code, plain).toBeTruthy();
         expect(code?.querySelector("a, button"), plain).toBeNull();
         expect(code?.closest("a, button"), plain).toBeNull();
       }
       expect(root.querySelectorAll("a[href]").length).toBe(0);
-      expect(root.textContent).not.toContain("﻿");
+      expect(root.textContent).not.toContain("\uFEFF");
     });
   }
 
-  it("decisions, absolute paths and web addresses inside a longer code span link only their own part", async () => {
+  it("decisions, root paths and web addresses inside a longer code span link only their own part", async () => {
     const root = await rendered([
       "Per `D-8 approved` run `cat /home/earl/x/plan.md | wc -l` then `curl https://example.org/api now`.",
     ].join("\n"));
@@ -74,7 +74,7 @@ describe("a reference inside an inline code span links, still code", () => {
     expect(screen.getByRole("button", { name: "T-22" }).querySelector("code")?.textContent).toBe("T-22");
   });
 
-  it("no false links: relative paths, word parts, file names, ids and module paths stay plain code", async () => {
+  it("no false links: paths not from the root, word parts, file names, ids and module paths stay plain code", async () => {
     const root = await rendered(
       "`a/b` `src/app.ts` `T-shirt` `T-1.md` `xT-3` `T-0` `/api/v1/users` `vte::Parser` `f483b093` `non_dim` `see a/T-4/b`",
     );
@@ -105,7 +105,7 @@ describe("streaming: a code span still open links nothing", () => {
         // The span being written links nothing yet (an earlier closed one may).
         expect(texts.length, prefix).toBe(prefix.includes("Builder`") ? 1 : 0);
       }
-      expect(view.container.textContent).not.toContain("﻿");
+      expect(view.container.textContent).not.toContain("\uFEFF");
     }
     await screen.findByText(/clears\./);
     await waitFor(() => expect(buttonTexts(view.container)).toEqual(["T-242", "T-156"]));
@@ -126,7 +126,7 @@ describe("plain text (comments, board cards) does the same", () => {
 describe("codeSpanReferences", () => {
   const parts = (value: string) => codeSpanReferences(value).map((span) => value.slice(span.start, span.end));
 
-  it("finds what prose finds, plus absolute paths and web addresses, inside one code span", () => {
+  it("finds what prose finds, plus root paths and web addresses, inside one code span", () => {
     expect(parts("T-242 r4 Research Scout")).toEqual(["T-242"]);
     expect(parts("T-156 r2 Builder")).toEqual(["T-156"]);
     expect(parts("cat /home/earl/x.md")).toEqual(["/home/earl/x.md"]);

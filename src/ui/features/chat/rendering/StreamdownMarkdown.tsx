@@ -4,6 +4,7 @@ import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/Refe
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
 import {
   isHomePath,
+  OPEN_CODE_MARK,
   referenceMark,
   referenceFromHref,
   referenceKindsRevision,
@@ -84,11 +85,35 @@ type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugin
 // links and images are still hardened.
 const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
 
-// References are found on the parsed tree, after GFM: prose text and exact
+// References are found on the parsed tree, after GFM: prose text and inline
 // code spans only, so the source bytes of URLs, links and code never change.
 // A stable list, so Streamdown's per-block memo holds. The cap is not here:
 // it is the row's budget, at the output (ReferenceBudget).
 const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
+
+// While a message streams, the repair step closes an open inline code span,
+// so a half-written `T-242 r4` is drawn as the code span `T-24`. Around its
+// inline-code handler (priority 50) these mark such a span for the references plugin, so
+// nothing in it links until the author closes it: just before, a mark goes at
+// the end (whitespace to the repair's tests, so its decisions do not change);
+// just after, it stays only where a closing backtick was added after it.
+// Text that already ends in a backtick has no open span to mark.
+const OPEN_CODE_CLOSED = `${OPEN_CODE_MARK}\``;
+const REMEND_OPTIONS = {
+  handlers: [
+    {
+      name: "lens-open-code-mark",
+      priority: 49,
+      handle: (text: string) => (text.endsWith("`") ? text : `${text}${OPEN_CODE_MARK}`),
+    },
+    {
+      name: "lens-open-code-settle",
+      priority: 51,
+      handle: (text: string) =>
+        text.endsWith(OPEN_CODE_CLOSED) || !text.endsWith(OPEN_CODE_MARK) ? text : text.slice(0, -OPEN_CODE_MARK.length),
+    },
+  ],
+} satisfies ComponentProps<typeof Streamdown>["remend"];
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
   a: ReferenceAwareLink,
@@ -142,6 +167,7 @@ export default function StreamdownMarkdown({
         controls={false}
         plugins={plugins}
         remarkPlugins={REMARK_PLUGINS}
+        remend={REMEND_OPTIONS}
         {...(htmlAsText ? { rehypePlugins: HTML_AS_TEXT_REHYPE } : {})}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}

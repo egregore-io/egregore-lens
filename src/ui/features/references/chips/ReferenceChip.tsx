@@ -59,8 +59,16 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     <>
       <span className="lens-refchip-mark" aria-hidden="true">{mark}</span>
       <span className="lens-refchip-written">{written}</span>
-      <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
-      {suffix ? <span className="lens-refchip-suffix" aria-hidden="true" data-label={suffix} /> : null}
+      {kind === "file" ? (
+        // A file shortens in the middle, never losing its end (name, extension, :line).
+        <span className="lens-refchip-label" aria-hidden="true" data-middle="true">
+          <span className="lens-refchip-head" data-label={middleSplit(label)[0]} />
+          <span className="lens-refchip-tail" data-label={middleSplit(label)[1]} />
+          {suffix ? <span className="lens-refchip-suffix" data-label={suffix} /> : null}
+        </span>
+      ) : (
+        <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
+      )}
     </>
   );
   const shared = {
@@ -77,6 +85,12 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
   if (as === "span") return <span {...shared}>{body}</span>;
   return <button type="button" {...shared}>{body}</button>;
 });
+
+/** A label's end kept whole when it must shorten: up to its last 12 characters. */
+export function middleSplit(label: string): [string, string] {
+  const keep = Math.min(12, Math.max(0, label.length - 4));
+  return keep > 0 ? [label.slice(0, label.length - keep), label.slice(label.length - keep)] : [label, ""];
+}
 
 // ---- marks ---------------------------------------------------------------
 

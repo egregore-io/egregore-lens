@@ -161,3 +161,70 @@ describe("the conversation's scope", () => {
     expect(api.conversationReferenceScope({ mode: "thread", status: { connected: false, gatewayUrl: G } })).toBeNull();
   });
 });
+
+describe("a full message id written anywhere (hand check 2026-11-25)", () => {
+  // The kind existed, but its owner knew only ids a mounted channel or DM had
+  // loaded, so a full id in an agent lane or a card stayed plain code. A full
+  // id (m_ and 32 hex) on the connected Gateway is read once by id (the
+  // existing read_message verb) and becomes the message chip once it answers.
+  const id = "m_" + "0123456789abcdef".repeat(2);
+  function withReader(read: (id: string) => Promise<unknown>) {
+    const store = { getSnapshot: () => snapshotOf(), subscribe: () => () => undefined };
+    const messages = new api.NexusLoadedMessages();
+    const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner & { peek?: (...args: unknown[]) => unknown } };
+    return create({ store, messages, readMessage: read }).message;
+  }
+
+  it("is read by id, then resolves to its channel, opens there at the message, and peeks its sender and text", async () => {
+    const reads: string[] = [];
+    const message = withReader(async (asked) => {
+      reads.push(asked);
+      return { from: "paul", scope: "thread", thread: "lens", body: "Official c41b7476 HELD on three P1s", createdAt: 1 };
+    });
+    let notified = 0;
+    message.subscribe?.(() => { notified += 1; });
+    // First drawn: read once, not yet a link.
+    expect(message.index({ gateway: G })?.get(id.slice(2))).toBeUndefined();
+    expect(message.index({ gateway: G })?.get(id.slice(2))).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toEqual([id]);
+    expect(notified).toBeGreaterThan(0);
+    const entry = message.index({ gateway: G })!.get(id.slice(2))!;
+    expect(entry).toEqual({ id, label: "# lens" });
+    expect(message.confirm(id.slice(2), entry, { gateway: G })).toEqual(expect.objectContaining({ mode: "thread", target: "lens", focusMessage: id }));
+    const peek = await message.peek?.(id.slice(2), entry, { gateway: G }, new AbortController().signal);
+    expect(peek).toEqual(expect.objectContaining({ type: "message", from: "paul", where: "&lens", text: "Official c41b7476 HELD on three P1s" }));
+  });
+
+  it("a short id, another Gateway, or an id this operator cannot read stays plain", async () => {
+    const message = withReader(async () => { throw new Error("not found"); });
+    expect(message.index({ gateway: G })?.get(id.slice(2))).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(message.index({ gateway: G })?.get(id.slice(2))).toBeUndefined();
+    expect(message.index({ gateway: G })?.get("9cbf2f79")).toBeUndefined();
+    expect(message.index({ gateway: "http://other" })).toBeNull();
+  });
+});
+
+describe("messages read by id are kept bounded (reviewer P2)", () => {
+  it("keeps at most READ_BY_ID_MAX answers, the oldest evicted and read again when drawn", async () => {
+    const reads: string[] = [];
+    const store = { getSnapshot: () => snapshotOf(), subscribe: () => () => undefined };
+    const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner };
+    const message = create({ store, messages: new api.NexusLoadedMessages(), readMessage: async (asked: string) => {
+      reads.push(asked);
+      return { from: "paul", scope: "thread", thread: "lens", body: "x", createdAt: 1 };
+    } }).message;
+    const max = (nexus as unknown as { READ_BY_ID_MAX: number }).READ_BY_ID_MAX;
+    const token = (n: number) => n.toString(16).padStart(32, "0");
+    for (let n = 1; n <= max + 5; n += 1) message.index({ gateway: G })?.get(token(n));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toHaveLength(max + 5);
+    // The first ones were evicted: drawing them reads again; a recent one does not.
+    message.index({ gateway: G })?.get(token(1));
+    message.index({ gateway: G })?.get(token(max + 5));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toHaveLength(max + 6);
+    expect(reads.at(-1)).toBe(`m_${token(1)}`);
+  });
+});

@@ -108,7 +108,11 @@ afterEach(async () => {
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const chips = (root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(".lens-refchip")];
 const chip = (kind: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`.lens-refchip--${kind}`)!;
-const shown = (element: Element) => element.querySelector(".lens-refchip-label")?.getAttribute("data-label");
+// What a chip shows: its label, or a file's head and tail (it shortens in the middle).
+const shown = (element: Element) => {
+  const label = element.querySelector(".lens-refchip-label");
+  return label?.getAttribute("data-label") ?? [...(label?.querySelectorAll(".lens-refchip-head, .lens-refchip-tail") ?? [])].map((part) => part.getAttribute("data-label")).join("");
+};
 
 function hover(element: Element) {
   fireEvent.pointerEnter(element, { pointerType: "mouse" });

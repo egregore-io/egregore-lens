@@ -10,6 +10,7 @@ import {
   resolveProjectPlanComment,
   surfaceUserActionError,
   useOpenTaskTab,
+  openReferenceOverlay,
   type ExtensionSurfaceRenderProps,
   type ProjectDoc,
   type ProjectPlanCommentsResult,
@@ -193,7 +194,8 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
   const openTicket = useCallback(
     (alias: string) => {
       try {
-        openTaskTab(alias);
+        // A ticket link opens over the window (Earl: "Modal overlay"); else the rail.
+        if (!openReferenceOverlay({ kind: "ticket", alias })) openTaskTab(alias);
       } catch (err) {
         surfaceUserActionError(err, {
           action: "reference.open-ticket",

@@ -9,7 +9,7 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useSyncExternalStore, type RefObject } from "react";
-import { ArrowRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
@@ -82,6 +82,11 @@ function Foot({ actions, pinned, pinRef, onPin }: Omit<CardProps, "target">) {
             <ArrowRight aria-hidden="true" strokeWidth={1.75} />Open
           </button>
         ) : null}
+        {actions.source ? (
+          <button type="button" className="lens-peek-btn" onClick={actions.source}>
+            <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to source
+          </button>
+        ) : null}
         {actions.copy ? (
           <button
             type="button"
@@ -115,6 +120,15 @@ function Foot({ actions, pinned, pinRef, onPin }: Omit<CardProps, "target">) {
       </span>
       <span className="lens-peek-hint">click to open</span>
       {pin}
+    </div>
+  );
+}
+
+/** A thing that cannot be opened: the foot says so and offers nothing (no open, no pin). */
+function UnavailableFoot({ text }: { text: string }) {
+  return (
+    <div className="lens-peek-foot" data-unavailable="true">
+      <span className="lens-peek-go"><span>{text}</span></span>
     </div>
   );
 }
@@ -224,6 +238,20 @@ function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
 }
 
 function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDecision }) {
+  return (
+    <>
+      <DecisionRows decision={decision} />
+      <Foot {...props} />
+    </>
+  );
+}
+
+/** A decision's recorded state in the reference overlay: the peek's rows, no foot. */
+export function DecisionSummary({ decision }: { decision: ActionDecision }) {
+  return <div className="lens-refoverlay-summary"><DecisionRows decision={decision} /></div>;
+}
+
+function DecisionRows({ decision }: { decision: ActionDecision }) {
   const { state, answer } = decision;
   const stateLabel =
     state === "decided" ? <span className="lens-peek-state lens-peek-st-done">Decided</span>
@@ -285,7 +313,6 @@ function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDeci
         </div>
       </div>
       {body}
-      <Foot {...props} />
     </>
   );
 }
@@ -305,16 +332,19 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
-    return <Missing {...props} lead={<FileMark type="missing" />} title={name} note="No file at this path now." />;
+    return <UnavailableFile name={name} folder={folder} line={line} state="Not found" note="No file at this path now." />;
+  }
+  if (state.status === "blocked") {
+    // Outside the project folders (or a dot file, a system folder): nothing was read, nothing to open.
+    return <UnavailableFile name={name} folder={folder} line={line} state="Unavailable" note="Lens previews files only inside this project's folders." />;
   }
   const data = state.status === "ready" ? state.data : null;
-  const blocked = state.status === "blocked";
-  const type = blocked ? "missing" : data?.type === "folder" ? "folder" : fileMarkType(path);
+  const type = data?.type === "folder" ? "folder" : fileMarkType(path);
   const size = data?.type === "text" || data?.type === "image" ? sizeText(data.size) : null;
   return (
     <>
       <div className="lens-peek-row">
-        <span className="lens-peek-lead" data-lead={blocked ? "missing" : "file"}><FileMark type={type} /></span>
+        <span className="lens-peek-lead" data-lead="file"><FileMark type={type} /></span>
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
             <span className="lens-peek-who">{name}</span>
@@ -324,10 +354,29 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
-      {/* Outside the project folders (or a dot file, a system folder): nothing was read. */}
-      {blocked ? <div className="lens-peek-note">Lens previews files only inside this project&apos;s folders.</div> : null}
       {data ? <FileBody data={data} path={path} line={line} /> : null}
       <Foot {...props} />
+    </>
+  );
+}
+
+/** An unavailable file's peek: its name and folder, why, and a foot that offers nothing. */
+function UnavailableFile({ name, folder, line, state, note }: { name: string; folder: string; line?: number; state: string; note: string }) {
+  return (
+    <>
+      <div className="lens-peek-row">
+        <span className="lens-peek-lead" data-lead="missing"><FileMark type="missing" /></span>
+        <div className="lens-peek-main">
+          <div className="lens-peek-l1">
+            <span className="lens-peek-who">{name}</span>
+            {line ? <span className="lens-peek-scope">:{line}</span> : null}
+            <span className="lens-peek-state lens-peek-st-blocked">{state}</span>
+          </div>
+          <div className="lens-peek-path" title={`${folder}${name}`}><bdi>{folder}</bdi></div>
+        </div>
+      </div>
+      <div className="lens-peek-note">{note}</div>
+      <UnavailableFoot text="File unavailable" />
     </>
   );
 }

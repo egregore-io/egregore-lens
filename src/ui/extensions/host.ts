@@ -150,6 +150,7 @@ export {
 } from "@/ui/features/references/references";
 export { ProjectReferenceScope, ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";
 // Every chip that names a ticket, decision, file, agent or channel peeks on hover (Earl 2026-11-25).
+export { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";
 export {
   DecisionChip,
   FileChip,

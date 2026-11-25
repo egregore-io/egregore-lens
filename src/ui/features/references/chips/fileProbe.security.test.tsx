@@ -143,3 +143,19 @@ describe("a file chip reads only inside the project folders", () => {
     expect(peek.querySelector("img")).toBeNull();
   });
 });
+
+describe("a folder the user linked may live under a dot folder; nothing hidden inside it is read", () => {
+  it("an agent worktree under ~/.local/state is readable once linked; its .git and .env never are", async () => {
+    const { readableLocalPath } = await import("./localFileGuard");
+    const roots = ["/home/u/.local/state/nexus/nightly-merge"];
+    expect(readableLocalPath("/home/u/.local/state/nexus/nightly-merge/gateway/src/router.ts", roots)).toBe(true);
+    for (const path of [
+      "/home/u/.local/state/nexus/nightly-merge/.git/config",
+      "/home/u/.local/state/nexus/nightly-merge/gateway/.env",
+      "/home/u/.local/state/nexus/other/x.ts",
+      "/home/u/.local/state/nexus/nightly-merge/../other/x.ts",
+      "/home/u/.ssh/id_rsa",
+      "/etc/passwd",
+    ]) expect(readableLocalPath(path, roots), path).toBe(false);
+  });
+});

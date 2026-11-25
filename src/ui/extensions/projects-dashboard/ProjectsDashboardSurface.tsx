@@ -297,6 +297,20 @@ export function ProjectsDashboardSurface({
     setLandingRef(null);
   }, [projectGeneration]);
 
+  // "Go to source" on a ticket reference opens this project's Action Board
+  // tab, once per click (the ticket itself is shown in the right rail).
+  const boardLandingKey =
+    surfaceParams.tab === "action-board" && surfaceParams.projectId === projectId && surfaceParams.landing !== undefined
+      ? `board#${String(surfaceParams.landing)}`
+      : null;
+  const handledBoardLanding = useRef<string | null>(null);
+  useEffect(() => {
+    if (!boardLandingKey || handledBoardLanding.current === boardLandingKey) return;
+    handledBoardLanding.current = boardLandingKey;
+    setOverviewEditing(false);
+    setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
+  }, [boardLandingKey, projectGeneration]);
+
   // A decision reference (D-n clicked in a chat or a document) opens this
   // project's Decisions tab and lands on that decision, once per click.
   const landingDecision =

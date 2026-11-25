@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
@@ -18,7 +18,8 @@ import {
   type DecisionNotice,
   type UseDecisionNoteSender,
 } from "./projectDecisions";
-import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
+import { useProjectOpenDecisions, type ProjectOpenDecisions } from "./useProjectOpenDecisions";
+import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 
 /** Bob's honest-empty ruling: nothing can create a decision for the user yet. */
 const EMPTY_REASON = "Decisions can't arrive yet: import and agent requests aren't built.";
@@ -563,5 +564,39 @@ function DecisionCard({
       </Disclosure>
       {discuss ? <div className="lens-projects-decision-discuss">{discuss(decision)}</div> : null}
     </article>
+  );
+}
+
+/**
+ * A decision opened from a reference (D-n in a chat, a channel, a lane): its
+ * board card in the reference overlay, answerable there while it is open and
+ * this window can write; read-only otherwise. Null until the project's open
+ * decisions are read, or when the decision is not open (the overlay then
+ * shows its recorded answer).
+ */
+export function DecisionOverlayCard({ decisionRef, projectId }: { decisionRef: string; projectId: string | null }) {
+  const baseId = useId();
+  const scope = useMemo(() => (projectId ? { kind: "project" as const, projectId } : null), [projectId]);
+  const open = useProjectOpenDecisions(scope);
+  const [notice, setNotice] = useState<DecisionNotice | null>(null);
+  const view = open.view;
+  const decision = view.state === "current" || view.state === "stale"
+    ? view.decisions.find((candidate) => candidate.ref === decisionRef) ?? null
+    : null;
+  if (!decision) {
+    return notice ? <p className="lens-projects-decision-notice" role="status">{notice.text}</p> : null;
+  }
+  return open.answer ? (
+    <ActionableDecision
+      decision={decision}
+      baseId={baseId}
+      answer={open.answer}
+      discuss={renderDecisionDiscuss}
+      useNoteSender={useDecisionCardSender}
+      onRecorded={setNotice}
+      remove={open.remove}
+    />
+  ) : (
+    <DecisionCard decision={decision} baseId={baseId} discuss={renderDecisionDiscuss} />
   );
 }

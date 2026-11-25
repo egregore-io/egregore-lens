@@ -100,7 +100,23 @@ export type ScopedReferenceProvider = {
     scope: ReferenceScope,
     signal: AbortSignal,
   ): ReferencePeekData | null | Promise<ReferencePeekData | null>;
+  /**
+   * A message kind's overlay: the message with a few before and after it,
+   * and where it was said. Plain values only, drawn as text. Null: nothing.
+   */
+  context?(
+    token: string,
+    entry: ScopedReferenceEntry,
+    scope: ReferenceScope,
+    signal: AbortSignal,
+  ): ReferenceMessageContext | null | Promise<ReferenceMessageContext | null>;
 };
+
+/** A message in its conversation: the rows around it (one of them `focus`), and where. */
+export type ReferenceMessageContext = Readonly<{
+  where: string;
+  messages: readonly (ReferencePeekMessage & Readonly<{ focus?: boolean }>)[];
+}>;
 
 /** One message line in a peek. `when`: epoch milliseconds (or seconds). */
 export type ReferencePeekMessage = Readonly<{ from: string; when?: number | null; text: string }>;
@@ -541,6 +557,42 @@ export async function peekScopedReference(
   try {
     const raw = await behaviour.provider.peek(ref.value, now, scope, signal);
     return signal.aborted ? null : cleanReferencePeek(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** An owner's message context, read once into plain, bounded values (at most 9 rows); else null. */
+export function cleanMessageContext(raw: unknown): ReferenceMessageContext | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const where = peekString(value.where, PEEK_NAME);
+  if (!where || !Array.isArray(value.messages)) return null;
+  const messages: (ReferencePeekMessage & { focus?: boolean })[] = [];
+  for (const row of value.messages.slice(0, 9)) {
+    if (!row || typeof row !== "object") continue;
+    const record = row as Record<string, unknown>;
+    const from = peekString(record.from, PEEK_NAME);
+    const text = peekString(record.text, PEEK_TEXT);
+    if (from && text) messages.push(Object.freeze({ from, text, when: peekWhen(record.when), focus: record.focus === true }));
+  }
+  return messages.length ? Object.freeze({ where, messages: Object.freeze(messages) }) : null;
+}
+
+/** A message reference's context for the overlay, re-validated like a peek. */
+export async function contextScopedReference(
+  ref: Reference,
+  entry: ScopedReferenceEntry,
+  scope: ReferenceScope | null,
+  signal: AbortSignal,
+): Promise<ReferenceMessageContext | null> {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour?.provider.context || !scope) return null;
+  const now = resolveScopedReference(ref, scope);
+  if (!now || now.id !== entry.id) return null;
+  try {
+    const raw = await behaviour.provider.context(ref.value, now, scope, signal);
+    return signal.aborted ? null : cleanMessageContext(raw);
   } catch {
     return null;
   }

@@ -6,9 +6,12 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@te
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const openTaskTab = vi.fn();
+// The board's one action (registered by the Action Board): "rail" when a board door took it.
+const openTicketAnywhere = vi.fn((..._args: unknown[]) => "rail");
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabOptional: () => openTaskTab,
+  openTicketAnywhere: (...args: unknown[]) => openTicketAnywhere(...args),
 }));
 vi.mock("./DecisionDiscussSlot", () => ({ useDecisionCardSender: () => null }));
 
@@ -40,6 +43,8 @@ const threads = [{ taskId: "t2", threadId: "th1", state: "open", count: 1, creat
 afterEach(() => {
   cleanup();
   openTaskTab.mockClear();
+  openTicketAnywhere.mockClear();
+  openTicketAnywhere.mockImplementation(() => "rail");
 });
 
 describe("the Overview's Actionables", () => {
@@ -60,8 +65,18 @@ describe("the Overview's Actionables", () => {
       return <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={onOpenActionBoardTab} />;
     }
     render(<Block />);
-    fireEvent.click(screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ }));
+    // Hand check 2026-11-25 (rail closed: it opened in the Action Board tab's detail): a ticket
+    // goes through the board's openTicket(id, "rail"), like the list, the board and the widget.
+    const row = screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ });
+    fireEvent.click(row);
+    expect(openTicketAnywhere).toHaveBeenCalledWith("t1", "rail", row);
+    expect(openTaskTab).not.toHaveBeenCalled();
+    expect(onOpenActionBoardTab).not.toHaveBeenCalled();
+    // No board mounted to take it: the rail through the layout, never the tab's detail while a layout exists.
+    openTicketAnywhere.mockImplementation(() => "fallback");
+    fireEvent.click(row);
     expect(openTaskTab).toHaveBeenCalledWith("T-1");
+    expect(onOpenActionBoardTab).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^Open T-2 Recorder window: answer/ }));
     expect(onOpenActionBoardTab).toHaveBeenCalledWith("t2", "th1");
     fireEvent.click(screen.getByRole("button", { name: /^Open D-45/ }));

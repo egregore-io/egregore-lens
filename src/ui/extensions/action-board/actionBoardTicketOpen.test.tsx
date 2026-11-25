@@ -3,6 +3,7 @@
 // default, swapping the board's one rail tab; the pop-up on Ctrl or middle
 // click, drawn by a mounted host, else the rail; every open publishes the cue.
 import { act, renderHook } from "@testing-library/react";
+import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
@@ -118,6 +119,14 @@ describe("openTicket(id, target): the one entry point for links and other surfac
     unmount();
     // No board mounted: nowhere to open (the caller keeps its own fallback).
     expect(openTicket("a")).toBe("fallback");
+  });
+
+  it("is the door every entry point without the board goes through (the dashboard's Actionables)", () => {
+    const { unmount } = renderHook(() => useOpenTicket({ items: [] }));
+    expect(openTicketAnywhere("a", "rail")).toBe("rail");
+    expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
+    unmount();
+    expect(openTicketAnywhere("a", "rail")).toBe("fallback");
   });
 
   it("asked for the pop-up with no host, opens the rail; an unknown ticket opens nothing", () => {

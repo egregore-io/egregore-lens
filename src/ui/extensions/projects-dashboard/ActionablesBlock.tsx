@@ -37,7 +37,8 @@ function KindMark({ kind }: { kind: ActionableKind }) {
 
 export function ActionablesBlock({ items, onOpen, unknown = false }: {
   items: readonly Actionable[];
-  onOpen(item: Actionable): void;
+  /** `from`: the row clicked (the open cue starts there). */
+  onOpen(item: Actionable, from: Element | null): void;
   /** Part of the sources could not be read: the count is a lower bound. */
   unknown?: boolean;
 }) {
@@ -62,7 +63,7 @@ export function ActionablesBlock({ items, onOpen, unknown = false }: {
                 data-kind={item.kind}
                 aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${item.title}: ${ACTION_WORD[item.action].toLowerCase()}`}
                 title={item.why}
-                onClick={() => onOpen(item)}
+                onClick={(event) => onOpen(item, event.currentTarget)}
               >
                 <KindMark kind={item.kind} />
                 {item.ref ? <span className="lens-actionables-ref">{item.ref}</span> : null}

@@ -54,7 +54,7 @@ describe("ActionablesBlock", () => {
     const onOpen = vi.fn();
     render(<ActionablesBlock items={list} onOpen={onOpen} />);
     fireEvent.click(screen.getAllByRole("button", { name: /^Open / })[2]!);
-    expect(onOpen).toHaveBeenCalledWith(list[2]);
+    expect(onOpen).toHaveBeenCalledWith(list[2], expect.any(HTMLElement));
   });
 
   it("says nothing waits in one quiet line, and stays unfolded", () => {

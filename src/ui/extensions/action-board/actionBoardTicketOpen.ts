@@ -7,6 +7,7 @@
 // open one. The pop-up is a dedicated overlay over the board (one at a time,
 // drawn by the board instance that opened it: see ActionBoardTicketPopup).
 import { useCallback, useEffect, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
+import { registerTicketOpener } from "@/plugin/ticketOpenDoor";
 import { useOpenTaskTabReplacing } from "@/ui/extensions/host";
 import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
@@ -179,6 +180,9 @@ export function openTicket(id: string, target: TicketTarget = "rail", from: Elem
   if (ticket.ref && door) return openInRailDoor(door, ticket.id, ticket.ref, from);
   return "fallback";
 }
+
+// Every entry point that cannot import the board (the dashboard's Actionables) opens through it.
+registerTicketOpener(openTicket);
 
 /** Tests only. */
 export function resetTicketOpenForTest(): void {

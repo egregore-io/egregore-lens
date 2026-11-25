@@ -84,7 +84,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
 
 const items: ActionItem[] = [];
 const add = (list: ActionItem[]) => { items.push(...list); return list; };
-// The person's own: in review, todo and in progress (Needs you), and one in the backlog (not).
+// The person's own: in review, todo, and one in the backlog (all Needs you: assigned and not terminal).
 add([
   ticket("in_review", { assignee: { type: "user", id: "earl" }, title: "Gateway r9: fixes found after installing r8", statusChangedAt: now - 33 * MIN,
     description: "**Now:** Install Gateway package r9d: passed paul, restarts the Gateway only" }),
@@ -108,11 +108,17 @@ const SPREAD: [string, number][] = [["in_review", 6], ["in_progress", 4], ["bloc
 for (const [status, count] of SPREAD) add(Array.from({ length: count }, () => ticket(status)));
 const COUNT = Number(query.get("count")) || 270;
 while (items.length < COUNT) add([ticket("done")]);
+// A build for the screenshots beside the hand check swaps in a copy of a real board (read-only export).
+declare const __FIXTURE_ITEMS__: ActionItem[] | undefined;
+if (typeof __FIXTURE_ITEMS__ !== "undefined" && __FIXTURE_ITEMS__) {
+  items.length = 0;
+  items.push(...__FIXTURE_ITEMS__.map((item) => ({ ...EMPTY_DRAFT, ...item, egregoreProjectId: PROJECT }) as ActionItem));
+}
 
-// What the check expects, by simple rules: Needs you is an open (not backlog)
-// top-level ticket of "earl"; the other top-level tickets by status, by attention.
+// What the check expects, by simple rules: Needs you is a top-level ticket of "earl"
+// that is not done or cancelled (the backlog too); the other top-level tickets by status, by attention.
 const top = items.filter((item) => !item.parent_id);
-const mine = (item: ActionItem) => item.assignee.id === "earl" && !["backlog", "done", "cancelled"].includes(item.status);
+const mine = (item: ActionItem) => item.assignee.id === "earl" && !["done", "cancelled"].includes(item.status);
 const needsYou = top.filter(mine);
 const order: [string, string][] = [["in_review", "In Review"], ["in_progress", "In Progress"], ["blocked", "Blocked"], ["todo", "Todo"], ["backlog", "Backlog"], ["done", "Done"], ["cancelled", "Cancelled"]];
 window.__expected = {
@@ -128,6 +134,11 @@ window.__expected = {
 const backend = createFakeActionItemsBackend();
 backend.install();
 for (const item of items) backend.table.set(item.id, item);
+// The screenshot build's real tracks (read-only export), on this fixture's project.
+declare const __FIXTURE_TRACKS__: Record<string, unknown>[] | undefined;
+if (typeof __FIXTURE_TRACKS__ !== "undefined" && __FIXTURE_TRACKS__) {
+  for (const track of __FIXTURE_TRACKS__) backend.tracks.set(String(track.id), { ...track, project_id: PROJECT } as never);
+}
 const comments = domainCommentsRuntime();
 installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments }));
 // Discussions on the open tickets (the talk column, and a crowded card foot).

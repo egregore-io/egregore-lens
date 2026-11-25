@@ -92,7 +92,8 @@
   }
   .lens-abl-row > * { min-inline-size: 0; }
   /* A long list (300 rows): rows out of view skip their rendering work. */
-  .lens-abl-row { content-visibility: auto; contain-intrinsic-size: auto var(--rowh); }
+  /* The placeholder's size is the content box: the row's 1 px border comes on top (no jump when drawn). */
+  .lens-abl-row { content-visibility: auto; contain-intrinsic-size: auto calc(var(--rowh) - 1px); }
   .lens-abl-row:hover { --rowbg: var(--lens-bg-hover); background: var(--lens-bg-hover); }
   .lens-abl-row:focus-visible { box-shadow: inset 0 0 0 1px var(--lens-border-focus); }
   .lens-abl-body > :last-child, .lens-abl-body > :last-child > .lens-abl-row:last-child { border-block-end: 0; }

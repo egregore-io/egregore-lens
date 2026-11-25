@@ -197,7 +197,8 @@ try {
       });
       if (width >= 1400) check(`${width}: references in the update column are chips ${JSON.stringify(chips)}`, () => assert.ok(chips.withChip > 0));
       check(`${width}: one line per ticket (two only in Needs you)`, () => {
-        const one = width > 480 ? 34 : 40;
+        // 40 px (44 at phone width): the mock-up's 34 read as too dense with real titles (hand check 2026-11-25).
+        const one = width > 480 ? 40 : 44;
         const outside = await_heights(m.heights, one, width);
         assert.deepEqual(outside, [], `row heights ${m.heights.join(", ")}`);
       });

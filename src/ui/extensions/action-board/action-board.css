@@ -1991,8 +1991,16 @@
   /* A long track name stops at a readable width; the tab's title holds the rest. */
   .lens-board-track-tabs [role="tab"] {
     max-width: 16rem;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+
+  .lens-board-track-label {
+    display: block;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .lens-board-track-form {

@@ -716,7 +716,12 @@ export function FileViewer({
           <CodeMirrorViewer
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
             editable={editorWritable}
+            dirty={fileEditing.dirty}
             onChange={editorWritable ? fileEditing.setDraft : undefined}
+            onClose={(force) => {
+              if (force) onCloseFile(displayedFile.path);
+              else handleCloseFile(displayedFile.path);
+            }}
             onSave={editorWritable ? fileEditing.requestSave : undefined}
             path={displayedFile.path}
             {...codeLineComments}

@@ -125,6 +125,7 @@ export function ToggleRow({
         variant="ghost"
         role="switch"
         aria-checked={checked}
+        aria-label={label}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className="lens-settings-toggle"

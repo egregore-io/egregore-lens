@@ -1,4 +1,5 @@
 import { useSettings } from "@/stores/workbench/appChrome";
+import { PREVIEW_BUILD } from "@/ui/features/editor/vimSettings";
 import { NumberRow, SettingsGroup, TextInputRow, ToggleRow } from "./controls";
 
 export function ExperimentalPage() {
@@ -17,6 +18,26 @@ export function ExperimentalPage() {
           }
         />
       </SettingsGroup>
+      <SettingsGroup title="Editor">
+        <ToggleRow
+          label="Vim keys in the editor"
+          hint='Modal Vim keybindings in the editor. The system clipboard registers ("+ and "*) are not available.'
+          checked={experimental.editorVim}
+          testid="editor-vim-switch"
+          onChange={(editorVim) => updateExperimental({ editorVim })}
+        />
+      </SettingsGroup>
+      {PREVIEW_BUILD ? (
+        <SettingsGroup title="Editor preview">
+          <ToggleRow
+            label="Editor preview features"
+            hint="Try editor features that are still in preview. Dev and prealpha builds only."
+            checked={experimental.editorPreview}
+            testid="editor-preview-switch"
+            onChange={(editorPreview) => updateExperimental({ editorPreview })}
+          />
+        </SettingsGroup>
+      ) : null}
     </div>
   );
 }

@@ -1252,7 +1252,7 @@ export type CommentReplyLineProps = {
 
 /**
  * The task card's reply line: ONE row, the field, who it goes to and Send
- * (the task card mock-up). The field grows with its text. Ctrl+Enter sends.
+ * (the task card mock-up). The field gets taller with its text. Ctrl+Enter sends.
  * What is sent and to whom is decided by the panel exactly as for the other
  * composers; this only draws it. A send that also adds the agent to the
  * thread says so on the action ("Add & send", its full name "Add <name> to

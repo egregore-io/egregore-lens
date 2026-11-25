@@ -2877,7 +2877,7 @@
   }
 
   .lens-task-cut[data-long] {
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 1lh), transparent);
+    mask-image: linear-gradient(to bottom, var(--lens-text-primary) calc(100% - 1lh), transparent);
   }
 
   .lens-task-show-all {

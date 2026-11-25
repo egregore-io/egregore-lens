@@ -120,7 +120,7 @@ function useFolds(scope: string | null) {
 }
 
 /** The list's clock: time in status reads against it, once a minute. */
-function useMinuteClock(): number {
+export function useMinuteClock(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const handle = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -153,12 +153,8 @@ export type ActionBoardListProps = {
   rowCap?: number;
 };
 
-export function ActionBoardList({
-  items, allItems, scope = null, grouping = "status", tracks = [], openId, onOpen, onMove, variant = "tab", rowCap,
-}: ActionBoardListProps) {
-  const whole = allItems ?? items;
-  useActionColumnScopes(scope === null ? whole.map((item) => item.egregoreProjectId || "") : [scope]);
-  const columnsRevision = useActionColumnsRevision();
+/** What a list or board reads for its marks: the clock, the scope and each ticket's discussion. */
+export function useListContext(scope: string | null): ListContext {
   const summaries = useTaskDiscussionSummaryMap();
   const now = useMinuteClock();
   const discussions = useMemo(() => {
@@ -169,7 +165,17 @@ export function ActionBoardList({
     }
     return map;
   }, [summaries]);
-  const ctx = useMemo<ListContext>(() => ({ now, scope, discussions }), [now, scope, discussions]);
+  return useMemo(() => ({ now, scope, discussions }), [now, scope, discussions]);
+}
+
+export function ActionBoardList({
+  items, allItems, scope = null, grouping = "status", tracks = [], openId, onOpen, onMove, variant = "tab", rowCap,
+}: ActionBoardListProps) {
+  const whole = allItems ?? items;
+  useActionColumnScopes(scope === null ? whole.map((item) => item.egregoreProjectId || "") : [scope]);
+  const columnsRevision = useActionColumnsRevision();
+  const ctx = useListContext(scope);
+  const { now, discussions } = ctx;
   const [filter, setFilter] = useState<ListFilter>(EMPTY_LIST_FILTER);
   const [error, setError] = useState<string | null>(null);
 
@@ -346,7 +352,7 @@ function MoreLine({ label, rings, folded = false, onClick }: { label: string; ri
   );
 }
 
-function Pie({ done, total }: { done: number; total: number }) {
+export function Pie({ done, total }: { done: number; total: number }) {
   const c = 2 * Math.PI * 5;
   return (
     <svg className="lens-abl-pie" viewBox="0 0 14 14" aria-hidden="true">
@@ -575,7 +581,7 @@ const ListRow = memo(function ListRow({
   );
 });
 
-function Talk({ taskId, discussion }: { taskId: string; discussion: DiscussionState }) {
+export function Talk({ taskId, discussion }: { taskId: string; discussion: DiscussionState }) {
   const unread = useTaskDiscussionUnread(taskId, discussion.latestId);
   const words = [`${discussion.count} ${discussion.count === 1 ? "message" : "messages"}`];
   if (discussion.from) words.push(`last from ${discussion.from}`);
@@ -588,7 +594,7 @@ function Talk({ taskId, discussion }: { taskId: string; discussion: DiscussionSt
   );
 }
 
-function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolean }) {
+export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolean }) {
   const id = item.assignee.id;
   if (!id) {
     return (

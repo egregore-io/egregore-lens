@@ -40,6 +40,10 @@ import {
 
 import { useActionCardDrag } from "./useActionCardDrag";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
+import { BoardTicketCard } from "./ActionBoardTicketCard";
+import { useListContext } from "./ActionBoardList";
+import { listSignals } from "./actionBoardListModel";
+import type { TicketTarget } from "./actionBoardTicketOpen";
 
 export function EmptyActionBoard({
   onCreate,
@@ -437,9 +441,16 @@ export function KanbanBoard({
   allItems,
   onCreateSubtask,
   onOpenSubtask,
+  onOpenTicket,
 }: {
   inline?: InlineTask;
   items: ActionItem[];
+  /**
+   * Open a ticket where the click asked (the rail; Ctrl or middle click the
+   * pop-up): the card face of the list's language, outlined when open, never
+   * expanded in place (Earl 2026-11-25). Absent: the older card, opening in place.
+   */
+  onOpenTicket?: (id: string, target: TicketTarget, from: Element | null) => void;
   onOpenDetail: (id: string) => void;
   selectedId: string | null;
   /** A refusal rejects: the board says why (board split (a)). */
@@ -466,6 +477,8 @@ export function KanbanBoard({
   // Unreadable columns are never presented as the built-ins: no administration, and a notice.
   const editable = board.state !== "unavailable";
   const stories = subtasksByStory(whole);
+  const listCtx = useListContext(scope);
+  const signals = useMemo(() => listSignals(listCtx), [listCtx]);
   // A subtask has no card: it opens in a task tab of its own (never replacing the board).
   const openTask = useOpenTaskTabOptional();
   const drag = useActionCardDrag(cards, (item, status, started) => {
@@ -511,7 +524,13 @@ export function KanbanBoard({
                 Drop actions here
               </div>
             ) : (
-              columnItems.map((item) => (
+              columnItems.map((item) => onOpenTicket ? (
+                <article key={item.id} className="lens-board-kanban-card lens-abc-wrap" data-selected={selectedId === item.id ? "true" : "false"}>
+                  <BoardTicketCard item={item} subtasks={stories.get(item.id) ?? []} signals={signals}
+                    discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
+                    dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
+                </article>
+              ) : (
                 <article
                   key={item.id}
                   className="lens-board-kanban-card"

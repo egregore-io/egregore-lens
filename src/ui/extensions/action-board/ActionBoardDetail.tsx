@@ -40,7 +40,7 @@ import {
 import { columnsFor, type BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
-import { CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
+import { CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
 import {
   CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks,
   TaskTextField, TaskTitleField, type TaskOwnerControl,
@@ -155,7 +155,21 @@ export function ActionDetail({
   onAssign,
   onAddSubtask = null,
   pathProgress = null,
+  headerActions = null,
+  showBack = true,
+  sections,
 }: {
+  /** The controls at the end of the heading (the rail: Pop out; the pop-up: Dock, Link, Close). */
+  headerActions?: ReactNode;
+  /** The back arrow at the start of the heading (the rail has it; the pop-up closes from its own controls). */
+  showBack?: boolean;
+  /**
+   * The ticket's sections built elsewhere, in Earl's order: Description,
+   * Subtasks, Documents, Related, Updates, Discussion (2026-11-25). Documents,
+   * Related and Updates are separate builds: each has its slot here, empty
+   * until it exists.
+   */
+  sections?: { documents?: ReactNode; related?: ReactNode; updates?: ReactNode };
   /** Add a subtask to this ticket (the + in its Subtasks head); absent where it cannot be added. */
   onAddSubtask?: ((title: string, intent: BoardIntent) => Promise<void>) | null;
   /** The story's subtasks done out of total, shown at the end of the path. */
@@ -271,7 +285,7 @@ export function ActionDetail({
           {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
           {depth === 0 && showHeading && !form ? <TaskPath path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} /> : null}
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
-            {showHeading && (
+            {showHeading && showBack && (
               <IconButton
                 type="button"
                 className="lens-board-detail-back-btn"
@@ -284,6 +298,7 @@ export function ActionDetail({
                 <ArrowLeft className="lens-board-rail-heading-glyph" />
               </IconButton>
             )}
+            {showHeading ? <span className="lens-board-detail-ring" aria-hidden="true"><StatusRing status={stored.status} scope={stored.egregoreProjectId} /></span> : null}
             {showHeading && alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
             {showHeading && !inPlace && (
               <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
@@ -297,6 +312,7 @@ export function ActionDetail({
             ) : null}
             {placement !== "card" && form && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
             {form && showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
+            {showHeading && headerActions ? <span className="lens-board-detail-head-actions u-row">{headerActions}</span> : null}
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
@@ -750,6 +766,10 @@ export function ActionDetail({
                       shownCount={placement === "card" ? CARD_SUBTASKS_SHOWN : SUBTASKS_SHOWN} onAdd={onAddSubtask} />
                   </div>
                 ) : null}
+                {/* Separate builds fill these, in this order (Earl 2026-11-25). */}
+                {sections?.documents ? <div className="lens-task-section" data-section="documents">{sections.documents}</div> : null}
+                {sections?.related ? <div className="lens-task-section" data-section="related">{sections.related}</div> : null}
+                {sections?.updates ? <div className="lens-task-section" data-section="updates">{sections.updates}</div> : null}
                 <div className="lens-task-col-discussion">
                   <CommentThreads
                     initialThreadRef={initialThreadRef}

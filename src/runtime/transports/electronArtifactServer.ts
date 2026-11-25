@@ -1,9 +1,16 @@
 export type ArtifactServerScope = "lens" | "project";
+export type ArtifactServerMode = "all" | "images";
+
+export type ArtifactRootOptions = Readonly<{
+  mode?: ArtifactServerMode;
+  imagesOnly?: boolean;
+}>;
 
 export type ArtifactRootRegistration = Readonly<{
   scope: ArtifactServerScope;
   root: string;
   port: number;
+  mode?: ArtifactServerMode;
 }>;
 
 export type LocalhostTrackerEntry = Readonly<{
@@ -16,19 +23,22 @@ export type LocalhostTrackerEntry = Readonly<{
 export async function registerArtifactRoot(
   scope: ArtifactServerScope,
   rootPath: string,
+  options?: ArtifactRootOptions,
 ): Promise<ArtifactRootRegistration> {
   const bridge = window.lensElectron?.registerArtifactRoot;
   if (!bridge) throw new Error("Electron artifact server bridge is not available.");
-  return bridge(scope, rootPath);
+  return options !== undefined ? bridge(scope, rootPath, options) : bridge(scope, rootPath);
 }
 
 export async function artifactUrlForPath(
   scope: ArtifactServerScope,
   filePath: string,
   rootPath?: string,
+  options?: ArtifactRootOptions,
 ): Promise<string> {
   const bridge = window.lensElectron?.artifactUrlForPath;
   if (!bridge) throw new Error("Electron artifact server bridge is not available.");
+  if (options !== undefined) return bridge(scope, filePath, rootPath, options);
   return rootPath !== undefined ? bridge(scope, filePath, rootPath) : bridge(scope, filePath);
 }
 

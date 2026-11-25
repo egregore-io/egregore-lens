@@ -71,7 +71,7 @@ describe("FileViewer HTML preview relative images", () => {
 
     const iframe = screen.getByTitle("demo.html HTML preview") as HTMLIFrameElement;
     expect(iframe.getAttribute("sandbox")).toBe("");
-    expect(artifactUrlForPath).toHaveBeenCalledWith("project", "/repo/docs/logo.png", "/repo");
+    expect(artifactUrlForPath).toHaveBeenCalledWith("project", "/repo/docs/logo.png", "/repo", { mode: "images" });
   });
 
   it("renders synchronously with zero flicker when HTML has no local/remote image references", () => {
@@ -233,7 +233,7 @@ describe("FileViewer HTML preview relative images", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo", { mode: "images" });
     expect(artifactUrlForPath).not.toHaveBeenCalled();
 
     // Once registerArtifactRoot resolves, artifactUrlForPath runs and rewrites the image.
@@ -249,5 +249,43 @@ describe("FileViewer HTML preview relative images", () => {
     expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
       artifactUrlForPath.mock.invocationCallOrder[0],
     );
+  });
+
+  it("pins CSP img-src strictly to resolved token prefix and strips refresh/base/remote svg/video/input", async () => {
+    const token = "d".repeat(48);
+    artifactUrlForPath.mockImplementation(async (_scope: string, filePath: string) => {
+      return `http://127.0.0.1:45123/${token}/files/${encodeURIComponent(filePath)}`;
+    });
+
+    const html = [
+      '<meta http-equiv="refresh" content="0;url=https://evil.test">',
+      '<base href="https://evil.test/">',
+      '<img src="./logo.png">',
+      '<svg><image href="https://evil.test/s.png"/></svg>',
+      '<video poster="https://evil.test/p.png"></video>',
+      '<input type="image" src="https://evil.test/i.png">',
+    ].join("");
+
+    render(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/docs/hardened.html", html)}
+        activePath="/repo/docs/hardened.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    await waitFor(() => {
+      const iframe = screen.getByTitle("hardened.html HTML preview") as HTMLIFrameElement;
+      expect(iframe.getAttribute("srcdoc")).toContain(`http://127.0.0.1:45123/${token}/files/`);
+    });
+
+    const iframe = screen.getByTitle("hardened.html HTML preview") as HTMLIFrameElement;
+    const srcdoc = iframe.getAttribute("srcdoc") ?? "";
+    expect(srcdoc).not.toContain("127.0.0.1:*");
+    expect(srcdoc).toContain(`img-src http://127.0.0.1:45123/${token}/files/ data:;`);
+    expect(srcdoc).not.toContain("evil.test");
+    expect(srcdoc.toLowerCase()).not.toContain('http-equiv="refresh"');
+    expect(srcdoc.toLowerCase()).not.toContain("<base");
   });
 });

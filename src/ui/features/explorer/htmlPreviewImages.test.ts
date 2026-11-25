@@ -203,4 +203,102 @@ describe("htmlPreviewImages", () => {
     expect(parsed.querySelector("p")?.textContent).toBe("See url('./not-css.png') and file:///not-an-img");
     expect(parsed.querySelector("script")?.textContent).toBe('const x = \'<img src="a.png">\';');
   });
+
+  it("pins CSP img-src strictly to resolved artifact prefix and never emits 127.0.0.1:*", async () => {
+    const token = "a".repeat(48);
+    const resolveArtifactUrl = vi.fn(async (resolvedPath: string) => {
+      return `http://127.0.0.1:43210/${token}/files/${encodeURIComponent(resolvedPath)}`;
+    });
+
+    // No local images -> omit 127.0.0.1 entirely.
+    const plainPlan = planHtmlPreviewImages("<p>Plain</p>", "/repo/index.html", "/repo");
+    const plainDoc = new DOMParser().parseFromString(plainPlan.html, "text/html");
+    const plainCsp = plainDoc.head.firstElementChild?.getAttribute("content") ?? "";
+    expect(plainCsp).not.toContain("127.0.0.1");
+    expect(plainCsp).toContain("img-src data:;");
+
+    // With local image -> pinned strictly to exact port + token prefix.
+    const imgPlan = planHtmlPreviewImages('<img src="a.png">', "/repo/index.html", "/repo");
+    const rewritten = await resolveHtmlPreviewImages(imgPlan, "/repo", resolveArtifactUrl);
+    const imgDoc = new DOMParser().parseFromString(rewritten, "text/html");
+    const imgCsp = imgDoc.head.firstElementChild?.getAttribute("content") ?? "";
+    expect(imgCsp).not.toContain("127.0.0.1:*");
+    expect(imgCsp).toContain(`img-src http://127.0.0.1:43210/${token}/files/ data:;`);
+  });
+
+  it("rewrites and strips <svg><image href|xlink:href>, <input type=image src>, and <video poster>", async () => {
+    const token = "b".repeat(48);
+    const resolveArtifactUrl = vi.fn(async (resolvedPath: string) => {
+      return `http://127.0.0.1:43211/${token}/files/${encodeURIComponent(resolvedPath)}`;
+    });
+
+    const html = [
+      '<svg><image id="svg-local" href="./s.png"/><image id="svg-xlink" xlink:href="https://evil.test/x.png"/></svg>',
+      '<input id="inp-local" type="image" src="btn.png">',
+      '<input id="inp-remote" type="image" src="https://evil.test/btn.png">',
+      '<video id="vid-local" poster="poster.jpg"></video>',
+      '<video id="vid-remote" poster="https://evil.test/poster.jpg"></video>',
+    ].join("");
+
+    const plan = planHtmlPreviewImages(html, "/repo/index.html", "/repo");
+    expect(plan.hasRemoteContent).toBe(true);
+    expect(plan.blockedRemoteCount).toBe(3);
+
+    const rewritten = await resolveHtmlPreviewImages(plan, "/repo", resolveArtifactUrl);
+    const parsed = new DOMParser().parseFromString(rewritten, "text/html");
+
+    expect(parsed.getElementById("svg-local")?.getAttribute("href")).toContain(encodeURIComponent("/repo/s.png"));
+    expect(parsed.getElementById("svg-xlink")?.getAttribute("xlink:href")).toBeNull();
+    expect(parsed.getElementById("inp-local")?.getAttribute("src")).toContain(encodeURIComponent("/repo/btn.png"));
+    expect(parsed.getElementById("inp-remote")?.getAttribute("src")).toBeNull();
+    expect(parsed.getElementById("vid-local")?.getAttribute("poster")).toContain(encodeURIComponent("/repo/poster.jpg"));
+    expect(parsed.getElementById("vid-remote")?.getAttribute("poster")).toBeNull();
+  });
+
+  it("strips <meta http-equiv=refresh>, <base href>, and existing CSP meta tags before injecting strict CSP", () => {
+    const html = [
+      "<html><head>",
+      '<meta http-equiv="Refresh" content="0;url=https://evil.test/">',
+      '<base href="https://evil.test/">',
+      '<meta http-equiv="Content-Security-Policy" content="default-src *">',
+      "</head><body><p>Safe</p></body></html>",
+    ].join("");
+
+    const plan = planHtmlPreviewImages(html, "/repo/index.html", "/repo");
+    const parsed = new DOMParser().parseFromString(plan.html, "text/html");
+
+    expect(parsed.querySelectorAll("base").length).toBe(0);
+    const metas = Array.from(parsed.querySelectorAll("meta"));
+    expect(metas.length).toBe(1);
+    expect(metas[0].getAttribute("http-equiv")).toBe("Content-Security-Policy");
+    expect(metas[0].getAttribute("content")).toContain("default-src 'none'");
+    expect(metas[0].getAttribute("content")).not.toContain("default-src *");
+  });
+
+  it("handles CSS image-set() bare strings and CSS escape bypasses", async () => {
+    const token = "c".repeat(48);
+    const resolveArtifactUrl = vi.fn(async (resolvedPath: string) => {
+      return `http://127.0.0.1:43212/${token}/files/${encodeURIComponent(resolvedPath)}`;
+    });
+
+    const html = [
+      "<style>",
+      '.a { background-image: image-set("a.png" 1x, "https://evil.test/b.png" 2x); }',
+      ".b { background-image: \\75\\72\\6c(https://evil.test/x.png); }",
+      '.c { background-image: \\69\\6d\\61\\67\\65-set("https://evil.test/y.png" 1x); }',
+      '\\@import "https://evil.test/z.css";',
+      "</style>",
+    ].join("");
+
+    const plan = planHtmlPreviewImages(html, "/repo/index.html", "/repo");
+    expect(plan.hasRemoteContent).toBe(true);
+    expect(plan.pendingPaths).toEqual(["/repo/a.png"]);
+
+    const rewritten = await resolveHtmlPreviewImages(plan, "/repo", resolveArtifactUrl);
+    const parsed = new DOMParser().parseFromString(rewritten, "text/html");
+    const css = parsed.querySelector("style")?.textContent ?? "";
+
+    expect(css).toContain(encodeURIComponent("/repo/a.png"));
+    expect(css).not.toContain("evil.test");
+  });
 });

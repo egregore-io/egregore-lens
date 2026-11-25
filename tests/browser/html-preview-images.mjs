@@ -1,10 +1,12 @@
 // Real Chromium verification for T-145 ("HTML file preview does not load relative images"):
-// Mounts the real FileViewer against a real createArtifactServerRegistry HTTP server in
-// Playwright Chromium and verifies:
-//   1. Relative .png, .gif, .svg images inside projectRoot load (naturalWidth > 0).
-//   2. Escaping ../outside.png, symlink-out escape-link.png, cross-root symlink, and file:///...
-//      are refused (naturalWidth === 0).
-//   3. <script> inside the HTML does NOT execute (sandbox="" stays empty).
+// Mounts the real FileViewer against a real ephemeral-port createArtifactServerRegistry HTTP server
+// in Playwright Chromium and verifies:
+//   1. Ephemeral port + per-root capability token + image-only mode.
+//   2. Relative .png, .gif, .svg, <svg><image>, <video poster>, CSS image-set() load.
+//   3. Escaping ../outside.png, symlink-out, cross-root symlink, dotfile, file:///...,
+//      <meta http-equiv="refresh">, <base>, CSS escapes, and probing another localhost port
+//      are refused/blocked by pinned CSP (never 127.0.0.1:*).
+//   4. <script> inside the HTML does NOT execute (sandbox="" stays empty).
 //
 // Run: node tests/browser/html-preview-images.mjs
 import assert from "node:assert/strict";
@@ -26,12 +28,6 @@ const fixture = join(root, "tests/browser/fixtures/html-preview-images");
 const out = await mkdtemp(join(tmpdir(), "lens-html-preview-build-"));
 const workspace = await mkdtemp(join(tmpdir(), "lens-html-preview-fs-"));
 
-const ARTIFACT_PORT = 17742;
-const ARTIFACT_ORIGIN = `http://127.0.0.1:${ARTIFACT_PORT}`;
-const FIXTURE_PORT = 17743;
-const ORIGIN = `http://127.0.0.1:${FIXTURE_PORT}`;
-const REMOTE_PORT = 17744;
-const REMOTE_ORIGIN = `http://127.0.0.1:${REMOTE_PORT}`;
 const TYPES = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -74,36 +70,16 @@ await writeFile(join(docsDir, "local.png"), PNG_1X1);
 await writeFile(join(docsDir, "anim.gif"), GIF_1X1);
 await writeFile(join(assetsDir, "icon.svg"), SVG_24);
 await writeFile(join(docsDir, ".secret.png"), PNG_1X1);
+await writeFile(join(docsDir, "secret.js"), "console.log('nope');");
 await writeFile(outsidePng, PNG_1X1);
 await writeFile(otherProjectPng, PNG_1X1);
 await symlink(outsidePng, join(docsDir, "escape-link.png"));
 await symlink(otherProjectPng, join(docsDir, "other-project-link.png"));
 
-const htmlPath = join(docsDir, "preview.html");
-const htmlContents = `<!DOCTYPE html>
-<html>
-  <body>
-    <h1>Preview</h1>
-    <img id="ok-png" src="./local.png" alt="ok-png">
-    <img id="ok-gif" src="anim.gif" alt="ok-gif">
-    <img id="ok-svg" src="../assets/icon.svg" alt="ok-svg">
-    <img id="bad-dotfile" src="./.secret.png" alt="bad-dotfile">
-    <img id="bad-escape" src="../../outside.png" alt="bad-escape">
-    <img id="bad-symlink" src="./escape-link.png" alt="bad-symlink">
-    <img id="bad-cross-root" src="./other-project-link.png" alt="bad-cross-root">
-    <img id="bad-file-uri" src="file://${outsidePng}" alt="bad-file-uri">
-    <img id="remote-img" src="${REMOTE_ORIGIN}/remote.png" alt="remote-img">
-    <script>
-      window.__ran = true;
-      document.body.setAttribute("data-script-ran", "yes");
-    </script>
-  </body>
-</html>`;
-await writeFile(htmlPath, htmlContents, "utf8");
-
-const registry = createArtifactServerRegistry({ projectPort: ARTIFACT_PORT });
-registry.registerRoot("project", projectRoot);
-registry.registerRoot("project", otherProjectRoot);
+// Ephemeral port by default!
+const registry = createArtifactServerRegistry();
+const projectReg = registry.registerRoot("project", projectRoot, { mode: "images" });
+registry.registerRoot("project", otherProjectRoot, { mode: "images" });
 
 const failures = [];
 let cases = 0;
@@ -118,8 +94,23 @@ const check = (label, fn) => {
 
 let fixtureServer = null;
 let remoteServer = null;
+let probeServer = null;
+const probeHits = [];
+
+async function listenEphemeral(server) {
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  return server.address().port;
+}
+
 try {
-  await registry.start("project");
+  const { port: artifactPort } = await registry.start("project");
+  const ARTIFACT_ORIGIN = `http://127.0.0.1:${artifactPort}`;
 
   remoteServer = http.createServer((req, res) => {
     if (req.url === "/remote.png") {
@@ -130,13 +121,57 @@ try {
     res.writeHead(404);
     res.end();
   });
-  await new Promise((resolve, reject) => {
-    remoteServer.once("error", reject);
-    remoteServer.listen(REMOTE_PORT, "127.0.0.1", () => {
-      remoteServer.off("error", reject);
-      resolve();
-    });
+  const remotePort = await listenEphemeral(remoteServer);
+  const REMOTE_ORIGIN = `http://127.0.0.1:${remotePort}`;
+
+  // Separate localhost port to verify pinned CSP blocks cross-port localhost probing.
+  probeServer = http.createServer((req, res) => {
+    probeHits.push(req.url || "/");
+    res.writeHead(200, { "content-type": "image/png", "content-length": PNG_1X1.length });
+    res.end(PNG_1X1);
   });
+  const probePort = await listenEphemeral(probeServer);
+  const PROBE_ORIGIN = `http://127.0.0.1:${probePort}`;
+
+  const htmlPath = join(docsDir, "preview.html");
+  const htmlContents = `<!DOCTYPE html>
+<html>
+  <head>
+    <meta http-equiv="refresh" content="0;url=${PROBE_ORIGIN}/refresh">
+    <base href="${PROBE_ORIGIN}/">
+    <meta http-equiv="Content-Security-Policy" content="default-src *">
+    <style>
+      .iset { width: 10px; height: 10px; background-image: image-set("./local.png" 1x, "${PROBE_ORIGIN}/iset.png" 2x); }
+      .esc { width: 10px; height: 10px; background-image: \\75\\72\\6c(${PROBE_ORIGIN}/escaped.png); }
+    </style>
+  </head>
+  <body>
+    <h1>Preview</h1>
+    <img id="ok-png" src="./local.png" alt="ok-png">
+    <img id="ok-gif" src="anim.gif" alt="ok-gif">
+    <img id="ok-svg" src="../assets/icon.svg" alt="ok-svg">
+    <svg width="24" height="24">
+      <image id="svg-local" href="./local.png" width="24" height="24"/>
+      <image id="svg-remote" xlink:href="${PROBE_ORIGIN}/svg.png" width="24" height="24"/>
+    </svg>
+    <video id="vid-local" poster="./local.png"></video>
+    <video id="vid-remote" poster="${PROBE_ORIGIN}/poster.png"></video>
+    <input id="inp-remote" type="image" src="${PROBE_ORIGIN}/input.png">
+    <div id="css-iset" class="iset"></div>
+    <div id="css-esc" class="esc"></div>
+    <img id="bad-dotfile" src="./.secret.png" alt="bad-dotfile">
+    <img id="bad-escape" src="../../outside.png" alt="bad-escape">
+    <img id="bad-symlink" src="./escape-link.png" alt="bad-symlink">
+    <img id="bad-cross-root" src="./other-project-link.png" alt="bad-cross-root">
+    <img id="bad-file-uri" src="file://${outsidePng}" alt="bad-file-uri">
+    <img id="remote-img" src="${REMOTE_ORIGIN}/remote.png" alt="remote-img">
+    <script>
+      window.__ran = true;
+      document.body.setAttribute("data-script-ran", "yes");
+    </script>
+  </body>
+</html>`;
+  await writeFile(htmlPath, htmlContents, "utf8");
 
   await build({
     configFile: false,
@@ -157,7 +192,7 @@ try {
 
   fixtureServer = http.createServer(async (req, res) => {
     try {
-      const reqUrl = new URL(req.url || "/", ORIGIN);
+      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
       const body = await readFile(join(out, decodeURIComponent(reqUrl.pathname)));
       res.writeHead(200, { "content-type": TYPES[extname(reqUrl.pathname)] ?? "application/octet-stream" });
       res.end(body);
@@ -166,38 +201,33 @@ try {
       res.end();
     }
   });
-  await new Promise((resolve, reject) => {
-    fixtureServer.once("error", reject);
-    fixtureServer.listen(FIXTURE_PORT, "127.0.0.1", () => {
-      fixtureServer.off("error", reject);
-      resolve();
-    });
-  });
+  const fixturePort = await listenEphemeral(fixtureServer);
+  const ORIGIN = `http://127.0.0.1:${fixturePort}`;
 
   const browser = await chromium.launch({ headless: true, timeout: 20_000 });
   try {
     const page = await browser.newPage({ viewport: { width: 960, height: 900 } });
     page.setDefaultTimeout(10_000);
 
-    await page.exposeFunction("__registerArtifactRoot", async (scope, rootPath) => {
-      const registration = registry.registerRoot(scope, rootPath);
-      await registry.start(scope);
-      return registration;
+    await page.exposeFunction("__registerArtifactRoot", async (scope, rootPath, options) => {
+      const registration = registry.registerRoot(scope, rootPath, options);
+      const started = await registry.start(scope);
+      return { ...registration, port: started.port };
     });
 
-    await page.exposeFunction("__artifactUrlForPath", (scope, filePath, rootPath) => {
-      return registry.urlForPath(scope, filePath, rootPath);
+    await page.exposeFunction("__artifactUrlForPath", (scope, filePath, rootPath, options) => {
+      return registry.urlForPath(scope, filePath, rootPath, options);
     });
 
     await page.addInitScript(
       ({ htmlPath: p, htmlContents: c, projectRoot: r }) => {
         window.__FIXTURE__ = { htmlPath: p, htmlContents: c, projectRoot: r };
         window.lensElectron = {
-          registerArtifactRoot(scope, rootPath) {
-            return window.__registerArtifactRoot(scope, rootPath);
+          registerArtifactRoot(scope, rootPath, options) {
+            return window.__registerArtifactRoot(scope, rootPath, options);
           },
-          artifactUrlForPath(scope, filePath, rootPath) {
-            return window.__artifactUrlForPath(scope, filePath, rootPath);
+          artifactUrlForPath(scope, filePath, rootPath, options) {
+            return window.__artifactUrlForPath(scope, filePath, rootPath, options);
           },
         };
       },
@@ -219,21 +249,30 @@ try {
     const iframeEl = page.locator("iframe.html-file-preview");
     await iframeEl.waitFor({ state: "visible" });
 
-    // Wait for srcdoc to be populated after async artifact resolution.
     await page.waitForFunction(() => {
       const el = document.querySelector("iframe.html-file-preview");
       return Boolean(el && el.getAttribute("srcdoc"));
     });
 
     const sandboxAttr = await iframeEl.getAttribute("sandbox");
+    const srcdoc = (await iframeEl.getAttribute("srcdoc")) ?? "";
+    const expectedPrefix = `${ARTIFACT_ORIGIN}/${projectReg.token}/files/`;
+
+    check("artifact server uses ephemeral port + capability token", () => {
+      assert.ok(artifactPort > 0 && artifactPort !== 17632, `port=${artifactPort}`);
+      assert.match(projectReg.token, /^[a-f0-9]{48}$/);
+    });
     check('iframe sandbox attribute stays empty ("")', () => {
       assert.equal(sandboxAttr, "");
+    });
+    check("CSP img-src is strictly pinned to token prefix (never 127.0.0.1:*)", () => {
+      assert.ok(!srcdoc.includes("127.0.0.1:*"), "must never emit wildcard 127.0.0.1:*");
+      assert.ok(srcdoc.includes(`img-src ${expectedPrefix} data:;`), `unexpected CSP in srcdoc: ${srcdoc.slice(0, 300)}`);
     });
 
     const frame = page.frameLocator("iframe.html-file-preview");
     await frame.locator("h1").waitFor({ state: "visible" });
 
-    // Wait until the 3 valid local images have loaded in Chromium.
     for (const id of ["ok-png", "ok-gif", "ok-svg"]) {
       await frame.locator(`#${id}`).waitFor({ state: "attached" });
     }
@@ -274,6 +313,15 @@ try {
         okPng: imgInfo("ok-png"),
         okGif: imgInfo("ok-gif"),
         okSvg: imgInfo("ok-svg"),
+        svgLocalHref: document.getElementById("svg-local")?.getAttribute("href") ?? null,
+        svgRemoteHref: document.getElementById("svg-remote")?.getAttribute("xlink:href") ?? null,
+        vidLocalPoster: document.getElementById("vid-local")?.getAttribute("poster") ?? null,
+        vidRemotePoster: document.getElementById("vid-remote")?.getAttribute("poster") ?? null,
+        inpRemoteSrc: document.getElementById("inp-remote")?.getAttribute("src") ?? null,
+        baseCount: document.querySelectorAll("base").length,
+        refreshCount: Array.from(document.querySelectorAll("meta[http-equiv]")).filter(
+          (m) => (m.getAttribute("http-equiv") || "").toLowerCase() === "refresh",
+        ).length,
         badDotfile: imgInfo("bad-dotfile"),
         badEscape: imgInfo("bad-escape"),
         badSymlink: imgInfo("bad-symlink"),
@@ -286,7 +334,13 @@ try {
     });
 
     const dotfileHttpRes = await fetch(
-      `${ARTIFACT_ORIGIN}/files/${encodeURIComponent(join(docsDir, ".secret.png"))}?root=${encodeURIComponent(projectRoot)}`,
+      `${expectedPrefix}${encodeURIComponent(join(docsDir, ".secret.png"))}`,
+    );
+    const tokenlessHttpRes = await fetch(
+      `${ARTIFACT_ORIGIN}/files/${encodeURIComponent(join(docsDir, "local.png"))}`,
+    );
+    const jsHttpRes = await fetch(
+      `${expectedPrefix}${encodeURIComponent(join(docsDir, "secret.js"))}`,
     );
 
     check("local relative .png loads (naturalWidth > 0)", () => {
@@ -298,10 +352,26 @@ try {
     check("local relative .svg loads (naturalWidth > 0)", () => {
       assert.ok(report.okSvg.naturalWidth > 0, JSON.stringify(report.okSvg));
     });
-    check("dotfile ./.secret.png is refused (naturalWidth === 0, HTTP 403)", () => {
+    check("<svg><image>, <video poster>, <input type=image> rewritten/stripped", () => {
+      assert.ok(report.svgLocalHref?.startsWith(expectedPrefix), `svgLocalHref=${report.svgLocalHref}`);
+      assert.equal(report.svgRemoteHref, null);
+      assert.ok(report.vidLocalPoster?.startsWith(expectedPrefix), `vidLocalPoster=${report.vidLocalPoster}`);
+      assert.equal(report.vidRemotePoster, null);
+      assert.equal(report.inpRemoteSrc, null);
+    });
+    check("<meta http-equiv=refresh> and <base> stripped", () => {
+      assert.equal(report.baseCount, 0);
+      assert.equal(report.refreshCount, 0);
+    });
+    check("other localhost port received zero probe requests", () => {
+      assert.deepEqual(probeHits, []);
+    });
+    check("dotfile ./.secret.png, tokenless /files/, and .js refused with 403", () => {
       assert.equal(report.badDotfile.naturalWidth, 0, JSON.stringify(report.badDotfile));
       assert.equal(report.badDotfile.src, null);
       assert.equal(dotfileHttpRes.status, 403);
+      assert.equal(tokenlessHttpRes.status, 403);
+      assert.equal(jsHttpRes.status, 403);
     });
     check("escaping ../../outside.png is refused (naturalWidth === 0)", () => {
       assert.equal(report.badEscape.naturalWidth, 0, JSON.stringify(report.badEscape));
@@ -365,13 +435,16 @@ try {
     await browser.close();
   }
 } finally {
+  if (probeServer) {
+    await new Promise((resolve) => probeServer.close(resolve));
+  }
   if (remoteServer) {
     await new Promise((resolve) => remoteServer.close(resolve));
   }
   if (fixtureServer) {
     await new Promise((resolve) => fixtureServer.close(resolve));
   }
-  await registry.stop("project");
+  await registry.stopAll();
   await rm(out, { recursive: true, force: true });
   await rm(workspace, { recursive: true, force: true });
 }

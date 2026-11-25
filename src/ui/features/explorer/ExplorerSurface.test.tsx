@@ -204,7 +204,7 @@ describe("ExplorerSurface file-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "smoke-test.pdf" }));
 
     await waitFor(() => expect(openFile).toHaveBeenCalled());
-    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo", undefined);
     expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
       openFile.mock.invocationCallOrder[0],
     );
@@ -241,7 +241,7 @@ describe("ExplorerSurface file-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "preview.html" }));
 
     await waitFor(() => expect(openFile).toHaveBeenCalled());
-    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo", { mode: "images" });
     expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
       openFile.mock.invocationCallOrder[0],
     );
@@ -286,8 +286,45 @@ describe("ExplorerSurface file-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "page.html" }));
 
     await waitFor(() => expect(openFile).toHaveBeenCalled());
-    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/home/user/work");
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/home/user/work", { mode: "images" });
     expect(registerArtifactRoot).not.toHaveBeenCalledWith("project", "/home/user");
+  });
+
+  it("refuses registering broad/system directories like /tmp or /etc for HTML preview", async () => {
+    mockTree = {
+      name: "tmp",
+      path: "/tmp",
+      is_dir: true,
+      children: [
+        {
+          name: "loose.html",
+          path: "/tmp/loose.html",
+          is_dir: false,
+        },
+      ],
+    };
+
+    render(
+      <ExplorerSurface
+        contract={{
+          capabilities: {
+            layout: {
+              available: true,
+              openSurface,
+            },
+            scaffold: {
+              available: false,
+            },
+          },
+        } as never}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "loose.html" }));
+
+    await waitFor(() => expect(openFile).toHaveBeenCalled());
+    expect(registerArtifactRoot).not.toHaveBeenCalled();
   });
 
   it("routes the new-file-tab affordance to explorer draft state", () => {

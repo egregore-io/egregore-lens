@@ -15,6 +15,11 @@ type RefDecision =
   | { kind: "refuse" }
   | { kind: "resolve"; resolvedPath: string };
 
+type RewriteOutcome =
+  | { kind: "preserve" }
+  | { kind: "refuse" }
+  | { kind: "replace"; url: string };
+
 export interface HtmlPreviewImagePlanOptions {
   readonly allowRemote?: boolean;
 }
@@ -31,22 +36,23 @@ export interface HtmlPreviewImagePlan {
   readonly blockedRemoteCount: number;
 }
 
-const CSP_BLOCK_REMOTE =
-  "default-src 'none'; img-src http://127.0.0.1:* data:; style-src 'unsafe-inline'; font-src data:;";
-const CSP_ALLOW_REMOTE_IMAGES =
-  "default-src 'none'; img-src http://127.0.0.1:* data: https: http:; style-src 'unsafe-inline'; font-src data:;";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
 
 const DEFAULT_RESOLVER: ArtifactUrlResolver = (resolvedPath, projectRoot) =>
-  artifactUrlForPath("project", resolvedPath, projectRoot);
+  artifactUrlForPath("project", resolvedPath, projectRoot, { mode: "images" });
 
 /**
  * Synchronously inspects an HTML document for image and remote references in:
- * - <img src>, <img srcset>, <source srcset>, <source src>
- * - inline style="..." CSS url(...), <style> CSS url(...)
- * - <link href>, <video src|poster>, <audio src>, <iframe src>
+ * - <img src>, <img srcset>, <source srcset>
+ * - <svg><image href="..." xlink:href="...">
+ * - <input type="image" src="...">
+ * - <video poster="...">
+ * - inline style="..." and <style> blocks (url(), image-set(), @import, CSS escapes)
+ * - <link href>, <source src>, <video src>, <audio src>, <iframe src>
  *
- * Always injects a strict Content-Security-Policy <meta> tag as the first child of <head>.
- * By default (`allowRemote: false`), remote http:/https: references are blocked and stripped.
+ * Strips <meta http-equiv="refresh">, <base>, and existing CSP <meta> tags before injecting
+ * a strict Content-Security-Policy <meta> tag as the first child of <head> with img-src
+ * pinned strictly to resolved artifact prefixes (never 127.0.0.1:*).
  */
 export function planHtmlPreviewImages(
   contents: string,
@@ -96,7 +102,8 @@ export function planHtmlPreviewImages(
       blockedRemoteCount += nonImageRemoteCount;
     }
   }
-  injectCspMeta(doc, allowRemote);
+  sanitizeDocumentHead(doc);
+  injectCspMeta(doc, allowRemote, []);
 
   const pendingPaths = Array.from(pendingSet);
   const syncHtml = pendingPaths.length === 0 ? serializeDocument(doc) : "";
@@ -116,8 +123,8 @@ export function planHtmlPreviewImages(
 /**
  * Resolves all pending in-root local image paths through the artifact server and returns
  * the rewritten HTML string. Any path rejected by the artifact server (e.g. symlink outside
- * projectRoot, dotfile, missing file, non-file, or unavailable bridge) is cleanly stripped
- * without rejecting the returned promise.
+ * projectRoot, dotfile, missing file, non-file, disallowed MIME, or unavailable bridge) is
+ * cleanly stripped without rejecting the returned promise.
  */
 export async function resolveHtmlPreviewImages(
   plan: HtmlPreviewImagePlan,
@@ -132,7 +139,7 @@ export async function resolveHtmlPreviewImages(
   if (projectRoot) {
     if (resolveArtifactUrl === DEFAULT_RESOLVER) {
       try {
-        await registerArtifactRoot("project", projectRoot);
+        await registerArtifactRoot("project", projectRoot, { mode: "images" });
       } catch {
         // Non-Electron hosts do not expose the artifact server bridge; continue so per-path
         // resolution strips local refs cleanly without throwing.
@@ -155,14 +162,40 @@ export async function resolveHtmlPreviewImages(
     }
   }
 
+  const artifactPrefixes = collectArtifactPrefixes(resolvedUrls.values());
+
   const doc = new DOMParser().parseFromString(plan.originalContents, "text/html");
   applyRewrites(
     doc,
     (rawUrl) => classifyImageUrl(rawUrl, plan.htmlPath, projectRoot, plan.allowRemote),
     resolvedUrls,
   );
-  injectCspMeta(doc, plan.allowRemote);
+  sanitizeDocumentHead(doc);
+  injectCspMeta(doc, plan.allowRemote, artifactPrefixes);
   return serializeDocument(doc);
+}
+
+function collectArtifactPrefixes(urls: Iterable<string>): string[] {
+  const prefixes = new Set<string>();
+  for (const url of urls) {
+    const prefix = extractArtifactPrefix(url);
+    if (prefix) prefixes.add(prefix);
+  }
+  return Array.from(prefixes).sort();
+}
+
+function extractArtifactPrefix(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || !parsed.port) {
+      return null;
+    }
+    const match = /^(\/[^/]+\/files\/)/.exec(parsed.pathname);
+    if (!match) return null;
+    return `http://127.0.0.1:${parsed.port}${match[1]}`;
+  } catch {
+    return null;
+  }
 }
 
 function applyRewrites(
@@ -170,7 +203,7 @@ function applyRewrites(
   classify: (rawUrl: string) => RefDecision,
   resolvedUrls: ReadonlyMap<string, string> | null,
 ): void {
-  const resolveOutcome = (rawUrl: string): { kind: "preserve" } | { kind: "refuse" } | { kind: "replace"; url: string } => {
+  const resolveOutcome = (rawUrl: string): RewriteOutcome => {
     const decision = classify(rawUrl);
     if (decision.kind === "preserve" || decision.kind === "remote-allowed") {
       return { kind: "preserve" };
@@ -184,15 +217,7 @@ function applyRewrites(
   };
 
   for (const img of Array.from(doc.querySelectorAll("img"))) {
-    if (img.hasAttribute("src")) {
-      const rawSrc = img.getAttribute("src") ?? "";
-      const outcome = resolveOutcome(rawSrc);
-      if (outcome.kind === "refuse") {
-        img.removeAttribute("src");
-      } else if (outcome.kind === "replace") {
-        img.setAttribute("src", outcome.url);
-      }
-    }
+    rewriteUrlAttribute(img, "src", resolveOutcome);
     if (img.hasAttribute("srcset")) {
       rewriteSrcsetAttribute(img, resolveOutcome);
     }
@@ -200,6 +225,21 @@ function applyRewrites(
 
   for (const source of Array.from(doc.querySelectorAll("source[srcset]"))) {
     rewriteSrcsetAttribute(source, resolveOutcome);
+  }
+
+  for (const svgImage of Array.from(doc.querySelectorAll("image"))) {
+    rewriteUrlAttribute(svgImage, "href", resolveOutcome);
+    rewriteXlinkHrefAttribute(svgImage, resolveOutcome);
+  }
+
+  for (const input of Array.from(doc.querySelectorAll("input"))) {
+    if ((input.getAttribute("type") ?? "").trim().toLowerCase() === "image") {
+      rewriteUrlAttribute(input, "src", resolveOutcome);
+    }
+  }
+
+  for (const video of Array.from(doc.querySelectorAll("video[poster]"))) {
+    rewriteUrlAttribute(video, "poster", resolveOutcome);
   }
 
   for (const styled of Array.from(doc.querySelectorAll("[style]"))) {
@@ -219,9 +259,48 @@ function applyRewrites(
   }
 }
 
+function rewriteUrlAttribute(
+  element: Element,
+  attrName: string,
+  resolveOutcome: (rawUrl: string) => RewriteOutcome,
+): void {
+  if (!element.hasAttribute(attrName)) return;
+  const raw = element.getAttribute(attrName) ?? "";
+  const outcome = resolveOutcome(raw);
+  if (outcome.kind === "refuse") {
+    element.removeAttribute(attrName);
+  } else if (outcome.kind === "replace") {
+    element.setAttribute(attrName, outcome.url);
+  }
+}
+
+function rewriteXlinkHrefAttribute(
+  element: Element,
+  resolveOutcome: (rawUrl: string) => RewriteOutcome,
+): void {
+  const hasNs = element.hasAttributeNS(XLINK_NS, "href");
+  const hasPrefixed = element.hasAttribute("xlink:href");
+  if (!hasNs && !hasPrefixed) return;
+
+  const raw = hasNs
+    ? (element.getAttributeNS(XLINK_NS, "href") ?? "")
+    : (element.getAttribute("xlink:href") ?? "");
+  const outcome = resolveOutcome(raw);
+  if (outcome.kind === "refuse") {
+    if (hasNs) element.removeAttributeNS(XLINK_NS, "href");
+    if (hasPrefixed) element.removeAttribute("xlink:href");
+  } else if (outcome.kind === "replace") {
+    if (hasNs) {
+      element.setAttributeNS(XLINK_NS, "xlink:href", outcome.url);
+    } else {
+      element.setAttribute("xlink:href", outcome.url);
+    }
+  }
+}
+
 function rewriteSrcsetAttribute(
   element: Element,
-  resolveOutcome: (rawUrl: string) => { kind: "preserve" } | { kind: "refuse" } | { kind: "replace"; url: string },
+  resolveOutcome: (rawUrl: string) => RewriteOutcome,
 ): void {
   const raw = element.getAttribute("srcset") ?? "";
   const candidates = parseSrcset(raw);
@@ -271,7 +350,6 @@ function parseSrcset(input: string): SrcsetCandidate[] {
     }
     let url = input.slice(urlStart, i);
 
-    // If URL ends with a comma, it has no descriptor (e.g. "a.png, b.png").
     if (url.endsWith(",")) {
       url = url.replace(/,+$/, "");
       if (url.length > 0) {
@@ -310,9 +388,10 @@ function parseSrcset(input: string): SrcsetCandidate[] {
 }
 
 function rewriteCssUrls(
-  css: string,
-  resolveOutcome: (rawUrl: string) => { kind: "preserve" } | { kind: "refuse" } | { kind: "replace"; url: string },
+  rawCss: string,
+  resolveOutcome: (rawUrl: string) => RewriteOutcome,
 ): string {
+  const css = normalizeCssEscapes(rawCss);
   let out = "";
   let i = 0;
   const len = css.length;
@@ -327,96 +406,56 @@ function rewriteCssUrls(
       continue;
     }
 
-    // Preserve standalone quoted strings outside url(...).
+    // Preserve standalone quoted strings outside url()/image-set()/@import.
     if (css[i] === '"' || css[i] === "'") {
-      const quote = css[i];
-      const start = i;
-      i += 1;
-      while (i < len) {
-        if (css[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (css[i] === quote) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      out += css.slice(start, i);
+      const end = consumeCssStringEnd(css, i);
+      out += css.slice(i, end);
+      i = end;
       continue;
     }
 
-    // Match url( case-insensitively when not preceded by an identifier character.
+    // Handle @import rules (strip after inspecting URL so remote/escaped @import cannot leak).
     if (
-      (css[i] === "u" || css[i] === "U") &&
-      (css[i + 1] === "r" || css[i + 1] === "R") &&
-      (css[i + 2] === "l" || css[i + 2] === "L") &&
-      css[i + 3] === "(" &&
-      (i === 0 || !/[A-Za-z0-9_-]/.test(css[i - 1]))
+      css[i] === "@" &&
+      css.slice(i + 1, i + 7).toLowerCase() === "import" &&
+      (i + 7 >= len || isAsciiWhitespace(css[i + 7]) || css[i + 7] === '"' || css[i + 7] === "'")
     ) {
-      const tokenStart = i;
-      i += 4;
-      while (i < len && isAsciiWhitespace(css[i])) {
-        i += 1;
-      }
+      const importEnd = consumeCssAtImportRule(css, i, resolveOutcome);
+      i = importEnd;
+      continue;
+    }
 
-      let rawUrl = "";
-      let valid = false;
-
-      if (i < len && (css[i] === '"' || css[i] === "'")) {
-        const quote = css[i];
-        i += 1;
-        while (i < len) {
-          if (css[i] === "\\" && i + 1 < len) {
-            rawUrl += css[i + 1];
-            i += 2;
-            continue;
-          }
-          if (css[i] === quote) {
-            i += 1;
-            break;
-          }
-          rawUrl += css[i];
-          i += 1;
-        }
-        while (i < len && isAsciiWhitespace(css[i])) {
-          i += 1;
-        }
-        if (i < len && css[i] === ")") {
-          i += 1;
-          valid = true;
-        }
-      } else {
-        const urlStart = i;
-        while (i < len && css[i] !== ")") {
-          if (css[i] === "\\" && i + 1 < len) {
-            i += 2;
-            continue;
-          }
-          i += 1;
-        }
-        if (i < len && css[i] === ")") {
-          rawUrl = css.slice(urlStart, i).trim();
-          i += 1;
-          valid = true;
-        }
-      }
-
-      const originalToken = css.slice(tokenStart, i);
-      if (!valid) {
-        out += originalToken;
+    // Match image-set( or -webkit-image-set( case-insensitively when not preceded by an ident char.
+    const imageSetMatch = matchCssFunctionAt(css, i, "image-set") ?? matchCssFunctionAt(css, i, "-webkit-image-set");
+    if (imageSetMatch) {
+      const { fnName, argsStart } = imageSetMatch;
+      const closeIndex = findMatchingParen(css, argsStart);
+      if (closeIndex !== -1) {
+        const inner = css.slice(argsStart, closeIndex);
+        out += rewriteCssImageSet(fnName, inner, resolveOutcome);
+        i = closeIndex + 1;
         continue;
       }
+    }
 
-      const outcome = resolveOutcome(rawUrl);
-      if (outcome.kind === "preserve") {
-        out += originalToken;
-      } else if (outcome.kind === "refuse") {
-        out += "none";
-      } else {
-        out += `url("${escapeCssDoubleQuoted(outcome.url)}")`;
+    // Match url( case-insensitively when not preceded by an identifier character.
+    const urlMatch = matchCssFunctionAt(css, i, "url");
+    if (urlMatch) {
+      const parsed = parseCssUrlToken(css, i);
+      if (parsed.valid) {
+        const outcome = resolveOutcome(decodeCssEscapes(parsed.rawUrl));
+        if (outcome.kind === "preserve") {
+          out += css.slice(i, parsed.end);
+        } else if (outcome.kind === "refuse") {
+          out += "none";
+        } else {
+          out += `url("${escapeCssDoubleQuoted(outcome.url)}")`;
+        }
+        i = parsed.end;
+        continue;
       }
+      out += css.slice(i, parsed.end);
+      i = parsed.end;
       continue;
     }
 
@@ -425,6 +464,342 @@ function rewriteCssUrls(
   }
 
   return out;
+}
+
+function matchCssFunctionAt(
+  css: string,
+  index: number,
+  name: string,
+): { fnName: string; argsStart: number } | null {
+  if (index > 0 && /[A-Za-z0-9_-]/.test(css[index - 1])) {
+    return null;
+  }
+  const end = index + name.length;
+  if (end >= css.length || css[end] !== "(") return null;
+  const slice = css.slice(index, end);
+  if (slice.toLowerCase() !== name) return null;
+  return { fnName: slice, argsStart: end + 1 };
+}
+
+function consumeCssAtImportRule(
+  css: string,
+  start: number,
+  resolveOutcome: (rawUrl: string) => RewriteOutcome,
+): number {
+  const len = css.length;
+  let i = start + 7; // after "@import"
+  while (i < len && isAsciiWhitespace(css[i])) i += 1;
+
+  if (i < len && (css[i] === '"' || css[i] === "'")) {
+    const strEnd = consumeCssStringEnd(css, i);
+    const raw = extractCssStringInner(css.slice(i, strEnd));
+    resolveOutcome(decodeCssEscapes(raw));
+    i = strEnd;
+  } else if (matchCssFunctionAt(css, i, "url")) {
+    const parsed = parseCssUrlToken(css, i);
+    if (parsed.valid) {
+      resolveOutcome(decodeCssEscapes(parsed.rawUrl));
+    }
+    i = parsed.end;
+  }
+
+  // Advance to terminating ';' (or end of rule).
+  while (i < len) {
+    if (css[i] === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (css[i] === '"' || css[i] === "'") {
+      i = consumeCssStringEnd(css, i);
+      continue;
+    }
+    if (css[i] === ";") {
+      return i + 1;
+    }
+    if (css[i] === "}") {
+      return i;
+    }
+    i += 1;
+  }
+  return len;
+}
+
+function rewriteCssImageSet(
+  fnName: string,
+  inner: string,
+  resolveOutcome: (rawUrl: string) => RewriteOutcome,
+): string {
+  const items = splitCssTopLevelComma(inner);
+  const kept: string[] = [];
+
+  for (const rawItem of items) {
+    const trimmed = rawItem.trim();
+    if (!trimmed) continue;
+
+    if (trimmed[0] === '"' || trimmed[0] === "'") {
+      const strEnd = consumeCssStringEnd(trimmed, 0);
+      const rawUrl = decodeCssEscapes(extractCssStringInner(trimmed.slice(0, strEnd)));
+      const rest = trimmed.slice(strEnd);
+      const outcome = resolveOutcome(rawUrl);
+      if (outcome.kind === "preserve") {
+        kept.push(trimmed);
+      } else if (outcome.kind === "replace") {
+        kept.push(`"${escapeCssDoubleQuoted(outcome.url)}"${rest}`);
+      }
+      // "refuse": omit candidate from image-set()
+      continue;
+    }
+
+    if (matchCssFunctionAt(trimmed, 0, "url")) {
+      const parsed = parseCssUrlToken(trimmed, 0);
+      if (parsed.valid) {
+        const rawUrl = decodeCssEscapes(parsed.rawUrl);
+        const rest = trimmed.slice(parsed.end);
+        const outcome = resolveOutcome(rawUrl);
+        if (outcome.kind === "preserve") {
+          kept.push(trimmed);
+        } else if (outcome.kind === "replace") {
+          kept.push(`url("${escapeCssDoubleQuoted(outcome.url)}")${rest}`);
+        }
+        continue;
+      }
+    }
+
+    kept.push(rewriteCssUrls(trimmed, resolveOutcome));
+  }
+
+  if (kept.length === 0) {
+    return "none";
+  }
+  return `${fnName}(${kept.join(", ")})`;
+}
+
+function splitCssTopLevelComma(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    if (input[i] === "/" && input[i + 1] === "*") {
+      const end = input.indexOf("*/", i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (input[i] === '"' || input[i] === "'") {
+      i = consumeCssStringEnd(input, i);
+      continue;
+    }
+    if (input[i] === "(") {
+      depth += 1;
+    } else if (input[i] === ")" && depth > 0) {
+      depth -= 1;
+    } else if (input[i] === "," && depth === 0) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+    i += 1;
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function findMatchingParen(css: string, startAfterOpen: number): number {
+  let depth = 1;
+  let i = startAfterOpen;
+  const len = css.length;
+  while (i < len) {
+    if (css[i] === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    if (css[i] === '"' || css[i] === "'") {
+      i = consumeCssStringEnd(css, i);
+      continue;
+    }
+    if (css[i] === "(") {
+      depth += 1;
+    } else if (css[i] === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function parseCssUrlToken(
+  css: string,
+  tokenStart: number,
+): { valid: boolean; rawUrl: string; end: number } {
+  const len = css.length;
+  let i = tokenStart + 4; // after "url("
+  while (i < len && isAsciiWhitespace(css[i])) {
+    i += 1;
+  }
+
+  let rawUrl = "";
+  let valid = false;
+
+  if (i < len && (css[i] === '"' || css[i] === "'")) {
+    const strEnd = consumeCssStringEnd(css, i);
+    rawUrl = extractCssStringInner(css.slice(i, strEnd));
+    i = strEnd;
+    while (i < len && isAsciiWhitespace(css[i])) {
+      i += 1;
+    }
+    if (i < len && css[i] === ")") {
+      i += 1;
+      valid = true;
+    }
+  } else {
+    const urlStart = i;
+    while (i < len && css[i] !== ")") {
+      if (css[i] === "\\" && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      i += 1;
+    }
+    if (i < len && css[i] === ")") {
+      rawUrl = css.slice(urlStart, i).trim();
+      i += 1;
+      valid = true;
+    }
+  }
+
+  return { valid, rawUrl, end: i };
+}
+
+function consumeCssStringEnd(css: string, start: number): number {
+  const quote = css[start];
+  const len = css.length;
+  let i = start + 1;
+  while (i < len) {
+    if (css[i] === "\\" && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (css[i] === quote) {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return len;
+}
+
+function extractCssStringInner(quoted: string): string {
+  if (quoted.length < 2) return quoted;
+  const quote = quoted[0];
+  if (quoted[quoted.length - 1] === quote) {
+    return quoted.slice(1, -1);
+  }
+  return quoted.slice(1);
+}
+
+/**
+ * Decodes CSS escape sequences outside comments and quoted strings so obfuscated
+ * identifiers/at-rules such as `\75\72\6c(...)`, `\69\6d\61\67\65-set(...)`, and
+ * `\@import` are normalized before scanning.
+ */
+function normalizeCssEscapes(css: string): string {
+  if (!css.includes("\\")) return css;
+  let out = "";
+  let i = 0;
+  const len = css.length;
+
+  while (i < len) {
+    if (css[i] === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      const stop = end === -1 ? len : end + 2;
+      out += css.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (css[i] === '"' || css[i] === "'") {
+      const end = consumeCssStringEnd(css, i);
+      out += css.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (css[i] === "\\") {
+      const decoded = consumeCssEscapeAt(css, i);
+      out += decoded.char;
+      i = decoded.nextIndex;
+      continue;
+    }
+    out += css[i];
+    i += 1;
+  }
+
+  return out;
+}
+
+function decodeCssEscapes(value: string): string {
+  if (!value.includes("\\")) return value;
+  let out = "";
+  let i = 0;
+  const len = value.length;
+  while (i < len) {
+    if (value[i] === "\\") {
+      const decoded = consumeCssEscapeAt(value, i);
+      out += decoded.char;
+      i = decoded.nextIndex;
+      continue;
+    }
+    out += value[i];
+    i += 1;
+  }
+  return out;
+}
+
+function consumeCssEscapeAt(input: string, backslashIndex: number): { char: string; nextIndex: number } {
+  const len = input.length;
+  let i = backslashIndex + 1;
+  if (i >= len) return { char: "\uFFFD", nextIndex: len };
+
+  // Escaped newline inside string acts as line continuation.
+  if (input[i] === "\n" || input[i] === "\f") {
+    return { char: "", nextIndex: i + 1 };
+  }
+  if (input[i] === "\r") {
+    return { char: "", nextIndex: input[i + 1] === "\n" ? i + 2 : i + 1 };
+  }
+
+  // Hex escape: 1 to 6 hex digits followed by optional single whitespace.
+  if (isHexDigit(input[i])) {
+    const hexStart = i;
+    while (i < len && i - hexStart < 6 && isHexDigit(input[i])) {
+      i += 1;
+    }
+    const codePoint = parseInt(input.slice(hexStart, i), 16);
+    if (i < len) {
+      if (input[i] === "\r" && input[i + 1] === "\n") {
+        i += 2;
+      } else if (isAsciiWhitespace(input[i])) {
+        i += 1;
+      }
+    }
+    const safeChar =
+      codePoint === 0 || (codePoint >= 0xd800 && codePoint <= 0xdfff) || codePoint > 0x10ffff
+        ? "\uFFFD"
+        : String.fromCodePoint(codePoint);
+    return { char: safeChar, nextIndex: i };
+  }
+
+  return { char: input[i], nextIndex: i + 1 };
+}
+
+function isHexDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
 }
 
 function classifyImageUrl(
@@ -515,13 +890,34 @@ function countOtherRemoteResources(doc: Document): number {
   for (const el of Array.from(doc.querySelectorAll("source[src], video[src], audio[src], iframe[src]"))) {
     if (isRemoteUrl(el.getAttribute("src") ?? "")) count += 1;
   }
-  for (const el of Array.from(doc.querySelectorAll("video[poster]"))) {
-    if (isRemoteUrl(el.getAttribute("poster") ?? "")) count += 1;
-  }
   return count;
 }
 
-function injectCspMeta(doc: Document, allowRemote: boolean): void {
+function sanitizeDocumentHead(doc: Document): void {
+  for (const baseEl of Array.from(doc.querySelectorAll("base"))) {
+    baseEl.remove();
+  }
+  for (const metaEl of Array.from(doc.querySelectorAll("meta[http-equiv]"))) {
+    const httpEquiv = (metaEl.getAttribute("http-equiv") ?? "").trim().toLowerCase();
+    if (httpEquiv === "refresh" || httpEquiv === "content-security-policy") {
+      metaEl.remove();
+    }
+  }
+}
+
+function buildCspContent(allowRemote: boolean, artifactPrefixes: readonly string[]): string {
+  const imgSrcTokens = [...artifactPrefixes, "data:"];
+  if (allowRemote) {
+    imgSrcTokens.push("https:", "http:");
+  }
+  return `default-src 'none'; img-src ${imgSrcTokens.join(" ")}; style-src 'unsafe-inline'; font-src data:;`;
+}
+
+function injectCspMeta(
+  doc: Document,
+  allowRemote: boolean,
+  artifactPrefixes: readonly string[],
+): void {
   let head = doc.head;
   if (!head) {
     head = doc.createElement("head");
@@ -530,7 +926,7 @@ function injectCspMeta(doc: Document, allowRemote: boolean): void {
   }
   const meta = doc.createElement("meta");
   meta.setAttribute("http-equiv", "Content-Security-Policy");
-  meta.setAttribute("content", allowRemote ? CSP_ALLOW_REMOTE_IMAGES : CSP_BLOCK_REMOTE);
+  meta.setAttribute("content", buildCspContent(allowRemote, artifactPrefixes));
   head.insertBefore(meta, head.firstChild);
 }
 

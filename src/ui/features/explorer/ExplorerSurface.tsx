@@ -119,8 +119,9 @@ export function ExplorerSurface({
   useEffect(() => {
     const activeFilePath = explorer.activeFile?.path;
     if (!activeFilePath || !activeProjectRoot) return;
-    if (!shouldRegisterArtifactRoot(activeFilePath)) return;
-    void registerArtifactRoot("project", activeProjectRoot).catch(() => {
+    const regOptions = artifactRegistrationOptionsFor(activeFilePath);
+    if (!regOptions) return;
+    void registerArtifactRoot("project", activeProjectRoot, regOptions.options).catch(() => {
       // Non-Electron hosts do not expose the artifact server bridge.
     });
   }, [activeProjectRoot, explorer.activeFile?.path]);
@@ -293,9 +294,10 @@ async function openFileWithProjectRoot({
   openFile: () => void | Promise<void>;
   projectRoot: string | null;
 }) {
-  if (projectRoot && shouldRegisterArtifactRoot(path)) {
+  const regOptions = artifactRegistrationOptionsFor(path);
+  if (projectRoot && regOptions) {
     try {
-      await registerArtifactRoot("project", projectRoot);
+      await registerArtifactRoot("project", projectRoot, regOptions.options);
     } catch {
       // Non-Electron hosts do not expose the artifact server bridge.
     }
@@ -303,9 +305,36 @@ async function openFileWithProjectRoot({
   await openFile();
 }
 
-function shouldRegisterArtifactRoot(path: string): boolean {
+function artifactRegistrationOptionsFor(
+  path: string,
+): { options?: { mode: "images" } } | null {
   const route = contentTypeFor(path);
-  return typeof route !== "string" && (route.fileType === "pdf" || route.fileType === "html");
+  if (typeof route === "string") return null;
+  if (route.fileType === "html") return { options: { mode: "images" } };
+  if (route.fileType === "pdf") return {};
+  return null;
+}
+
+const FORBIDDEN_ARTIFACT_ROOTS = new Set([
+  "/",
+  "/etc",
+  "/var",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/root",
+  "/tmp",
+  "/home",
+  "/Users",
+]);
+
+function isForbiddenArtifactRoot(root: string): boolean {
+  const normalized = normalizePath(root);
+  return !normalized || FORBIDDEN_ARTIFACT_ROOTS.has(normalized);
 }
 
 function artifactRootForPath(
@@ -328,9 +357,11 @@ function htmlArtifactRootFor(
   contractRoot?: string | null,
 ): string | null {
   if (contractRoot && isPathInsideRoot(contractRoot, filePath)) {
-    return contractRoot;
+    return isForbiddenArtifactRoot(contractRoot) ? null : contractRoot;
   }
-  return dirnamePath(filePath);
+  const dir = dirnamePath(filePath);
+  if (!dir || isForbiddenArtifactRoot(dir)) return null;
+  return dir;
 }
 
 function dirnamePath(filePath: string): string | null {
@@ -345,7 +376,7 @@ function projectArtifactRootFor(
   roots: { contractRoot?: string | null; treeRoot?: string | null },
 ): string | null {
   for (const root of [roots.contractRoot, roots.treeRoot]) {
-    if (root && isPathInsideRoot(root, filePath)) return root;
+    if (root && isPathInsideRoot(root, filePath) && !isForbiddenArtifactRoot(root)) return root;
   }
   return null;
 }
@@ -353,6 +384,8 @@ function projectArtifactRootFor(
 function isPathInsideRoot(root: string, filePath: string): boolean {
   const normalizedRoot = normalizePath(root);
   const normalizedFile = normalizePath(filePath);
+  if (!normalizedRoot || !normalizedFile) return false;
+  if (normalizedRoot === "/") return normalizedFile.startsWith("/");
   return (
     normalizedFile === normalizedRoot ||
     normalizedFile.startsWith(`${normalizedRoot}/`)
@@ -360,7 +393,24 @@ function isPathInsideRoot(root: string, filePath: string): boolean {
 }
 
 function normalizePath(value: string): string {
-  return value.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = value.replace(/\\/g, "/");
+  const isAbsolute = normalized.startsWith("/");
+  const segments = normalized.split("/");
+  const resolved: string[] = [];
+  for (const segment of segments) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (resolved.length > 0 && resolved[resolved.length - 1] !== "..") {
+        resolved.pop();
+      } else if (!isAbsolute) {
+        resolved.push("..");
+      }
+      continue;
+    }
+    resolved.push(segment);
+  }
+  const joined = resolved.join("/");
+  return isAbsolute ? `/${joined}` : joined;
 }
 
 function startTreeResize({

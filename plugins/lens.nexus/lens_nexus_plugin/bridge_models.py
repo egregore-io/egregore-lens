@@ -330,6 +330,13 @@ class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     shared NexusHistoryArgs carries no selector, so a selector is never
     silently ignored by a route that does not honour it."""
 
+    after: int | None = None
+    before: int | None = None
+
+
+class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    """Read-only lookup of Lens's persisted channel history copy (no Gateway call)."""
+
 
 class NexusPostArgs(_GatewaySelectorArgs):
     thread: str

@@ -14,11 +14,25 @@ class ThreadsResource(Resource):
         rows = payload.get("threads", payload) if isinstance(payload, dict) else payload
         return ThreadsPage(threads=[Thread.model_validate(row) for row in rows])
 
-    async def history(self, name: str, *, limit: int | None = None) -> HistoryPage:
+    async def history(
+        self,
+        name: str,
+        *,
+        limit: int | None = None,
+        after: int | None = None,
+        before: int | None = None,
+    ) -> HistoryPage:
         transport = await self._transport()
-        params = {"limit": limit} if limit is not None else None
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if after is not None:
+            params["after"] = after
+        if before is not None:
+            params["before"] = before
         payload = await transport.get(
-            f"/api/v1/threads/{quote(name, safe='')}/history", params=params
+            f"/api/v1/threads/{quote(name, safe='')}/history",
+            params=params or None,
         )
         rows = payload.get("entries", payload) if isinstance(payload, dict) else payload
         return HistoryPage(

@@ -43,6 +43,7 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
+import { channelRowsEqual } from "../channelHistoryCache";
 import { NewChannelModal } from "./NewChannelModal";
 import { Identicon } from "../identicon";
 import { History, UserPlus, Users } from "lucide-react";
@@ -227,8 +228,13 @@ export function makeConversation(
       readRecordingWarning,
     );
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
-      null,
+      () =>
+        mode === "thread" && target
+          ? (ui.peekChannelRows?.(target, linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? null) ?? null)
+          : null,
     );
+    const rowsRef = useRef<readonly NexusConversationRow[] | null>(rows);
+    rowsRef.current = rows;
     // The source visit the shown channel or DM rows were read in: the Gateway
     // their history read was bound to, and the visit that read started in.
     // Answers to list items are bound to it. (An agent-viewpoint DM has no
@@ -454,7 +460,7 @@ export function makeConversation(
 
     useDocumentTitle(mode, target);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (incremental = false) => {
       if (!target) return;
       // A linked thread reads only while its captured Gateway is connected,
       // and a read that settles after the connection moved is dropped.
@@ -496,12 +502,30 @@ export function makeConversation(
           historyBindable && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
             ? visit.gateway
             : null;
+        // T-200: on a cold channel open (after restart), paint Lens's persisted
+        // SQLite copy immediately while the Gateway sync runs in parallel.
+        let liveSettled = false;
+        if (mode === "thread" && !incremental && rowsRef.current === null && ui.cachedChannelRows) {
+          void ui.cachedChannelRows(target, boundTo ?? (linkedThreadGateway ?? undefined)).then(
+            (cached) => {
+              if (!liveSettled && isCurrent() && cached.length > 0 && rowsRef.current === null) {
+                setRows(cached);
+              }
+            },
+            () => undefined,
+          );
+        }
+        const afterCursor =
+          mode === "thread" && incremental && rowsRef.current && rowsRef.current.length > 0
+            ? rowsRef.current.reduce((max, r) => (r.when > max ? r.when : max), 0)
+            : undefined;
+        const historyOpts = afterCursor !== undefined && afterCursor > 0 ? { after: afterCursor } : undefined;
         let nextRows: readonly NexusConversationRow[];
         let readBoundTo: string | null = null;
         let boundRoster: readonly BoundRosterMember[] | null = null;
         if (boundTo !== null) {
           const [history, roster] = await Promise.allSettled([
-            ui.conversationRows(mode, target, viewAs, boundTo),
+            ui.conversationRows(mode, target, viewAs, boundTo, historyOpts),
             ui.channelRoster(boundTo),
           ]);
           if (history.status === "fulfilled") {
@@ -511,11 +535,12 @@ export function makeConversation(
           } else {
             if (!isCurrent()) return;
             if (linkedThreadGateway !== null) throw history.reason;
-            nextRows = await ui.conversationRows(mode, target, viewAs, undefined);
+            nextRows = await ui.conversationRows(mode, target, viewAs, undefined, historyOpts);
           }
         } else {
-          nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined);
+          nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined, historyOpts);
         }
+        liveSettled = true;
         if (!isCurrent()) return;
         // Reads started under an authority the store has since retired never
         // stamp the shown rows.
@@ -524,7 +549,7 @@ export function makeConversation(
           readBoundTo !== null && boundRoster !== null && after.visit === visit.visit && after.gateway === readBoundTo
             ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
             : null;
-        setRows(nextRows);
+        setRows((prev) => (prev && channelRowsEqual(prev, nextRows) ? prev : nextRows));
         setRowsSource(stamped);
         setLoadError(null);
       } catch (error) {
@@ -567,15 +592,22 @@ export function makeConversation(
       );
     }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, target, ui]);
 
-    // Identity changes invalidate local history. A mere focus change does not:
-    // opening a right-rail side chat makes the still-visible main thread
-    // inactive, and clearing here blanked that main transcript.
+    // Identity changes switch to the retained channel copy immediately (0 ms,
+    // no blanking) when one exists for this Gateway; other modes reset to null.
+    // A mere focus change does not invalidate local history.
     useEffect(() => {
-      setRows(null);
+      const retained =
+        mode === "thread" && target
+          ? (ui.peekChannelRows?.(
+              target,
+              linkedGatewayUrl ?? ui.store.getSnapshot().status?.gatewayUrl ?? null,
+            ) ?? null)
+          : null;
+      setRows(retained);
       setRowsSource(null);
       setLoadError(null);
       setReplyTarget(null);
-    }, [mode, sessionLaneKey, target, ui]);
+    }, [linkedGatewayUrl, mode, sessionLaneKey, target, ui]);
 
     // Channel and DM rows not stamped for the published (epoch, Gateway) pair
     // are read again, bound, once per pair: never a loop on refusal. Keyed by the
@@ -622,7 +654,7 @@ export function makeConversation(
       if (previous === undefined || conversationRevision <= previous) {
         return;
       }
-      const timer = window.setTimeout(() => void load(), 16);
+      const timer = window.setTimeout(() => void load(true), 16);
       return () => window.clearTimeout(timer);
     }, [conversationRevision, mode, target, load]);
 

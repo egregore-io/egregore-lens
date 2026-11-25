@@ -32,6 +32,7 @@ from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.errors import NexusAuthError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
+from lens_nexus_plugin.channel_history import CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
 
@@ -126,6 +127,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusThreadMetadataArgs,
     NexusThreadMetadataResult,
     NexusThreadHistoryArgs,
+    NexusThreadHistoryCachedArgs,
     NexusThreadsArgs,
     NexusChannelRosterArgs,
     NexusThreadsResult,
@@ -1361,6 +1363,57 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
 
+    def _channel_history_viewer(self, gateway: str) -> str | None:
+        """Opaque viewer key for persisted channel history: requires this
+        Gateway and a proved local operator (never explicit credentials)."""
+        scope = getattr(self, "_control_scope", None)
+        if (
+            self._has_explicit_credentials()
+            or scope is None
+            or scope.gateway != gateway
+            or scope.generation != self._session_source_generation
+        ):
+            return None
+        identity = self._control_auth.identity(scope)
+        if identity is None:
+            return None
+        return channel_viewer(gateway, identity[0], identity[1])
+
+    def _channel_history_current(
+        self, gateway: str, auth: NexusAuth | None, generation: str, viewer: str
+    ):
+        def current() -> bool:
+            if generation != self._session_source_generation:
+                return False
+            if auth is not None:
+                portable = getattr(self, "_portable_scope", None)
+                if portable != (gateway, auth.bearer, auth.human_cookie, auth.csrf_token):
+                    return False
+            return self._channel_history_viewer(gateway) == viewer
+        return current
+
+    async def thread_history_cached(
+        self, body: NexusThreadHistoryCachedArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
+        """Read-only lookup of Lens's persisted channel history copy (T-200).
+        Never contacts the Gateway; returns empty when operator identity is
+        unproved or no copy exists for this (Gateway, operator, channel)."""
+        if body.expected_gateway_url is None:
+            gateway, _source = await self._resolve_gateway()
+        else:
+            _client, gateway, _auth = await self._captured_source(body.expected_gateway_url)
+        viewer = self._channel_history_viewer(gateway)
+        if viewer is None:
+            return NexusHistoryResult(entries=[])
+        limit = body.limit or CHANNEL_HISTORY_LIMIT
+        try:
+            store = ChannelHistoryStore(self._host.storage_dir)
+            rows = store.read(viewer, body.name, limit=limit)
+        except Exception:  # noqa: BLE001 — local cache miss falls back to live read
+            logger.exception("channel history cache read failed for %s", body.name)
+            return NexusHistoryResult(entries=[])
+        return NexusHistoryResult.model_validate({"entries": rows})
+
     async def thread_history(
         self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
@@ -1368,24 +1421,70 @@ class NexusBackend:
         the selector is checked BEFORE the push topic is touched; the topic is
         then recorded for that Gateway only and the reader uses the captured
         URL and auth, and the read itself is fenced (`_source_client`).
-        Without it: the legacy ambient path, unchanged."""
+        Without it: the legacy ambient path, unchanged.
+
+        Persists/reconciles the newest window into `channel-history.sqlite3`
+        keyed by (Gateway, proved operator) when not fetching an older `before`
+        page (T-200)."""
         topic = f"sys.message.thread.{body.name}"
+        captured_gateway: str | None = None
+        captured_auth: NexusAuth | None = None
         if body.expected_gateway_url is None:
             try:
                 await self._ensure_conversation_topic(topic, app_handle)
             except Exception:  # noqa: BLE001 — bounded read still serves history
                 logger.exception("thread push subscription failed for %s", body.name)
             client = await self._nexus()
+            scope = getattr(self, "_portable_scope", None)
+            captured_gateway = (
+                scope[0]
+                if isinstance(scope, tuple) and scope and isinstance(scope[0], str)
+                else getattr(self, "_resolved_gateway_url", None)
+                or getattr(client, "configured_gateway", None)
+                or getattr(getattr(self, "_control_scope", None), "gateway", None)
+            )
         else:
-            client, gateway, auth = await self._captured_source(body.expected_gateway_url)
+            client, captured_gateway, captured_auth = await self._captured_source(
+                body.expected_gateway_url
+            )
             try:
-                self._ensure_captured_topic(topic, gateway, auth, app_handle)
+                self._ensure_captured_topic(topic, captured_gateway, captured_auth, app_handle)
             except Exception:  # noqa: BLE001 — bounded read still serves history
                 logger.exception("thread push subscription failed for %s", body.name)
-        page = await client.threads.history(body.name, limit=body.limit)
-        return NexusHistoryResult.model_validate(
-            page.model_dump(by_alias=True)
+
+        generation = self._session_source_generation
+        viewer = (
+            self._channel_history_viewer(captured_gateway)
+            if captured_gateway is not None and body.before is None
+            else None
         )
+        history_kwargs: dict[str, Any] = {"limit": body.limit}
+        if body.after is not None:
+            history_kwargs["after"] = body.after
+        if body.before is not None:
+            history_kwargs["before"] = body.before
+        page = await client.threads.history(body.name, **history_kwargs)
+        dumped = page.model_dump(by_alias=True)
+        entries = dumped.get("entries", [])
+        if viewer is not None and captured_gateway is not None and body.before is None:
+            limit = body.limit or CHANNEL_HISTORY_LIMIT
+            current = self._channel_history_current(
+                captured_gateway, captured_auth, generation, viewer
+            )
+            try:
+                store = ChannelHistoryStore(self._host.storage_dir)
+                if body.after is not None and (
+                    not entries or all(int(e.get("when", 0)) > body.after for e in entries)
+                ):
+                    if store.merge_after(viewer, body.name, entries, current=current):
+                        entries = store.read(viewer, body.name, limit=limit)
+                else:
+                    store.reconcile_window(
+                        viewer, body.name, entries, limit=limit, current=current
+                    )
+            except Exception:  # noqa: BLE001 — cache write never fails live read
+                logger.exception("channel history cache write failed for %s", body.name)
+        return NexusHistoryResult.model_validate({"entries": entries})
 
     async def dm_history(
         self, body: NexusDmHistoryArgs, app_handle: "AppHandle"
@@ -3029,6 +3128,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_gateway_url)
     host.command(backend.threads)
     host.command(backend.thread_history)
+    host.command(backend.thread_history_cached)
     host.command(backend.members)
     host.command(backend.channel_roster)
     host.command(backend.agent_show)

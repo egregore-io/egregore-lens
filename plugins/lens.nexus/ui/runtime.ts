@@ -24,6 +24,7 @@ import {
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
 import { isLivePresence, type NexusMember } from "./model";
+import { ChannelRowsCache } from "./channelHistoryCache";
 import {
   EMPTY_SESSION_MODEL_SNAPSHOT,
   NexusSessionModelState,
@@ -321,6 +322,7 @@ export class NexusUi {
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: number | null = null;
   private sessionSourceEpoch = {};
+  private channelRowsCache = new ChannelRowsCache<HistoryRow>(64);
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
@@ -382,6 +384,7 @@ export class NexusUi {
         this.sessionStream.invalidateCallerCorrelations();
         this.sessionModels.invalidateCallerCorrelations();
         this.sessionSourceEpoch = {};
+        this.channelRowsCache.clear();
         this.pendingSessionMutations = [];
       }
       this.sessionSourceGeneration = source;
@@ -452,6 +455,7 @@ export class NexusUi {
       const status = this.store.getSnapshot().status;
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
       if (nextHistorySource !== historySource) {
+        if (historySource !== "") this.channelRowsCache.clear();
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
       }
@@ -699,6 +703,7 @@ export class NexusUi {
   }
 
   private notifyIdentity(): void {
+    this.channelRowsCache.clear();
     // Another operator identity is another source authority: the store
     // advances its source epoch (list item answers of the old one retire).
     this.store.noteAuthorityChange();
@@ -1033,6 +1038,7 @@ export class NexusUi {
   ): Promise<string | null> {
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
+    this.channelRowsCache.clear();
     const epoch = this.sessionSourceEpoch;
     this.sessionSourceGeneration = null;
     this.sessionStream.invalidateCallerCorrelations();
@@ -1068,6 +1074,57 @@ export class NexusUi {
   }
 
   // -- conversations ----------------------------------------------------------
+  private mapHistoryEntries(
+    entries: readonly HistoryEntry[],
+    me: string,
+  ): readonly HistoryRow[] {
+    const seen = new Set<string>();
+    return entries.flatMap((entry) => {
+      const key = historyEntryKey(entry);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [
+        {
+          key,
+          messageId: entry.messageId ?? null,
+          author: entry.from,
+          authorKind: this.kindForAgent(entry.from),
+          sessionId: this.sessionForAgent(entry.from),
+          mine: entry.from === me,
+          when: entry.when,
+          summary: entry.summary ?? null,
+          body: entry.body,
+          presence: this.memberForAgent(entry.from)?.presence ?? null,
+          currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+          model: null,
+          replies: normalizeReplies(entry),
+        },
+      ];
+    });
+  }
+
+  /** Instant in-memory channel rows for `(gatewayUrl, target)` (0 ms switch). */
+  peekChannelRows(
+    target: string,
+    gatewayUrl?: string | null,
+  ): readonly HistoryRow[] | null {
+    const gw = gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? null;
+    return this.channelRowsCache.get(gw, target);
+  }
+
+  /** Instant persisted SQLite channel rows (no Gateway call; survives restart). */
+  async cachedChannelRows(
+    target: string,
+    gatewayUrl?: string,
+  ): Promise<readonly HistoryRow[]> {
+    const me = this.identityName();
+    const entries = await this.store.threadHistoryCached(target, 200, gatewayUrl);
+    if (entries.length === 0) return [];
+    const rows = this.mapHistoryEntries(entries, me);
+    const gw = gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? null;
+    return this.channelRowsCache.set(gw, target, rows);
+  }
+
   async conversationRows(
     mode: ConversationMode,
     target: string,
@@ -1075,12 +1132,13 @@ export class NexusUi {
     /** The Gateway a thread or DM read is bound to: the read is source-fenced
      * (a linked thread, or a conversation whose list items may be answered). */
     gatewayUrl?: string,
+    opts?: { after?: number; before?: number },
   ): Promise<readonly HistoryRow[]> {
     const me = mode === "dm" && viewAs ? viewAs : this.identityName();
     if (mode === "thread" || mode === "dm") {
       const entries =
         mode === "thread"
-          ? await this.store.threadHistory(target, 200, gatewayUrl)
+          ? await this.store.threadHistory(target, 200, gatewayUrl, opts)
           : (
               await this.ctx.backend.invoke<{
                 entries: HistoryEntry[];
@@ -1091,29 +1149,12 @@ export class NexusUi {
                 ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
               })
             ).entries;
-      const seen = new Set<string>();
-      return entries.flatMap((entry) => {
-        const key = historyEntryKey(entry);
-        if (seen.has(key)) return [];
-        seen.add(key);
-        return [
-          {
-            key,
-            messageId: entry.messageId ?? null,
-            author: entry.from,
-            authorKind: this.kindForAgent(entry.from),
-            sessionId: this.sessionForAgent(entry.from),
-            mine: entry.from === me,
-            when: entry.when,
-            summary: entry.summary ?? null,
-            body: entry.body,
-            presence: this.memberForAgent(entry.from)?.presence ?? null,
-            currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-            model: null,
-            replies: normalizeReplies(entry),
-          },
-        ];
-      });
+      const rows = this.mapHistoryEntries(entries, me);
+      if (mode === "thread" && opts?.before === undefined) {
+        const gw = gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? null;
+        return this.channelRowsCache.set(gw, target, rows);
+      }
+      return rows;
     }
     await this.bootstrapSession(target);
     return this.sessionConversationRows(target, me);

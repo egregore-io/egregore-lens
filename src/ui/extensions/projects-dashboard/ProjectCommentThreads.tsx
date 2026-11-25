@@ -185,9 +185,11 @@ function ThreadRow({ entry, baseId, projectId, open, onToggle, onOpen }: {
         </button>
         <span id={metaId} className="u-row u-gap-2">
           <TaskDiscussionMark taskId={markSummary.taskId} summary={markSummary} />
-          <time className="lens-projects-decision-age" dateTime={isoTime(entry.activityAt)} title={fullTime(entry.activityAt)}>
-            {entry.activityAt ? formatRelativeTime(entry.activityAt) : ""}
-          </time>
+          {entry.activityAt > 0 ? (
+            <time className="lens-projects-decision-age" dateTime={isoTime(entry.activityAt)} title={fullTime(entry.activityAt)}>
+              {formatRelativeTime(entry.activityAt)}
+            </time>
+          ) : null}
         </span>
       </div>
       {open ? (

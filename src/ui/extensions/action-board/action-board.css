@@ -3001,6 +3001,14 @@
     color: var(--lens-text-primary);
   }
 
+  /* Save is filled (light on the dark card), also while there is nothing to save yet (then dimmed). */
+  .lens-task-edit-bar .lens-task-save {
+    border-color: transparent;
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+    font-weight: 600;
+  }
+
   .lens-task-edit-ask {
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);

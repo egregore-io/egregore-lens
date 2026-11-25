@@ -180,6 +180,9 @@ export type ProjectRuntimeLinkWriteCapability = Readonly<{
  */
 export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
 
+/** Optional execution activity reported by a live provider for a linked agent. */
+export type ProjectFleetLinkActivity = "working" | "waiting" | "idle";
+
 /**
  * A bounded presentation mark (C36 Amendment 1 / C35): a host-drawn brand mark
  * that REPLACES the plain text it accompanies (header `subtitleMark`, Fleet
@@ -201,6 +204,8 @@ export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  /** Optional live work state ("working", "waiting", or "idle"). */
+  activity?: ProjectFleetLinkActivity;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
   detailMark?: PresentationMark;

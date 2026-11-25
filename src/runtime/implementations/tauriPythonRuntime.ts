@@ -130,6 +130,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       resetManagerToAuto: domain.resetProjectManagerToAuto,
       setSessionProject: domain.setSessionProject,
       lookupRef: domain.lookupRef,
+      listActivity: domain.listProjectActivity,
     },
     actionItems: {
       list: domain.listActionItems,

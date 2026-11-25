@@ -1159,16 +1159,35 @@ and Projects still imports no Action Board or Nexus code.
   with "No trackers" on hover. On a project switch, the Overview shows plans only when the
   digest belongs to that project. The same project-ID check applies to
   detail data and links passed to providers.
-- **Activity.** Who is working now: the project's sessions that are
-  running or waiting on their model (never idle ones), as the Fleet
-  projects them (`buildProjectFleetSummary`), each an avatar (the kernel
-  identicon of the agent label), the agent, what it works on (the session
-  title, else its repo and profile), a subagent glyph for a child or worker
-  session, and since when. A row opens its session. The session catalog
-  supplies membership with populated project detail as a fallback. The
-  status digest and active lane supply liveness. Confirmed inactivity
-  shows zero with "No agents working" on hover. Session and project
-  refresh events re-read the current visit's catalog, detail and digest.
+- **Activity.** Two halves inside the one Activity widget:
+  1. *Working now* (top): active members across both native Egregore sessions
+     (running or waiting) and provider-linked agents (`kind: "link"`, e.g.
+     Nexus-linked agents reporting live `activity: "working" | "waiting"` or
+     actively working on an assigned in-progress/waiting project ticket; idle,
+     offline, unavailable, unresolved and concierge members are never shown).
+     Each row shows the member's avatar (identicon), name (with subagent glyph
+     for child/worker sessions), live state (`working` or `waiting on Earl`),
+     and the ticket chip (`T-<n>`) where the Action Board store knows it
+     (clicking the chip opens the ticket in the right rail via `openTaskTab`;
+     clicking the row opens the session or linked agent). When nobody is
+     working right now, the Working now section is omitted without collapsing
+     or hiding the recent stream underneath.
+  2. *Recent activity stream* (underneath): read directly from existing
+     `ui-cache.sqlite3` tables via `projects.project_activity_list` (no new
+     event log table) with deterministic keyset cursor pagination
+     `(created_at DESC, source_kind ASC, id DESC)`, default page size 50 (max
+     100), and server-side filtering by agent/actor and kind. Includes ticket
+     updates (manual + lighter auto status/assignee changes), tickets created
+     and closed, decisions asked/answered/changed/reopened/withdrawn,
+     discussions opened (ticket-scoped and project-level), and documents/links
+     added (when T-269 tables are present). Rows are grouped by local day
+     (`Today`, `Yesterday`, or formatted date) and show actor avatar, kind
+     mark, single-line summary, ref chip (`T-<n>`, `D-<n>`, `TH-<n>`), and
+     relative time with exact timestamp on hover. Clicking a ticket-associated
+     row opens the ticket in the right rail; clicking a decision or project
+     thread navigates to the project's Decisions or Threads tab. Refreshes
+     quietly on `action_items_changed` and `comment_threads_changed` with no
+     notifications.
 - **Needs you** in the rail reuses the Decisions tab's pieces
   (`NeedsYouAdornment`, `NeedsYouBody`) from the same owner; in the rail
   the alias sits beside a title of up to two lines with the options under

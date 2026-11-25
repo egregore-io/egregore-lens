@@ -13,12 +13,10 @@ import {
   Activity,
   BarChart3,
   CircleHelp,
-  Clock,
   Columns3,
   FileText,
   FolderGit2,
   Gauge,
-  GitBranch,
   ListChecks,
   MessageSquare,
   Plus,
@@ -27,8 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ResizeHandle } from "@/ui/design/patterns";
-import { Button, Identicon, TooltipProvider } from "@/ui/design/primitives";
-import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { Button, TooltipProvider } from "@/ui/design/primitives";
 import { actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
 import type {
   ExtensionSurfaceRenderProps,
@@ -38,11 +35,18 @@ import type {
   ProjectStatusDigestResult,
 } from "@/ui/extensions/host";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
+import { ProjectActivityPanel } from "./ProjectActivityPanel";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import { ProjectManagerControl } from "./ProjectManagerControl";
 import { DecisionNoticeLine, EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
-import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
+import {
+  buildProjectFleetSummary,
+  type ProjectFleetLinkMember,
+  type ProjectFleetMember,
+  type ProjectFleetSessionMember,
+} from "./projectFleet";
+import { useProjectLinkedFleet } from "./useProjectLinkedFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
   isHiddenByDefault,
@@ -88,6 +92,8 @@ export type ProjectOverviewProps = {
   onOpenActionBoardTab(selectedId: string | null): void;
   onOpenSession(sessionId: string): void;
   onOpenPlan(slug: string): void;
+  onOpenDecision?(decisionRef: string): void;
+  onOpenThread?(threadId: string): void;
   onBrowseFolder(): Promise<FolderLinkOutcome | null>;
   onDetachFolder(resourceId: string): void;
   onLinkFolder(path: string): Promise<FolderLinkOutcome>;
@@ -227,6 +233,10 @@ function readHiddenWidgets(key: string): ProjectOverviewWidgetId[] {
 export function ProjectOverview(props: ProjectOverviewProps) {
   const { projectId, detail, session, statusDigest } = props;
   const sessions = props.sessions ?? (detail?.sessions.length ? detail.sessions : null);
+  const linkedFleet = useProjectLinkedFleet({
+    projectId,
+    links: detail?.runtime_links ?? [],
+  });
   const fleet = useMemo(
     () => {
       const detailsById = new Map(detail?.sessions.map((row) => [row.id, row]));
@@ -237,6 +247,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         activeInFlight: session.available ? Boolean(session.inFlight) : false,
         activeSessionMeta: session.available ? session.activeSessionMeta ?? null : null,
         detail,
+        linkMembers: linkedFleet.members,
         projects: [],
         scope: { kind: "project", projectId },
         sessions: (sessions ?? []).map((row) => {
@@ -250,7 +261,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         }),
       });
     },
-    [detail, projectId, session, sessions, statusDigest],
+    [detail, linkedFleet.members, projectId, session, sessions, statusDigest],
   );
   // The archive supplies membership. The digest counts every running session,
   // including those beyond its eight named rows. The active lane can be newer.
@@ -316,9 +327,13 @@ export function ProjectOverview(props: ProjectOverviewProps) {
     ),
     activity: (control) => (
       <ActivityWidget
+        projectId={projectId}
         members={fleet.members}
-        knownIdle={sessions !== null && running === 0}
+        actions={props.actions}
         onOpenSession={props.onOpenSession}
+        onOpenLinkMember={linkedFleet.open}
+        onOpenDecision={props.onOpenDecision}
+        onOpenThread={props.onOpenThread}
         control={control}
       />
     ),
@@ -664,59 +679,40 @@ export function workingMembers(members: readonly { kind: string }[]): ProjectFle
   );
 }
 
-function isSubagent(member: ProjectFleetSessionMember): boolean {
-  const { parent_id: parent, branch_kind: branch } = member.session;
-  return Boolean(parent) || branch === "worker" || branch === "auxiliary";
-}
-
 function ActivityWidget({
+  projectId,
   members,
-  knownIdle,
+  actions,
   onOpenSession,
+  onOpenLinkMember,
+  onOpenDecision,
+  onOpenThread,
   control,
 }: {
-  members: readonly { kind: string }[];
-  knownIdle: boolean;
+  projectId: string;
+  members: readonly ProjectFleetMember[];
+  actions: readonly PersistedActionItem[];
   onOpenSession(sessionId: string): void;
+  onOpenLinkMember(member: ProjectFleetLinkMember): void;
+  onOpenDecision?(decisionRef: string): void;
+  onOpenThread?(threadId: string): void;
   control: ReactNode;
 }) {
-  const working = workingMembers(members);
-  const unavailable = working.length === 0 && !knownIdle;
-  const emptyLabel = knownIdle ? "No agents working" : "Session activity unavailable";
   return (
     <OverviewWidgetFrame
       widgetId="activity"
       title="Activity"
-      count={unavailable ? { text: "—", name: emptyLabel } : undefined}
-      emptyMessage={working.length === 0 ? emptyLabel : undefined}
       controls={control}
     >
-      <ul className="lens-projects-widget-rows" aria-label="Agents working now">
-        {working.map((member) => {
-          const what = member.title !== member.agentLabel ? member.title : member.contextLabel;
-          const subagent = isSubagent(member);
-          const age = formatRelativeTime(member.updatedAt);
-          return (
-            <li key={member.id}>
-              <button
-                type="button"
-                className="lens-projects-activity-row"
-                aria-label={[`${member.agentLabel}${subagent ? " (subagent)" : ""}`, what, age].filter(Boolean).join(", ")}
-                onClick={() => onOpenSession(member.id)}
-              >
-                <Identicon seed={member.agentLabel} className="lens-projects-avatar" />
-                <span className="lens-projects-activity-name">{member.agentLabel}</span>
-                {subagent ? <GitBranch aria-hidden="true" className="lens-projects-row-glyph" /> : null}
-                <span className="lens-projects-row-title">{what}</span>
-                <span className="lens-projects-row-age">
-                  <Clock aria-hidden="true" className="lens-projects-row-glyph" />
-                  {age}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <ProjectActivityPanel
+        projectId={projectId}
+        members={members}
+        actions={actions}
+        onOpenSession={onOpenSession}
+        onOpenLinkMember={onOpenLinkMember}
+        onOpenDecision={onOpenDecision}
+        onOpenThread={onOpenThread}
+      />
     </OverviewWidgetFrame>
   );
 }

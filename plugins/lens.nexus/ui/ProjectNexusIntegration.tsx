@@ -271,7 +271,13 @@ export function projectNexusFleetRows(
         : null;
       const detail = harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {};
       if (isLivePresence(member.presence)) {
-        return { linkId: link.id, label: member.name, state: "online", ...detail };
+        return {
+          linkId: link.id,
+          label: member.name,
+          state: "online",
+          ...(member.presence === "busy" ? { activity: "working" as const } : {}),
+          ...detail,
+        };
       }
       if (member.presence === "offline") {
         return { linkId: link.id, label: member.name, state: "offline", ...detail };

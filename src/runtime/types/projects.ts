@@ -1,5 +1,8 @@
 export type {
   Project,
+  ProjectActivityEntry,
+  ProjectActivityListInput,
+  ProjectActivityListResult,
   ProjectDoc,
   ProjectDocIndexResult,
   ProjectDocsListResult,

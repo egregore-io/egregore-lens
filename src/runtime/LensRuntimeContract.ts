@@ -165,6 +165,7 @@ export interface LensProjectsRuntime {
   resetManagerToAuto: typeof Domain.resetProjectManagerToAuto;
   setSessionProject: typeof Domain.setSessionProject;
   lookupRef: typeof Domain.lookupRef;
+  listActivity?: typeof Domain.listProjectActivity;
 }
 
 export interface LensActionItemsRuntime {

@@ -217,10 +217,13 @@ export type PresentationMark = Readonly<{
   emphasis?: "normal" | "muted";
 }>;
 
+export type ProjectFleetLinkActivity = "working" | "waiting" | "idle";
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  activity?: ProjectFleetLinkActivity;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
   detailMark?: PresentationMark;

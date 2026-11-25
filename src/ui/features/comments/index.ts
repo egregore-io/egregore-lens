@@ -1,4 +1,4 @@
-export { TaskDiscussionMark, TaskDiscussionSummaries } from "./TaskDiscussionMark";
+export { TaskDiscussionMark, TaskDiscussionSummaries, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "./TaskDiscussionMark";
 export { CommentThreads, type CommentThreadsProps } from "./CommentThreads";
 export { DecisionDiscussion, type DecisionDiscussionProps } from "./DecisionDiscussion";
 export {

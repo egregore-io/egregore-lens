@@ -42,6 +42,17 @@ TaskDiscussionSummaries.useProject = useProjectCommentThreads;
 // The project's decisions that have a comment thread (the Threads tab), through the same door.
 TaskDiscussionSummaries.useProjectDecisions = useProjectDecisionDiscussions;
 
+/** Every task's discussion summary read by the nearest `TaskDiscussionSummaries` (empty outside one). */
+export function useTaskDiscussionSummaryMap(): ReadonlyMap<string, TaskDiscussionSummary> {
+  return useContext(Summaries);
+}
+
+/** Whether a task's latest discussion entry is new to this browser (C39 seen state). */
+export function useTaskDiscussionUnread(taskId: string, latestId: string | null): boolean {
+  const subscribe = useCallback((notify: () => void) => subscribeTaskSeen(taskId, notify), [taskId]);
+  return useSyncExternalStore(subscribe, () => Boolean(latestId && !hasSeenTaskEntry(taskId, latestId)), () => false);
+}
+
 export function TaskDiscussionMark({ taskId, summary }: { taskId: string; summary?: TaskDiscussionSummary }) {
   const taskSummary = useContext(Summaries).get(taskId);
   const displayed = summary ?? taskSummary;

@@ -133,6 +133,8 @@ export {
   TaskDiscussionMark,
   TaskDiscussionSummaries,
   useDecisionNoteSender,
+  useTaskDiscussionSummaryMap,
+  useTaskDiscussionUnread,
   type CommentRange,
   type CommentSubjectInput,
   type CommentThreadsProps,

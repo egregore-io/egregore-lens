@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+// Live fault 2026-11-25 (Earl's screenshot, trisha's lane): rows from 13:55
+// sat directly above a reply written at 18:10, with nothing between them.
+// Transcript, saved Gateway history and the live ring were all in order and
+// held each message once (history revisions 15014/15019/15024 and 17869).
+// The lane itself held two disjoint windows of saved history: an older one
+// it kept from earlier reads (a lane left and reopened, or older pages paged
+// in past the row cap, which evicts the newest saved rows) and the newest
+// page read by the 2 s poll. The rows were in record order, but the missing
+// stretch between the two windows was drawn as if it were not there, so old
+// and new rows read as one run. A real gap now carries one quiet divider; a
+// page that fills it removes the divider.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
+import { NexusSessionStreamStore, type NexusStreamRow } from "./sessionStreamStore";
+import { HistoryGapDivider, NEXUS_HISTORY_GAP_KIND } from "./recordingEvidence";
+
+afterEach(cleanup);
+
+const gateway = "http://127.0.0.1:4100";
+const authority = { agentId: "a_trisha", sessionId: "s_trisha" };
+const binding = { gateway, ...authority };
+const FILE = "file-1";
+
+type Doc = { kind: string; data: Record<string, unknown> };
+
+/** One saved record exactly as the backend projects a Gateway hook record. */
+function savedRow(revision: number, document: Doc, head = 1_000): NexusStreamRow {
+  const id = `nexus-hook:v1:${revision}`;
+  return {
+    id, occurrenceId: id, messageId: null, role: "evidence", when: 0, tool: null,
+    text: `Saved evidence · ${document.kind}`,
+    evidence: {
+      binding, recordingId: "rec", nativeVersion: { fileIdentity: FILE, branchId: "main", revision: head },
+      kind: document.kind, label: "agent hook observation; Core storage and outcome not inferred",
+      entry: { revision, ordinal: 0, branch_id: "main", record: {
+        schema: "nexus.recording.hook.v1", kind: "nexus.recording.hook.v1", record_id: `hook_${revision}`,
+        payload: { version: 1, binding, event: { document } } } },
+    },
+  } as NexusStreamRow;
+}
+
+/** A session whose record n is: a user input every 5th, else agent text, plus one tool call each 7th. */
+function documentFor(revision: number): Doc {
+  if (revision % 7 === 0) return { kind: "tool_call", data: { id: `toolu_${revision}`, tool: "Bash", status: "completed" } };
+  if (revision % 5 === 0) return { kind: "user_input", data: { text: `input ${revision}` } };
+  return { kind: "text", data: { text: `text ${revision}` } };
+}
+
+const rowsFor = (from: number, to: number, head = to) =>
+  Array.from({ length: to - from + 1 }, (_, index) => savedRow(from + index, documentFor(from + index), head));
+
+const meta = (rows: NexusStreamRow[], hasBefore = true) => ({
+  canonicalRowIds: rows.map((row) => row.id!), canonicalContent: rows,
+  hasBefore, hasAfter: false,
+  beforeCursor: hasBefore ? { rowId: `cursor:${rows[0]!.evidence!.entry.revision}` } : null,
+  headRootId: FILE, headRevision: rows[rows.length - 1]!.evidence!.entry.revision,
+});
+
+describe("the lane store marks a real gap between saved windows", () => {
+  it("marks the newest page when it does not join the window the lane kept", () => {
+    const store = new NexusSessionStreamStore();
+    const older = rowsFor(1, 10);
+    store.seed("lane", older, false, 0, meta(older, false));
+    expect([...store.historyBreaks("lane")]).toEqual([]);
+    const newest = rowsFor(51, 60);
+    store.seed("lane", newest, false, store.getSnapshot("lane").revision, meta(newest));
+    // Record order is kept; the first row after the missing stretch is marked.
+    const order = [...store.getSnapshot("lane").rows.values()].map((row) => row.evidence!.entry.revision);
+    expect(order).toEqual([...Array.from({ length: 10 }, (_, i) => i + 1), ...Array.from({ length: 10 }, (_, i) => i + 51)]);
+    expect([...store.historyBreaks("lane")]).toEqual(["nexus-hook:v1:51"]);
+  });
+
+  it("an ordinary poll that overlaps the kept window marks nothing", () => {
+    const store = new NexusSessionStreamStore();
+    const first = rowsFor(1, 10);
+    store.seed("lane", first, false, 0, meta(first, false));
+    const next = rowsFor(5, 14);
+    store.seed("lane", next, false, store.getSnapshot("lane").revision, meta(next, false));
+    expect([...store.historyBreaks("lane")]).toEqual([]);
+  });
+
+  it("an older page that fills the gap removes the divider; one that only narrows it moves it", () => {
+    const store = new NexusSessionStreamStore();
+    const older = rowsFor(1, 10);
+    store.seed("lane", older, false, 0, meta(older, false));
+    const newest = rowsFor(41, 50);
+    store.seed("lane", newest, false, store.getSnapshot("lane").revision, meta(newest));
+    // A page read before the newest window joins it at its top.
+    store.prependPage("lane", rowsFor(31, 40), meta(rowsFor(31, 40)));
+    expect([...store.historyBreaks("lane")]).toEqual(["nexus-hook:v1:31"]);
+    store.prependPage("lane", rowsFor(11, 30), meta(rowsFor(11, 30)));
+    expect([...store.historyBreaks("lane")]).toEqual([]);
+    const order = [...store.getSnapshot("lane").rows.values()].map((row) => row.evidence!.entry.revision);
+    expect(order).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+  });
+});
+
+function laneUi(history: () => NexusStreamRow[]) {
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>): Promise<unknown> => {
+    if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
+    if (verb === "members") return { members: [{ name: "trisha", ...authority, agent: "claude", presence: "online" }] };
+    if (verb === "threads") return { threads: [] };
+    if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
+    // The live stream is down (1013 loop): the lane follows its saved history.
+    if (verb === "observe_tail") return { live: false, turnActive: false, events: [] };
+    if (verb === "session_transcript") {
+      const all = history();
+      const anchor = typeof args?.anchorRowId === "string" ? Number(args.anchorRowId.split(":")[1]) : null;
+      const end = anchor === null ? all.length : anchor - 1;
+      const page = all.slice(Math.max(0, end - 10), end);
+      const head = all[all.length - 1]!.evidence!.entry.revision;
+      return {
+        events: page, has_before: page[0]!.evidence!.entry.revision > 1, has_after: anchor !== null,
+        cursors: { before: { row_id: `cursor:${page[0]!.evidence!.entry.revision}` }, after: null },
+        head: { root_id: FILE, revision: head }, recording_mode: "gateway",
+      };
+    }
+    if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
+    return {};
+  });
+  const ctx = { backend: { invoke }, events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
+  return new NexusUi(ctx);
+}
+
+describe("a lane reopened after its session moved on (Earl, 2026-11-25)", () => {
+  it("draws the kept rows, one divider, then the newest rows: in record order, each once", async () => {
+    vi.useFakeTimers();
+    let head = 30;
+    const ui = laneUi(() => rowsFor(1, head));
+    try {
+      await ui.store.refresh();
+      const key = ui.sessionLaneKey("trisha", authority);
+      let release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+      await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+      release();
+      // While the lane is closed the session writes far more than one page.
+      head = 90;
+      release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+      await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(ui.sessionFollowingHistory(key)).toBe(true);
+
+      const drawn = ui.sessionConversationRows("trisha", "Earl", authority);
+      const revisionOf = (row: NexusConversationRow) => Number(String(row.key).split(":").pop());
+      const revisions = drawn.map(revisionOf);
+      expect([...revisions].sort((a, b) => a - b)).toEqual(revisions);
+      expect(new Set(drawn.map((row) => row.key)).size).toBe(drawn.length);
+      // Exactly one marked row: the first drawn row of the newest window.
+      const marked = drawn.filter((row) => row.gapBefore);
+      expect(marked).toHaveLength(1);
+      expect(revisionOf(marked[0]!)).toBeGreaterThan(30);
+      expect(drawn[drawn.indexOf(marked[0]!) - 1] && revisionOf(drawn[drawn.indexOf(marked[0]!) - 1]!)).toBeLessThanOrEqual(30);
+
+      // Drawn: the kept rows, one quiet divider, then the newest rows.
+      const transcript = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session",
+        target: "trisha", operatorName: "Earl", inFlight: false, onSubmit: async () => {}, rows: drawn }).core.transcript.rows;
+      const dividers = transcript.filter((row) => "renderKind" in row && row.renderKind === NEXUS_HISTORY_GAP_KIND);
+      expect(dividers).toHaveLength(1);
+      release();
+    } finally {
+      ui.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the divider in a conversation", () => {
+  const evidenceRow = (revision: number, gapBefore = false): NexusConversationRow => ({
+    key: `nexus-hook:v1:${revision}`, author: "evidence", authorKind: "evidence", sessionId: "s", mine: false,
+    when: 0, body: "Saved evidence", evidence: savedRow(revision, documentFor(revision)).evidence,
+    ...(gapBefore ? { gapBefore: true } : {}),
+  } as NexusConversationRow);
+  const contract = (rows: NexusConversationRow[]) => buildNexusChatContract({ chatPlane: createChatPlaneContract(),
+    mode: "session", target: "trisha", operatorName: "Earl", inFlight: false, onSubmit: async () => {}, rows }).core.transcript;
+
+  it("splits a run of saved records at the gap, and keeps every message", () => {
+    const rows = [evidenceRow(1), evidenceRow(2), evidenceRow(9, true), evidenceRow(10)];
+    const transcript = contract(rows);
+    expect(transcript.rows.map((row) => ("renderKind" in row && row.renderKind) || row.kind)).toEqual([
+      "nexus_recording_evidence_run", NEXUS_HISTORY_GAP_KIND, "nexus_recording_evidence_run",
+    ]);
+    expect(transcript.messages.map((message) => message.id)).toEqual(rows.map((row) => row.key));
+  });
+
+  it("never opens a conversation with a divider", () => {
+    const transcript = contract([evidenceRow(9, true), evidenceRow(10)]);
+    expect(transcript.rows.some((row) => "renderKind" in row && row.renderKind === NEXUS_HISTORY_GAP_KIND)).toBe(false);
+  });
+
+  it("reads as one quiet separator", () => {
+    render(<HistoryGapDivider role="system" content="" />);
+    expect(screen.getByRole("separator").textContent).toBe("Earlier history not loaded here");
+  });
+});

@@ -32,3 +32,12 @@
   font-family: var(--lens-font-mono);
   margin: var(--lens-space-2) 0 0;
 }
+.nx-history-gap {
+  display: flex; align-items: center; gap: var(--lens-space-2);
+  margin: var(--lens-space-3) 0;
+  color: var(--lens-text-muted);
+  font: var(--lens-text-tiny, 12px) / 1.4 var(--lens-font-ui);
+}
+.nx-history-gap::before, .nx-history-gap::after {
+  content: ""; flex: 1; height: 1px; background: var(--lens-border-strong);
+}

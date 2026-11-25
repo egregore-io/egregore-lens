@@ -42,6 +42,9 @@ _HEARTBEAT_S = 15.0
 # 100-turn default; later reconnects resume strictly after the durable cursor.
 _INITIAL_HISTORY_TURNS = 20
 _SEEN_EVENT_LIMIT = 8192
+# Slack for frames of one boot that arrive slightly out of order; a re-emitted
+# old input sits hundreds or thousands below what the reader already showed.
+_REPLAY_WINDOW = 64
 _SETTLED_ID_LIMIT = 2048
 _SEMANTIC_REPLAY_LIMIT = 2048
 _PENDING_INPUT_LIMIT = 128
@@ -2296,6 +2299,7 @@ class ObserveReader:
                 return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._consume_recording_event(event)
+        event_key: str | None = None
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
             event_key = _event_dedupe_key(event)
@@ -2318,6 +2322,55 @@ class ObserveReader:
             # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
             # invalidate the last durable cursor; clearing it here made every
             # reconnect request a full-history replay.
+            # The cursor above still advances past a replay, so a reconnect
+            # asks for what follows it instead of the same replay again.
+            if self._replay_guard(event, event_key):
+                return
+        self._project_event(event, event_key)
+
+    def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
+        """True when ``event`` belongs to a re-emitted old user input: drop it.
+
+        Trisha's socket (2026-11-25) re-sent 2278 of her old user inputs as
+        NEW frames (ids 1..2278 in the current boot) while the reader had
+        already shown that boot's stream up to ~9700; Lens drew them as live
+        rows above the next real turn. Within one daemon boot (a non-empty
+        epoch), stream ids only grow, so a NEW input whose id is well below
+        an id this reader already accepted in the same boot can only be a
+        re-emission: that is positive, never a guess from content or timing.
+
+        Everything else is shown: no epoch, a new boot, a first connection
+        that has seen nothing yet, an id near the newest. A real new input is
+        never held or dropped (a rare old duplicate beats a lost message).
+        The decision is made once per message, at its START, and its CONTENT
+        and END frames follow it (END may carry no stream id at all).
+        """
+        kind = str(event.get("type", ""))
+        stream_id = _parse_positive_int_seq(event.get("streamEventId"))
+        epoch = event.get("epoch") if isinstance(event.get("epoch"), str) and event.get("epoch") else None
+        message_id = event.get("messageId") or event.get("message_id")
+        dropped = getattr(self, "_replay_dropped_ids", None)
+        if dropped is None:
+            dropped = self._replay_dropped_ids = set()
+        high = getattr(self, "_replay_high_water", None)
+        if high is None:
+            high = self._replay_high_water = {}
+        if kind.startswith("TEXT_MESSAGE") and isinstance(message_id, str) and message_id in dropped:
+            return True
+        if (kind == "TEXT_MESSAGE_START" and event.get("role") == "user" and isinstance(message_id, str)
+                and stream_id is not None and epoch is not None):
+            top = high.get(epoch)
+            if top is not None and stream_id < top - _REPLAY_WINDOW:
+                _bounded_add(dropped, message_id, _SETTLED_ID_LIMIT)
+                return True
+        if stream_id is not None and epoch is not None:
+            high[epoch] = max(high.get(epoch, 0), stream_id)
+            while len(high) > 8:
+                high.pop(next(iter(high)))
+        return False
+
+    def _project_event(self, event: Any, event_key: str | None) -> None:
+        """Project one accepted AG-UI event into rows, turn state and mutations."""
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             ("TEXT_MESSAGE", "REASONING_MESSAGE")
         ):

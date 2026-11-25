@@ -335,6 +335,10 @@ export class NexusSessionStreamStore {
   // Bounded replay evidence is independent of visible membership: a snapshot
   // may omit settled commands before a delayed local failure arrives.
   private queueOrdering = new Map<string, QueueOrdering>();
+  // Stretches of saved history the lane has not read, between two saved
+  // windows it holds (record positions, exclusive). Pages that cover a
+  // stretch remove it; eviction never needs to touch it (see historyBreaks).
+  private historyGaps = new Map<string, HistoryGap[]>();
 
   constructor(
     private readonly onCommandReceipt?: (
@@ -381,6 +385,16 @@ export class NexusSessionStreamStore {
     const current = this.currentState(session);
     if ((current.followingHistory === true) === following) return;
     this.commit(session, { ...current, followingHistory: following });
+  }
+
+  /**
+   * Saved rows that follow a stretch of history this lane has not read: the
+   * first row of a saved window that does not join the window before it (a
+   * lane reopened after its session moved on, or older pages read past the
+   * row cap). The lane draws one divider before each, never a seamless run.
+   */
+  historyBreaks(session: string): ReadonlySet<string> {
+    return historyBreakIds(this.currentState(session).rows, this.historyGaps.get(session));
   }
 
   /** Stable fact identities from the bounded saved window; never display row ids. */
@@ -507,6 +521,7 @@ export class NexusSessionStreamStore {
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
     const removed = this.sessions.delete(session);
+    this.historyGaps.delete(session);
     this.canonicalRows.delete(session);
     this.canonicalContent.delete(session);
     this.queueOrdering.delete(session);
@@ -764,6 +779,11 @@ export class NexusSessionStreamStore {
         (page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
       ),
     );
+    if (!sameLedger || (page && replaceSettledRows)) this.historyGaps.delete(session);
+    // One page is one contiguous stretch; whether it joins the saved rows the
+    // lane already holds is known only by overlap or adjacent positions.
+    if (page) this.recordHistoryPage(session, orderedRows, (id) => current.rows.has(id),
+      page.canonicalRowIds ?? rows.map(rowIdentity), false);
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
       settledRowRevisions.delete(evicted),
     );
@@ -849,13 +869,19 @@ export class NexusSessionStreamStore {
       combined,
       mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
     );
+    // A backward page ends where the window it was read before begins.
+    this.recordHistoryPage(session, orderedRows, (id) => current.rows.has(id), rows.map(rowIdentity), true);
     // A bounded backward evidence read must keep the requested older window.
     // Prefer evicting newer committed evidence, never open/live aggregates.
+    // While an unread stretch separates two saved windows, the page is filling
+    // that stretch from below: evict the oldest window's top instead, so the
+    // newest rows (the ones being read) never drop out under the reader.
     const evictedEvidence = trimRows(
       orderedRows,
       rowRevisions,
       openRowIds,
-      rows.some(row => Boolean(row.evidence)),
+      rows.some(row => Boolean(row.evidence)) &&
+        historyBreakIds(orderedRows, this.historyGaps.get(session)).size === 0,
       (evicted) => settledRowRevisions.delete(evicted),
     );
     this.commit(session, {
@@ -920,6 +946,8 @@ export class NexusSessionStreamStore {
       combined,
       mergeHistoryRowOrder([...canonicalIds], [...current.rows.keys()]),
     );
+    // A forward page starts where the saved rows it was read after end.
+    this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
       settledRowRevisions.delete(evicted),
     );
@@ -1728,6 +1756,51 @@ export class NexusSessionStreamStore {
     return ordering;
   }
 
+  /**
+   * One saved page landed: it covers its own stretch of records (and, read
+   * backward, the stretch up to the window it was read before). Unread
+   * stretches it covers go; a page that starts a new window after saved rows
+   * it does not join opens one. Never inferred from arrival or array order.
+   */
+  private recordHistoryPage(
+    session: string,
+    ordered: ReadonlyMap<string, NexusStreamRow>,
+    wasPresent: (id: string) => boolean,
+    pageIds: readonly string[],
+    joinsNext: boolean,
+  ): void {
+    const page = new Set(pageIds);
+    const saved: Array<[string, RecordPosition]> = [];
+    for (const [id, row] of ordered) {
+      const position = recordPosition(row);
+      if (position) saved.push([id, position]);
+    }
+    const first = saved.findIndex(([id]) => page.has(id));
+    if (first < 0) return;
+    let last = first;
+    for (let index = saved.length - 1; index > first; index -= 1) {
+      if (page.has(saved[index]![0])) { last = index; break; }
+    }
+    const from = saved[first]![1];
+    const to = saved[last]![1];
+    const next = joinsNext ? saved[last + 1]?.[1] : undefined;
+    const coveredTo = next && next.file === to.file && comparePositions(next, to) > 0 ? next : to;
+    const gaps: HistoryGap[] = [];
+    const keep = (gap: HistoryGap) => {
+      if (comparePositions(gap.lo, gap.hi) >= 0 || adjacentPositions(gap.lo, gap.hi)) return;
+      if (!gaps.some((other) => samePosition(other.lo, gap.lo) && samePosition(other.hi, gap.hi))) gaps.push(gap);
+    };
+    for (const gap of this.historyGaps.get(session) ?? []) {
+      if (gap.lo.file !== from.file) { keep(gap); continue; }
+      if (comparePositions(gap.lo, from) < 0) keep({ lo: gap.lo, hi: minPosition(gap.hi, from) });
+      if (comparePositions(gap.hi, coveredTo) > 0) keep({ lo: maxPosition(gap.lo, coveredTo), hi: gap.hi });
+    }
+    const before = saved[first - 1]?.[1];
+    if (before && before.file === from.file && !wasPresent(saved[first]![0])) keep({ lo: before, hi: from });
+    if (gaps.length) this.historyGaps.set(session, gaps.slice(-HISTORY_GAP_LIMIT));
+    else this.historyGaps.delete(session);
+  }
+
   private rememberCanonicalContent(
     session: string,
     rows: readonly NexusStreamRow[],
@@ -1825,6 +1898,52 @@ function orderEvidenceIds(ids: Set<string>, rows: ReadonlyMap<string, NexusStrea
   });
   ids.clear();
   for (const id of keys) ids.add(id);
+}
+
+/** A saved record's place in its native file: (revision, ordinal). */
+type RecordPosition = { file: string; revision: number; ordinal: number };
+/** Records strictly between lo and hi are not held by the lane. */
+type HistoryGap = { lo: RecordPosition; hi: RecordPosition };
+const HISTORY_GAP_LIMIT = 64;
+const NO_BREAKS: ReadonlySet<string> = new Set();
+
+function recordPosition(row: NexusStreamRow): RecordPosition | null {
+  const evidence = row.evidence;
+  if (!evidence?.entry || !evidence.nativeVersion) return null;
+  return { file: evidence.nativeVersion.fileIdentity, revision: evidence.entry.revision, ordinal: evidence.entry.ordinal };
+}
+
+function comparePositions(a: RecordPosition, b: RecordPosition): number {
+  return a.revision - b.revision || a.ordinal - b.ordinal;
+}
+
+const samePosition = (a: RecordPosition, b: RecordPosition) => a.file === b.file && comparePositions(a, b) === 0;
+const minPosition = (a: RecordPosition, b: RecordPosition) => (comparePositions(a, b) <= 0 ? a : b);
+const maxPosition = (a: RecordPosition, b: RecordPosition) => (comparePositions(a, b) >= 0 ? a : b);
+
+/** b is the record right after a: the next ordinal, or the next revision's first. */
+function adjacentPositions(a: RecordPosition, b: RecordPosition): boolean {
+  return a.file === b.file && (
+    (a.revision === b.revision && a.ordinal + 1 === b.ordinal) ||
+    (a.revision + 1 === b.revision && b.ordinal === 0));
+}
+
+/** Saved rows whose previous saved row (in the lane's order) sits before an unread stretch. */
+function historyBreakIds(
+  rows: ReadonlyMap<string, NexusStreamRow>,
+  gaps: readonly HistoryGap[] | undefined,
+): ReadonlySet<string> {
+  if (!gaps?.length) return NO_BREAKS;
+  const breaks = new Set<string>();
+  let previous: RecordPosition | null = null;
+  for (const [id, row] of rows) {
+    const position = recordPosition(row);
+    if (!position) continue;
+    if (previous && previous.file === position.file && gaps.some((gap) => gap.lo.file === position.file &&
+        comparePositions(previous!, gap.lo) <= 0 && comparePositions(position, gap.lo) > 0)) breaks.add(id);
+    previous = position;
+  }
+  return breaks;
 }
 
 function sameCanonicalContent(

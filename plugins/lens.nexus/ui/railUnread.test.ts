@@ -1,0 +1,319 @@
+// Unread marks for the project rail (Earl 2026-11-24/25: "so that I can see
+// if there are new messages on channels" ... "read receipts on the left
+// rail"). The tracker asks the backend for the linked conversations it is
+// told to track, shows only what the backend proved (a count, or a dot), and
+// records what the operator was shown. Unknown is never a mark and never a
+// read; a late answer for another Gateway, operator or a conversation seen
+// meanwhile is dropped.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NexusSnapshot } from "./store";
+import type { NexusMember, NexusThread } from "./model";
+import { RailUnreadTracker, type RailConversation } from "./railUnread";
+
+const A = "http://127.0.0.1:4100";
+const B = "http://127.0.0.1:4200";
+const NEXUS: RailConversation = { kind: "thread", name: "Nexus" };
+const TEAM: RailConversation = { kind: "thread", name: "nexus-team" };
+const TRISHA: RailConversation = { kind: "agent", agentId: "a_trisha", sessionId: "s_1" };
+
+type Deferred<T> = { promise: Promise<T>; resolve(value: T): void; reject(error: unknown): void };
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function snapshot(patch: Partial<NexusSnapshot> & { operator?: string | null; gateway?: string } = {}): NexusSnapshot {
+  const { operator = "Earl Tan", gateway = A, ...rest } = patch;
+  return {
+    status: {
+      configured: true, connected: true, gatewayUrl: gateway, writeAuthenticated: true,
+      localOperatorName: operator, localOperatorProject: operator ? "default" : null,
+    },
+    threads: [
+      { name: "Nexus", members: ["Earl Tan", "trisha"], lastAt: 10 },
+      { name: "nexus-team", members: ["Earl Tan"], lastAt: 20 },
+    ] as NexusThread[],
+    members: [{ name: "trisha", agentId: "a_trisha", sessionId: "s_1", presence: "online" }] as NexusMember[],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    ...rest,
+  };
+}
+
+function harness(options: { attended?: boolean } = {}) {
+  let current = snapshot();
+  const listeners = new Set<() => void>();
+  const store = {
+    getSnapshot: () => current,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const setSnapshot = (next: NexusSnapshot) => {
+    current = next;
+    for (const listener of listeners) listener();
+  };
+  const answers: Deferred<unknown>[] = [];
+  const invoke = vi.fn((command: string, _args?: Record<string, unknown>) => {
+    if (command === "rail_seen") return Promise.resolve({ recorded: true });
+    const answer = deferred<unknown>();
+    answers.push(answer);
+    return answer.promise;
+  });
+  let attended = options.attended ?? false;
+  const tracker = new RailUnreadTracker({
+    invoke: invoke as never,
+    store,
+    attended: () => attended,
+  });
+  const changes = vi.fn();
+  tracker.subscribe(changes);
+  return {
+    tracker, invoke, answers, changes, setSnapshot, get snapshot() { return current; },
+    setAttended(value: boolean) { attended = value; },
+  };
+}
+
+function unreadCalls(invoke: ReturnType<typeof vi.fn>) {
+  return invoke.mock.calls.filter(([command]) => command === "rail_unread").map(([, args]) => args);
+}
+
+function seenCalls(invoke: ReturnType<typeof vi.fn>) {
+  return invoke.mock.calls.filter(([command]) => command === "rail_seen").map(([, args]) => args);
+}
+
+async function settle() {
+  await vi.advanceTimersByTimeAsync(400);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("rail unread marks", () => {
+  it("asks once for the tracked conversations on their Gateway and shows only what was proved", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS, TEAM, TRISHA]);
+    await settle();
+    expect(unreadCalls(h.invoke)).toEqual([{
+      expectedGatewayUrl: A, threads: ["Nexus", "nexus-team"],
+      agents: [{ agentId: "a_trisha", sessionId: "s_1" }],
+    }]);
+    h.answers[0]!.resolve({
+      gatewayUrl: A,
+      marks: [
+        { kind: "thread", name: "Nexus", state: "unread", count: 3 },
+        { kind: "thread", name: "nexus-team", state: "unread", count: null, atLeast: 50 },
+        { kind: "agent", agentId: "a_trisha", sessionId: "s_1", state: "unread", count: null },
+      ],
+    });
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toEqual({ kind: "count", count: 3 });
+    expect(h.tracker.mark(A, TEAM)).toEqual({ kind: "dot", atLeast: 50 });
+    expect(h.tracker.mark(A, TRISHA)).toEqual({ kind: "dot", atLeast: null });
+    // Another Gateway's channel of the same name shares nothing.
+    expect(h.tracker.mark(B, NEXUS)).toBeNull();
+    expect(h.changes).toHaveBeenCalled();
+  });
+
+  it("shows no mark for read, unknown, a zero or a malformed answer", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS, TEAM, TRISHA]);
+    await settle();
+    h.answers[0]!.resolve({
+      gatewayUrl: A,
+      marks: [
+        { kind: "thread", name: "Nexus", state: "unknown", reason: "not opened in Lens yet" },
+        { kind: "thread", name: "nexus-team", state: "unread", count: 0 },
+        { kind: "agent", agentId: "a_trisha", sessionId: "s_1", state: "read" },
+      ],
+    });
+    await settle();
+    expect([NEXUS, TEAM, TRISHA].map((c) => h.tracker.mark(A, c))).toEqual([null, null, null]);
+    h.tracker.track(A, [{ kind: "thread", name: "other" }]);
+    await settle();
+    h.answers[1]!.resolve({ gatewayUrl: B, marks: [{ kind: "thread", name: "other", state: "unread", count: 2 }] });
+    await settle();
+    expect(h.tracker.mark(A, { kind: "thread", name: "other" })).toBeNull();
+  });
+
+  it("drops a late answer after the Gateway or the operator changed", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS]);
+    await settle();
+    h.setSnapshot(snapshot({ operator: "Ray" }));
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 3 }] });
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+  });
+
+  it("clears every mark when the source changes and asks again under the new one", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 3 }] });
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toEqual({ kind: "count", count: 3 });
+    h.setSnapshot(snapshot({ gateway: B, sourceEpoch: 2 }));
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+    expect(h.tracker.mark(B, NEXUS)).toBeNull();
+  });
+
+  it("asks nothing and records nothing while the operator is not proved", async () => {
+    const h = harness({ attended: true });
+    h.setSnapshot(snapshot({ operator: null }));
+    h.tracker.track(A, [NEXUS]);
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_1", when: 5 });
+    await settle();
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it("drops an answer for a conversation that was seen while it was in flight", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS, TEAM]);
+    await settle();
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });
+    h.answers[0]!.resolve({
+      gatewayUrl: A,
+      marks: [
+        { kind: "thread", name: "Nexus", state: "unread", count: 3 },
+        { kind: "thread", name: "nexus-team", state: "unread", count: 1 },
+      ],
+    });
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+    expect(h.tracker.mark(A, TEAM)).toEqual({ kind: "count", count: 1 });
+  });
+
+  it("records the newest shown message once, on its own Gateway only", async () => {
+    const h = harness();
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_8", when: 80 });
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_7", when: 70 });
+    h.tracker.seen(B, { kind: "thread", name: "Nexus", messageId: "m_1", when: 10 });
+    h.tracker.seen(A, { kind: "agent", agentId: "a_trisha", sessionId: "s_1", rootId: "root", revision: 4 });
+    await settle();
+    expect(seenCalls(h.invoke)).toEqual([
+      { expectedGatewayUrl: A, kind: "thread", name: "Nexus", messageId: "m_9", when: 90 },
+      { expectedGatewayUrl: A, kind: "agent", agentId: "a_trisha", sessionId: "s_1", rootId: "root", revision: 4 },
+    ]);
+  });
+
+  it("does not record a mark captured before the source changed", async () => {
+    const h = harness();
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });
+    h.setSnapshot(snapshot({ operator: "Ray", sourceEpoch: 2 }));
+    await settle();
+    expect(seenCalls(h.invoke)).toEqual([]);
+  });
+
+  it("shows no mark and accumulates none while the conversation is being looked at", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 3 }] });
+    await settle();
+    const release = h.tracker.looking(A, NEXUS);
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+    h.setSnapshot({ ...h.snapshot, conversationRevisions: { "thread:Nexus": 1 } });
+    await settle();
+    // A check that answers while it is on screen does not bring the mark back.
+    for (const answer of h.answers.slice(1)) {
+      answer.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 4 }] });
+    }
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+    release();
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+  });
+
+  it("asks again when the list's latest time changes or a message event arrives, not otherwise", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS, TEAM]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [] });
+    await settle();
+    h.setSnapshot({ ...h.snapshot, loading: true });
+    await settle();
+    expect(unreadCalls(h.invoke)).toHaveLength(1);
+    h.setSnapshot({
+      ...h.snapshot,
+      threads: [{ name: "Nexus", members: [], lastAt: 11 }, { name: "nexus-team", members: [], lastAt: 20 }],
+    });
+    await settle();
+    expect(unreadCalls(h.invoke)[1]).toEqual({ expectedGatewayUrl: A, threads: ["Nexus"], agents: [] });
+    h.answers[1]!.resolve({ gatewayUrl: A, marks: [] });
+    await settle();
+    h.setSnapshot({ ...h.snapshot, conversationRevisions: { "thread:nexus-team": 1 } });
+    await settle();
+    expect(unreadCalls(h.invoke)[2]).toEqual({ expectedGatewayUrl: A, threads: ["nexus-team"], agents: [] });
+  });
+
+  it("asks about an agent's chat when its turn settles, after a pause", async () => {
+    const h = harness();
+    h.tracker.track(A, [TRISHA]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [] });
+    await settle();
+    h.setSnapshot({ ...h.snapshot, members: [{ name: "trisha", agentId: "a_trisha", sessionId: "s_1", presence: "busy" }] as NexusMember[] });
+    await settle();
+    expect(unreadCalls(h.invoke)).toHaveLength(1);
+    h.setSnapshot({ ...h.snapshot, members: [{ name: "trisha", agentId: "a_trisha", sessionId: "s_1", presence: "online" }] as NexusMember[] });
+    await settle();
+    expect(unreadCalls(h.invoke)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(unreadCalls(h.invoke)[1]).toEqual({
+      expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_trisha", sessionId: "s_1" }],
+    });
+  });
+
+  it("polls only the channels, only while Lens is attended, and forgets what is no longer tracked", async () => {
+    const h = harness({ attended: false });
+    const untrack = h.tracker.track(A, [NEXUS, TRISHA]);
+    await settle();
+    h.answers[0]!.resolve({
+      gatewayUrl: A,
+      marks: [
+        { kind: "thread", name: "Nexus", state: "unread", count: 2 },
+        { kind: "agent", agentId: "a_trisha", sessionId: "s_1", state: "unread", count: null },
+      ],
+    });
+    await settle();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(unreadCalls(h.invoke)).toHaveLength(1);
+    h.setAttended(true);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(unreadCalls(h.invoke)[1]).toEqual({ expectedGatewayUrl: A, threads: ["Nexus"], agents: [] });
+    h.answers[1]!.resolve({ gatewayUrl: A, marks: [] });
+    await settle();
+    untrack();
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+    expect(h.tracker.mark(A, TRISHA)).toBeNull();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(unreadCalls(h.invoke)).toHaveLength(2);
+  });
+
+  it("a failed check is unknown: the mark it had is not kept", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 2 }] });
+    await settle();
+    h.setSnapshot({ ...h.snapshot, threads: [{ name: "Nexus", members: [], lastAt: 12 }] as NexusThread[] });
+    await settle();
+    h.answers[1]!.reject(new Error("Gateway down"));
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toBeNull();
+  });
+});

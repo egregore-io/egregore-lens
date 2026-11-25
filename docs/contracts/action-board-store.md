@@ -699,6 +699,67 @@ The fourth view (`view=projects`, a restorable route value like `list`,
   project id) with its fences and read status. Choosing Projects clears the
   route's project; a project left in a restored route does not scope it.
 
+## Ticket associations (documents and related tickets)
+
+Tickets may link to local files/URLs and to other tickets in two additive
+tables in `ui-cache.sqlite3` (`project_resource_relations` is untouched;
+pre-production DDL only, no backfills):
+
+- `action_item_documents {id, item_id, kind, target, label, created_at,
+  created_by}`:
+  - `kind` is `'file'` or `'url'`.
+  - File targets must be absolute paths (no control characters); URL targets
+    must use `http://` or `https://` with a host (`javascript:`, `file://`,
+    `data:`, etc. are refused).
+  - Unique on `(item_id, target)`.
+  - Read projections include `file_name`, short parent `location`, `exists`
+    (live regular-file check on disk for files; `true` for URLs), and
+    `is_image` (extension allowlist `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`,
+    `.avif`, `.apng`, `.svg`).
+- `action_item_links {id, source_item_id, target_item_id, kind, created_at,
+  created_by}`:
+  - Stored ONCE per ticket pair. Canonical `kind` is one of `relates_to`,
+    `blocks`, `duplicates`, `causes`.
+  - Self-links (`source_item_id == target_item_id`) and duplicate links between
+    the same pair of tickets in either direction are refused (code check inside
+    `BEGIN IMMEDIATE` plus expression unique index on the unordered pair).
+  - Symmetric `relates_to` is canonicalized with `source_item_id <
+    target_item_id`. Adding or updating with an inverse kind (`blocked_by`,
+    `duplicated_by`, `caused_by`) flips direction and stores the single
+    canonical row.
+  - Querying for any `item_id` returns both outgoing and incoming links with
+    the exact inverse wording (`blocks` <-> `blocked_by`, `duplicates` <->
+    `duplicated_by`, `causes` <-> `caused_by`, `relates_to` <-> `relates_to`)
+    plus the other ticket's `id`, `ref`, `title`, served `status`,
+    `status_kind`, `assignee`, and `project_id`.
+- **Derived `blocked` (never a status):** an item is `blocked: true` iff it has
+  at least one `blocked_by` relation to a ticket whose column kind is not
+  terminal (`not in ('done', 'dropped')`). It clears automatically when the
+  blocker reaches a `done`/`dropped` column or when the link is removed or
+  re-kinded. `action_items_list` batch-computes `blocked`, `blockedByCount`,
+  `blockedByRefs`, `documentCount`, and `linkCount` in the same snapshot with
+  zero N+1 queries; these are output-only and never written to `item_json`.
+- **Delete cleanup:** deleting an action item removes its
+  `action_item_documents` and `action_item_links` rows in the same transaction.
+- **Safe image thumbnail reading:** the renderer NEVER loads raw `file://` URLs
+  or passes arbitrary filesystem paths. `projects.action_item_document_read_image`
+  accepts only `document_id`, looks up the linked row in
+  `action_item_documents`, verifies its ticket exists, enforces the image
+  extension allowlist, refuses dotfiles and non-regular files, enforces a
+  10 MiB ceiling, and returns a `data:<mime>;base64,...` payload.
+- **Agent CLI:** `src-tauri/src-python/lens/domains/projects/lens_links.py`
+  (`python3 -I lens_links.py [--home PATH] [--who NAME] <list|add-doc|remove-doc|add-link|update-link|remove-link> ...`).
+
+| Wire | Arguments | Result |
+|---|---|---|
+| `projects.action_item_associations_list` | `{item_id}` | `ActionItemAssociationsResult` |
+| `projects.action_item_document_add` | `{item_id, kind, target, label?, created_by?}` | `ActionItemDocument` |
+| `projects.action_item_document_remove` | `{id}` | `boolean` |
+| `projects.action_item_document_read_image` | `{document_id}` | `ActionItemDocumentImageResult` |
+| `projects.action_item_link_add` | `{source_item_id, target_item_id, kind, created_by?}` | `ActionItemLink` |
+| `projects.action_item_link_update` | `{id, kind, item_id?}` | `ActionItemLink` |
+| `projects.action_item_link_remove` | `{id}` | `boolean` |
+
 ## Change events
 
 Track writes emit `action_items_changed` after commit with
@@ -706,7 +767,9 @@ Track writes emit `action_items_changed` after commit with
 projectId, trackId?, trackIds?, clearedTaskCount?}`. Action item writes keep
 their existing `{id, created | updated | deleted}` payloads; a create with a
 track adds `trackId`, and an update that changes the track adds
-`{trackChanged: true, trackId, previousTrackId}`. Decision writes (C43) emit
+`{trackChanged: true, trackId, previousTrackId}`. Association writes emit
+`{kind: "association", change: "document_added" | "document_removed" |
+"link_added" | "link_updated" | "link_removed", itemId, ...}`. Decision writes (C43) emit
 `{kind: "decision", change: "created" | "answered" | "reopened" |
 "withdrawn", decisionId, projectId, revision}` on the same channel after
 commit. Failed writes, refused track deletes and decision conflicts emit

@@ -149,6 +149,13 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     create: domain.createActionItem,
     update: domain.updateActionItem,
     delete: domain.deleteActionItem,
+    listAssociations: domain.listActionItemAssociations,
+    addDocument: domain.addActionItemDocument,
+    removeDocument: domain.removeActionItemDocument,
+    readDocumentImage: domain.readActionItemDocumentImage,
+    addLink: domain.addActionItemLink,
+    updateLink: domain.updateActionItemLink,
+    removeLink: domain.removeActionItemLink,
     listTracks: domain.listActionTracks,
     createTrack: domain.createActionTrack,
     updateTrack: domain.updateActionTrack,
@@ -889,6 +896,16 @@ export function createFakeActionItemsBackend() {
         const task = [...table.values()].find((item) => item.ref === ref);
         if (task) return clone({ ...none, ref, kind: "task", task });
         return fail(command, `reference not found: ${ref}`);
+      }
+      case "projects.action_item_associations_list": {
+        const itemId = String(args.item_id ?? "");
+        return {
+          item_id: itemId,
+          documents: [],
+          links: [],
+          blocked: false,
+          blocked_by_refs: [],
+        };
       }
       default: {
         if (command.startsWith("comments.")) {

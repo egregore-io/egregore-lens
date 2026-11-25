@@ -14,6 +14,7 @@ import { PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { descriptionPreviewText } from "./taskDescriptionText";
 import { ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
+import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 
 export function BoardTicketCard({
   item, subtasks, signals, discussion, now, selected, dragProps, onOpen,
@@ -68,6 +69,7 @@ export function BoardTicketCard({
         <span className="lens-abl-ref">{item.ref ?? ""}</span>
         <span className="lens-abc-rt">
           {reason ? <span className="lens-abl-you" title="Waiting on you">YOU</span>
+            : item.blocked ? <ActionItemCardBlockedMark item={item} />
             : blocked ? <span className="lens-abl-mk" data-mark="blocked" title={item.metadata.waiting_on ? `Blocked: waiting on ${String(item.metadata.waiting_on)}` : "Blocked"}><Ban aria-hidden="true" /></span>
             : null}
         </span>

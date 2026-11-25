@@ -39,6 +39,22 @@ describe("action item track normalisation", () => {
     // A row from before time in status reads it from its last write (as the store does).
     expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2 });
   });
+
+  it("preserves derived association fields when served by the backend", () => {
+    const item = normalizeActionItem({
+      id: "a2",
+      blocked: true,
+      blockedByCount: 1,
+      blockedByRefs: ["T-156"],
+      documentCount: 3,
+      linkCount: 2,
+    });
+    expect(item?.blocked).toBe(true);
+    expect(item?.blockedByCount).toBe(1);
+    expect(item?.blockedByRefs).toEqual(["T-156"]);
+    expect(item?.documentCount).toBe(3);
+    expect(item?.linkCount).toBe(2);
+  });
 });
 
 describe("action board views", () => {

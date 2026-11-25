@@ -103,7 +103,8 @@ export function isStale(item: ActionItem, now: number, needsYou: boolean): boole
   return false;
 }
 
-export const isBlocked = (item: ActionItem) => itemKind(item) === "waiting";
+// Blocked: in the waiting column, or held by an unfinished `blocked_by` link (T-269).
+export const isBlocked = (item: ActionItem) => itemKind(item) === "waiting" || item.blocked === true;
 
 /** The description's "Now:" line (the board's four-part shape), clean, or null. */
 export function nowLine(item: Pick<ActionItem, "description">): string | null {

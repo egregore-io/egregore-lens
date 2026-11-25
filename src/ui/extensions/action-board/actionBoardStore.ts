@@ -7,6 +7,12 @@ import type {
 } from "@/ports";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
+  ActionItemAssociationsResult,
+  ActionItemDocument,
+  ActionItemDocumentImageResult,
+  ActionItemDocumentKind,
+  ActionItemLink,
+  ActionItemLinkKind,
   ActionTrack,
   ActionTrackCreateInput,
   ActionTrackDeleteResult,
@@ -1312,4 +1318,206 @@ export function resetProjectTabBoardScopesForTest(): void {
   projectTabScopes.clear();
   projectPanelSelections.clear();
   unsavedOverviewPanelView = null;
+}
+
+// --- Ticket associations (documents and related tickets) ---------------------
+
+export interface ActionItemAssociationsHandle {
+  associations: ActionItemAssociationsResult | null;
+  loading: boolean;
+  error: string | null;
+  refresh(): Promise<void>;
+  addDocument(input: { kind: ActionItemDocumentKind; target: string; label?: string; created_by?: string }): Promise<ActionItemDocument>;
+  removeDocument(id: string): Promise<boolean>;
+  readDocumentImage(documentId: string): Promise<ActionItemDocumentImageResult>;
+  addLink(input: { target_item_id: string; kind: ActionItemLinkKind; created_by?: string }): Promise<ActionItemLink>;
+  updateLink(input: { id: string; kind: ActionItemLinkKind }): Promise<ActionItemLink>;
+  removeLink(id: string): Promise<boolean>;
+}
+
+const ASSOCIATIONS_POLL_MS = 3000;
+
+/**
+ * Subscribe to a single ticket's associations (linked documents + related
+ * tickets) via the current runtime's `actionItems` door. Re-reads automatically
+ * on `action_items_changed`, window focus / visibility, a bounded background
+ * poll (picking up out-of-process SQLite writes such as `lens_links.py`), and
+ * after mutations. Only updates React state when the serialized payload
+ * actually changes.
+ */
+export function useActionItemAssociations(itemId: string | null): ActionItemAssociationsHandle {
+  const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
+  const [associations, setAssociations] = useState<ActionItemAssociationsResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const lastSigRef = useRef<string | null>(null);
+  const lastSummaryRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!itemId || !actionItems || typeof actionItems.listAssociations !== "function") {
+        lastSigRef.current = null;
+        lastSummaryRef.current = null;
+        setAssociations(null);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+      const seq = ++seqRef.current;
+      if (!silent) setLoading(true);
+      try {
+        const next = await actionItems.listAssociations(itemId);
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        const sig = JSON.stringify(next);
+        const summaryKey = `${next.blocked}|${next.blocked_by_refs.join(",")}|${next.documents.length}|${next.links.length}`;
+        const prevSummary = lastSummaryRef.current;
+        if (sig !== lastSigRef.current) {
+          lastSigRef.current = sig;
+          lastSummaryRef.current = summaryKey;
+          setAssociations(next);
+          if (prevSummary !== null && prevSummary !== summaryKey) {
+            void refreshActionBoardItems();
+          }
+        }
+        setError(null);
+      } catch (err) {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        setError(failureText(err));
+      } finally {
+        if (mountedRef.current && seq === seqRef.current) setLoading(false);
+      }
+    },
+    [actionItems, itemId],
+  );
+
+  useEffect(() => {
+    lastSigRef.current = null;
+    lastSummaryRef.current = null;
+    void refresh(false);
+    if (!itemId || typeof window === "undefined") return;
+    const onChanged = () => {
+      void refresh(true);
+    };
+    const onFocus = () => {
+      void refresh(true);
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void refresh(true);
+      }
+    };
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+    window.addEventListener("focus", onFocus);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        void refresh(true);
+      }
+    }, ASSOCIATIONS_POLL_MS);
+    return () => {
+      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+      window.removeEventListener("focus", onFocus);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      window.clearInterval(timer);
+    };
+  }, [itemId, refresh]);
+
+  const addDocument = useCallback(
+    async (input: { kind: ActionItemDocumentKind; target: string; label?: string; created_by?: string }) => {
+      if (!itemId || !actionItems || typeof actionItems.addDocument !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const created = await actionItems.addDocument({ item_id: itemId, ...input });
+      await refresh();
+      return created;
+    },
+    [actionItems, itemId, refresh],
+  );
+
+  const removeDocument = useCallback(
+    async (id: string) => {
+      if (!actionItems || typeof actionItems.removeDocument !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const ok = await actionItems.removeDocument(id);
+      await refresh();
+      return ok;
+    },
+    [actionItems, refresh],
+  );
+
+  const readDocumentImage = useCallback(
+    async (documentId: string) => {
+      if (!actionItems || typeof actionItems.readDocumentImage !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      return actionItems.readDocumentImage(documentId);
+    },
+    [actionItems],
+  );
+
+  const addLink = useCallback(
+    async (input: { target_item_id: string; kind: ActionItemLinkKind; created_by?: string }) => {
+      if (!itemId || !actionItems || typeof actionItems.addLink !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const created = await actionItems.addLink({ source_item_id: itemId, ...input });
+      await refresh();
+      return created;
+    },
+    [actionItems, itemId, refresh],
+  );
+
+  const updateLink = useCallback(
+    async (input: { id: string; kind: ActionItemLinkKind }) => {
+      if (!itemId || !actionItems || typeof actionItems.updateLink !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const updated = await actionItems.updateLink({ ...input, item_id: itemId });
+      await refresh();
+      return updated;
+    },
+    [actionItems, itemId, refresh],
+  );
+
+  const removeLink = useCallback(
+    async (id: string) => {
+      if (!actionItems || typeof actionItems.removeLink !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const ok = await actionItems.removeLink(id);
+      await refresh();
+      return ok;
+    },
+    [actionItems, refresh],
+  );
+
+  return useMemo(
+    () => ({
+      associations,
+      loading,
+      error,
+      refresh,
+      addDocument,
+      removeDocument,
+      readDocumentImage,
+      addLink,
+      updateLink,
+      removeLink,
+    }),
+    [associations, loading, error, refresh, addDocument, removeDocument, readDocumentImage, addLink, updateLink, removeLink],
+  );
 }

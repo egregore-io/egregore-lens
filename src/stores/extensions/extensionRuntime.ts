@@ -150,6 +150,20 @@ export const updateActionItem: ActionItemsRuntime["update"] = (...args) =>
   getLensRuntime().actionItems.update(...args);
 export const deleteActionItem: ActionItemsRuntime["delete"] = (...args) =>
   getLensRuntime().actionItems.delete(...args);
+export const listActionItemAssociations: ActionItemsRuntime["listAssociations"] = (...args) =>
+  getLensRuntime().actionItems.listAssociations(...args);
+export const addActionItemDocument: ActionItemsRuntime["addDocument"] = (...args) =>
+  getLensRuntime().actionItems.addDocument(...args);
+export const removeActionItemDocument: ActionItemsRuntime["removeDocument"] = (...args) =>
+  getLensRuntime().actionItems.removeDocument(...args);
+export const readActionItemDocumentImage: ActionItemsRuntime["readDocumentImage"] = (...args) =>
+  getLensRuntime().actionItems.readDocumentImage(...args);
+export const addActionItemLink: ActionItemsRuntime["addLink"] = (...args) =>
+  getLensRuntime().actionItems.addLink(...args);
+export const updateActionItemLink: ActionItemsRuntime["updateLink"] = (...args) =>
+  getLensRuntime().actionItems.updateLink(...args);
+export const removeActionItemLink: ActionItemsRuntime["removeLink"] = (...args) =>
+  getLensRuntime().actionItems.removeLink(...args);
 export const readWorkspaceFile: WorkspaceRuntime["readFile"] = (...args) =>
   getLensRuntime().workspace.readFile(...args);
 export const readWorkspaceTree: WorkspaceRuntime["readTree"] = (...args) =>
@@ -171,6 +185,12 @@ export function supportsAgentExecution(): boolean {
 export type { RestoredMessage, TurnCompletePayload } from "@/runtime/types/chat";
 export type { WorkspaceTreeResult } from "@/runtime/types/workspace";
 export type {
+  ActionItemAssociationsResult,
+  ActionItemDocument,
+  ActionItemDocumentImageResult,
+  ActionItemDocumentKind,
+  ActionItemLink,
+  ActionItemLinkKind,
   PersistedActionItem,
   ProjectDoc,
   ProjectDocIndexResult,

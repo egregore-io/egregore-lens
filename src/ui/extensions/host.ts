@@ -41,6 +41,19 @@ export {
   currentActionItemsVisit,
   updateActionItem,
   deleteActionItem,
+  listActionItemAssociations,
+  addActionItemDocument,
+  removeActionItemDocument,
+  readActionItemDocumentImage,
+  addActionItemLink,
+  updateActionItemLink,
+  removeActionItemLink,
+  type ActionItemAssociationsResult,
+  type ActionItemDocument,
+  type ActionItemDocumentImageResult,
+  type ActionItemDocumentKind,
+  type ActionItemLink,
+  type ActionItemLinkKind,
   type PersistedActionItem,
   type ProjectDashboardLayoutResult,
   type ProjectDetail,
@@ -113,6 +126,10 @@ export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/featur
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+// A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
+// surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
+export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
+export { openFileInApp } from "@/ui/features/references/chips/kindChips";
 // References in text, recognised and resolved in one place (one registry of kinds;
 // tickets and paths built in), and the clickable forms every surface uses.
 export {

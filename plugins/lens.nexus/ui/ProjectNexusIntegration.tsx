@@ -29,6 +29,7 @@ import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHead
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { Identicon } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
+import type { RailConversation, RailUnreadMark, RailUnreadTracker } from "./railUnread";
 
 export { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem } from "./projectNexusLinkWrite";
 
@@ -84,6 +85,8 @@ export type ProjectNexusUi = {
     idempotencyKey: string;
     gatewayUrl: string;
   }): Promise<unknown>;
+  /** Unread marks for the linked rows; absent: the rows draw no mark. */
+  unread?: Pick<RailUnreadTracker, "track" | "mark" | "subscribe" | "getVersion">;
 };
 
 export type NexusLinkResolution =
@@ -155,6 +158,32 @@ export function projectNexusLinks(
     threads: entries.filter((entry) => entry.link.kind === NEXUS_THREAD_LINK_KIND),
   };
 }
+
+/** The conversation an exactly resolved link names, on its Gateway: a
+ * channel by its exact name, an agent's chat by its exact agent and session. */
+function railConversationOf(
+  resolution: NexusLinkResolution,
+): { gatewayUrl: string; conversation: RailConversation } | null {
+  if (resolution.state !== "resolved") return null;
+  if (resolution.kind === NEXUS_THREAD_LINK_KIND) {
+    return { gatewayUrl: resolution.gatewayUrl, conversation: { kind: "thread", name: resolution.thread.name } };
+  }
+  const { agentId, sessionId } = resolution.member;
+  return agentId ? { gatewayUrl: resolution.gatewayUrl, conversation: { kind: "agent", agentId, sessionId } } : null;
+}
+
+/** The conversations the rail's resolved links name, on their Gateway. */
+export function projectNexusRailConversations(
+  entries: readonly ProjectNexusLinkEntry[],
+): { gatewayUrl: string; conversation: RailConversation }[] {
+  return entries.flatMap(({ resolution }) => {
+    const named = railConversationOf(resolution);
+    return named ? [named] : [];
+  });
+}
+
+const noSubscription = () => () => undefined;
+const noVersion = () => 0;
 
 export function dedupeProjectThreadMessages<T extends { key: string }>(
   rows: readonly T[],
@@ -434,6 +463,22 @@ export function ProjectNexusIntegrationView({
   const [pending, setPending] = useState(false);
   const { HeaderAction, projectManager } = useProjectWidgetSlots();
   const source = snapshot.status?.gatewayUrl;
+  const unread = ui.unread;
+  // Re-render on mark changes; the marks themselves are read per row below.
+  useSyncExternalStore(unread?.subscribe ?? noSubscription, unread?.getVersion ?? noVersion, unread?.getVersion ?? noVersion);
+  const railConversations = projectNexusRailConversations([...threads, ...agents]);
+  const railGateway = railConversations[0]?.gatewayUrl ?? null;
+  const railKey = JSON.stringify(railConversations);
+  useEffect(() => {
+    if (!unread || railGateway === null) return;
+    return unread.track(railGateway, railConversations.map(({ conversation }) => conversation));
+    // railKey carries the conversations' identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unread, railGateway, railKey]);
+  const unreadFor = (resolution: NexusLinkResolution): RailUnreadMark | null => {
+    const named = unread ? railConversationOf(resolution) : null;
+    return named && unread ? unread.mark(named.gatewayUrl, named.conversation) : null;
+  };
 
   useEffect(() => {
     if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
@@ -459,6 +504,7 @@ export function ProjectNexusIntegrationView({
   const rowProps = ({ link, resolution }: ProjectNexusLinkEntry) => ({
     link,
     resolution,
+    unread: unreadFor(resolution),
     selected: selectedId === link.id,
     onSelect,
     pending,
@@ -621,6 +667,7 @@ function storedLabel(link: ProjectIntegrationRuntimeLink): string {
 }
 
 type LinkRowProps = ProjectNexusLinkEntry & {
+  unread: RailUnreadMark | null;
   selected: boolean;
   onSelect(id: string): void;
   pending: boolean;
@@ -648,6 +695,7 @@ function LinkedAgentRow({ isManager, menuItem, expanded, ...props }: LinkRowProp
             <span className="nx-project-link-name">{label}</span>
             {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
             {harness && <span className="nx-project-harness">{harness}</span>}
+            <UnreadMark mark={props.unread} />
             <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
           </span>
           {work && <span className="nx-project-hub-work" title={work}>{work}</span>}
@@ -656,6 +704,7 @@ function LinkedAgentRow({ isManager, menuItem, expanded, ...props }: LinkRowProp
         <>
           <span className="nx-project-link-name">{label}</span>
           {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+          <UnreadMark mark={props.unread} />
           <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
         </>
       )}
@@ -678,6 +727,7 @@ function LinkedThreadRow({ expanded, ...props }: LinkRowProps & { expanded?: boo
         <span className="nx-project-hub-row-body">
           <span className="nx-project-hub-row-top">
             <span className="nx-project-link-name">{label}</span>
+            <UnreadMark mark={props.unread} />
             {thread && (
               <span className="nx-project-member-count" aria-hidden="true">
                 <Users className="nx-project-glyph" />
@@ -690,6 +740,7 @@ function LinkedThreadRow({ expanded, ...props }: LinkRowProps & { expanded?: boo
       ) : (
         <>
           <span className="nx-project-link-name">{label}</span>
+          <UnreadMark mark={props.unread} />
           {thread && (
             <span className="nx-project-member-count" aria-hidden="true">
               <Users className="nx-project-glyph" />
@@ -702,14 +753,40 @@ function LinkedThreadRow({ expanded, ...props }: LinkRowProps & { expanded?: boo
   );
 }
 
-function LinkRow({ link, resolution, label, selected, onSelect, children, menuItem, isManager, pending, onRemove }:
+/** The row's unread mark: the words a screen reader hears, and the hover detail. */
+function unreadWords(mark: RailUnreadMark | null): { name: string; detail: string } | null {
+  if (!mark) return null;
+  if (mark.kind === "count") {
+    return { name: `${mark.count} unread`, detail: `${mark.count} unread ${mark.count === 1 ? "message" : "messages"} since you last looked` };
+  }
+  return {
+    name: "unread",
+    detail: mark.atLeast ? `At least ${mark.atLeast} unread messages since you last looked` : "New messages since you last looked",
+  };
+}
+
+/** A small count pill or a dot; the row's accessible name carries the words. */
+function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
+  const words = unreadWords(mark);
+  if (!mark || !words) return null;
+  return (
+    <span className="nx-project-unread" data-kind={mark.kind} aria-hidden="true" title={words.detail}>
+      {mark.kind === "count" ? mark.count : null}
+    </span>
+  );
+}
+
+function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, isManager, pending, onRemove }:
   LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; isManager?: boolean }
 ) {
   const stateText = resolutionText(resolution);
   const external = link.source !== null && link.provider_id === null;
-  const description = [stateText, isManager && "Project manager", external && "Linked outside this panel"]
+  const unreadText = unreadWords(unread);
+  const description = [unreadText?.name, stateText, isManager && "Project manager", external && "Linked outside this panel"]
     .filter(Boolean).join(", ");
-  const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${description}` : description;
+  const hover = [unreadText?.detail, stateText, isManager && "Project manager", external && "Linked outside this panel"]
+    .filter(Boolean).join(", ");
+  const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${hover}` : hover;
   const content = <>
     {children}
     <span className="nx-project-sr">{stateText}</span>

@@ -9,7 +9,7 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -323,6 +323,81 @@ class NexusChannelRosterArgs(_GatewaySelectorArgs):
     The selector is required: this read has no ambient form."""
 
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+
+
+class NexusRailAgentRef(_Camel):
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+
+
+class NexusRailUnreadArgs(_GatewaySelectorArgs):
+    """`rail_unread`: unread marks for the rail's linked conversations on ONE
+    Gateway (required, source-fenced). Bounded: 64 channels, 32 agent chats."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    threads: list[Annotated[StrictStr, Field(min_length=1, max_length=512)]] = Field(
+        default_factory=list, max_length=64)
+    agents: list[NexusRailAgentRef] = Field(default_factory=list, max_length=32)
+
+
+class NexusRailMark(_Camel):
+    """One conversation's mark. ``unread`` with a ``count`` is exact; with
+    ``count`` None it is a dot (``atLeast`` when a lower bound is known).
+    ``unknown`` is never zero and never read: the rail shows no mark."""
+
+    kind: Literal["thread", "agent"]
+    name: StrictStr | None = None
+    agent_id: StrictStr | None = Field(default=None, alias="agentId")
+    session_id: StrictStr | None = Field(default=None, alias="sessionId")
+    state: Literal["read", "unread", "unknown"]
+    count: StrictInt | None = None
+    at_least: StrictInt | None = Field(default=None, alias="atLeast")
+    reason: StrictStr | None = None
+
+
+class NexusRailUnreadResult(_Camel):
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    marks: list[NexusRailMark]
+
+
+class NexusRailSeenArgs(_GatewaySelectorArgs):
+    """`rail_seen`: what the operator was shown in one conversation. A
+    channel: its newest shown message (id and time). An agent's chat: the
+    saved-history root and revision it showed, or ``atHead`` when the
+    operator leaves a live chat (the backend reads the head then: saved
+    history lags what the live stream already showed)."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    kind: Literal["thread", "agent"]
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=512)
+    message_id: StrictStr | None = Field(default=None, alias="messageId", min_length=1, max_length=256)
+    when: StrictInt | None = Field(default=None, gt=0)
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1, max_length=256)
+    root_id: StrictStr | None = Field(default=None, alias="rootId", min_length=1, max_length=4096)
+    revision: StrictInt | None = Field(default=None, ge=0)
+    at_head: Literal[True] | None = Field(default=None, alias="atHead")
+
+    @model_validator(mode="after")
+    def _one_conversation(self):
+        thread = (self.name, self.message_id, self.when)
+        agent = (self.agent_id, self.session_id)
+        position = (self.root_id, self.revision)
+        if self.kind == "thread" and (None in thread or any(value is not None for value in (*agent, *position, self.at_head))):
+            raise ValueError("a channel mark needs name, messageId and when, and nothing else")
+        if self.kind == "agent":
+            if None in agent or any(value is not None for value in thread):
+                raise ValueError("an agent chat mark needs agentId and sessionId, and no channel fields")
+            if self.at_head is not None and any(value is not None for value in position):
+                raise ValueError("an agent chat mark is either atHead or rootId and revision")
+            if self.at_head is None and None in position:
+                raise ValueError("an agent chat mark needs rootId and revision, or atHead")
+        return self
+
+
+class NexusRailSeenResult(_Camel):
+    recorded: bool
+    reason: StrictStr | None = None
 
 
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):

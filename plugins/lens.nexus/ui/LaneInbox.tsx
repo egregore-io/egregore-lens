@@ -229,7 +229,7 @@ function Detail({
     ? `Open ${"decisionRef" in item.discussion ? item.discussion.decisionRef : item.discussion.taskRef}`
     : place.kind === "channel" ? `Open ${place.label}` : `Open DM with ${item.from}`;
   return (
-    <section className="nx-inbox-detail" aria-label={`${inboxTitle(item)}, ${inboxTime(item.when)}`} data-testid="nexus-inbox-detail">
+    <section className="nx-inbox-detail" aria-label={[inboxTitle(item), inboxTime(item.when)].filter(Boolean).join(", ")} data-testid="nexus-inbox-detail">
       <header className="nx-inbox-dhead">
         {onBack ? (
           <button type="button" className="nx-inbox-icon-btn" aria-label="Back to the list" onClick={onBack}>
@@ -243,8 +243,12 @@ function Detail({
             {item.category === "message"
               ? <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
               : <span className="nx-inbox-srcname">{item.from}</span>}
-            <span className="nx-inbox-sep" aria-hidden="true">·</span>
-            <span>{inboxTime(item.when)}</span>
+            {inboxTime(item.when) ? (
+              <>
+                <span className="nx-inbox-sep" aria-hidden="true">·</span>
+                <span>{inboxTime(item.when)}</span>
+              </>
+            ) : null}
             {item.category === "message" ? (
               <>
                 <span className="nx-inbox-sep" aria-hidden="true">·</span>

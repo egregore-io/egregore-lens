@@ -9,6 +9,7 @@ import {
   classifyBusBlock,
   groupItems,
   heldFor,
+  inboxTime,
   inboxCounts,
   inboxItemsFromRows,
   inboxQuiet,
@@ -227,6 +228,11 @@ describe("held messages", () => {
       ["Held, trisha is busy", "wait", ["m_held1"]],
       ["Delivered", "plain", ["m_dm1", "m_thread1"]],
     ]);
+  });
+
+  it("an unknown time (a saved history row can carry none) is drawn as no time", () => {
+    expect(inboxTime(0)).toBe("");
+    expect(inboxTime(Date.UTC(2026, 10, 25, 6, 39))).not.toBe("");
   });
 
   it("say how long they have waited", () => {

@@ -267,7 +267,7 @@ export function groupItems(
     if (marked.length) {
       groups.push({
         key: "trace",
-        label: highlight.when !== null ? `${owner} received these at ${inboxTime(highlight.when)}` : `${owner} received these`,
+        label: highlight.when !== null && inboxTime(highlight.when) ? `${owner} received these at ${inboxTime(highlight.when)}` : `${owner} received these`,
         tone: "highlight",
         items: marked,
       });
@@ -293,8 +293,10 @@ export function groupItems(
   return groups;
 }
 
-/** "2:56 PM" (the viewer's locale). */
+/** "2:56 PM" (the viewer's locale); "" when the time is not known (a saved
+ * history row can carry none). */
 export function inboxTime(when: number): string {
+  if (!Number.isFinite(when) || when <= 0) return "";
   return new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 

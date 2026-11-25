@@ -54,6 +54,32 @@ no control characters. No other `fleet` field is accepted. The host reads it
 from the manifest only, so it can list linked entries while the plugin is not
 active; the plugin binds the matching `fleet` source at activation.
 
+## Reference kinds
+
+A `contributes.referenceKinds[]` entry declares a kind of reference the plugin
+resolves in text it does not own (chats, documents):
+`{ "id", "title", "grammar", "prefix"?, "surface" }`. It is presentation only.
+
+- `grammar` is a host grammar, never a plugin pattern: `at-name` (`@name`),
+  `hash-name` (`#name`) or `prefixed-hex` (`<prefix>` then 16 to 64 lowercase
+  hex digits; `prefix` is 1 to 8 lowercase letters and `_`, and only this
+  grammar takes one). One id and one grammar per kind; a grammar another
+  plugin already holds leaves the kind unbound.
+- `surface` is a surface this plugin declares: the only thing a reference
+  opens, with plain params (strings, finite numbers, booleans, null).
+- The plugin binds an owner per declared id at activation:
+  `ctx.references.bind(id, { index(scope), confirm(token, entry, scope), subscribe? })`.
+  Binding an undeclared id, or leaving a declared one unbound, fails activation.
+- `index(scope)` answers for ONE surface's scope (its exact Gateway, or a
+  project and the runtime links this plugin stamped there) which tokens name
+  something, with the owner's ids and labels. No answer, an unknown token or an
+  ambiguous one is plain text.
+- On click the host asks the owner to `confirm` the same identity in the same
+  scope and opens the declared surface with the params it returns; anything
+  else opens nothing.
+- A kind lives as long as its activation: deactivation, a replacing
+  activation or a disabled plugin draws it as plain text again.
+
 ## Plugin interop v1
 
 `interop` is optional. `exports` declares versioned contracts and their named

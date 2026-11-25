@@ -322,3 +322,16 @@ def test_owner_stamped_link_accepts_only_its_integration(store):
     _accepted({"entry": append(thread.id), "recipient": thread_recipients(thread.id)[0]})
     assert not _receive("same-message", _message(content="answer"), integration_id="another")
     assert _receive("same-message", _message(content="answer"))
+
+
+def test_an_agent_reply_is_not_filed_on_a_discussion_its_done_ticket_closed(store):
+    """Discussion lifecycle rule 2: a discussion closed with its ticket takes no new entry."""
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    s = _setup()
+    _admit(_admit_args(s))
+    _accepted(s)
+    run(action_item_update_impl(ActionItemUpdateArgs(id=s["task"].id, patch={"status": "done"}), _FakeHandle()))
+    assert not _receive("late", _message(content="Too late"))
+    assert [entry.body for entry in _entries(s["thread"])] == [s["entry"].body]

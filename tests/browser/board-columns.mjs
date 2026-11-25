@@ -54,7 +54,8 @@ try {
 
   const browser = await chromium.launch({ headless: true, timeout: 20_000 });
   try {
-    for (const width of [650, 1600]) {
+    // 480: two occupied columns no longer fit one page, so a drop splits the board into pages.
+    for (const width of [480, 650, 1600]) {
       const page = await browser.newPage({ viewport: { width, height: 700 } });
       page.setDefaultTimeout(8_000);
       await page.route("**/*", async (route) => {
@@ -141,7 +142,9 @@ try {
       });
 
       // A real pointer drag onto empty columns: a built-in strip and the custom one at the end.
-      for (const [label, status] of [["Todo", "todo"], ["Triage queue", "triage"]]) {
+      // At 480 only the drop that splits the board: onto the empty end column, from the start.
+      const drops = width === 480 ? [["Triage queue", "triage"]] : [["Todo", "todo"], ["Triage queue", "triage"]];
+      for (const [label, status] of drops) {
         await page.evaluate(() => {
           window.__moved = undefined;
           window.__dragLog = [];
@@ -164,7 +167,7 @@ try {
         // rest there a moment (the browser keeps offering the drop), release.
         let dragged = true;
         try {
-          const from = await page.locator(".lens-project-action-card-head").boundingBox();
+          const from = await page.locator(".lens-project-action-card-head", { hasText: "Wire it" }).boundingBox();
           const to = await target.boundingBox();
           await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
           await page.mouse.down();
@@ -181,6 +184,17 @@ try {
           assert.ok(dragged);
           assert.deepEqual(moved, { id: "t1", status });
         });
+        // The column it landed in stays in view (a drop must not send it to another page).
+        await page.waitForTimeout(250);
+        const landed = await page.evaluate(() => {
+          const card = [...document.querySelectorAll(".lens-project-action-card-head")].find((node) => node.textContent === "Wire it");
+          const lane = document.querySelector(".lens-board-columns-viewport");
+          if (!card || !lane) return { ok: false, why: "missing" };
+          const box = card.getBoundingClientRect();
+          const view = lane.getBoundingClientRect();
+          return { ok: box.width > 0 && box.left >= view.left - 0.5 && box.right <= view.right + 0.5, card: [box.left, box.right].map(Math.round), view: [view.left, view.right].map(Math.round) };
+        });
+        check(`${width}px: after the drop onto ${label} the card is in view ${JSON.stringify(landed)}`, () => assert.ok(landed.ok));
       }
       await page.close();
     }

@@ -121,8 +121,8 @@
     color: color-mix(in srgb, var(--lens-render-sky-50) 95%, transparent);
   }
 
-  .markdown-body a[data-lens-local-path-link="true"],
-  .markdown-body [data-lens-local-path-link="true"] {
+  .markdown-body a[data-lens-local-path-link="true"]:not(.lens-refchip),
+  .markdown-body [data-lens-local-path-link="true"]:not(.lens-refchip) {
     display: inline;
     border: var(--lens-border-width) solid
       color-mix(in srgb, var(--lens-md-link) 38%, transparent);
@@ -142,8 +142,8 @@
     text-underline-offset: 4px;
   }
 
-  .markdown-body a[data-lens-local-path-link="true"]:hover,
-  .markdown-body [data-lens-local-path-link="true"]:hover {
+  .markdown-body a[data-lens-local-path-link="true"]:not(.lens-refchip):hover,
+  .markdown-body [data-lens-local-path-link="true"]:not(.lens-refchip):hover {
     border-color: color-mix(in srgb, var(--lens-md-link) 62%, transparent);
     background: color-mix(in srgb, var(--lens-md-link) 13%, transparent);
     color: var(--lens-md-link);

@@ -133,11 +133,12 @@ export function isoTime(ms: number): string | undefined {
 }
 
 export function subjectNoun(subject: CommentSubjectInput): string {
-  return subject.kind === "task" ? "task" : "file range";
+  return subject.kind === "task" ? "task" : subject.kind === "decision" ? "decision" : "file range";
 }
 
 export function unavailableText(subject: CommentSubjectInput): string {
   if (subject.kind === "task") return "This task is no longer available. Its comments are read-only.";
+  if (subject.kind === "decision") return "This decision is no longer available. Its comments are read-only.";
   return subject.kind === "file"
     ? "This file's comments are read-only right now."
     : "This file range is not available. Its comments are read-only.";

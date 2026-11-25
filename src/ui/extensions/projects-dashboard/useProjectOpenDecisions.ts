@@ -11,12 +11,21 @@ import {
   registeredExtensionsRevision,
   subscribeRegisteredExtensions,
   surfaceUserActionError,
+  useDecisionWriter,
   useOpenDecisionsReader,
 } from "@/ui/extensions/host";
 import { officialProjectIntegration } from "./projectDependencyState";
 import {
+  admitDecidedDecisions,
   admitProjectDecisionsSnapshot,
+  DECIDED_PAGE_SIZE,
   NEEDS_YOU_PAGE_SIZE,
+  type AdmittedDecision,
+  type DecidedView,
+  type DecisionAtRevision,
+  type DecisionNotice,
+  type DecisionAnswer,
+  type DecisionWriteOutcome,
   type NeedsYouView,
 } from "./projectDecisions";
 
@@ -24,7 +33,49 @@ export type ProjectOpenDecisions = Readonly<{
   view: NeedsYouView;
   /** Only while `failed` or `stale`: one more read of the same owner. */
   retry: (() => void) | null;
+  /**
+   * Answer the open decision the user is looking at. Null when this window
+   * has no write door. The decision id and the revision of the row shown are
+   * sent; the store commits only at that revision. Nothing is shown as
+   * decided before the store says so.
+   */
+  answer:
+    | ((
+        decision: AdmittedDecision,
+        answer: DecisionAnswer,
+        /**
+         * Run once the store has recorded the answer and BEFORE the lists are
+         * read again: the card is still on screen then, so what it does here
+         * (telling the agent) is not cut off by the card leaving the list.
+         */
+        onceRecorded?: () => Promise<void>,
+      ) => Promise<DecisionWriteOutcome>)
+    | null;
+  /** Reopen a decided or removed decision at the revision given. Null like `answer`. */
+  reopen: ((decision: DecisionAtRevision) => Promise<DecisionWriteOutcome>) | null;
+  /** Take an open decision off the board at the revision shown; `reopen` puts it back. Null like `answer`. */
+  remove: ((decision: AdmittedDecision) => Promise<DecisionWriteOutcome>) | null;
+  /** The scope's decided decisions, newest first; unknown is never empty. */
+  decided: DecidedView;
+  /** Only while the decided list is `failed` or `stale`: one more read of it. */
+  retryDecided: (() => void) | null;
+  /**
+   * The last recorded answer or removal in THIS scope, for the panel to say.
+   * It is kept with the scope it happened in: another project never shows it,
+   * and it outlives the card and an emptied list.
+   */
+  notice: DecisionNotice | null;
+  setNotice: (notice: DecisionNotice | null) => void;
 }>;
+
+const DECIDED_UNAVAILABLE: DecidedView = Object.freeze({ state: "unavailable" as const });
+const DECIDED_LOADING: DecidedView = Object.freeze({ state: "loading" as const });
+
+function refusalWords(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === "string" && error) return error;
+  return "The store refused the change.";
+}
 
 type Capture = Readonly<{
   contribution: ProjectIntegrationContribution;
@@ -218,5 +269,229 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
     }
   }, [capture, owner]);
 
-  return useMemo(() => ({ view, retry: canRetry ? retry : null }), [canRetry, retry, view]);
+  // --- Writes and the decided list ------------------------------------------
+  //
+  // One KEY per (writer, owner): the owner object is already one generation
+  // of registry entry, runtime and scope. The key exists only while the open
+  // list is usable (a writer, an owner, no provider fault); with no key there
+  // is no write, no decided read and no decided row. `activeKey` holds the
+  // key of the mounted, current render: a read or a write that settles after
+  // the scope, the runtime or the Action Board changed finds another key
+  // there and touches nothing. Decided state is stored WITH its key and shown
+  // only under that key, so one scope never shows another's rows.
+  const writer = useDecisionWriter();
+  const usable = writer !== null && owner !== null && !faultReason;
+  const key = useMemo(() => (usable ? Object.freeze({ writer, owner }) : null), [owner, usable, writer]);
+  const activeKey = useRef<object | null>(null);
+  const [decidedState, setDecidedState] = useState<{ key: object; view: DecidedView } | null>(null);
+  const decidedRuns = useRef(new WeakMap<object, { reading: boolean; again: boolean }>());
+
+  const readDecided = useCallback(
+    (forKey: object | null) => {
+      if (!forKey || !writer || activeKey.current !== forKey) return;
+      let run = decidedRuns.current.get(forKey);
+      if (!run) {
+        run = { reading: false, again: false };
+        decidedRuns.current.set(forKey, run);
+      }
+      if (run.reading) {
+        run.again = true;
+        return;
+      }
+      const mine = run;
+      mine.reading = true;
+      void (async () => {
+        try {
+          do {
+            mine.again = false;
+            let next: DecidedView;
+            try {
+              next = admitDecidedDecisions(await writer.listDecided({ projectId }, DECIDED_PAGE_SIZE), projectId);
+            } catch (error) {
+              next = Object.freeze({ state: "failed" as const, error: refusalWords(error) });
+            }
+            if (activeKey.current !== forKey) return;
+            setDecidedState((previous) => {
+              const last = previous && previous.key === forKey ? previous.view : null;
+              if (next.state === "failed" && last && (last.state === "current" || last.state === "stale")) {
+                // The last list read, marked: never empty, never current.
+                return { key: forKey, view: Object.freeze({ ...last, state: "stale" as const, error: next.error }) };
+              }
+              return { key: forKey, view: next };
+            });
+          } while (mine.again && activeKey.current === forKey);
+        } finally {
+          mine.reading = false;
+        }
+      })();
+    },
+    [projectId, writer],
+  );
+
+  useEffect(() => {
+    activeKey.current = key;
+    readDecided(key);
+    return () => {
+      if (activeKey.current === key) activeKey.current = null;
+    };
+  }, [key, readDecided]);
+
+  // The open list was read again: something in the store may have changed.
+  const openReadAt = view.state === "current" || view.state === "stale" ? view.readAt : 0;
+  const seenOpenRead = useRef<{ key: object | null; at: number }>({ key: null, at: 0 });
+  useEffect(() => {
+    const seen = seenOpenRead.current;
+    if (seen.key === key && seen.at === openReadAt) return;
+    const sameKey = seen.key === key;
+    seenOpenRead.current = { key, at: openReadAt };
+    // The key's own effect made the first read; this is for later re-reads.
+    if (sameKey && openReadAt !== 0) readDecided(key);
+  }, [key, openReadAt, readDecided]);
+
+  const decided: DecidedView =
+    key === null ? DECIDED_UNAVAILABLE : decidedState && decidedState.key === key ? decidedState.view : DECIDED_LOADING;
+
+  // Cards held on screen while their own step finishes, kept with their scope.
+  const [held, setHeld] = useState<{ key: object | null; cards: readonly AdmittedDecision[] }>({ key: null, cards: [] });
+  const holdCard = useCallback(
+    (decision: AdmittedDecision) => {
+      setHeld((current) => ({
+        key,
+        cards: [...(current.key === key ? current.cards : []).filter((card) => card.id !== decision.id), decision],
+      }));
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        setHeld((current) =>
+          current.key === key ? { key, cards: current.cards.filter((card) => card.id !== decision.id) } : current,
+        );
+      };
+    },
+    [key],
+  );
+  const heldCards = key !== null && held.key === key ? held.cards : [];
+  // The view the panel draws: the store's open decisions, plus any held card
+  // the store no longer lists. The count stays the store's, never below the
+  // rows drawn.
+  const shownView = useMemo<NeedsYouView>(() => {
+    if (heldCards.length === 0 || (view.state !== "current" && view.state !== "stale")) return view;
+    const extra = heldCards.filter((card) => !view.decisions.some((decision) => decision.id === card.id));
+    if (extra.length === 0) return view;
+    const decisions = Object.freeze([...view.decisions, ...extra]);
+    return Object.freeze({ ...view, decisions, openTotal: Math.max(view.openTotal, decisions.length) });
+  }, [heldCards, view]);
+
+  const write = useCallback(
+    async (
+      forKey: object | null,
+      ref: string,
+      send: () => Promise<{ status: "ok" | "conflict"; decision?: { revision?: unknown } }>,
+      onceRecorded?: () => Promise<void>,
+      release?: () => void,
+    ): Promise<DecisionWriteOutcome> => {
+      if (!forKey || activeKey.current !== forKey) {
+        release?.();
+        return { ok: false, message: "Decisions changed in this window. Nothing was recorded." };
+      }
+      let outcome: DecisionWriteOutcome;
+      try {
+        const result = await send();
+        outcome =
+          result.status === "ok"
+            ? typeof result.decision?.revision === "number"
+              ? { ok: true, revision: result.decision.revision }
+              : { ok: true }
+            : { ok: false, message: `${ref} changed while you were looking at it. It was read again; nothing was recorded.` };
+      } catch (error) {
+        outcome = { ok: false, message: refusalWords(error) };
+      }
+      if (outcome.ok && onceRecorded) {
+        try {
+          await onceRecorded();
+        } catch {
+          // The caller reports its own failure; the answer is recorded either way.
+        }
+      }
+      release?.();
+      // Success, conflict or refusal: show what the store holds now, but only
+      // where the write was made. A scope left meanwhile reads its own lists.
+      if (activeKey.current === forKey && owner && capture && captureIsCurrent(capture)) {
+        try {
+          capture.source.refresh(owner);
+        } catch {
+          setFault({ owner, reason: "refresh threw" });
+        }
+        readDecided(forKey);
+      }
+      return outcome;
+    },
+    [capture, owner, readDecided],
+  );
+
+  const answer = useCallback(
+    (decision: AdmittedDecision, given: DecisionAnswer, onceRecorded?: () => Promise<void>) => {
+      // While the caller's step runs, the card must stay on screen: the store
+      // announces the answer and the open list is read again at once, which
+      // would take the card (and what it is doing) away mid-step.
+      const release = onceRecorded ? holdCard(decision) : undefined;
+      return write(
+        key,
+        decision.ref,
+        () =>
+        writer!.answer(
+          decision.id,
+          decision.revision,
+          given.kind === "option"
+            ? { via: "change", option_key: given.key, ...(given.note ? { note: given.note } : {}) }
+            : given.kind === "approve"
+              ? { via: "approve", ...(given.note ? { note: given.note } : {}) }
+              : { via: "change", text: given.text },
+        ),
+        onceRecorded,
+        release,
+      );
+    },
+    [holdCard, key, write, writer],
+  );
+  const reopen = useCallback(
+    (decision: DecisionAtRevision) => write(key, decision.ref, () => writer!.reopen(decision.id, decision.revision)),
+    [key, write, writer],
+  );
+  const remove = useCallback(
+    (decision: AdmittedDecision) => write(key, decision.ref, () => writer!.withdraw(decision.id, decision.revision)),
+    [key, write, writer],
+  );
+  const retryDecided = useCallback(() => readDecided(key), [key, readDecided]);
+  const retryBoth = useCallback(() => {
+    retry();
+    readDecided(key);
+  }, [key, readDecided, retry]);
+  const [noticeState, setNoticeState] = useState<{ key: object | null; notice: DecisionNotice | null }>({
+    key: null,
+    notice: null,
+  });
+  // Stored with the key of the render the click was made in.
+  const setNotice = useCallback(
+    (notice: DecisionNotice | null) => setNoticeState({ key, notice }),
+    [key],
+  );
+  const notice = key !== null && noticeState.key === key ? noticeState.notice : null;
+  const canWrite = key !== null;
+  const decidedNeedsRetry = decided.state === "failed" || decided.state === "stale";
+
+  return useMemo(
+    () => ({
+      view: shownView,
+      retry: canRetry ? retryBoth : null,
+      answer: canWrite ? answer : null,
+      reopen: canWrite ? reopen : null,
+      remove: canWrite ? remove : null,
+      decided,
+      retryDecided: decidedNeedsRetry ? retryDecided : null,
+      notice,
+      setNotice,
+    }),
+    [answer, canRetry, canWrite, decided, decidedNeedsRetry, notice, remove, reopen, retryBoth, retryDecided, setNotice, shownView],
+  );
 }

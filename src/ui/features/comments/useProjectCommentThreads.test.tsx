@@ -6,6 +6,7 @@ import { TaskDiscussionSummaries } from "./index";
 
 const port = vi.hoisted(() => ({
   listTaskCommentThreads: vi.fn(),
+  listProjectDecisionSummaries: vi.fn(),
   subscribe: vi.fn(),
 }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => port }));
@@ -58,4 +59,51 @@ it("does not query a project from the Projects home", () => {
   renderHook(() => TaskDiscussionSummaries.useProject(null, []));
   expect(port.listTaskCommentThreads).not.toHaveBeenCalled();
   expect(port.subscribe).not.toHaveBeenCalled();
+});
+
+it("reads a failed project list again on retry, never showing it as empty meanwhile", async () => {
+  port.subscribe.mockReturnValue(() => {});
+  port.listTaskCommentThreads.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce([commentThread("open")]);
+  const hook = renderHook(() => TaskDiscussionSummaries.useProject("project", [{ id: "task" }]));
+  await waitFor(() => expect(hook.result.current.unavailable).toBe(true));
+  expect(hook.result.current.threads).toBeNull();
+  act(() => hook.result.current.retry());
+  await waitFor(() => expect(hook.result.current.threads?.[0]?.state).toBe("open"));
+  expect(hook.result.current.unavailable).toBe(false);
+  expect(port.listTaskCommentThreads).toHaveBeenCalledTimes(2);
+});
+
+const decisionRow = (count: number) => ({
+  decisionId: "d1", decisionRef: "D-24", title: "Pick a database", count, openThreads: 1, state: "open" as const, latest: null,
+});
+
+it("lists a project's discussed decisions, rereads them on decision changes, and retries a failed read", async () => {
+  let signal!: (change: CommentsChange) => void;
+  port.subscribe.mockImplementation((listener) => { signal = listener; return () => {}; });
+  port.listProjectDecisionSummaries.mockRejectedValueOnce(new Error("busy"))
+    .mockResolvedValueOnce({ rows: [decisionRow(1)], more: false })
+    .mockResolvedValueOnce({ rows: [decisionRow(2)], more: true });
+  const hook = renderHook(() => TaskDiscussionSummaries.useProjectDecisions("project"));
+  await waitFor(() => expect(hook.result.current.failed).toBe(true));
+  expect(hook.result.current.rows).toBeNull();
+  act(() => hook.result.current.retry());
+  await waitFor(() => expect(hook.result.current.rows?.[0]?.count).toBe(1));
+  expect(port.listProjectDecisionSummaries).toHaveBeenLastCalledWith("project");
+  act(() => signal({ subjectKey: "t1", threadId: "x", subjectKind: "task", change: "appended" }));
+  expect(port.listProjectDecisionSummaries).toHaveBeenCalledTimes(2);
+  act(() => signal({ subjectKey: "d1", threadId: "y", subjectKind: "decision", change: "appended" }));
+  await waitFor(() => expect(hook.result.current).toMatchObject({ more: true, failed: false }));
+  expect(hook.result.current.rows?.[0]?.count).toBe(2);
+});
+
+it("never publishes another project's late decision rows", async () => {
+  let complete!: (value: { rows: ReturnType<typeof decisionRow>[]; more: boolean }) => void;
+  port.subscribe.mockReturnValue(() => {});
+  port.listProjectDecisionSummaries.mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }))
+    .mockReturnValueOnce(new Promise(() => {}));
+  const hook = renderHook(({ id }) => TaskDiscussionSummaries.useProjectDecisions(id), { initialProps: { id: "first" } });
+  hook.rerender({ id: "second" });
+  await act(async () => complete({ rows: [decisionRow(1)], more: false }));
+  expect(hook.result.current.rows).toBeNull();
+  expect(hook.result.current.failed).toBe(false);
 });

@@ -7,12 +7,15 @@ import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import {
   isCommentStoreUnavailableError,
+  type CommentDecisionSummary,
   type CommentDeliveryRecipient,
   type CommentEntry,
   type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentFileChange,
+  type CommentLastSent,
   type CommentRecipientIdentity,
+  type CommentReplier,
   type CommentSubject,
   type CommentSubjectFilter,
   type CommentThread,
@@ -25,19 +28,24 @@ import {
   type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentExpectedMembershipView,
+  type CommentLinkProof,
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
   type CommentProvenance,
   type CommentReceiptStateView,
   type CommentRecipientInput,
+  type CommentLastSentView,
   type CommentRecipientView,
+  type CommentReplierView,
   type CommentSubjectInput,
   type CommentThreadPageView,
   type CommentThreadView,
   type CommentsChange,
   type CommentsPort,
   type CommentsPortErrorCode,
+  type DecisionDiscussionSummary,
   type DeliveringCommentsPort,
   type ProjectTaskCommentThread,
   type TaskDiscussionSummary,
@@ -134,12 +142,68 @@ async function readTaskCommentThreads(runtime: CommentsRuntime, taskIds: readonl
   return rows;
 }
 
+/** A decision row as the view may show it; anything it cannot read refuses the whole answer. */
+function decisionSummaryView(row: CommentDecisionSummary): DecisionDiscussionSummary {
+  const count = row?.count;
+  const openThreads = row?.open_threads;
+  if (
+    !present(row?.decision_id) ||
+    !Number.isSafeInteger(count) || count < 0 ||
+    !Number.isSafeInteger(openThreads) || openThreads < 0 ||
+    (row.state !== "open" && row.state !== "closed")
+  ) {
+    throw new Error("Invalid decision discussion summary.");
+  }
+  return {
+    decisionId: row.decision_id,
+    decisionRef: typeof row.ref === "string" && /^D-[1-9]\d*$/.test(row.ref) ? row.ref : null,
+    title: typeof row.title === "string" && row.title ? row.title : null,
+    count, openThreads, state: row.state,
+    latest: row.latest ? entryPreview(row.latest, row.latest.preview) : null,
+  };
+}
+
+async function readProjectDecisionSummaries(
+  runtime: CommentsRuntime,
+  projectId: string,
+): Promise<{ rows: DecisionDiscussionSummary[]; more: boolean }> {
+  const result = await runtime.listProjectDecisionSummaries(projectId);
+  if (!Array.isArray(result?.summaries)) throw new Error("Invalid decision discussion summaries.");
+  return { rows: result.summaries.map(decisionSummaryView), more: result.has_more === true };
+}
+
+async function readDecisionSummaries(
+  runtime: CommentsRuntime,
+  decisionIds: readonly string[],
+): Promise<DecisionDiscussionSummary[]> {
+  const ids = [...new Set(decisionIds)];
+  const rows: DecisionDiscussionSummary[] = [];
+  for (let i = 0; i < ids.length; i += TASK_SUMMARIES_MAX) {
+    const batch = await runtime.listDecisionSummaries(ids.slice(i, i + TASK_SUMMARIES_MAX));
+    if (!Array.isArray(batch?.summaries)) throw new Error("Invalid decision discussion summaries.");
+    rows.push(...batch.summaries.map(decisionSummaryView));
+  }
+  return rows;
+}
+
+/** The shown project a decision thread's open must match (none for a view of every project). */
+function expectedProject(subject: CommentSubjectInput): { expect_project_id?: string } {
+  return subject.kind === "decision" && typeof subject.projectId === "string" && subject.projectId
+    ? { expect_project_id: subject.projectId }
+    : {};
+}
+
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
-  Required<Pick<CommentsPort, "listTaskSummaries" | "listTaskCommentThreads" | "observeFile" | "listFileChanges">> {
+  Required<Pick<CommentsPort,
+    "listTaskSummaries" | "listTaskCommentThreads" | "listDecisionSummaries" | "listProjectDecisionSummaries"
+    | "observeFile" | "listFileChanges"
+  >> {
   return {
     subjectKey,
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
     listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
+    listDecisionSummaries: (decisionIds) => call(() => readDecisionSummaries(runtime, decisionIds)),
+    listProjectDecisionSummaries: (projectId) => call(() => readProjectDecisionSummaries(runtime, projectId)),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(
@@ -153,6 +217,8 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
         return {
           threads: result.threads.map(threadPageView),
           olderThreads: result.threads_before,
+          lastSent: lastSentView(result.last_sent),
+          subjectClosed: result.subject_closed ?? null,
         };
       }),
     listEntries: (threadId, options = {}) =>
@@ -172,7 +238,10 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
         threadView(
           await runtime.openThread(
             wireSubject(subject),
-            options.title === undefined ? {} : { title: options.title },
+            {
+              ...(options.title === undefined ? {} : { title: options.title }),
+              ...expectedProject(subject),
+            },
           ),
         ),
       ),
@@ -188,7 +257,15 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
       call(async () =>
         (await runtime.listRecipients(threadId)).recipients.map(recipientView),
       ),
-    addRecipient: (threadId, recipient) =>
+    listRecipientContext: (threadId) =>
+      call(async () => {
+        const result = await runtime.listRecipients(threadId, { include_removed: true });
+        return {
+          recipients: result.recipients.map(recipientView),
+          repliers: (Array.isArray(result.repliers) ? result.repliers : []).flatMap(replierView),
+        };
+      }),
+    addRecipient: (threadId, recipient, options) =>
       call(async () =>
         recipientView(
           await runtime.addRecipient(threadId, {
@@ -196,14 +273,14 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             kind: recipient.kind,
             source: recipient.source,
             target_id: recipient.targetId,
-          }),
+          }, expectedWire(options?.expectedMembership), linksWire(options?.expectedLinks)),
         ),
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
     // The user's Send: explicit thread recipients with their frozen labels,
     // no authority, evidence or mention field (the backend builds those).
-    admitForDelivery: (entryId, recipients) =>
+    admitForDelivery: (entryId, recipients, options) =>
       call(async () => {
         const result = await runtime.admit(
           entryId,
@@ -211,6 +288,8 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             thread_recipient_id: recipient.threadRecipientId,
             label: recipient.label,
           })),
+          expectedWire(options?.expectedMembership),
+          linksWire(options?.expectedLinks),
         );
         return {
           entryId: result.entry_id,
@@ -271,12 +350,14 @@ export function useRuntimeCommentsPort(): CommentsPort | null {
 
 function subjectKey(subject: CommentSubjectInput): string {
   if (subject.kind === "task") return subject.taskId;
+  if (subject.kind === "decision") return subject.decisionId;
   if (subject.kind === "file") return subject.path;
   return `${subject.projectId ?? ""}:${subject.path}`;
 }
 
 function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
   if (subject.kind === "task") return { kind: "task", taskId: subject.taskId };
+  if (subject.kind === "decision") return { kind: "decision", decisionId: subject.decisionId };
   if (subject.kind === "file") return { kind: "file", path: subject.path };
   return subject.projectId === undefined
     ? { kind: "file_range", path: subject.path }
@@ -285,6 +366,8 @@ function subjectFilter(subject: CommentSubjectInput): CommentSubjectFilter {
 
 function wireSubject(subject: CommentSubjectInput): CommentSubject {
   if (subject.kind === "task") return { kind: "task", v: 1, taskId: subject.taskId };
+  // The id only: the alias, title and shown project never reach the stored subject.
+  if (subject.kind === "decision") return { kind: "decision", v: 1, decisionId: subject.decisionId };
   if (subject.kind === "file") {
     const placement = subject.placement;
     if (!placement) throw new CommentsPortError("invalid", "A file comment needs the lines it is about.");
@@ -325,9 +408,11 @@ function threadView(thread: CommentThread): CommentThreadView {
     state: thread.state === "closed" ? "closed" : "open",
     title: thread.title ?? null,
     subjectAlias: thread.subject_ref ?? null,
+    ...(typeof thread.project_id === "string" || thread.project_id === null ? { projectId: thread.project_id } : {}),
     entryCount: typeof thread.entry_count === "number" ? thread.entry_count : 0,
     createdAt: thread.created_at,
     closedAt: thread.closed_at ?? null,
+    closedReason: thread.state === "closed" ? thread.closed_reason ?? null : null,
   };
   const location = thread.subject_kind === "file" ? fileLocationView(thread) : null;
   return location ? { ...view, location } : view;
@@ -538,6 +623,32 @@ function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecip
   };
 }
 
+const REPLIER_VIA: Record<string, CommentReplierView["via"]> = {
+  relay: "relay",
+  local_reply_door: "reply_door",
+  local_script: "script",
+};
+
+/** A replier as a suggestion source; an unreadable row is dropped. */
+function replierView(replier: CommentReplier): CommentReplierView[] {
+  const via = REPLIER_VIA[replier?.source];
+  if (!via || typeof replier.author_id !== "string" || !replier.author_id || typeof replier.last_reply_at !== "number") return [];
+  return [{
+    via,
+    authorId: replier.author_id,
+    label: typeof replier.author_label === "string" && replier.author_label ? replier.author_label : replier.author_id,
+    lastReplyAt: replier.last_reply_at,
+  }];
+}
+
+/** The last accepted send, only with a complete identity (else no suggestion). */
+function lastSentView(lastSent: CommentLastSent | null | undefined): CommentLastSentView | null {
+  if (!lastSent?.recipient || typeof lastSent.sent_at !== "number") return null;
+  const identity = recipientIdentity(lastSent.recipient);
+  if (!identity.projectId || !identity.kind || !identity.source || !identity.targetId) return null;
+  return { ...identity, label: lastSent.label || identity.targetId, sentAt: lastSent.sent_at };
+}
+
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
   return {
     id: recipient.id,
@@ -624,6 +735,7 @@ function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener):
       subjectKind: typeof record.subjectKind === "string" ? record.subjectKind : null,
       subjectKey: typeof record.subjectKey === "string" ? record.subjectKey : null,
       change: typeof record.change === "string" ? record.change : null,
+      ...(typeof record.recipientId === "string" ? { recipientId: record.recipientId } : {}),
     });
   };
   window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
@@ -635,6 +747,25 @@ function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener):
     window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
     unwatch();
   };
+}
+
+/** The wire form of an expected membership: exact ids, removed `null` when not known. */
+function expectedWire(
+  expected: CommentExpectedMembershipView | undefined,
+): { active: string[]; removed: string[] | null } | undefined {
+  if (!expected) return undefined;
+  return { active: [...expected.active], removed: expected.removed === null ? null : [...expected.removed] };
+}
+
+/** The wire form of the chosen links: each runtime link id with its exact identity. */
+function linksWire(
+  links: readonly CommentLinkProof[] | undefined,
+): { link_id: string; recipient: { project_id: string; kind: string; source: string; target_id: string } }[] | undefined {
+  if (!links) return undefined;
+  return links.map(({ linkId, recipient }) => ({
+    link_id: linkId,
+    recipient: { project_id: recipient.projectId, kind: recipient.kind, source: recipient.source, target_id: recipient.targetId },
+  }));
 }
 
 function clamp(value: number | undefined, high: number): number | undefined {
@@ -677,6 +808,8 @@ function classify(message: string): CommentsPortErrorCode {
   // First: a refused comment store, whatever its reason says ("must",
   // "cannot", "not found" or "is closed" included).
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
+  if (/\bcomment_membership_changed\b/.test(message)) return "membership_changed";
+  if (/\bcomment_link_changed\b/.test(message)) return "link_changed";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
   if (

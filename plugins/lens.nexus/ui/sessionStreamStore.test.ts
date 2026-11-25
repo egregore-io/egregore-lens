@@ -2678,6 +2678,52 @@ describe("NexusSessionStreamStore", () => {
     expect(store.isQueueCommandDismissed("osprey", "owned")).toBe(true);
   });
 
+  // Owner 2026-11-25: "if I dismiss them ... this means that they should be
+  // dead on the ui." A dismissal is final per viewer and command: no later
+  // evidence (delivered, failed or still unconfirmed) brings the row back,
+  // in this run or after a reload. The evidence it was made on is kept for
+  // diagnostics only.
+  it.each([
+    ["delivered", { ...queueCommand("A", "queued", 4) }],
+    ["completed", { ...queueCommand("A", "completed", 5) }],
+    ["failed", { ...queueCommand("A", "failed", 5) }],
+    ["still unconfirmed", { ...queueCommand("A", "saving"), deliveryEvidence: "terminal_uncertain" }],
+  ] satisfies Array<[string, NexusQueueCommand]>)("keeps a row dismissed while unconfirmed hidden when %s evidence arrives", (_label, later) => {
+    const unconfirmed = { ...queueCommand("A", "saving"), deliveryEvidence: "ack_pending_uncertain" } satisfies NexusQueueCommand;
+    // This run: dismissed on the row, then evidence arrives.
+    const live = new NexusSessionStreamStore();
+    live.bindRuntimeSession("osprey", "session-1");
+    live.apply({ session: "osprey", op: "queue_transition", command: unconfirmed });
+    live.dismissQueueCommand("osprey", "A");
+    live.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    expect(live.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    live.apply({ session: "osprey", op: "queue_transition", command: later });
+    expect(live.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    // After a reload: the stored dismissal is restored before or after the
+    // row's facts, and still hides it whatever they say.
+    const reloaded = new NexusSessionStreamStore();
+    reloaded.bindRuntimeSession("osprey", "session-1");
+    reloaded.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    reloaded.apply({ session: "osprey", op: "queue_transition", command: unconfirmed });
+    expect(reloaded.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    reloaded.apply({ session: "osprey", op: "queue_transition", command: later });
+    expect(reloaded.isQueueCommandDismissed("osprey", "A")).toBe(true);
+    const restoredLate = new NexusSessionStreamStore();
+    restoredLate.bindRuntimeSession("osprey", "session-1");
+    restoredLate.apply({ session: "osprey", op: "queue_transition", command: later });
+    restoredLate.restoreQueueDismissals("osprey", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    expect(restoredLate.isQueueCommandDismissed("osprey", "A")).toBe(true);
+  });
+
+  it("keeps hiding a row dismissed on what it already showed", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    const acknowledged = [{ commandId: "A", clientMessageId: "client-A", evidence: "other" }];
+    store.restoreQueueDismissals("osprey", acknowledged as never);
+    store.apply({ session: "osprey", op: "queue_transition", command: queueCommand("A", "claimed", 1) });
+    expect(store.isQueueCommandDismissed("osprey", "A")).toBe(true);
+  });
+
   it("retains dismissed facts across omissions and still accepts newer transitions", () => {
     const store = new NexusSessionStreamStore();
     const command = queueCommand("A", "claimed", 2);

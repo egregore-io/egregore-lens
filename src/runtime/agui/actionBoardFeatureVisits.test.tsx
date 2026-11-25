@@ -70,6 +70,11 @@ async function flush() {
   });
 }
 
+// Done starts folded in the List view; open it so its rows can be read.
+function unfoldAll(): void {
+  for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
+}
+
 beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
@@ -361,7 +366,7 @@ describe("column moves: the visit's own update door, no phantom", () => {
     await flush();
     fireEvent.click(await screen.findByRole("button", { name: "Mark Wire it done" }));
     await waitFor(() => expect(backend.table.get("a1")?.status).toBe("done"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Reopen Wire it" })).toBeTruthy());
+    await waitFor(() => { unfoldAll(); expect(screen.getByRole("button", { name: "Reopen Wire it" })).toBeTruthy(); });
   });
 });
 

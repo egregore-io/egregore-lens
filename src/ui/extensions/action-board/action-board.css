@@ -537,6 +537,53 @@
     color: var(--lens-text-secondary);
   }
 
+  .lens-board-triage-head {
+    cursor: pointer;
+  }
+
+  .lens-board-triage-fold {
+    display: inline-grid;
+    margin-left: auto;
+    place-items: center;
+    border: 0;
+    border-radius: var(--lens-radius-sm, 4px);
+    padding: 2px;
+    background: transparent;
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  /* A finished Board column's fold control: the List fold's chevron. */
+  .lens-board-kanban-col-fold {
+    display: inline-grid;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 0;
+    border-radius: var(--lens-radius-sm, 4px);
+    padding: 2px;
+    background: transparent;
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  .lens-board-kanban-col-fold[aria-expanded="false"] .lens-board-triage-fold-icon {
+    transform: rotate(-90deg);
+  }
+
+  .lens-board-kanban-col-header[data-folded="true"] {
+    cursor: pointer;
+  }
+
+  .lens-board-triage-fold-icon {
+    width: 14px;
+    height: 14px;
+    transition: transform 120ms ease;
+  }
+
+  .lens-board-triage-fold[aria-expanded="false"] .lens-board-triage-fold-icon {
+    transform: rotate(-90deg);
+  }
+
   .lens-board-triage-head-count {
     font-weight: 400;
     color: var(--lens-text-faint);
@@ -1035,7 +1082,15 @@
     color: var(--lens-text-primary);
   }
 
+  /* Renaming: the title holding the field shrinks with its column, and the
+     field fills it (never its natural width past the column's edge). */
+  .lens-board-kanban-col-title:has(> .lens-board-column-rename) {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+
   .lens-board-column-rename {
+    inline-size: 100%;
     min-width: 0;
     height: 1.5rem;
     font-size: var(--lens-text-xs);
@@ -1050,9 +1105,18 @@
     color: var(--lens-text-muted);
   }
 
+  .lens-board-column-warning {
+    color: var(--lens-warning);
+  }
+
   .lens-board-column-delete-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--lens-space-2);
+  }
+
+  .lens-board-column-delete-actions > button {
+    white-space: nowrap;
   }
 
   .lens-board-column-add {
@@ -2421,6 +2485,30 @@
     white-space: nowrap;
   }
 
+  /* A narrow card: the reply field takes its own line, who it goes to and Send the next. */
+  @container task-row (width < 24rem) {
+    .lens-task-open .lens-comments-reply-row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .lens-task-open .lens-comments-reply-row > .lens-comments-reply-input {
+      flex: 1 0 100%;
+    }
+  }
+
+  /* A narrow widget: a closed row's marks go under its title instead of past the column. */
+  @container task-row (width < 24rem) {
+    .lens-project-action-item:not([data-open="true"]) > .lens-project-action-row > .lens-project-action-row-toggle {
+      flex-wrap: wrap;
+      row-gap: 2px;
+    }
+
+    .lens-project-action-item:not([data-open="true"]) > .lens-project-action-row > .lens-project-action-row-toggle > .lens-project-action-title {
+      flex: 1 0 100%;
+    }
+  }
+
   .lens-project-action-rows .lens-project-action-tracker {
     max-width: 40%;
   }
@@ -2470,6 +2558,15 @@
   .lens-project-action-cards[data-expanded-group] .lens-project-action-list {
     max-block-size: min(30rem, max(9rem, var(--board-available-height, 65dvh)));
     overflow-y: auto;
+  }
+
+  /* An open task is read whole: its list or board grows with it and the
+     dashboard page scrolls. Never a scroll box around one task. */
+  .lens-project-action-panel-open .lens-project-action-board,
+  .lens-project-action-panel-open .lens-board-columns-frame[data-overflow="true"] .lens-project-action-board,
+  .lens-project-action-panel-open .lens-project-action-cards[data-expanded-group] .lens-project-action-list {
+    max-block-size: none;
+    overflow-y: visible;
   }
 
   .lens-project-action-more {
@@ -2577,6 +2674,8 @@
      opens and closes at once. */
   .lens-project-action-expand {
     display: grid;
+    /* The task takes its row's width, never its own widest word's. */
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 0fr;
     opacity: 0;
   }
@@ -2593,6 +2692,7 @@
   }
 
   .lens-project-action-expand-inner {
+    min-width: 0;
     min-height: 0;
     overflow: clip;
   }
@@ -2645,6 +2745,968 @@
   .lens-project-action-column .lens-project-action-detail .lens-board-detail-aside {
     margin-top: var(--lens-space-2);
     border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  /* --- The open task: one card on every surface ------------------------ */
+
+  /* The row and its open task are one object. */
+  .lens-project-action-item,
+  .lens-board-triage-item {
+    container: task-row / inline-size;
+  }
+
+  .lens-project-action-item[data-open="true"],
+  .lens-board-triage-item[data-open="true"] {
+    margin-block: var(--lens-space-1);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-panel-quiet);
+  }
+
+  /* The open row is the card's heading: its whole title, wrapped. Its marks
+     move to the card's meta line. */
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row,
+  .lens-board-triage-item[data-open="true"] > .lens-board-triage-row {
+    --action-row-line: 1.75rem;
+    height: auto;
+    align-items: flex-start;
+    border-block: 0;
+    background: transparent;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-caret {
+    margin-block: calc((var(--action-row-line) - 14px) / 2);
+  }
+
+  .lens-board-triage-item[data-open="true"] > .lens-board-triage-row {
+    padding-block: var(--lens-space-1) 0;
+  }
+
+  .lens-board-triage-item[data-open="true"] > .lens-board-triage-row > .lens-board-triage-status {
+    margin-block: calc((var(--action-row-line) - 18px) / 2);
+  }
+
+  :is(.lens-project-action-item, .lens-board-triage-item)[data-open="true"] > :is(.lens-project-action-row, .lens-board-triage-row) > .lens-board-ref-column {
+    display: flex;
+    block-size: var(--action-row-line);
+    align-items: center;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-row-toggle {
+    align-items: flex-start;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row > .lens-project-action-row-toggle > :not(.lens-project-action-title),
+  .lens-board-triage-item[data-open="true"] > .lens-board-triage-row > :not(.lens-board-triage-status, .lens-board-ref-column, .lens-board-triage-title) {
+    display: none;
+  }
+
+  .lens-project-action-item[data-open="true"] > .lens-project-action-row .lens-project-action-title,
+  .lens-board-triage-item[data-open="true"] > .lens-board-triage-row > .lens-board-triage-title {
+    padding-block: calc((var(--action-row-line) - 1lh) / 2);
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+
+  /* The open card shows its whole title; its one-line preview and foot marks
+     step aside for the task below. */
+  :is(.lens-board-kanban-card, .lens-project-action-column-cards > article)[data-open="true"] .lens-board-kanban-card-title {
+    display: block;
+    overflow: visible;
+  }
+
+  :is(.lens-board-kanban-card, .lens-project-action-column-cards > article)[data-open="true"] :is(.lens-board-kanban-card-desc, .lens-project-action-card-meta) {
+    display: none;
+  }
+
+  .lens-task-open {
+    min-width: 0;
+  }
+
+  .lens-task-open > .u-stack {
+    min-width: 0;
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body {
+    gap: var(--lens-space-3);
+  }
+
+  /* The read card (also while edited in place): its parts lay out as the body's own. */
+  .lens-task-read:not([hidden]) {
+    display: contents;
+  }
+
+  /* A readable line, however wide the surface. */
+  .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > *,
+  .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > * {
+    min-width: 0;
+    max-inline-size: 46rem;
+  }
+
+  /* Text, subtasks, discussion: one column; wide (the List view and the
+     widget from about 1000 px), the subtasks sit beside the text and the
+     discussion under it (the mock-up's direction B, the designer's pick). */
+  .lens-task-cols,
+  .lens-task-col-text,
+  .lens-task-col-side,
+  .lens-task-col-discussion {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--lens-space-3);
+    min-width: 0;
+  }
+
+  .lens-task-col-text:empty {
+    display: none;
+  }
+
+  /* The description keeps its own reading measure inside the text column
+     (the same measure the description sets for itself as a direct child). */
+  .lens-task-open:not([data-editing="form"]) .lens-task-col-text > :is(.lens-task-text, .lens-task-cut-wrap) {
+    max-inline-size: min(46rem, 58ch);
+  }
+
+  @container task-row (width >= 62rem) {
+    .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > .lens-task-cols[data-wide]:has(> .lens-task-col-side) {
+      max-inline-size: calc(46rem + 30rem + var(--lens-space-6));
+      grid-template-columns: minmax(0, 46rem) minmax(18rem, 30rem);
+      grid-template-rows: auto 1fr;
+      grid-template-areas: "text side" "disc side";
+      column-gap: var(--lens-space-6);
+    }
+
+    .lens-task-cols[data-wide]:has(> .lens-task-col-side) > .lens-task-col-text {
+      grid-area: text;
+    }
+
+    .lens-task-cols[data-wide]:has(> .lens-task-col-side) > .lens-task-col-side {
+      grid-area: side;
+    }
+
+    .lens-task-cols[data-wide]:has(> .lens-task-col-side) > .lens-task-col-discussion {
+      grid-area: disc;
+    }
+
+    .lens-task-cols[data-wide] > .lens-task-col-side > .lens-task-section {
+      border-top: 0;
+      padding-top: 0;
+    }
+  }
+
+  /* Long text in a Board card or a nested subtask: six lines, then "Show all". */
+  .lens-task-cut-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-task-cut {
+    min-width: 0;
+    line-height: var(--lens-line-normal);
+  }
+
+  .lens-task-open[data-placement="card"] .lens-task-cut {
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-cut[data-cut] {
+    max-block-size: 6lh;
+    overflow: hidden;
+  }
+
+  .lens-task-cut[data-long] {
+    mask-image: linear-gradient(to bottom, var(--lens-text-primary) calc(100% - 1lh), transparent);
+  }
+
+  .lens-task-show-all {
+    justify-self: start;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+
+  .lens-task-show-all:is(:hover, :focus-visible) {
+    color: var(--lens-text-primary);
+  }
+
+  /* Edit in place: the card keeps its look; its title and text become
+     editable where they stand, Save and Cancel take Edit's place. */
+  .lens-task-title-field {
+    min-width: 0;
+    font-weight: 600;
+  }
+
+  .lens-task-text-field {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 4.5rem;
+    max-height: 32rem;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-sm);
+    line-height: var(--lens-line-normal);
+    field-sizing: content;
+    resize: vertical;
+  }
+
+  .lens-task-text-field:focus-visible,
+  .lens-task-title-field:focus-visible {
+    border-color: var(--lens-border-focus);
+    outline: none;
+  }
+
+  .lens-task-open[data-placement="card"] .lens-task-text-field {
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-edit-bar {
+    position: sticky;
+    z-index: 1;
+    inset-block-end: 0;
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: var(--task-edit-bar-bg, var(--lens-panel-quiet));
+    padding-block: var(--lens-space-2);
+  }
+
+  .lens-task-open[data-placement="nested"] {
+    --task-edit-bar-bg: var(--lens-bg-secondary);
+  }
+
+  .lens-task-open[data-placement="card"] {
+    --task-edit-bar-bg: var(--lens-panel-quiet);
+  }
+
+  /* Edit in place: Cancel (outlined) and Save (filled) at the end, under the text; More fields a quiet link. */
+  .lens-task-edit-bar > .lens-task-edit-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  /* Cancel and Save stay together on one line. */
+  .lens-task-edit-pair {
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-task-edit-bar .lens-task-more-fields {
+    margin-inline-end: auto;
+    padding-inline: 0;
+    color: var(--lens-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .lens-task-edit-bar .lens-task-cancel {
+    border: 1px solid var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  /* Save is filled (light on the dark card), also while there is nothing to save yet (then dimmed). */
+  .lens-task-edit-bar .lens-task-save {
+    border-color: transparent;
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+    font-weight: 600;
+  }
+
+  .lens-task-edit-ask {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-edit-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  /* While editing, the meta line's tail (age, Save, Cancel, More fields) may wrap in a narrow card. */
+  .lens-task-meta-tail:has(> .lens-task-edit-actions) {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  /* The row's own title steps aside while the title field takes its place. */
+  .lens-project-action-item[data-open="true"]:has(.lens-task-open[data-depth="0"][data-editing="inline"]) > .lens-project-action-row .lens-project-action-title,
+  .lens-board-triage-item[data-open="true"]:has(.lens-task-open[data-depth="0"][data-editing="inline"]) > .lens-board-triage-row > .lens-board-triage-title,
+  :is(.lens-board-kanban-card, .lens-project-action-column-cards > article)[data-open="true"]:has(.lens-task-open[data-depth="0"][data-editing="inline"]) .lens-board-kanban-card-title,
+  .lens-task-subtask[data-open="true"]:has(> .lens-task-open[data-editing="inline"]) > .lens-task-subtask-row > .lens-task-subtask-title {
+    display: none;
+  }
+
+  .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"])[data-editing="inline"] .lens-task-title-field {
+    margin-block-start: calc(-1 * (1.75rem + var(--lens-space-1)));
+  }
+
+  /* A narrow row: the text column starts under the task number, so the title
+     field stays below the row's line and the number stays visible above it. */
+  @container task-row (width < 28rem) {
+    .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"])[data-editing="inline"] .lens-task-title-field {
+      margin-block-start: 0;
+    }
+  }
+
+  /* Expanded and edited in place: the title field rises into its row's line, so nothing may clip it. */
+  .lens-project-action-expand[data-open="true"] > .lens-project-action-expand-inner:has(.lens-task-open[data-depth="0"][data-editing="inline"]) {
+    overflow: visible;
+  }
+
+  .lens-task-menu-head {
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .lens-task-section-add {
+    margin-inline-start: auto;
+  }
+
+  /* A closed story's subtasks, one small mark in its row: done out of total. */
+  .lens-task-submark {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .lens-task-subtask-field {
+    min-width: 0;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-path-progress {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-inline-start: auto;
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* On its own: the story line sits above the title row. */
+  .lens-board-detail-header > .lens-task-path {
+    flex-wrap: nowrap;
+    margin-block-end: var(--lens-space-2);
+  }
+
+  .lens-board-detail-header > .lens-task-path > .lens-task-path-step {
+    min-width: 0;
+  }
+
+  /* Under a row, the text column starts under the row's title: the gutter
+     repeats the row's own columns (its caret or ring, and the ref column,
+     which is sized in the mono face). */
+  .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"]) {
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-open[data-placement="overview-row"] {
+    padding-inline-start: calc(var(--lens-space-1) + 14px + var(--lens-space-2) + 7ch + var(--lens-space-2));
+  }
+
+  .lens-task-open[data-placement="list-row"] {
+    padding-inline-start: calc(var(--lens-space-5) + 18px + var(--lens-space-3) + 7ch + var(--lens-space-3));
+  }
+
+  .lens-task-open[data-placement="overview-row"] > .u-stack > .lens-board-detail-body {
+    padding: var(--lens-space-1) var(--lens-space-3) var(--lens-space-3) 0;
+  }
+
+  .lens-task-open[data-placement="list-row"] > .u-stack > .lens-board-detail-body {
+    padding: var(--lens-space-1) var(--lens-space-5) var(--lens-space-3) 0;
+  }
+
+  .lens-task-open[data-placement="card"] > .u-stack > .lens-board-detail-body {
+    padding: var(--lens-space-2) 0 0;
+  }
+
+  /* A narrow row: the text column starts under the ref instead. */
+  @container task-row (width < 28rem) {
+    .lens-task-open[data-placement="overview-row"] {
+      padding-inline-start: calc(var(--lens-space-1) + 14px + var(--lens-space-2));
+    }
+
+    .lens-task-open[data-placement="list-row"] {
+      padding-inline-start: calc(var(--lens-space-5) + 18px + var(--lens-space-3));
+    }
+  }
+
+  /* Status, type, priority, owner, age and Edit: one line that wraps whole. */
+  .lens-task-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1) var(--lens-space-3);
+    min-width: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-chip {
+    display: inline-flex;
+    min-width: 0;
+    min-block-size: 1.625rem;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border: 1px solid transparent;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+  }
+
+  /* A chip never outgrows its line: a long owner name is cut, its whole text is the hover title. */
+  .lens-task-chip {
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-task-chip > :is(svg, .lens-task-owner-mark, .lens-board-priority) {
+    flex: 0 0 auto;
+  }
+
+  .lens-task-chip-name {
+    min-width: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-task-chip > .lens-project-action-glyph,
+  .lens-task-type,
+  .lens-task-quiet {
+    color: var(--lens-text-muted);
+  }
+
+  /* What changes in place is outlined: the status and the owner. */
+  .lens-task-chip-action,
+  .lens-task-meta .lens-board-status-chip {
+    min-block-size: 1.625rem;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border: 1px solid var(--lens-border-default);
+    padding: 0 var(--lens-space-2);
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  .lens-task-chip-action:is(:hover, :focus-visible) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-task-meta-tail {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-2);
+    white-space: nowrap;
+  }
+
+  .lens-task-icon {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-task-type {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+
+  /* The owner mark in a subtask row, wrapped so it can carry its peek. */
+  .lens-task-owner-peek {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+
+  .lens-task-owner-mark {
+    display: block;
+    width: 1.125rem;
+    height: 1.125rem;
+    flex: 0 0 auto;
+  }
+
+  .lens-task-owner-none {
+    box-sizing: border-box;
+    border: 1px dashed var(--lens-text-faint);
+    border-radius: var(--lens-radius-full);
+  }
+
+  /* Tight places (a Board card, a nested card in a narrow row): type and
+     priority are glyphs; their words are the hover text. */
+  .lens-task-open[data-placement="card"] .lens-task-chip-word {
+    display: none;
+  }
+
+  .lens-task-open[data-placement="nested"] .lens-task-chip-word {
+    display: none;
+  }
+
+  /* The description at the row's reading size, in the body ink: Markdown
+     blocks (a paragraph per authored line, lists, short headings, quotes)
+     a little further apart than its lines, list items a little less. */
+  .lens-task-text {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+    line-height: var(--lens-line-normal);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* A comfortable measure, about 70 characters, however wide the card. */
+  .lens-task-open:not([data-editing]) > .u-stack > .lens-board-detail-body > .lens-task-text {
+    max-inline-size: min(46rem, 58ch);
+  }
+
+  .lens-task-text :is(p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6) {
+    margin: 0;
+  }
+
+  .lens-task-text :is(p, ul, ol, blockquote, pre, hr, h1, h2, h3, h4, h5, h6) + :is(p, ul, ol, blockquote, pre, hr, h1, h2, h3, h4, h5, h6) {
+    margin-top: var(--lens-space-3);
+  }
+
+  /* A label line ("Left:") stays with the list it introduces. */
+  .lens-task-text p + :is(ul, ol) {
+    margin-top: var(--lens-space-1);
+  }
+
+  /* Labels, short headings: the stronger ink, at the text's own size. */
+  .lens-task-text :is(strong, h1, h2, h3, h4, h5, h6) {
+    color: var(--lens-text-normal);
+    font-weight: 600;
+  }
+
+  .lens-task-text :is(h1, h2, h3, h4, h5, h6) {
+    font-size: inherit;
+    line-height: inherit;
+    letter-spacing: normal;
+  }
+
+  .lens-task-text :is(ul, ol) {
+    padding-inline-start: 1.25em;
+  }
+
+  .lens-task-text ul {
+    list-style: disc outside;
+  }
+
+  .lens-task-text ol {
+    list-style: decimal outside;
+    padding-inline-start: 1.75em;
+  }
+
+  .lens-task-text li + li,
+  .lens-task-text li > :is(ul, ol),
+  .lens-task-text li > p + p {
+    margin-top: var(--lens-space-1);
+  }
+
+  .lens-task-text li :is(ul, ol) {
+    list-style-type: circle;
+  }
+
+  .lens-task-text li::marker {
+    color: var(--lens-text-muted);
+  }
+
+  /* A path, an address or an authored link reads like the card's other references. */
+  .lens-task-text a {
+    color: var(--lens-accent);
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+  }
+
+  .lens-task-text a:hover {
+    text-decoration-style: solid;
+  }
+
+  .lens-task-text blockquote {
+    border-inline-start: 2px solid var(--lens-border-strong);
+    padding-inline-start: var(--lens-space-3);
+  }
+
+  .lens-task-text hr {
+    border: 0;
+    border-top: 1px solid var(--lens-border-default);
+  }
+
+  /* Inline code in the chat's code look. */
+  .lens-task-text code:not(pre code) {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-xs);
+    background: var(--lens-surface-raised);
+    color: var(--lens-md-code);
+    font-family: var(--lens-font-code);
+    font-size: 0.8667em;
+    font-weight: 500;
+    padding: 0 var(--lens-space-1);
+    white-space: break-spaces;
+  }
+
+  /* A fenced block wraps inside the card; it never widens it. */
+  .lens-task-text pre {
+    max-inline-size: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-task-text-image {
+    color: var(--lens-text-muted);
+    font-style: italic;
+  }
+
+  .lens-task-open[data-placement="card"] .lens-task-text {
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-1);
+    min-width: 0;
+    border-top: 1px solid var(--lens-border-default);
+    padding-top: var(--lens-space-2);
+  }
+
+  .lens-task-section-head {
+    display: flex;
+    min-height: 1.5rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-task-section-label,
+  .lens-task-open .lens-comments-title {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .lens-task-count {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-task-section-label,
+  .lens-task-count {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .lens-task-progress {
+    min-width: 0;
+    max-inline-size: 9rem;
+    flex: 1 1 1rem;
+  }
+
+  .lens-task-criteria {
+    display: grid;
+    gap: var(--lens-space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-task-criteria > li {
+    position: relative;
+    padding-inline-start: calc(0.875rem + var(--lens-space-2));
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-task-criteria > li::before {
+    position: absolute;
+    inset-block-start: 0.1875rem;
+    inset-inline-start: 0;
+    box-sizing: border-box;
+    width: 0.875rem;
+    height: 0.875rem;
+    border: 1px solid var(--lens-text-faint);
+    border-radius: var(--lens-radius-xs);
+    content: "";
+  }
+
+  .lens-task-criteria > li[data-done="true"] {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-task-criteria > li[data-done="true"]::before {
+    border-color: var(--lens-good);
+    background: var(--lens-good);
+  }
+
+  .lens-task-criteria > li[data-done="true"]::after {
+    position: absolute;
+    inset-block-start: 0.3125rem;
+    inset-inline-start: 0.3125rem;
+    width: 0.25rem;
+    height: 0.4375rem;
+    border: solid var(--lens-bg-primary);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    content: "";
+  }
+
+  .lens-task-subtasks {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lens-task-subtask {
+    min-width: 0;
+  }
+
+  .lens-task-subtask-row {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    min-height: 1.875rem;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-task-subtask-row:is(:hover, :focus-visible) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-task-subtask-row > .lens-board-status-ring {
+    flex: 0 0 auto;
+  }
+
+  .lens-task-ref {
+    flex: 0 0 auto;
+    min-inline-size: 5.5ch;
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-task-subtask-title {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* A subtask opened in place: the same card, one level in. */
+  .lens-task-subtask[data-open="true"] {
+    margin-block: var(--lens-space-1);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-secondary);
+  }
+
+  .lens-task-subtask[data-open="true"] > .lens-task-subtask-row {
+    width: 100%;
+    margin: 0;
+    align-items: flex-start;
+    background: transparent;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-task-subtask[data-open="true"] > .lens-task-subtask-row > :is(.lens-board-status-ring, .lens-task-ref) {
+    margin-block: calc((1lh - 14px) / 2);
+  }
+
+  .lens-task-subtask[data-open="true"] > .lens-task-subtask-row > .lens-task-ref {
+    margin-block: 0;
+    line-height: calc(var(--lens-text-xs) * 1.5);
+  }
+
+  .lens-task-subtask[data-open="true"] > .lens-task-subtask-row > .lens-task-subtask-title {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-weight: 600;
+  }
+
+  .lens-task-open[data-placement="nested"] > .u-stack > .lens-board-detail-body {
+    padding: 0 var(--lens-space-3) var(--lens-space-3) calc(var(--lens-space-2) + 14px + var(--lens-space-2));
+  }
+
+  /* Deeper cards stop indenting: each is already boxed inside its parent. */
+  .lens-task-open[data-placement="nested"]:not([data-depth="1"]) > .u-stack > .lens-board-detail-body {
+    padding-inline: var(--lens-space-2);
+  }
+
+  @container task-row (width < 28rem) {
+    .lens-task-open[data-placement="nested"] > .u-stack > .lens-board-detail-body {
+      padding-inline: var(--lens-space-2);
+    }
+  }
+
+  .lens-task-more {
+    display: inline-flex;
+    min-height: 1.625rem;
+    align-items: center;
+    justify-self: start;
+    gap: var(--lens-space-2);
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    cursor: pointer;
+  }
+
+  .lens-task-more:is(:hover, :focus-visible) {
+    color: var(--lens-text-primary);
+  }
+
+  /* A task standing on its own: the way back to its parents. */
+  .lens-task-path {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1) var(--lens-space-2);
+    min-width: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-path-step {
+    display: inline-flex;
+    min-width: 0;
+    max-inline-size: 100%;
+    align-items: center;
+    gap: var(--lens-space-1);
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-task-path-step + .lens-task-path-step::before {
+    margin-inline-end: var(--lens-space-1);
+    color: var(--lens-text-faint);
+    content: "/";
+  }
+
+  .lens-task-path-title {
+    min-width: 0;
+    max-inline-size: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-task-path-step:is(:hover, :focus-visible) .lens-task-path-title {
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+  }
+
+  /* The discussion closes the card: threads, then a one-row reply line. An
+     empty discussion is that one row. */
+  .lens-task-open .lens-comments {
+    border-top: 1px solid var(--lens-border-default);
+    padding-top: var(--lens-space-2);
+  }
+
+  .lens-task-open .lens-comments-composer {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-task-open .lens-comments-input {
+    flex: 1 1 12rem;
+    min-height: 2rem;
+    max-height: 12rem;
+    field-sizing: content;
+    resize: none;
+  }
+
+  .lens-task-open .lens-comments-composer-row {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-inline-size: 100%;
+  }
+
+  .lens-task-open .lens-comments-composer-row > button {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  /* Inside a Board card every level keeps the card's width. */
+  .lens-task-open[data-placement="card"] .lens-task-open[data-placement="nested"] > .u-stack > .lens-board-detail-body {
+    padding-inline: var(--lens-space-1);
+  }
+
+  .lens-task-open[data-placement="card"] .lens-task-subtask[data-open="true"] > .lens-task-subtask-row {
+    padding-inline: var(--lens-space-1);
+  }
+
+  .lens-task-open .lens-comments-composer > p {
+    flex-basis: 100%;
+    margin: 0;
+  }
+
+  .lens-task-open .lens-comments-composer > p:empty {
+    display: none;
   }
 
   @media (prefers-reduced-motion: reduce) {

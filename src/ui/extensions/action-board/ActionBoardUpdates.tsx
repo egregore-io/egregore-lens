@@ -1,0 +1,430 @@
+import "./ActionBoardUpdates.css";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Cog,
+  MessageSquare,
+  Plus,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Identicon,
+} from "@/ui/design/primitives";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { CommentThreads, type CommentThreadsProps } from "@/ui/extensions/host";
+import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/types/projects";
+import type { ActionItem } from "./actionBoardModel";
+import { useActionItemUpdates } from "./actionBoardStore";
+import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMark";
+
+const DEFAULT_VISIBLE_UPDATES = 3;
+
+const IPC_PREFIX_RE = /^(?:Error invoking remote method '[^']+':\s*|IPC error:\s*|Bridge error:\s*|Error:\s*|ValueError:\s*|RuntimeError:\s*)+/i;
+
+export function cleanUpdateError(raw: unknown): string {
+  const text = raw instanceof Error ? raw.message : String(raw ?? "");
+  const cleaned = text.replace(IPC_PREFIX_RE, "").trim();
+  return cleaned || "Could not load updates.";
+}
+
+export function formatExactTimestamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString();
+  }
+}
+
+function parseFindingsInput(raw: string): string[] {
+  return raw
+    .split(/[;,\n]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function UpdateEntryRow({
+  entry,
+  findingsOpen,
+  onToggleFindings,
+}: {
+  entry: ActionItemUpdate;
+  findingsOpen: boolean;
+  onToggleFindings: () => void;
+}) {
+  const spec = updateKindSpec(entry.kind);
+  const isAuto = entry.auto || Boolean(spec.auto);
+  const Icon = spec.Icon;
+  const age = formatRelativeTime(entry.createdAt);
+  const exact = formatExactTimestamp(entry.createdAt);
+  const findingCount = entry.findings.length;
+
+  return (
+    <li
+      className={cn("lens-upd-entry", spec.className, isAuto && "lens-upd-entry-auto")}
+      data-update-kind={entry.kind}
+      data-update-auto={isAuto ? "true" : undefined}
+    >
+      <span
+        className={cn("lens-upd-mark", spec.className, isAuto && "lens-upd-mark-sys")}
+        title={spec.label}
+        aria-label={spec.label}
+      >
+        <Icon aria-hidden="true" className="lens-upd-icon" />
+      </span>
+      <div className="lens-upd-body">
+        <div className="lens-upd-line">
+          <span>{entry.body}</span>
+          {findingCount > 0 ? (
+            <button
+              type="button"
+              className="lens-upd-ffold"
+              aria-expanded={findingsOpen}
+              title={findingsOpen ? "Hide findings" : "Show findings"}
+              onClick={onToggleFindings}
+            >
+              <ChevronRight aria-hidden="true" className="lens-upd-icon-xs lens-upd-ffold-chevron" />
+              <span>{findingCount === 1 ? "1 finding" : `${findingCount} findings`}</span>
+            </button>
+          ) : null}
+        </div>
+        {findingCount > 0 && findingsOpen ? (
+          <ol className="lens-upd-flist" aria-label="Findings">
+            {entry.findings.map((finding, idx) => (
+              <li key={idx}>{finding}</li>
+            ))}
+          </ol>
+        ) : null}
+      </div>
+      {isAuto || !entry.author ? (
+        <span className="lens-upd-sys-avatar" title={entry.author || "Automatic"}>
+          <Cog aria-hidden="true" className="lens-upd-icon-xs" />
+        </span>
+      ) : (
+        <span className="lens-upd-avatar" title={entry.author}>
+          <Identicon seed={entry.author} className="lens-upd-avatar-mark" />
+        </span>
+      )}
+      <span className="lens-upd-age" title={exact || age}>
+        {age}
+      </span>
+    </li>
+  );
+}
+
+export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "ref"> }) {
+  const { updates, loading, error, addUpdate } = useActionItemUpdates(item.id);
+  const [showAll, setShowAll] = useState(false);
+  const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
+  const [composing, setComposing] = useState(false);
+  const [kind, setKind] = useState<ActionItemManualUpdateKind>("note");
+  const [body, setBody] = useState("");
+  const [findingsText, setFindingsText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const activeItemIdRef = useRef(item.id);
+  const submitGenRef = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    activeItemIdRef.current = item.id;
+    submitGenRef.current += 1;
+    setShowAll(false);
+    setExpandedFindings({});
+    setComposing(false);
+    setKind("note");
+    setBody("");
+    setFindingsText("");
+    setSubmitting(false);
+    setSubmitError(null);
+  }, [item.id]);
+
+  useEffect(() => {
+    if (composing) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [composing]);
+
+  const submit = async () => {
+    const trimmed = body.trim();
+    if (!trimmed || submitting) return;
+    const targetItemId = item.id;
+    const gen = ++submitGenRef.current;
+    const findings = kind === "held" ? parseFindingsInput(findingsText) : [];
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await addUpdate({
+        kind,
+        body: trimmed,
+        ...(findings.length > 0 ? { findings } : {}),
+        source: "ui",
+      });
+      if (activeItemIdRef.current !== targetItemId || submitGenRef.current !== gen) return;
+      setBody("");
+      setFindingsText("");
+      setComposing(false);
+    } catch (err) {
+      if (activeItemIdRef.current !== targetItemId || submitGenRef.current !== gen) return;
+      setSubmitError(cleanUpdateError(err));
+    } finally {
+      if (activeItemIdRef.current === targetItemId && submitGenRef.current === gen) {
+        setSubmitting(false);
+      }
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setComposing(false);
+      setSubmitError(null);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  const selectedSpec = updateKindSpec(kind);
+  const SelectedIcon = selectedSpec.Icon;
+  const visibleUpdates = showAll ? updates : updates.slice(0, DEFAULT_VISIBLE_UPDATES);
+  const hiddenCount = Math.max(0, updates.length - visibleUpdates.length);
+
+  return (
+    <section className="lens-task-section lens-upd-sec" aria-label="Updates">
+      <header className="lens-task-section-head lens-upd-head">
+        <span className="lens-task-section-label">Updates</span>
+        {updates.length > 0 ? <span className="lens-task-count">{updates.length}</span> : null}
+        <button
+          type="button"
+          className="lens-upd-add"
+          title="Write an update"
+          onClick={() => {
+            setSubmitError(null);
+            setComposing((open) => !open);
+          }}
+        >
+          <Plus aria-hidden="true" className="lens-upd-icon" />
+          <span>update</span>
+        </button>
+      </header>
+
+      {error ? (
+        <p className="lens-upd-error" role="alert">
+          {cleanUpdateError(error)}
+        </p>
+      ) : null}
+
+      {composing ? (
+        <div className="lens-upd-composer">
+          <div className="lens-upd-composer-row">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={cn("lens-upd-kpick", selectedSpec.className)}
+                  aria-label={`Update kind: ${selectedSpec.label}`}
+                  title={selectedSpec.label}
+                  disabled={submitting}
+                >
+                  <SelectedIcon aria-hidden="true" className="lens-upd-icon" />
+                  <span className="lens-upd-kpick-label">{selectedSpec.shortLabel}</span>
+                  <ChevronDown aria-hidden="true" className="lens-upd-icon-xs" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                {MANUAL_UPDATE_KINDS.map((option) => {
+                  const optSpec = updateKindSpec(option);
+                  const OptIcon = optSpec.Icon;
+                  return (
+                    <DropdownMenuItem
+                      key={option}
+                      className="lens-upd-kpick-item"
+                      onSelect={() => setKind(option)}
+                    >
+                      <span className={cn("lens-upd-mark lens-upd-mark-mini", optSpec.className)}>
+                        <OptIcon aria-hidden="true" className="lens-upd-icon" />
+                      </span>
+                      <span>{optSpec.label}</span>
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <input
+              ref={inputRef}
+              type="text"
+              className="lens-upd-input"
+              aria-label="Write an update"
+              placeholder="Write a one-line progress update..."
+              value={body}
+              disabled={submitting}
+              onChange={(event) => setBody(event.target.value)}
+              onKeyDown={handleKeyDown}
+            />
+
+            <span className="lens-upd-hint" aria-hidden="true">
+              <kbd className="lens-upd-kbd">Enter</kbd>
+              <span className="lens-upd-hint-text">posts</span>
+            </span>
+          </div>
+
+          {kind === "held" ? (
+            <input
+              type="text"
+              className="lens-upd-findings-input"
+              aria-label="Held findings"
+              placeholder="Optional findings (separate with semicolons or commas)"
+              value={findingsText}
+              disabled={submitting}
+              onChange={(event) => setFindingsText(event.target.value)}
+              onKeyDown={handleKeyDown}
+            />
+          ) : null}
+
+          {submitError ? (
+            <p className="lens-upd-error" role="alert">
+              {submitError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {loading && updates.length === 0 && !error ? (
+        <p className="lens-upd-loading" role="status">
+          Loading updates
+        </p>
+      ) : null}
+
+      {visibleUpdates.length > 0 ? (
+        <ul className="lens-upd-log" aria-label="Ticket updates">
+          {visibleUpdates.map((entry) => (
+            <UpdateEntryRow
+              key={entry.id}
+              entry={entry}
+              findingsOpen={Boolean(expandedFindings[entry.id])}
+              onToggleFindings={() =>
+                setExpandedFindings((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+              }
+            />
+          ))}
+        </ul>
+      ) : null}
+
+      {hiddenCount > 0 ? (
+        <button
+          type="button"
+          className="lens-upd-more"
+          title="Show the whole log"
+          onClick={() => setShowAll(true)}
+        >
+          <ChevronDown aria-hidden="true" className="lens-upd-icon-xs" />
+          <span>{hiddenCount} earlier</span>
+        </button>
+      ) : showAll && updates.length > DEFAULT_VISIBLE_UPDATES ? (
+        <button
+          type="button"
+          className="lens-upd-more"
+          title="Show latest three"
+          onClick={() => setShowAll(false)}
+        >
+          <ChevronRight aria-hidden="true" className="lens-upd-icon-xs" />
+          <span>Show fewer</span>
+        </button>
+      ) : null}
+    </section>
+  );
+}
+
+function isDiscussionEmptyAndReady(container: HTMLElement | null): boolean {
+  if (!container) return false;
+  const section = container.querySelector<HTMLElement>(".lens-comments");
+  if (!section) return false;
+  if (section.getAttribute("data-empty") !== "true") return false;
+  if (section.querySelector('.lens-comments-empty[role="status"]')) return false;
+  if (
+    section.querySelector(
+      '[role="alert"], .lens-comments-unavailable, .lens-comments-store-readonly, .lens-comments-notice',
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function ActionBoardDiscussion(props: CommentThreadsProps) {
+  const subjectKey = props.subject.kind === "task" ? props.subject.taskId : props.subject.kind;
+  const [asking, setAsking] = useState(Boolean(props.initialThreadRef));
+  const [emptyReady, setEmptyReady] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setAsking(Boolean(props.initialThreadRef));
+  }, [subjectKey, props.initialThreadRef]);
+
+  useLayoutEffect(() => {
+    const node = hostRef.current;
+    if (!node) return;
+    const sync = () => setEmptyReady(isDiscussionEmptyAndReady(node));
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(sync);
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-empty"],
+    });
+    return () => observer.disconnect();
+  }, [subjectKey]);
+
+  const collapsed = emptyReady && !asking;
+
+  return (
+    <>
+      {collapsed ? (
+        <section className="lens-task-section lens-upd-disc-collapsed" aria-label="Discussion">
+          <div className="lens-upd-disc-one">
+            <span className="lens-task-section-label">Discussion</span>
+            <span className="lens-upd-disc-faint">No questions</span>
+            <button
+              type="button"
+              className="lens-upd-ask-btn"
+              title="Start a question in Discussion"
+              onClick={() => {
+                setAsking(true);
+                requestAnimationFrame(() => {
+                  hostRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+                });
+              }}
+            >
+              <MessageSquare aria-hidden="true" className="lens-upd-icon" />
+              <span className="lens-upd-ask-label">Ask</span>
+            </button>
+          </div>
+        </section>
+      ) : null}
+      <div ref={hostRef} hidden={collapsed}>
+        <CommentThreads {...props} />
+      </div>
+    </>
+  );
+}

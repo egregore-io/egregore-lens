@@ -1,0 +1,25 @@
+{
+  "name": "invalid-reference-kind-prefix",
+  "folder": "lens.badrefprefix",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrefprefix",
+    "contributes.referenceKinds[0].prefix",
+    "a prefixed-hex kind needs a prefix of 1 to 8 lowercase letters and an underscore; other grammars take none",
+    "Give prefixed-hex a prefix such as \"m_\", and no other grammar a prefix"
+  ],
+  "raw": {
+    "id": "lens.badrefprefix",
+    "name": "Bad reference prefix",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "conversation", "label": "Conversation", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "at-name", "prefix": "m_", "surface": "conversation" }
+      ]
+    },
+    "capabilities": []
+  }
+}

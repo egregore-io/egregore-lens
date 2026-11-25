@@ -167,6 +167,14 @@ describe("quote from a transcript row", () => {
       where: { kind: "comment-thread", id: "T-4/TH-2" },
       messageId: "row-1",
     });
+    const decision = messageRow({
+      metadata: { decisionDiscussion: { decisionRef: "D-7", threadRef: "TH-3", sender: "falcon" }, laneOwner: "falcon" },
+    });
+    expect(quoteFromRow(decision, { text: "hi" })).toMatchObject({
+      author: "falcon",
+      where: { kind: "comment-thread", id: "D-7/TH-3" },
+      messageId: "row-1",
+    });
   });
 
   it("falls back to the lane owner, the agent label, or the role for a 1:1 chat", () => {
@@ -331,10 +339,46 @@ describe("which rows may offer list item replies", () => {
       { ...agentPost, metadata: { ...meta, author: { ...meta.author, harness: "other" } } },
       { ...agentPost, metadata: { ...meta, author: { ...meta.author, harness: undefined } } },
       { ...agentPost, metadata: { ...meta, projection: "live-aggregate" } },
+      // A comment tile is answered in its comment thread, never as list items.
+      { ...agentPost, metadata: { ...meta, taskDiscussion: { taskRef: "T-4", threadRef: "TH-2", sender: "triage" } } },
+      { ...agentPost, metadata: { ...meta, decisionDiscussion: { decisionRef: "D-7", threadRef: "TH-3", sender: "triage" } } },
       { ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, mode: "session" } } },
       { ...agentPost, metadata: { ...meta, nexus: { ...meta.nexus, messageId: "" } } },
       { ...agentPost, metadata: { ...meta, source: "pact" } },
       { ...agentPost, metadata: undefined },
+    ];
+    for (const row of refused) expect(listItemAnswerProof(row)).toBeNull();
+  });
+
+  const sessionMessage = {
+    role: "assistant",
+    metadata: {
+      source: "nexus",
+      laneOwner: "triage",
+      projection: "live-aggregate",
+      markdownSettled: true,
+      nexusSession: { messageId: "msg_41", boundAgent: true },
+    },
+  };
+
+  it("accepts the lane's agent's settled message in its own session lane, once the lane marks it bound", () => {
+    expect(listItemAnswerProof(sessionMessage)).toEqual({ messageId: "msg_41" });
+  });
+
+  it("refuses a session row that is not proved: unsettled, unbound, streaming, the operator's, no id, or carrying bus metadata", () => {
+    const meta = sessionMessage.metadata;
+    const refused = [
+      { ...sessionMessage, role: "user" },
+      { ...sessionMessage, streaming: true },
+      { ...sessionMessage, metadata: { ...meta, markdownSettled: undefined } },
+      { ...sessionMessage, metadata: { ...meta, projection: undefined } },
+      { ...sessionMessage, metadata: { ...meta, laneOwner: undefined } },
+      { ...sessionMessage, metadata: { ...meta, nexusSession: { messageId: "msg_41" } } },
+      { ...sessionMessage, metadata: { ...meta, nexusSession: { messageId: "", boundAgent: true } } },
+      { ...sessionMessage, metadata: { ...meta, author: agentPost.metadata.author } },
+      { ...sessionMessage, metadata: { ...meta, nexus: agentPost.metadata.nexus } },
+      { ...sessionMessage, metadata: { ...meta, recordingEvidence: {} } },
+      { ...sessionMessage, metadata: { ...meta, source: "pact" } },
     ];
     for (const row of refused) expect(listItemAnswerProof(row)).toBeNull();
   });

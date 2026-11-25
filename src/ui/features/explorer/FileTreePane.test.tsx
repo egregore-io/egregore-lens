@@ -40,4 +40,28 @@ describe("FileTreePane skeleton", () => {
     render(<FileTreePane {...baseProps} loading={false} tree={null} />);
     expect(screen.getByText("No file manager tree available.")).toBeTruthy();
   });
+
+  it("makes file rows draggable with application/x-lens-file-path and keeps directories non-draggable", () => {
+    const tree = {
+      name: "root",
+      path: "/home/user/repo",
+      is_dir: true,
+      children: [
+        { name: "spec.md", path: "/home/user/repo/spec.md", is_dir: false },
+      ],
+    };
+    render(<FileTreePane {...baseProps} tree={tree} />);
+    const dirBtn = screen.getByTitle("/home/user/repo");
+    const fileBtn = screen.getByTitle("/home/user/repo/spec.md");
+
+    expect(dirBtn.getAttribute("draggable")).not.toBe("true");
+    expect(fileBtn.getAttribute("draggable")).toBe("true");
+
+    const setData = vi.fn();
+    const dataTransfer = { setData, effectAllowed: "none" };
+    fileBtn.dispatchEvent(
+      Object.assign(new Event("dragstart", { bubbles: true, cancelable: true }), { dataTransfer }),
+    );
+    expect(setData).toHaveBeenCalledWith("application/x-lens-file-path", "/home/user/repo/spec.md");
+  });
 });

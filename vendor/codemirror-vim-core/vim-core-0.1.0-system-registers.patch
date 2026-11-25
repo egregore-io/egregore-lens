@@ -1,0 +1,266 @@
+--- a/vim.js	1985-10-26 16:15:00.000000000 +0800
++++ b/vim.js	2026-11-23 03:57:07.604469580 +0800
+@@ -359,6 +359,18 @@
+   }];
+   var validMarks = ['<', '>'];
+   var validRegisters = ['-', '"', '.', ':', '_', '/', '+'];
++  // Lens patch (A3 trial): the system clipboard registers "+ and "* are
++  // refused. A command that names one runs no part of itself: no text, register,
++  // clipboard, undo or repeat change; a message says why.
++  /** @arg {string | null | undefined} name */
++  function isSystemRegister(name) {
++    return name === '+' || name === '*';
++  }
++  /** @arg {CodeMirrorV} cm @arg {string} name */
++  function refuseSystemRegister(cm, name) {
++    clearInputState(cm);
++    showConfirm(cm, 'Register "' + name + ' is not available: Lens does not use the system clipboard in Vim');
++  }
+   var latinCharRegex = /^\w$/
+   var upperCaseChars = /^[A-Z]$/;
+   try { upperCaseChars = new RegExp("^[\\p{Lu}]$", "u"); }
+@@ -1472,6 +1484,8 @@
+     pushText(registerName, operator, text, linewise, blockwise) {
+       // The black hole register, "_, means delete/yank to nowhere.
+       if (registerName === '_') return;
++      // Lens patch: nothing is stored for the system clipboard registers.
++      if (isSystemRegister(registerName)) return;
+       if (linewise && text.charAt(text.length - 1) !== '\n') {
+         text += '\n';
+       }
+@@ -1512,9 +1526,6 @@
+       } else {
+         register.setText(text, linewise, blockwise);
+       }
+-      if (registerName === '+') {
+-        navigator.clipboard.writeText(text);
+-      }
+       // The unnamed register always has the same value as the last used
+       // register.
+       this.unnamedRegister.setText(register.toString(), linewise);
+@@ -1663,6 +1674,10 @@
+      */
+     processOperator: function(cm, vim, command) {
+       var inputState = vim.inputState;
++      if (vim.visualMode && isSystemRegister(inputState.registerName)) {
++        refuseSystemRegister(cm, inputState.registerName);
++        return;
++      }
+       if (inputState.operator) {
+         if (inputState.operator == command.operator) {
+           // Typing an operator twice like 'dd' makes the operator operate
+@@ -1696,6 +1711,10 @@
+      * @arg {import("./types").operatorMotionCommand} command
+      */
+     processOperatorMotion: function(cm, vim, command) {
++      if (isSystemRegister(vim.inputState.registerName)) {
++        refuseSystemRegister(cm, vim.inputState.registerName);
++        return;
++      }
+       var visualMode = vim.visualMode;
+       var operatorMotionArgs = copyArgs(command.operatorMotionArgs);
+       if (operatorMotionArgs) {
+@@ -1716,6 +1735,18 @@
+      */
+     processAction: function(cm, vim, command) {
+       var inputState = vim.inputState;
++      if (isSystemRegister(inputState.registerName)) {
++        refuseSystemRegister(cm, inputState.registerName);
++        return;
++      }
++      // Actions whose operand is a register: refused before they run or are
++      // recorded for repeat.
++      if (isSystemRegister(inputState.selectedCharacter) &&
++          (command.action == 'insertRegister' || command.action == 'replayMacro' ||
++           command.action == 'enterMacroRecordMode')) {
++        refuseSystemRegister(cm, inputState.selectedCharacter);
++        return;
++      }
+       var repeat = inputState.getRepeat();
+       var repeatIsExplicit = !!repeat;
+       var actionArgs = /**@type {ActionArgs}*/(copyArgs(command.actionArgs) || {repeat: 1});
+@@ -1750,6 +1781,31 @@
+         // Search depends on SearchCursor.
+         return;
+       }
++      if (isSystemRegister(vim.inputState.registerName)) {
++        var refusedName = vim.inputState.registerName;
++        if (command.searchArgs.querySrc == 'prompt' &&
++            !vimGlobalState.macroModeState.isPlaying) {
++          // The typed query still goes into a prompt, so none of it runs as
++          // Normal commands; nothing is searched, previewed or remembered.
++          showPrompt(cm, {
++            onClose: function() { refuseSystemRegister(cm, refusedName); },
++            prefix: command.searchArgs.forward ? '/' : '?',
++            onKeyDown: function(/** @type {KeyboardEvent} */ e, /** @type {string} */ query, /** @type {(arg0?: string) => void} */ close) {
++              var keyName = vimKeyFromEvent(e);
++              if (keyName == '<Esc>' || keyName == '<C-c>' || keyName == '<C-[>' ||
++                  (keyName == '<BS>' && query == '')) {
++                CM.e_stop(e);
++                clearInputState(cm);
++                close();
++                cm.focus();
++              }
++            }
++          });
++          return;
++        }
++        refuseSystemRegister(cm, refusedName);
++        return;
++      }
+       var forward = command.searchArgs.forward;
+       var wholeWordOnly = command.searchArgs.wholeWordOnly;
+       getSearchState(cm).setReversed(!forward);
+@@ -1759,6 +1815,10 @@
+       var lastQuery = ""
+       /** @arg {string} query  @arg {boolean} ignoreCase  @arg {boolean} smartCase */
+       function handleQuery(query, ignoreCase, smartCase) {
++        if (isSystemRegister(vim.inputState.registerName)) {
++          refuseSystemRegister(cm, vim.inputState.registerName);
++          return;
++        }
+         vimGlobalState.searchHistoryController.pushInput(query);
+         vimGlobalState.searchHistoryController.reset();
+         try {
+@@ -1909,6 +1969,10 @@
+     processEx: function(cm, vim, command) {
+       /**@arg {string} input*/
+       function onPromptClose(input) {
++        if (isSystemRegister(vim.inputState.registerName)) {
++          refuseSystemRegister(cm, vim.inputState.registerName);
++          return;
++        }
+         // Give the prompt some time to close so that if processCommand shows
+         // an error, the elements don't overlap.
+         vimGlobalState.exCommandHistoryController.pushInput(input);
+@@ -1972,8 +2036,34 @@
+         }
+       }
+       if (command.type == 'keyToEx') {
++        if (isSystemRegister(vim.inputState.registerName)) {
++          refuseSystemRegister(cm, vim.inputState.registerName);
++          return;
++        }
+         // Handle user defined Ex to Ex mappings
+         exCommandDispatcher.processCommand(cm, command.exArgs.input);
++      } else if (isSystemRegister(vim.inputState.registerName)) {
++        // A register-prefixed ':' line: the prompt still opens, so nothing
++        // typed runs as Normal commands, but it is inert from open to close:
++        // no preview, no search or highlight change, no history push or
++        // recall, and the line is refused instead of run.
++        var refusedName = vim.inputState.registerName;
++        showPrompt(cm, {
++          onClose: function() { refuseSystemRegister(cm, refusedName); },
++          onKeyDown: function(/** @type {KeyboardEvent} */ e, /** @type {string} */ input, /** @type {(arg0?: string) => void} */ close) {
++            var keyName = vimKeyFromEvent(e);
++            if (keyName == '<Esc>' || keyName == '<C-c>' || keyName == '<C-[>' ||
++                (keyName == '<BS>' && input == '')) {
++              CM.e_stop(e);
++              clearInputState(cm);
++              close();
++              cm.focus();
++            } else if (keyName == '<Up>' || keyName == '<Down>') {
++              CM.e_stop(e);
++            }
++          },
++          prefix: ':',
++        });
+       } else {
+         /**@type{import("./types").PromptOptions} */
+         var promptOptions = {
+@@ -2000,6 +2090,10 @@
+       // If the motion command is set, execute both the operator and motion.
+       // Otherwise return.
+       var inputState = vim.inputState;
++      if (isSystemRegister(inputState.registerName)) {
++        refuseSystemRegister(cm, inputState.registerName);
++        return;
++      }
+       var motion = inputState.motion;
+       /** @type {MotionArgs}*/
+       var motionArgs = inputState.motionArgs || { repeat: 1};
+@@ -3018,6 +3112,10 @@
+     },
+     replayMacro: function(cm, actionArgs, vim) {
+       var registerName = actionArgs.selectedCharacter || "";
++      if (isSystemRegister(registerName)) {
++        refuseSystemRegister(cm, registerName);
++        return;
++      }
+       var repeat = actionArgs.repeat || 1;
+       var macroModeState = vimGlobalState.macroModeState;
+       if (registerName == '@') {
+@@ -3032,6 +3130,10 @@
+     enterMacroRecordMode: function(cm, actionArgs) {
+       var macroModeState = vimGlobalState.macroModeState;
+       var registerName = actionArgs.selectedCharacter;
++      if (isSystemRegister(registerName)) {
++        refuseSystemRegister(cm, registerName);
++        return;
++      }
+       if (vimGlobalState.registerController.isValidRegister(registerName)) {
+         macroModeState.enterMacroRecordMode(cm, registerName);
+       }
+@@ -3250,14 +3352,10 @@
+     paste: function(cm, actionArgs, vim) {
+       var register = vimGlobalState.registerController.getRegister(
+           actionArgs.registerName);
+-      if (actionArgs.registerName === '+') {
+-        navigator.clipboard.readText().then((value) => {
+-          this.continuePaste(cm, actionArgs, vim, value, register);
+-        })
+-      } else {
+-        var text = register.toString();
+-        this.continuePaste(cm, actionArgs, vim, text, register);
+-      }
++      // Lens patch: the system clipboard is never read.
++      if (isSystemRegister(actionArgs.registerName)) return;
++      var text = register.toString();
++      this.continuePaste(cm, actionArgs, vim, text, register);
+     },
+     continuePaste: function(cm, actionArgs, vim, text, register) {
+       var cur = copyCursor(cm.getCursor());
+@@ -3417,6 +3515,10 @@
+     },
+     insertRegister: function(cm, actionArgs, vim) {
+       var registerName = actionArgs.selectedCharacter;
++      if (isSystemRegister(registerName)) {
++        refuseSystemRegister(cm, registerName);
++        return;
++      }
+       var register = vimGlobalState.registerController.getRegister(registerName);
+       var text = register && register.toString();
+       if (text) {
+@@ -6410,6 +6512,10 @@
+     },
+     /** @arg {CodeMirrorV} cm  @arg {ExParams} params */
+     yank: function (cm, params) {
++      if (params.args && isSystemRegister(params.args[0] && params.args[0].charAt(0))) {
++        refuseSystemRegister(cm, params.args[0].charAt(0));
++        return;
++      }
+       var line = params.selectionLine;
+       var lineEnd = isNaN(params.selectionLineEnd) ? line : params.selectionLineEnd;
+       if (lineEnd < line) { 
+@@ -6434,6 +6540,10 @@
+       if (args[0]) {
+         actionArgs.registerName = args[0];
+       }
++      if (isSystemRegister(actionArgs.registerName && actionArgs.registerName.charAt(0))) {
++        refuseSystemRegister(cm, actionArgs.registerName.charAt(0));
++        return;
++      }
+       var line = params.selectionLine; 
+       if (line != undefined)
+         cm.setCursor(new Pos(line, 0));
+@@ -6445,6 +6555,10 @@
+     },
+     /** @arg {CodeMirrorV} cm @arg {ExParams} params*/
+     delete: function(cm, params) {
++      if (params.args && isSystemRegister(params.args[0] && params.args[0].charAt(0))) {
++        refuseSystemRegister(cm, params.args[0].charAt(0));
++        return;
++      }
+       var line = params.selectionLine;
+       var lineEnd = isNaN(params.selectionLineEnd) ? line : params.selectionLineEnd;
+       operators.delete(cm, {linewise: true}, [

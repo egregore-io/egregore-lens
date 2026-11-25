@@ -94,7 +94,7 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
   const original = await importOriginal<typeof import("@/ui/extensions/host")>();
-  const { CommentThreads, TaskDiscussionMark, TaskDiscussionSummaries } = original;
+  const { CommentThreads, DecisionDiscussion, PeekFor, TaskDiscussionMark, TaskDiscussionSummaries, useDecisionNoteSender } = original;
   const widgetExtension = {
     id: "lens.projects",
     name: "Projects",
@@ -126,6 +126,20 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     actionColumnsState: original.actionColumnsState,
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
+    useOpenTaskTabReplacing: original.useOpenTaskTabReplacing,
+    projectActionables: original.projectActionables,
+    formatWaited: original.formatWaited,
+    isPersonAssignee: original.isPersonAssignee,
+    PERSON_ASSIGNEES: original.PERSON_ASSIGNEES,
+    useTaskDiscussionSummaryMap: original.useTaskDiscussionSummaryMap,
+    useTaskDiscussionUnread: original.useTaskDiscussionUnread,
+    listProjectActivity: vi.fn(async () => ({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+      actors: [],
+      kinds: [],
+    })),
     refreshActionColumns: original.refreshActionColumns,
     ACTION_COLUMN_COLOURS: original.ACTION_COLUMN_COLOURS,
     ACTION_COLUMN_KIND_LABEL: original.ACTION_COLUMN_KIND_LABEL,
@@ -144,8 +158,11 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     doneColumnOf: original.doneColumnOf,
     reportBoardGesture: original.reportBoardGesture,
     CommentThreads,
+    DecisionDiscussion,
     TaskDiscussionMark,
     TaskDiscussionSummaries,
+    PeekFor,
+    useDecisionNoteSender,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({
       readJson: (_key: string, fallback: unknown) =>
@@ -211,6 +228,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     }),
     useOpenExtensionSurface: () => vi.fn(),
     useOpenDecisionsReader: () => decisionsReader.current,
+    useDecisionWriter: () => null,
     useProjectCommentDelivery: () => null,
     surfaceUserActionError: vi.fn(),
     writeProjectDashboardLayout: vi.fn(async () => null),
@@ -479,6 +497,181 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
   });
 
+  // A decision reference (D-3 clicked in a chat or a document) opens this
+  // project's Decisions tab and lands on that decision (Owner 2026-11-25).
+  // Under StrictMode React runs mount effects twice (the tab reset runs again
+  // after the landing); found by hand in the review copy, opening the page from
+  // a channel landed on Overview.
+  it.each([["once", false], ["when mount effects run twice (StrictMode)", true]] as const)("a decision reference opens the Decisions tab and lands on that decision, %s", async (_label, strict) => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    decisionsReader.current = vi.fn();
+    const decision = {
+      id: "d1", ref: "D-3", project_id: "project-1", track_id: null, title: "Ship the rail fix?", context: "", area: "",
+      options: [{ key: "a", label: "Ship now", description: "" }], recommended_key: "a", recommendation: "", state: "open",
+      origin: "local_user", asked_by: { type: "user", id: "user", label: "User" }, answer: null, revision: 1,
+      created_at: 1, updated_at: 1, decided_at: null,
+    };
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", title: "Action Board", contract: "lens.project-action-board", version: 1, goToLabel: "Go to Action Board",
+        Render: () => React.createElement("div", null, "board"),
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        decisions: {
+          subscribe: () => () => undefined,
+          getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: [decision], openTotal: 1, readAt: 1 }),
+          refresh: vi.fn(),
+        },
+      },
+    });
+    const scrolled = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const params = { projectId: "project-1", tab: "decisions", decision: "d1", decisionRef: "D-3", landing: 1 };
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      const surface = (
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId: "project-1" },
+              session: { available: false },
+            },
+            params,
+          } as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params } as any}
+          updateParams={mockUpdateParams}
+        />
+      );
+      render(strict ? <React.StrictMode>{surface}</React.StrictMode> : surface);
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Decisions, 1 open" }).getAttribute("aria-selected")).toBe("true"));
+      const card = await screen.findByRole("article", { name: "D-3 Ship the rail fix?" });
+      await waitFor(() => expect(card.getAttribute("data-reference-landed")).toBe("true"));
+      expect(scrolled).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  // Reviewer hold R4: a decision the page could not find is dropped: after
+  // its tries, on a project switch and on leaving the Decisions tab; it never
+  // lands later on another project's decision of the same alias.
+  describe("an unresolved decision landing", () => {
+    const decisionRow = (id: string, ref: string, projectId: string) => ({
+      id, ref, project_id: projectId, track_id: null, title: `Question ${ref}?`, context: "", area: "",
+      options: [{ key: "a", label: "Yes", description: "" }], recommended_key: "a", recommendation: "", state: "open",
+      origin: "local_user", asked_by: { type: "user", id: "user", label: "User" }, answer: null, revision: 1,
+      created_at: 1, updated_at: 1, decided_at: null,
+    });
+    const list = { current: [] as ReturnType<typeof decisionRow>[] };
+    const listeners = new Set<() => void>();
+    const sleep = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+    const notify = () => act(() => { for (const listener of listeners) listener(); });
+    let scrolled = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+    let original: typeof Element.prototype.scrollIntoView;
+
+    beforeEach(() => {
+      mockGetProject.mockImplementation(async (id: string) => ({
+        project: { id, name: id, color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+        resources: [], runtime_links: [], sessions: [],
+      }));
+      decisionsReader.current = vi.fn();
+      listeners.clear();
+      projectIntegrations.push({
+        extension: { id: "lens.action-board" },
+        integration: {
+          id: "action-board", title: "Action Board", contract: "lens.project-action-board", version: 1, goToLabel: "Go to Action Board",
+          Render: () => React.createElement("div", null, "board"),
+          open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+          decisions: {
+            subscribe: (_owner: unknown, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+            getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: list.current, openTotal: list.current.length, readAt: 1 }),
+            refresh: vi.fn(),
+          },
+        },
+      });
+      scrolled = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+      original = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scrolled;
+    });
+    afterEach(() => {
+      Element.prototype.scrollIntoView = original;
+    });
+
+    const page = (projectId: string, params: Record<string, unknown>) => {
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      return (
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId },
+              session: { available: false },
+            },
+            params: { projectId, ...params },
+          } as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params: { projectId, ...params } } as any}
+          updateParams={mockUpdateParams}
+        />
+      );
+    };
+    const landing = (ref: string) => ({ tab: "decisions", decision: "x", decisionRef: ref, landing: 1 });
+    const decisionsTab = () => screen.getByRole("tab", { name: /^Decisions/ });
+
+    it("is dropped after its tries: the decision arriving later is not landed on", async () => {
+      list.current = [decisionRow("d3", "D-3", "project-1")];
+      render(page("project-1", landing("D-9")));
+      await waitFor(() => expect(decisionsTab().getAttribute("aria-selected")).toBe("true"));
+      await sleep(3500);
+      list.current = [decisionRow("d3", "D-3", "project-1"), decisionRow("d9", "D-9", "project-1")];
+      await notify();
+      const card = await screen.findByRole("article", { name: "D-9 Question D-9?" });
+      await sleep(400);
+      expect(card.getAttribute("data-reference-landed")).toBeNull();
+      expect(scrolled).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it("is dropped on a project switch: another project's decision of the same alias is not landed on", async () => {
+      list.current = [decisionRow("d3", "D-3", "project-1")];
+      const view = render(page("project-1", landing("D-4")));
+      await waitFor(() => expect(decisionsTab().getAttribute("aria-selected")).toBe("true"));
+      list.current = [decisionRow("p2-d4", "D-4", "project-2")];
+      view.rerender(page("project-2", {}));
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true"));
+      fireEvent.click(decisionsTab());
+      const card = await screen.findByRole("article", { name: "D-4 Question D-4?" });
+      await sleep(400);
+      expect(card.getAttribute("data-reference-landed")).toBeNull();
+      expect(scrolled).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it("is dropped on leaving the Decisions tab", async () => {
+      list.current = [decisionRow("d3", "D-3", "project-1")];
+      render(page("project-1", landing("D-9")));
+      await waitFor(() => expect(decisionsTab().getAttribute("aria-selected")).toBe("true"));
+      fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+      list.current = [decisionRow("d3", "D-3", "project-1"), decisionRow("d9", "D-9", "project-1")];
+      await notify();
+      fireEvent.click(decisionsTab());
+      const card = await screen.findByRole("article", { name: "D-9 Question D-9?" });
+      await sleep(400);
+      expect(card.getAttribute("data-reference-landed")).toBeNull();
+      expect(scrolled).not.toHaveBeenCalled();
+    }, 15_000);
+  });
+
   it("counts project comment threads, filters by state, and opens the selected discussion on its task", async () => {
     const { EMPTY_DRAFT } = await import("../action-board/actionBoardModel");
     const { ActionBoardProjectView } = await import("../action-board/ActionBoardSurface");
@@ -548,7 +741,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(tab.querySelector(".lens-projects-tab-count")).toBeTruthy();
     fireEvent.click(tab);
     const list = () => within(screen.getByRole("list", { name: "Project comment threads" }));
-    const rows = () => list().getAllByRole("button");
+    const rows = () => list().getAllByRole("listitem");
     expect(rows().map(row => row.querySelector(".lens-projects-comment-title")?.textContent)).toEqual(["Ship it", "Release notes"]);
     expect(list().queryByText("Moved task")).toBeNull();
     expect(rows()[0].textContent).toContain("T-113");
@@ -566,12 +759,20 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(rows()).toHaveLength(3);
     expect(tab.textContent).toBe("Threads2");
-    fireEvent.click(rows()[1]);
+    // A row expands in place, on the Threads tab, at its own thread (Owner 2026-11-25).
+    fireEvent.click(within(rows()[1]).getByRole("button", { name: "T-113 Ship it" }));
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    const panel = screen.getByRole("region", { name: "T-113 Ship it" });
+    const inPlace = await within(panel).findByRole("article", { name: "Comment thread TH-2" });
+    await waitFor(() => expect(inPlace.querySelector("details")?.open).toBe(true));
+    expect(within(panel).getByRole("article", { name: "Comment thread TH-1" }).querySelector("details")?.open).toBe(false);
+    // The task reference still opens the task on its board, at that thread.
+    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Open T-113 Ship it" }));
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     const detail = await screen.findByRole("region", { name: "Ship it" });
-    const target = await within(detail).findByRole("article", { name: "Comment thread TH-2" });
-    await waitFor(() => expect(target.querySelector("details")?.open).toBe(true));
-    expect(screen.getByRole("article", { name: "Comment thread TH-1" }).querySelector("details")?.open).toBe(false);
+    // Adapted (task card mock-up): the card shows the requested thread; the other is one click away.
+    expect(await within(detail).findByRole("article", { name: "Comment thread TH-2" })).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
     expect(listTaskCommentThreads).toHaveBeenCalledWith(["a1", "a2"]);
     fireEvent.click(tab);
     listTaskCommentThreads.mockResolvedValue(summaries.map(row => ({ ...row, state: "closed" })));
@@ -645,7 +846,240 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:");
   });
 
-  it("expands a card of the Overview's Action Board panel in place; Go to Action Board then opens that task in the tab", async () => {
+  it("shows a tab after Threads for an integration declaring projectTab and mounts Render in expanded mode", async () => {
+    const link = {
+      id: "link-1",
+      project_id: "project-1",
+      kind: "nexus-agent",
+      source: "http://127.0.0.1:7777",
+      target_id: "a_mel",
+      role: "related",
+      created_at: 1,
+      updated_at: 1,
+      metadata: { label: "mel" },
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [link],
+      sessions: [],
+    });
+    const open = vi.fn(() => ({ status: "opened" as const, surfaceId: "nexus-side-chat" }));
+    projectIntegrations.push({
+      extension: { id: "lens.nexus" },
+      integration: {
+        id: "nexus",
+        title: "Agents and channels",
+        contract: "lens.project-nexus",
+        version: 1,
+        goToLabel: "Open",
+        projectTab: { label: "Nexus" },
+        Render: ({ mode, projectId, runtimeLinks, onSelect }: any) =>
+          React.createElement(
+            "div",
+            { "data-testid": `nexus-render-${mode}` },
+            `${mode}:${projectId}:${runtimeLinks.length}`,
+            React.createElement("button", { type: "button", onClick: () => onSelect("link-1") }, "open mel"),
+          ),
+        open,
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    await screen.findByRole("heading", { level: 1, name: "Egregore" });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.getAttribute("data-project-dashboard-tab"))).toEqual([
+      "overview",
+      "metrics",
+      "decisions",
+      "action-board",
+      "threads",
+      "integration:lens.nexus:nexus",
+    ]);
+    const nexusTab = screen.getByRole("tab", { name: "Nexus" });
+    fireEvent.click(nexusTab);
+    expect(nexusTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("nexus-render-expanded").textContent).toContain("expanded:project-1:1");
+    fireEvent.click(within(screen.getByTestId("nexus-render-expanded")).getByRole("button", { name: "open mel" }));
+    expect(open).toHaveBeenCalledWith({
+      projectId: "project-1",
+      selectedId: "link-1",
+      runtimeLinks: [link],
+    });
+    expect(mockTo).not.toHaveBeenCalled();
+  });
+
+  it("stays on Overview when a plugin projectTab unregisters and later re-registers (N1)", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    const nexusIntegration = {
+      extension: { id: "lens.nexus" },
+      integration: {
+        id: "nexus",
+        title: "Agents and channels",
+        contract: "lens.project-nexus",
+        version: 1,
+        goToLabel: "Open",
+        projectTab: { label: "Nexus" },
+        Render: () => React.createElement("div", { "data-testid": "nexus-tab-body" }, "hub"),
+        open: vi.fn(),
+      },
+    };
+    projectIntegrations.push(nexusIntegration);
+    const notifyRegistry = () => {
+      extensionRegistry.revision += 1;
+      for (const listener of extensionRegistry.listeners) listener();
+    };
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    await screen.findByRole("heading", { level: 1, name: "Egregore" });
+    fireEvent.click(screen.getByRole("tab", { name: "Nexus" }));
+    expect(screen.getByRole("tab", { name: "Nexus" }).getAttribute("aria-selected")).toBe("true");
+
+    act(() => {
+      projectIntegrations.splice(0);
+      notifyRegistry();
+    });
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+
+    act(() => {
+      projectIntegrations.push(nexusIntegration);
+      notifyRegistry();
+    });
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Nexus" }).getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("never flashes the previous project's tab or selectedId on the first render after switching projects (N2)", async () => {
+    const link1 = {
+      id: "link-1",
+      project_id: "project-1",
+      kind: "nexus-agent",
+      source: "http://127.0.0.1:7777",
+      target_id: "a_mel",
+      role: "related",
+      created_at: 1,
+      updated_at: 1,
+      metadata: { label: "mel" },
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+    mockGetProject.mockImplementation(async (id: string) => ({
+      project: {
+        id,
+        name: id === "project-1" ? "Project One" : "Project Two",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: id === "project-1" ? [link1] : [],
+      sessions: [],
+    }));
+    const seen: Array<{ mode: string; projectId: string; selectedId: string | null }> = [];
+    projectIntegrations.push({
+      extension: { id: "lens.nexus" },
+      integration: {
+        id: "nexus",
+        title: "Agents and channels",
+        contract: "lens.project-nexus",
+        version: 1,
+        goToLabel: "Open",
+        projectTab: { label: "Nexus" },
+        Render: ({ mode, projectId, selectedId, onSelect }: any) => {
+          seen.push({ mode, projectId, selectedId });
+          return React.createElement(
+            "button",
+            { type: "button", onClick: () => onSelect("link-1") },
+            `${mode}:${projectId}:${selectedId ?? "none"}`,
+          );
+        },
+        open: vi.fn(() => ({ status: "opened" as const, surfaceId: "nexus-side-chat" })),
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    const makeProps = (projectId: string) => ({
+      contract: {
+        actions: { updateParams: mockUpdateParams },
+        bus: { subscribe: vi.fn(() => vi.fn()) },
+        capabilities: {
+          layout: { available: true, openSurface: mockOpenSurface },
+          project: { available: true, projectId },
+          session: { available: false },
+        },
+        params: { projectId },
+      } as any,
+      extension: { id: "lens.projects" } as any,
+      pane: { params: { projectId } } as any,
+      updateParams: mockUpdateParams,
+    });
+    const { rerender } = render(<Surface {...makeProps("project-1")} />);
+    await screen.findByRole("heading", { level: 1, name: "Project One" });
+    fireEvent.click(screen.getByRole("tab", { name: "Nexus" }));
+    fireEvent.click(screen.getByRole("button", { name: /expanded:project-1:/ }));
+    expect(seen.some((entry) => entry.mode === "expanded" && entry.projectId === "project-1" && entry.selectedId === "link-1")).toBe(true);
+
+    seen.length = 0;
+    rerender(<Surface {...makeProps("project-2")} />);
+    await screen.findByRole("heading", { level: 1, name: "Project Two" });
+    expect(seen.filter((entry) => entry.projectId === "project-2" && entry.selectedId === "link-1")).toEqual([]);
+    expect(seen.filter((entry) => entry.mode === "expanded" && entry.projectId === "project-2")).toEqual([]);
+  });
+
+  it("opens a row of the Overview's Action Board list as its selection, never in place; Go to Action Board then opens that task in the tab", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -704,12 +1138,14 @@ describe("ProjectsDashboardSurface navigation", () => {
     );
     await screen.findByRole("heading", { level: 1, name: "Egregore" });
     const overviewTab = screen.getByRole("tab", { name: "Overview" });
-    fireEvent.click(await screen.findByRole("button", { name: "Open Ship it" }));
-    // In place: the Overview stays, the tab is not shown, nothing navigates.
+    const row = await screen.findByRole("button", { name: "Open Ship it" });
+    fireEvent.click(row);
+    // The ticket opens in the right rail (Owner 2026-11-25); the row stays a
+    // row, outlined: the Overview stays, nothing expands, nothing navigates.
     expect(overviewTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByTestId("board-view")).toBeNull();
-    expect(screen.getByRole("region", { name: "Ship it" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close Ship it" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
+    expect(row.getAttribute("data-selected")).toBe("true");
     expect(open).not.toHaveBeenCalled();
     expect(mockTo).not.toHaveBeenCalled();
     // Go to Action Board opens the same task in the tab.
@@ -717,9 +1153,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a2");
     expect(mockTo).not.toHaveBeenCalled();
-    // Back on the Overview the panel still shows its open task.
+    // Back on the Overview the panel still outlines its open ticket.
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
-    expect(await screen.findByRole("button", { name: "Close Ship it" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Open Ship it" })).getAttribute("data-selected")).toBe("true");
   });
 
   it("shows an unknown count on the Decisions tab when decisions are unavailable", async () => {
@@ -951,9 +1387,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       await screen.findByRole("heading", { name: "Nexus", level: 1 });
       const stats = screen.getByRole("region", { name: "Stats" });
       expect(statPairs(stats)[0]).toEqual(["—", "Running sessions"]);
-      expect(within(screen.getByRole("region", { name: "Activity" })).getByRole("img", {
-        name: "Session activity unavailable",
-      }).textContent).toContain("—");
+      expect(within(screen.getByRole("region", { name: "Activity" })).queryByRole("list", { name: "Agents working now" })).toBeNull();
       fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
       expect(screen.getByText("24-hour token usage unavailable")).toBeTruthy();
     });
@@ -1141,11 +1575,14 @@ describe("ProjectsDashboardSurface navigation", () => {
         ["3", "Open actions"],
         ["0", "Draft plans"],
         ["4", "Actions total"],
+        // Actionables: nothing here is the person's; the decisions source is not read in this test.
+        ["—", "need you"],
       ]);
       expect(Array.from(stats.querySelectorAll("li")).map((cell) => cell.getAttribute("data-zero"))).toEqual([
         "true",
         null,
         "true",
+        null,
         null,
       ]);
       const beforeEdit = statPairs(stats);
@@ -1171,6 +1608,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         ["—", "Open actions"],
         ["—", "Draft plans"],
         ["—", "Actions total"],
+        ["—", "need you"],
       ]);
       expect(stats.querySelector("li")?.getAttribute("data-unknown")).toBe("true");
     });
@@ -1265,13 +1703,12 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(mockTo).toHaveBeenCalledWith({ kind: "session", sessionId: "s1" });
     });
 
-    it("says nobody is working in one quiet line, and follows session changes", async () => {
+    it("shows empty activity cleanly when nobody is working, and follows session changes", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [session("s1")] });
       renderProject();
       const activity = await screen.findByRole("region", { name: "Activity" });
-      expect(activity.classList.contains("lens-projects-widget-collapsed")).toBe(true);
-      expect(activity.querySelector("header")?.title).toBe("No agents working");
-      expect(activity.querySelector(".lens-projects-widget-body")).toBeNull();
+      expect(within(activity).queryByRole("list", { name: "Agents working now" })).toBeNull();
+      expect(await within(activity).findByText("No activity yet")).toBeTruthy();
       mockGetProject.mockResolvedValue({
         project,
         resources: [],

@@ -8,7 +8,6 @@ import { buildNexusChatContract, type NexusConversationRow } from "./chatContrac
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import {
-  AGENT,
   AGENT_SHAPE_A,
   AGENT_SHAPE_B,
   ATTACHMENTS,
@@ -17,7 +16,6 @@ import {
   WRAPPED_TASK,
 } from "./harnessNoticeFixtures";
 import type { ConversationMode } from "./runtime";
-import { NEXUS_SIGNAL_KIND } from "./signalTile";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
@@ -45,6 +43,20 @@ function projectRow(body: string, options: { mine?: boolean; mode?: Conversation
   const built = contract.core.transcript.rows.find((candidate) => candidate.id === "r1")!;
   if (built.kind !== "message") throw new Error("expected a message row");
   return built;
+}
+
+/** Every drawn row's render kind (null: the default drawing). */
+function projectRows(body: string): Array<string | null> {
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "prism",
+    operatorName: "Owner",
+    rows: [{ key: "r1", author: "Owner", authorKind: "human", sessionId: "s_prism", mine: true, when: 1, body }],
+    inFlight: false,
+    onSubmit: async () => {},
+  });
+  return contract.core.transcript.rows.map((row) => (row.kind === "message" ? row.renderKind ?? null : row.kind));
 }
 
 function renderRow(row: ReturnType<typeof projectRow>) {
@@ -115,7 +127,6 @@ describe("session projection: harness notices reach the plugin notice tile", () 
   it.each([
     ["a reported from inside another attribute", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message note="reported from=Atlas">')],
     ["an empty from", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message from="">')],
-    ["a bare agent envelope", AGENT],
     ["an agent envelope followed by the user's question", `<agent-message from="Atlas">done</agent-message>\nCan you review my notes?`],
     ["an invented lead-in", AGENT_SHAPE_A.replace("Another Claude session sent a message:", "Another Claude session sent a message to everyone:")],
     ["framing with extra text", `${AGENT_SHAPE_A}\n\nCan you review my notes?`],
@@ -153,10 +164,14 @@ describe("session projection: harness notices reach the plugin notice tile", () 
     expect(projectRow(TASK, { mode: "dm" }).renderKind).toBe(NEXUS_CHANNEL_MESSAGE_KIND);
   });
 
-  it("checks bus rows first: a row with bus blocks keeps the signal tile", () => {
-    expect(projectRow(BUS_BATCH).renderKind).toBe(NEXUS_SIGNAL_KIND);
-    expect(
-      projectRow(WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Bravo" kind="agent">hi</nexus> [SYSTEM')).renderKind,
-    ).toBe(NEXUS_SIGNAL_KIND);
+  it("a row Nexus delivered goes to the lane inbox and draws nothing; an agent's own text quoting a bus block stays whole", () => {
+    expect(projectRows(BUS_BATCH)).toEqual([]);
+    expect(projectRow(BUS_BATCH, { mine: false })).not.toHaveProperty("renderKind");
+  });
+
+  it("a harness notice is never taken for a Nexus delivery, even with a bus block inside it", () => {
+    expect(projectRows(WRAPPED_TASK)).toEqual([NEXUS_HARNESS_NOTICE_KIND]);
+    const body = WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Bravo" kind="agent">hi</nexus> [SYSTEM');
+    expect(projectRows(body)).toHaveLength(1);
   });
 });

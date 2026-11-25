@@ -18,10 +18,11 @@ export function useConciergeWikiMarkdown(
   return useMemo(() => {
     if (!projectId) return {};
     const components: AssistantMarkdownComponents = {
-      a({ href, children }) {
+      a({ href, title, children }) {
         const target = wikiHrefTarget(href);
         if (!target) {
-          return <a href={href}>{children}</a>;
+          // The author's own link, with its own title.
+          return <a href={href} title={title}>{children}</a>;
         }
         return (
           <button

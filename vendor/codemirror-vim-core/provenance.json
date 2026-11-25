@@ -1,0 +1,5 @@
+{
+  "upstream": { "spec": "@replit/codemirror-vim-core@0.1.0", "tarball": "https://registry.npmjs.org/@replit/codemirror-vim-core/-/codemirror-vim-core-0.1.0.tgz", "integrity": "sha512-1i6EBKpcNfDKvTmTh6N6g9lL6udD5t+uFNh4JCqozRnVlvUGOps7h/QzS2ne4zcvPUjvApKpmcP7Grc3fNbZiQ==", "vimJsSha256": "a8c2887193e966a6d1c4acf01105a0b6e8ed11e8ff26dfe3bb8a898649efe650", "license": "MIT" },
+  "patch": { "file": "vim-core-0.1.0-system-registers.patch", "sha256": "43ba02970c807365212c3c9be20418f5c20a5ca17a852aa38e6a6c8b306e1b91" },
+  "output": { "tarball": "replit-codemirror-vim-core-0.1.0-lens.tgz", "integrity": "sha512-Airy+g9LYaQhXZYPnLg8ImgRkZie+GXsPjxCpwq76zDGkuBLvvWRUEAu2MnYJIGLPFA/fwOUkwVs7PrZM9HBUg==", "vimJsSha256": "f5c77703cf940d532556da51a0d7f8a993b6ff5f2fe4e616455e490fba5ee30b" }
+}

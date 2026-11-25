@@ -56,7 +56,8 @@ function deferred<T>() {
 function makePort() {
   let listener: (change: CommentsChange) => void = () => undefined;
   const port = {
-    subjectKey: (subject: CommentSubjectInput) => (subject.kind === "task" ? subject.taskId : subject.path),
+    subjectKey: (subject: CommentSubjectInput) =>
+      subject.kind === "task" ? subject.taskId : subject.kind === "decision" ? subject.decisionId : subject.path,
     listThreads: vi.fn(async () => page),
     listEntries: vi.fn(),
     openThread: vi.fn(async () => thread),
@@ -225,7 +226,8 @@ describe("useCommentThreads: coalesced refreshes keep the strongest requirement"
     await waitFor(() => expect(hook.result.current.state.threads[0]?.recipientsLoaded).toBe(true));
     const read = deferred<typeof page>();
     vi.mocked(a.port.listThreads).mockReturnValueOnce(read.promise);
-    act(() => a.emit("appended"));
+    // Adapted: "appended" now re-reads repliers (suggestions) too; an ordinary change is "closed".
+    act(() => a.emit("closed"));
     act(() => a.emit("recipient_added"));
     await act(async () => {
       read.resolve(page);

@@ -41,6 +41,7 @@ import type {
   TaskListState,
   TaskStatus,
 } from "@/lib/types";
+import { editorScopeOf } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import "../scaffolds.css";
 
 const STATUS_ORDER: TaskStatus[] = ["pending", "in_progress", "completed"];
@@ -292,7 +293,12 @@ function AddTaskModal({
   useEffect(() => {
     window.requestAnimationFrame(() => inputRef.current?.focus());
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onClose();
+      if (event.key !== "Escape" || busy) return;
+      // An Escape a Lens editor with the preview on already used (collapsing
+      // a selection, vim leaving Insert mode) does not also close the dialog
+      // (§6c R4).
+      if (event.defaultPrevented && editorScopeOf(event.target)) return;
+      onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);

@@ -1,37 +1,43 @@
 // Highlighted words of file comments, painted with the CSS Custom Highlight
 // API: no element is added to the document, so painting never moves text.
 // Where the API is missing (jsdom) nothing is painted.
+import { SOURCE_BLOCK_SELECTOR, comparableText } from "./fileComments";
 
-/** The first occurrence of `quote` in `root`'s rendered text, whitespace-insensitive. */
-export function findTextRange(root: Node, quote: string): Range | null {
-  const needle = quote.replace(/\s+/g, " ").trim();
+/**
+ * The first occurrence of `quote` in the rendered sections under `root` that
+ * starts inside `within` (default: anywhere under `root`). Compared as words
+ * are placed (`comparableText`: no whitespace, no inline marks, any case), so
+ * words selected across sections, rows or list items, or quoted from the
+ * source with their marks, are found too.
+ */
+export function findTextRange(root: Node, quote: string, within: Node = root): Range | null {
+  const needle = comparableText(quote);
   if (!needle || typeof document === "undefined") return null;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const at: { node: Text; offset: number }[] = [];
   let text = "";
-  let space = true;
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    // Only the document's own text (never a margin control's).
+    if (!node.parentElement?.closest(SOURCE_BLOCK_SELECTOR)) continue;
     const value = node.data;
     for (let offset = 0; offset < value.length; offset += 1) {
-      if (/\s/.test(value[offset])) {
-        if (space) continue;
-        text += " ";
-        space = true;
-      } else {
-        text += value[offset];
-        space = false;
+      const char = comparableText(value[offset]);
+      for (const part of char) {
+        text += part;
+        at.push({ node, offset });
       }
-      at.push({ node, offset });
     }
   }
-  const found = text.indexOf(needle);
-  if (found < 0) return null;
-  const start = at[found];
-  const end = at[found + needle.length - 1];
-  const range = document.createRange();
-  range.setStart(start.node, start.offset);
-  range.setEnd(end.node, end.offset + 1);
-  return range;
+  for (let found = text.indexOf(needle); found >= 0; found = text.indexOf(needle, found + 1)) {
+    const start = at[found];
+    const end = at[found + needle.length - 1];
+    if (!within.contains(start.node)) continue;
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset + 1);
+    return range;
+  }
+  return null;
 }
 
 type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void };

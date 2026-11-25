@@ -180,6 +180,9 @@ export type ProjectRuntimeLinkWriteCapability = Readonly<{
  */
 export type ProjectFleetLinkState = "online" | "offline" | "unavailable" | "unresolved";
 
+/** Optional execution activity reported by a live provider for a linked agent. */
+export type ProjectFleetLinkActivity = "working" | "waiting" | "idle";
+
 /**
  * A bounded presentation mark (C36 Amendment 1 / C35): a host-drawn brand mark
  * that REPLACES the plain text it accompanies (header `subtitleMark`, Fleet
@@ -201,6 +204,8 @@ export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  /** Optional live work state ("working", "waiting", or "idle"). */
+  activity?: ProjectFleetLinkActivity;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
   detailMark?: PresentationMark;
@@ -387,6 +392,12 @@ export type ProjectIntegrationContribution = {
   version: number;
   title: string;
   goToLabel: string;
+  /**
+   * The link's visible words where they should be short (the Action Board:
+   * "Open board"); `goToLabel` stays its accessible name and hover text.
+   * Absent: `goToLabel` is shown.
+   */
+  goToShortLabel?: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
   /** Host-only. A shared right-panel surface for one local task discussion. */
@@ -404,6 +415,13 @@ export type ProjectIntegrationContribution = {
    * Action Board's view switch). Only the bundled Action Board supplies it.
    */
   HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>;
+  /**
+   * Host-owned, from the manifest only: when present, the project page adds
+   * one tab with this label after its built-in tabs, rendering this
+   * integration's own `Render` in `mode="expanded"` under host readiness
+   * and failure isolation. A binding can never add or widen it.
+   */
+  projectTab?: Readonly<{ label: string }>;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
@@ -443,6 +461,7 @@ export type ProjectIntegrationBinding = Omit<
   | "version"
   | "title"
   | "goToLabel"
+  | "goToShortLabel"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
   | "projectManagerDeclaration"
@@ -450,6 +469,7 @@ export type ProjectIntegrationBinding = Omit<
   | "taskDiscussionSurfaceId"
   | "ProjectView"
   | "HeaderControls"
+  | "projectTab"
   | "open"
 > & {
   /** The provider's own open always returns a target; only the host refuses. */

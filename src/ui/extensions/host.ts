@@ -8,6 +8,7 @@ export {
   addProjectPlanComment,
   updateProject,
   projectStatusDigest,
+  listProjectActivity,
   projectGitChanges,
   getProjectPlanComments,
   indexProjectDocs,
@@ -18,6 +19,8 @@ export {
   useProjectsListReader,
   // Instance-bound open-decisions reader (C35 Needs you panel).
   useOpenDecisionsReader,
+  // Instance-bound decision writer (C43 answer and reopen) and decided reader.
+  useDecisionWriter,
   onTurnComplete,
   openProjectWorkspaceFolder,
   promoteProjectDoc,
@@ -39,7 +42,33 @@ export {
   currentActionItemsVisit,
   updateActionItem,
   deleteActionItem,
+  listActionItemAssociations,
+  addActionItemDocument,
+  removeActionItemDocument,
+  readActionItemDocumentImage,
+  addActionItemLink,
+  updateActionItemLink,
+  removeActionItemLink,
+  type ActionItemAssociationsResult,
+  type ActionItemDocument,
+  type ActionItemDocumentImageResult,
+  type ActionItemDocumentKind,
+  type ActionItemLink,
+  type ActionItemLinkKind,
+  listActionItemUpdates,
+  addActionItemUpdate,
+  type ActionItemAutoUpdateKind,
+  type ActionItemLatestUpdate,
+  type ActionItemManualUpdateKind,
+  type ActionItemUpdate,
+  type ActionItemUpdateAddInput,
+  type ActionItemUpdateKind,
+  type ActionItemUpdateSource,
+  type ActionItemUpdatesListResult,
   type PersistedActionItem,
+  type ProjectActivityEntry,
+  type ProjectActivityListInput,
+  type ProjectActivityListResult,
   type ProjectDashboardLayoutResult,
   type ProjectDetail,
   type ProjectDoc,
@@ -107,26 +136,62 @@ export {
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
-export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
-// References in text, recognised and resolved in one place (tickets, paths).
+// A local path parsed the way MarkdownPathLink parses it, and opened in a Files tab: for a
+// surface that draws its own row for a file (a ticket's Documents) instead of the file chip.
+export { parseLocalFileLink } from "@/ui/features/chat/rendering/localFileLink";
+export { openFileInApp } from "@/ui/features/references/chips/kindChips";
+// References in text, recognised and resolved in one place (one registry of kinds;
+// tickets and paths built in), and the clickable forms every surface uses.
 export {
-  linkifyReferences,
   referenceFor,
   referenceFromHref,
+  referenceMark,
   type Reference,
 } from "@/ui/features/references/references";
+export { ProjectReferenceScope, ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";
+// Every chip that names a ticket, decision, file, agent or channel peeks on hover (Owner 2026-11-25).
+export { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";
+export {
+  DecisionChip,
+  FileChip,
+  PeekFor,
+  PersonChip,
+  TicketChip,
+} from "@/ui/features/references/chips/kindChips";
 // Open a task (T-24) in a right-panel tab of its own.
-export { useOpenTaskTab, useOpenTaskTabOptional } from "@/plugin/taskDiscussionSideOpen";
+export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
+// Actionables: everything waiting on the person for a project, one source for
+// the Overview, the inbox and a header mark (Owner 2026-11-25).
+export {
+  PERSON_ASSIGNEES,
+  formatWaited,
+  isPersonAssignee,
+  projectActionables,
+  type Actionable,
+  type ActionableAction,
+  type ActionableDecision,
+  type ActionableDiscussion,
+  type ActionableKind,
+  type ActionableTarget,
+  type ActionableTerminalRequest,
+  type ActionableTicket,
+  type ActionablesInput,
+} from "@/stores/actionables/actionables";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // Bundled-extension door to the core comment threads panel (C40): the named
 // component and its public prop/subject types only. Not a plugin grant.
 export {
   CommentThreads,
+  DecisionDiscussion,
   TaskDiscussionMark,
   TaskDiscussionSummaries,
+  useDecisionNoteSender,
+  useTaskDiscussionSummaryMap,
+  useTaskDiscussionUnread,
   type CommentRange,
   type CommentSubjectInput,
   type CommentThreadsProps,
@@ -210,6 +275,21 @@ export const CodeMirrorViewer = lazy(
 const EXTENSION_STORAGE_PREFIX = "lens:extension";
 
 export type ExtensionStorage = ReturnType<typeof createExtensionStorage>;
+
+/**
+ * Ask the desktop shell to commit localStorage to disk now: a write is
+ * otherwise committed seconds later and a quick quit loses it. For a choice
+ * the person expects back after a restart. Never throws; a no-op outside the
+ * desktop shell.
+ */
+export function flushExtensionStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    void window.lensElectron?.flushStorage?.()?.catch(() => undefined);
+  } catch {
+    // Not flushed: the browser still commits it later.
+  }
+}
 
 export function createExtensionStorage(namespace: string) {
   const storageKey = (key: string) =>

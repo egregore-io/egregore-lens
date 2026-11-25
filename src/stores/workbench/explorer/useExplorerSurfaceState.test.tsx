@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
@@ -593,6 +594,73 @@ describe("useExplorerSurfaceState", () => {
     expect(mockFileManagerInvoke).not.toHaveBeenCalled();
   });
 
+  // A path clicked in chat while Files is not on screen (an agent's session
+  // lane keeps its brief in the right rail) mounts the pane with the request
+  // pending. React mounts, unmounts and mounts every new pane in development
+  // (StrictMode): the first mount's read was retired and the request already
+  // consumed, so the pane showed loading until the path was entered again.
+  it("loads a file asked for from chat when that click mounts the pane twice (StrictMode)", async () => {
+    const { contract } = createFilesStateHarness("files-request-strict");
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    requestExplorerFileOpen("/repo/notes/design.md");
+    const view = renderHook(
+      () => useExplorerSurfaceState({ instanceState: contract }),
+      { wrapper: StrictMode },
+    );
+    await waitFor(() => {
+      expect(view.result.current.activeFile?.path).toBe("/repo/notes/design.md");
+    });
+    expect(view.result.current.fileLoading).toBe(false);
+    expect(view.result.current.fileError).toBeNull();
+    expect(view.result.current.activePath).toBe("/repo/notes/design.md");
+    expect(view.result.current.openPaths).toEqual(["/repo/notes/design.md"]);
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("loads a chat-requested file beside restored tabs when the pane mounts twice", async () => {
+    const { contract } = createFilesStateHarness("files-request-strict-tabs");
+    contract.patch({
+      activePath: "/repo/original.md",
+      openPaths: ["/repo/original.md"],
+    });
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    requestExplorerFileOpen("/repo/linked.md");
+    const view = renderHook(
+      () => useExplorerSurfaceState({ instanceState: contract }),
+      { wrapper: StrictMode },
+    );
+    await waitFor(() => {
+      expect(view.result.current.activeFile?.path).toBe("/repo/linked.md");
+    });
+    expect(view.result.current.fileLoading).toBe(false);
+    expect(view.result.current.activePath).toBe("/repo/linked.md");
+    expect(view.result.current.openPaths).toEqual([
+      "/repo/original.md",
+      "/repo/linked.md",
+    ]);
+  });
+
+  it("shows the error for a missing chat-requested file when the pane mounts twice", async () => {
+    const { contract } = createFilesStateHarness("files-request-strict-missing");
+    mockReadFile.mockImplementation(async (path: string) => {
+      throw new Error(
+        `Error invoking remote method 'lens:invoke': Error: workspace.read_workspace_file: No file at ${path}`,
+      );
+    });
+    requestExplorerFileOpen("/repo/missing.md");
+    const view = renderHook(
+      () => useExplorerSurfaceState({ instanceState: contract }),
+      { wrapper: StrictMode },
+    );
+    await waitFor(() => {
+      expect(view.result.current.fileError).not.toBeNull();
+    });
+    expect(view.result.current.fileError).toBe("No file at /repo/missing.md");
+    expect(view.result.current.fileLoading).toBe(false);
+    expect(view.result.current.activeFile).toBeNull();
+    expect(view.result.current.activePath).toBe("/repo/missing.md");
+  });
+
   it("starts a path draft without discarding real tabs and materializes the selected file", async () => {
     mockReadFile.mockImplementation(async (path: string) => ({
       binary: false,
@@ -1164,5 +1232,41 @@ describe("useExplorerSurfaceState", () => {
       },
       { actionId: "action-2" },
     );
+  });
+
+  it("clears fileLoading when scaffold file state arrives while rehydration is in flight", async () => {
+    const { contract } = createFilesStateHarness("files-rehydrate-scaffold-arrival");
+    contract.patch({
+      activePath: "/repo/scaffold-arrived.md",
+      openPaths: ["/repo/scaffold-arrived.md"],
+    });
+    mockReadFile.mockImplementation(() => new Promise(() => {}));
+
+    const { result, rerender } = renderHook(() =>
+      useExplorerSurfaceState({
+        contextScopeBinding: {
+          mode: ["fix", "ed"].join("") as never,
+          target: { kind: "egregore.session", id: "session-1" },
+        },
+        contextScopeSnapshot: {},
+        instanceState: contract,
+      }),
+    );
+
+    expect(result.current.fileLoading).toBe(true);
+
+    mockScaffoldState.files = {
+      "/repo/scaffold-arrived.md": {
+        attrs: { path: "/repo/scaffold-arrived.md" },
+        aux: { source: "# Arrived", total_lines: 1, tokens: 2 },
+      },
+    };
+    rerender();
+
+    await waitFor(() => {
+      expect(result.current.fileLoading).toBe(false);
+    });
+    expect(result.current.activeFile?.path).toBe("/repo/scaffold-arrived.md");
+    expect(result.current.activeFile?.contents).toBe("# Arrived");
   });
 });

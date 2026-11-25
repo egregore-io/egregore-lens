@@ -1,7 +1,8 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
-import type { ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
+import { descriptionPreviewText } from "./taskDescriptionText";
+import type { ActionItemLatestUpdate, ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
-import { columnOf, isDone, itemKind } from "./actionBoardColumns";
+import { columnOf, isDone, itemKind, type ActionColumnKind } from "./actionBoardColumns";
 
 /** A column id of the ticket's scope (C37 "Columns"): a built-in or the user's own. */
 export type ActionStatus = BuiltInActionStatus | (string & {});
@@ -78,10 +79,29 @@ export interface ActionItem {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /**
+   * When the ticket last changed column (epoch ms): its time in status, from
+   * the store (`normalizeActionItem` always sets it). Read through `statusSince`.
+   */
+  statusChangedAt?: number;
   metadata: Record<string, ActionMetadataValue>;
+  /** Output only: derived from unfinished `blocked_by` links. */
+  blocked?: boolean;
+  /** Output only: count of unfinished `blocked_by` links. */
+  blockedByCount?: number;
+  /** Output only: refs of unfinished `blocked_by` links. */
+  blockedByRefs?: string[];
+  /** Output only: count of linked documents. */
+  documentCount?: number;
+  /** Output only: count of ticket-to-ticket links. */
+  linkCount?: number;
+  /** Output only: latest update summary projected in batch from action_item_updates. */
+  latestUpdate?: ActionItemLatestUpdate | null;
+  /** Output only: total update count projected in batch from action_item_updates. */
+  updateCount?: number;
 }
 
-export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
+export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt" | "statusChangedAt">;
 
 export const STATUS_LABEL: Record<BuiltInActionStatus, string> = {
   backlog: "Backlog",
@@ -252,7 +272,39 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : now,
     completedAt:
       typeof record.completedAt === "number" ? record.completedAt : null,
+    // As the store reads a row from before the field: when it was done, else its last write.
+    statusChangedAt: typeof record.statusChangedAt === "number"
+      ? record.statusChangedAt
+      : typeof record.completedAt === "number"
+        ? record.completedAt
+        : typeof record.updatedAt === "number" ? record.updatedAt : now,
     metadata: normalizeFlatMetadata(record.metadata),
+    ...(typeof record.blocked === "boolean" ? { blocked: record.blocked } : {}),
+    ...(typeof record.blockedByCount === "number" ? { blockedByCount: record.blockedByCount } : {}),
+    ...(Array.isArray(record.blockedByRefs) ? { blockedByRefs: normalizeStringArray(record.blockedByRefs) } : {}),
+    ...(typeof record.documentCount === "number" ? { documentCount: record.documentCount } : {}),
+    ...(typeof record.linkCount === "number" ? { linkCount: record.linkCount } : {}),
+    latestUpdate: normalizeLatestUpdate(record.latestUpdate),
+    updateCount:
+      typeof record.updateCount === "number" && Number.isFinite(record.updateCount) && record.updateCount >= 0
+        ? Math.floor(record.updateCount)
+        : 0,
+  };
+}
+
+function normalizeLatestUpdate(raw: unknown): ActionItemLatestUpdate | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<ActionItemLatestUpdate>;
+  if (typeof r.id !== "string" || !r.id || typeof r.kind !== "string" || typeof r.body !== "string") {
+    return null;
+  }
+  return {
+    id: r.id,
+    kind: r.kind,
+    body: r.body,
+    author: typeof r.author === "string" ? r.author : "",
+    auto: Boolean(r.auto),
+    createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
   };
 }
 
@@ -365,14 +417,18 @@ function cleanActionTitle(value: string): string {
   return title;
 }
 
+/**
+ * An untitled task's title: the description's first line with text, as clean
+ * text (no Markdown marks; the folded card's own preview) and past a leading
+ * "Now:" label, which names the part, not the task.
+ */
 function firstMeaningfulLine(value: string): string {
-  return (
-    value
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean)
-      ?.slice(0, 80) ?? ""
-  );
+  for (const line of value.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const text = descriptionPreviewText(line).replace(/^now:\s*/i, "").trim();
+    if (text) return text.slice(0, 80);
+  }
+  return "";
 }
 
 export function normalizeEnum<T extends string>(
@@ -401,6 +457,7 @@ export function actionToDraft(item: ActionItem): DraftAction {
     id: _id,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
+    statusChangedAt: _statusChangedAt,
     ...draft
   } = item;
   return draft;
@@ -759,7 +816,14 @@ export function storyCards(
   const shown = new Set<string>();
   const revealed = new Set<string>();
   for (const item of filtered) {
-    const story = item.parent_id ? byId.get(item.parent_id) : undefined;
+    // The card is the top of the item's tree, however deep the item sits (a repeat ends the climb).
+    let story: ActionItem | undefined;
+    const climbed = new Set([item.id]);
+    for (let parent = item.parent_id ? byId.get(item.parent_id) : undefined; parent && !climbed.has(parent.id);
+      parent = parent.parent_id ? byId.get(parent.parent_id) : undefined) {
+      climbed.add(parent.id);
+      story = parent;
+    }
     const card = story ?? item;
     if (story && !kept.has(story.id)) revealed.add(story.id);
     if (shown.has(card.id)) continue;
@@ -781,6 +845,60 @@ export function storyProgress(subtasks: readonly ActionItem[]): { done: number; 
     if (kind === "done") done += 1;
   }
   return { done, total, allDropped: total === 0 };
+}
+
+// The task tree an open task draws. `parent_id` is read as an association at
+// any depth: a subtask is a ticket like any other and may have its own. The
+// stored links are never trusted to be a tree (an item can be its own
+// ancestor in a damaged store): every walk carries what it has seen.
+
+const SUBTASK_ORDER: Record<ActionColumnKind, number> = { active: 0, review: 1, waiting: 2, not_started: 3, done: 4, dropped: 5 };
+
+/**
+ * The tickets whose parent is `id`, work in hand first and finished last
+ * (stable within a kind). `ancestors` are the tickets already open above
+ * `id`: none of them, nor `id` itself, is ever listed as its child.
+ */
+export function taskChildren(all: readonly ActionItem[], id: string, ancestors: ReadonlySet<string> = new Set()): ActionItem[] {
+  return all
+    .filter((item) => item.parent_id === id && item.id !== id && !ancestors.has(item.id))
+    .map((item, index) => ({ item, index, rank: SUBTASK_ORDER[itemKind(item)] * 2 + (itemKind(item) === "not_started" && item.status === "backlog" ? 1 : 0) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.item);
+}
+
+/** The tickets above `item`, root first, parent last. Stops at a missing parent or a repeat. */
+export function taskPath(all: readonly ActionItem[], item: ActionItem): ActionItem[] {
+  const byId = new Map(all.map((entry) => [entry.id, entry]));
+  const seen = new Set([item.id]);
+  const path: ActionItem[] = [];
+  for (let parent = item.parent_id ? byId.get(item.parent_id) : undefined; parent && !seen.has(parent.id);
+    parent = parent.parent_id ? byId.get(parent.parent_id) : undefined) {
+    seen.add(parent.id);
+    path.unshift(parent);
+  }
+  return path;
+}
+
+/** When the ticket entered its column: the store's time, else (an older row) when it was done, else its last write. */
+export function statusSince(item: Pick<ActionItem, "statusChangedAt" | "completedAt" | "updatedAt">): number {
+  return item.statusChangedAt ?? item.completedAt ?? item.updatedAt;
+}
+
+/** The ticket's type from its `type:<name>` label (bug, feature, improvement, chore, ...), else null. */
+export function taskType(item: Pick<ActionItem, "labels">): string | null {
+  const label = item.labels.find((entry) => entry.startsWith("type:") && entry.length > 5);
+  return label ? label.slice(5) : null;
+}
+
+/** The acceptance criteria field as lines: list marks dropped, `[x]` read as met. */
+export function criteriaLines(text: string): { text: string; done: boolean }[] {
+  return text.split("\n").flatMap((raw) => {
+    const line = raw.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+    const box = /^\[([ xX])\]\s*/.exec(line);
+    const body = (box ? line.slice(box[0].length) : line).trim();
+    return body ? [{ text: body, done: Boolean(box && box[1] !== " ") }] : [];
+  });
 }
 
 /** Done over the track's tasks; cancelled tasks count in neither. */

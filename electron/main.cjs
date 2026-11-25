@@ -15,6 +15,7 @@ const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
+const { installStorageFlush } = require("./storageFlush.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -286,6 +287,7 @@ ipcMain.handle("lens:window-command", (event, command) => {
 });
 
 ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
+installStorageFlush({ ipcMain, app, session });
 
 ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
   return readImageDataUrl(filePath, {
@@ -304,14 +306,14 @@ ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
   return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
 });
 
-ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootPath) => {
-  const registration = artifactServers.registerRoot(scope, rootPath);
-  await artifactServers.start(scope);
-  return registration;
+ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootPath, options) => {
+  const registration = artifactServers.registerRoot(scope, rootPath, options);
+  const started = await artifactServers.start(scope);
+  return { ...registration, port: started.port };
 });
 
-ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath) => {
-  return artifactServers.urlForPath(scope, filePath);
+ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath, rootPath, options) => {
+  return artifactServers.urlForPath(scope, filePath, rootPath, options);
 });
 
 ipcMain.handle("lens:artifact-server-list-roots", (_event, scope) => {
@@ -486,4 +488,8 @@ app.on("activate", () => {
 
 app.on("before-quit", () => {
   bridge.stop();
+});
+
+app.on("will-quit", () => {
+  void artifactServers.stopAll();
 });

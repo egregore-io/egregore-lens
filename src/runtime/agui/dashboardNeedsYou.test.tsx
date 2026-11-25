@@ -122,9 +122,14 @@ describe("Needs you through the real path", () => {
     });
     await waitFor(() => expect(screen.queryByRole("article", { name: "D-1 Question 1" })).toBeNull());
     expect(screen.getByRole("img", { name: "1 open decision" })).toBeTruthy();
-    // Only the open first page was ever read.
+    // Only this project's open first page and its decided page were ever read.
     const reads = backend.state.calls.filter((call) => call.command === "projects.action_decisions_list");
-    expect(reads.every((call) => JSON.stringify(call.args) === JSON.stringify({ project_id: "p1", state: "open", limit: 5 }))).toBe(true);
+    const allowed = new Set([
+      JSON.stringify({ project_id: "p1", state: "open", limit: 5 }),
+      JSON.stringify({ project_id: "p1", state: "decided", limit: 100 }),
+    ]);
+    expect(reads.every((call) => allowed.has(JSON.stringify(call.args)))).toBe(true);
+    expect(reads.some((call) => JSON.stringify(call.args) === JSON.stringify({ project_id: "p1", state: "open", limit: 5 }))).toBe(true);
   });
 
   it("shows the backend's true total and '+N more', never a count of loaded rows", async () => {

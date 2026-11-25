@@ -91,6 +91,11 @@ import {
 } from "./runtime/backendInvoke";
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
+import {
+  createEditorPlaneContract,
+  createEditorPlaneLifetime,
+  type EditorPlaneLifetime,
+} from "./editor-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
 import { projectIntegrationTitle } from "@/ports/extensions/projectIntegrationTitle";
 import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
@@ -120,6 +125,14 @@ import {
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
+import {
+  registerScopedReferenceKind,
+  type ReferenceGrammar,
+  type ReferenceScope,
+  type ScopedReferenceEntry,
+  type ScopedReferenceProvider,
+} from "@/ui/features/references/references";
+import type { PluginReferenceKindContribution } from "./schema/generated";
 import {
   getPluginActivationSnapshot,
   publishPluginActivation,
@@ -194,7 +207,99 @@ type Binds = {
   rail: Map<string, RailRender>;
   commands: Map<string, CommandRun>;
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
+  referenceKinds: Map<string, ScopedReferenceProvider>;
 };
+
+// A declared reference kind is registered while its activation is current;
+// this is its unbinding (deactivation, a replacing activation, a reset).
+const referenceKindBindings = new Map<string, () => void>();
+
+function unbindReferenceKinds(pluginId: string): void {
+  const unbind = referenceKindBindings.get(pluginId);
+  referenceKindBindings.delete(pluginId);
+  try {
+    unbind?.();
+  } catch (error) {
+    console.error(`[plugin-gate] ${pluginId}: reference kinds unbind failed`, error);
+  }
+}
+
+// Only plain values open a surface: never a function, an object or a reference to one.
+function plainParams(value: unknown): Record<string, string | number | boolean | null> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (item === null || typeof item === "string" || typeof item === "boolean") out[key] = item;
+    else if (typeof item === "number" && Number.isFinite(item)) out[key] = item;
+    else return null;
+  }
+  return out;
+}
+
+function grammarOf(kind: PluginReferenceKindContribution): ReferenceGrammar {
+  if (kind.grammar === "at-name") return { type: "sigil-name", sigil: "@" };
+  if (kind.grammar === "hash-name") return { type: "sigil-name", sigil: "#" };
+  return { type: "prefixed-hex", prefix: kind.prefix ?? "" };
+}
+
+/**
+ * Register a ready activation's reference kinds: each resolves and opens only
+ * while that activation is current and its plugin enabled, and opens only its
+ * declared surface with the plain params its owner confirms.
+ */
+function bindReferenceKinds(
+  manifest: PluginManifest,
+  owners: ReadonlyMap<string, ScopedReferenceProvider>,
+  isCurrent: () => boolean,
+): void {
+  unbindReferenceKinds(manifest.id);
+  const live = () => isCurrent() && !registeredExtensionIsDisabled(manifest.id);
+  // An owner reads only the project links its own plugin stamped (C35 owner).
+  const ownScope = (scope: ReferenceScope): ReferenceScope =>
+    scope.links ? { ...scope, links: scope.links.filter((link) => link.provider === manifest.id) } : scope;
+  const unbinds: Array<() => void> = [];
+  for (const kind of manifest.contributes?.referenceKinds ?? []) {
+    const owner = owners.get(kind.id);
+    if (!owner) continue;
+    try {
+      unbinds.push(registerScopedReferenceKind({
+        id: `${manifest.id}/${kind.id}`,
+        grammar: grammarOf(kind),
+        provider: {
+          index: (scope) => (live() ? owner.index(ownScope(scope)) : null),
+          confirm: (token, entry, scope) => (live() ? owner.confirm(token, entry, ownScope(scope)) : null),
+          ...(owner.subscribe ? { subscribe: owner.subscribe } : {}),
+          ...(owner.peek ? { peek: (token, entry, scope, signal) => (live() ? owner.peek!(token, entry, ownScope(scope), signal) : null) } : {}),
+          ...(owner.context ? { context: (token, entry, scope, signal) => (live() ? owner.context!(token, entry, ownScope(scope), signal) : null) } : {}),
+        },
+        open: (params, entry) => {
+          const plain = live() ? plainParams(params) : null;
+          if (!plain || !getExtensionSurface(manifest.id, kind.surface)) return false;
+          const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
+          return dispatchPluginNavOpenSurface({
+            extensionId: manifest.id,
+            surfaceId: kind.surface,
+            params: plain,
+            ...(title ? { placement: { title } } : {}),
+          });
+        },
+      }));
+    } catch (error) {
+      // Another plugin owns this grammar: this kind stays plain text.
+      console.error(`[plugin-gate] ${manifest.id}: reference kind "${kind.id}" not bound`, error);
+    }
+  }
+  referenceKindBindings.set(manifest.id, () => {
+    // Every kind is unbound, whatever one of them throws.
+    for (const unbind of unbinds) {
+      try {
+        unbind();
+      } catch (error) {
+        console.error(`[plugin-gate] ${manifest.id}: a reference kind unbind failed`, error);
+      }
+    }
+  });
+}
 
 type Activation =
   | { status: "idle" | "loading" }
@@ -210,6 +315,7 @@ const activationCleanups = new Map<string, () => Promise<void>>();
 // publication. Revoked synchronously on every retirement path, before any
 // plugin cleanup is awaited; a missing or held deactivate cannot keep it.
 const resolverLifetimes = new Map<string, ChatPaneBindingResolverLifetime>();
+const editorPlaneLifetimes = new Map<string, EditorPlaneLifetime>();
 const listeners = new Set<() => void>();
 
 function revokeResolverLifetime(
@@ -219,6 +325,16 @@ function revokeResolverLifetime(
   lifetime?.revoke();
   if (lifetime && resolverLifetimes.get(pluginId) === lifetime) {
     resolverLifetimes.delete(pluginId);
+  }
+}
+
+function retireEditorPlaneLifetime(
+  pluginId: string,
+  lifetime: EditorPlaneLifetime | undefined = editorPlaneLifetimes.get(pluginId),
+): void {
+  lifetime?.retire();
+  if (lifetime && editorPlaneLifetimes.get(pluginId) === lifetime) {
+    editorPlaneLifetimes.delete(pluginId);
   }
 }
 
@@ -591,6 +707,7 @@ function buildCtx(
   binds: Binds,
   interop: PluginInteropHandle,
   resolverLifetime: ChatPaneBindingResolverLifetime,
+  editorPlaneLifetime: EditorPlaneLifetime,
 ): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
@@ -623,6 +740,9 @@ function buildCtx(
     (manifest.contributes?.projectIntegrations ?? []).map(
       (integration) => integration.id,
     ),
+  );
+  const declaredReferenceKinds = new Set(
+    (manifest.contributes?.referenceKinds ?? []).map((kind) => kind.id),
   );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
@@ -697,6 +817,50 @@ function buildCtx(
         binds.projectIntegrations.set(id, contribution);
       },
     },
+    references: {
+      bind: (id, rawOwner) => {
+        if (!declaredReferenceKinds.has(id)) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: references.bind(${JSON.stringify(id)})` +
+              ` binds an id not declared in the manifest.` +
+              ` Declare it under contributes.referenceKinds.`,
+          );
+          return;
+        }
+        // Read once into a plain owner; the plugin's object is not read again.
+        let owner: ScopedReferenceProvider | null = null;
+        try {
+          const { index, confirm, subscribe, peek, context } = rawOwner;
+          if (
+            typeof index === "function" &&
+            typeof confirm === "function" &&
+            (subscribe === undefined || typeof subscribe === "function") &&
+            (peek === undefined || typeof peek === "function") &&
+            (context === undefined || typeof context === "function")
+          ) {
+            owner = {
+              index: (scope) => index.call(rawOwner, scope),
+              confirm: (token, entry, scope) => confirm.call(rawOwner, token, entry, scope),
+              ...(subscribe ? { subscribe: (listener: () => void) => subscribe.call(rawOwner, listener) } : {}),
+              // The hover peek (read-only, plain data the host cleans and draws as text).
+              ...(peek ? { peek: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => peek.call(rawOwner, token, entry, scope, signal) } : {}),
+              // A message's overlay context (read-only, plain data the host cleans).
+              ...(context ? { context: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => context.call(rawOwner, token, entry, scope, signal) } : {}),
+            };
+          }
+        } catch {
+          owner = null;
+        }
+        if (!owner) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: references.bind(${JSON.stringify(id)})` +
+              ` needs an owner with index(scope) and confirm(token, entry, scope).`,
+          );
+          return;
+        }
+        binds.referenceKinds.set(id, owner);
+      },
+    },
     nav: {
       openSurface: (id, params, placement, paneContextBinding) => {
         // C35 discussion tiles use the qualified surface address from door-symmetry I1.
@@ -754,6 +918,9 @@ function buildCtx(
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
       ? createChatPlaneContract(resolverLifetime)
       : undefined,
+    editorPlane: manifest.capabilities.includes("kernel:editor-plane")
+      ? createEditorPlaneContract(editorPlaneLifetime)
+      : undefined,
     terminal: manifest.capabilities?.includes("kernel:terminal")
       ? {
           registerProvider(providerId: string, provider: TerminalProvider) {
@@ -808,12 +975,20 @@ async function ensureActivated(
   const generation = {};
   activationGenerations.set(manifest.id, generation);
   const isCurrent = () => activationGenerations.get(manifest.id) === generation;
+  // A replaced activation's reference kinds are plain text from now.
+  unbindReferenceKinds(manifest.id);
   // A replaced activation (a retry never runs its cleanup) stops serving and
   // admitting resolvers now; this activation gets its own lifetime.
   revokeResolverLifetime(manifest.id);
+  retireEditorPlaneLifetime(manifest.id);
   const resolverLifetime = createChatPaneBindingResolverLifetime(manifest.id, generation);
   resolverLifetimes.set(manifest.id, resolverLifetime);
-  const retireResolvers = () => revokeResolverLifetime(manifest.id, resolverLifetime);
+  const editorPlaneLifetime = createEditorPlaneLifetime(manifest.id);
+  editorPlaneLifetimes.set(manifest.id, editorPlaneLifetime);
+  const retireResolvers = () => {
+    revokeResolverLifetime(manifest.id, resolverLifetime);
+    retireEditorPlaneLifetime(manifest.id, editorPlaneLifetime);
+  };
   const interop = createPluginInteropHandle(manifest);
   interopHandles.set(manifest.id, interop);
   let plugin: LensPlugin | undefined;
@@ -844,6 +1019,7 @@ async function ensureActivated(
     rail: new Map(),
     commands: new Map(),
     projectIntegrations: new Map(),
+    referenceKinds: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -876,7 +1052,7 @@ async function ensureActivated(
       }
     }
     plugin = activePlugin;
-    const ctx = buildCtx(manifest, binds, interop, resolverLifetime);
+    const ctx = buildCtx(manifest, binds, interop, resolverLifetime, editorPlaneLifetime);
     try {
       await activePlugin.activate(ctx);
     } finally {
@@ -936,6 +1112,15 @@ async function ensureActivated(
         );
       }
     }
+    for (const kind of manifest.contributes?.referenceKinds ?? []) {
+      if (!binds.referenceKinds.has(kind.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: reference kind "${kind.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.references.bind(${JSON.stringify(kind.id)}, owner).`,
+        );
+      }
+    }
     if (errors.length > 0) throw new Error(errors.join("\n"));
     // Local declaration gates apply even when no interop host is needed.
     interop.validateBindings();
@@ -947,6 +1132,8 @@ async function ensureActivated(
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();
     setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
+    // Its reference kinds resolve from here, for this activation only.
+    if (isCurrent()) bindReferenceKinds(manifest, binds.referenceKinds, isCurrent);
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
     retireResolvers();
@@ -966,6 +1153,8 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   activationGenerations.delete(pluginId);
   // Synchronously, before the plugin's (possibly held) cleanup is awaited.
   revokeResolverLifetime(pluginId);
+  retireEditorPlaneLifetime(pluginId);
+  unbindReferenceKinds(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -1663,6 +1852,9 @@ function makeLazyProjectIntegration(
         label: integration.fleet.label,
       })
     : undefined;
+  const projectTab = integration.projectTab
+    ? Object.freeze({ label: integration.projectTab.label })
+    : undefined;
   const projectManagerDeclaration = integration.projectManagerKind
     ? Object.freeze({
         kinds: Object.freeze([integration.projectManagerKind]),
@@ -1715,6 +1907,7 @@ function makeLazyProjectIntegration(
     goToLabel: integration.goToLabel,
     ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
     ...(projectManagerDeclaration ? { projectManagerDeclaration } : {}),
+    ...(projectTab ? { projectTab } : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
@@ -1723,6 +1916,7 @@ function makeLazyProjectIntegration(
         // C13 §1: the outgoing activation's resolvers stop BEFORE anyone hears
         // "idle" (listeners run inline and may throw).
         revokeResolverLifetime(manifest.id);
+        retireEditorPlaneLifetime(manifest.id);
         activations.delete(manifest.id);
         publishPluginActivation(manifest.id, { status: "idle" });
         void ensureActivated(manifest, entries);
@@ -2299,6 +2493,9 @@ export function registerManifestPlugins(options?: {
 export function __resetPluginActivations(): void {
   for (const lifetime of resolverLifetimes.values()) lifetime.revoke();
   resolverLifetimes.clear();
+  for (const lifetime of editorPlaneLifetimes.values()) lifetime.retire();
+  editorPlaneLifetimes.clear();
+  for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();

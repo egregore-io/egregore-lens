@@ -22,6 +22,7 @@ from lens.stores.comment_threads_schema import (
     CommentStoreSchemaRefused,
     ensure_comment_threads_schema,
 )
+from lens.stores.comment_lifecycle import ensure_comment_lifecycle_schema
 from lens.stores.file_comments_schema import ensure_file_comments_schema
 from lens.stores.project_manager_schema import ensure_project_manager_schema
 
@@ -678,6 +679,7 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     ensure_action_board_schema(conn)
     ensure_project_manager_schema(conn)
     ensure_file_comments_schema(conn)
+    ensure_comment_lifecycle_schema(conn)
     # The comment step runs LAST. Its availability decision is cached against
     # the store's schema_version, so no later step may change the schema in
     # the same open (that would re-examine and re-log the refusal on the next
@@ -685,6 +687,11 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     # has already run, so a refused comment store degrades only comments.
     try:
         ensure_comment_threads_schema(conn)
+        # Data only, never schema: closes, once, the discussions on tickets
+        # and decisions that were already done before the lifecycle rules.
+        from lens.domains.comments.lifecycle import run_catch_up
+
+        run_catch_up(conn)
     except CommentStoreSchemaRefused:
         # Selective degradation: only the comments feature is unavailable,
         # recorded per store. The refusal is raised only after a confirmed

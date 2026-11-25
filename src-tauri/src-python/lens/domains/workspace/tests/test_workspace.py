@@ -90,7 +90,20 @@ def test_read_workspace_file_not_found(tmp_path, monkeypatch):
 
     loop = asyncio.new_event_loop()
     try:
-        with pytest.raises(FileNotFoundError):
+        # The Files pane shows this message as it is.
+        with pytest.raises(FileNotFoundError, match="^No file at .*nonexistent.txt$"):
+            loop.run_until_complete(svc.read_workspace_file(body, _FakeHandle()))
+    finally:
+        loop.close()
+
+
+def test_read_workspace_file_on_a_folder_says_so(tmp_path):
+    svc = WorkspaceService()
+    body = ReadWorkspaceFileArgs(path=str(tmp_path))
+
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(IsADirectoryError, match="is a folder, not a file$"):
             loop.run_until_complete(svc.read_workspace_file(body, _FakeHandle()))
     finally:
         loop.close()

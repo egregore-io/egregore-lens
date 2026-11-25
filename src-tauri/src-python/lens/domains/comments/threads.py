@@ -2,9 +2,9 @@
 
 Non-rebuildable product data in the Lens store (see
 ``lens.stores.comment_threads_schema``). A thread is about one typed subject
-(``lens.domains.comments.subjects``). Membership (thread -> subject task,
-comment -> thread, snapshot -> comment) is checked in code inside each write
-transaction; the store enforces no foreign keys.
+(``lens.domains.comments.subjects``). Membership (thread -> subject task or
+decision, comment -> thread, snapshot -> comment) is checked in code inside
+each write transaction; the store enforces no foreign keys.
 
 Rules:
 
@@ -40,7 +40,13 @@ from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
 from lens.domains.comments.subjects import subject_filter, validate_subject
-from lens.domains.comments.summary_types import OnlyCommentThread, TaskDiscussionSummaries, TaskDiscussionSummary
+from lens.domains.comments.summary_types import (
+    DecisionDiscussionSummaries,
+    DecisionDiscussionSummary,
+    OnlyCommentThread,
+    TaskDiscussionSummaries,
+    TaskDiscussionSummary,
+)
 from lens.domains.projects._helpers import _project_ms, _validate_project_id
 from lens.domains.projects.action_board_rules import (
     entity_id,
@@ -57,12 +63,14 @@ from lens.schemas import (
     CommentAdmissionArgs,
     CommentAdmissionResult,
     CommentAuthor,
+    CommentDecisionSummariesArgs,
     CommentEntriesListArgs,
     CommentEntriesListResult,
     CommentEntry,
     CommentEntryAppendArgs,
     CommentEntryPreview,
     CommentEntryRecipient,
+    CommentLastSent,
     CommentReceipt,
     CommentReceiptArgs,
     CommentRecipientAddArgs,
@@ -70,6 +78,7 @@ from lens.schemas import (
     CommentRecipientRemoveArgs,
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
+    CommentReplier,
     CommentRelayRef,
     CommentTaskSummariesArgs,
     CommentThread,
@@ -80,7 +89,7 @@ from lens.schemas import (
     CommentThreadsListResult,
     CommentThreadStateArgs,
 )
-from lens.stores.ref_counters import allocate_ref_number
+from lens.stores import comment_lifecycle as lifecycle
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID
 
 if TYPE_CHECKING:
@@ -110,8 +119,13 @@ _THREAD_COLUMNS = (
     "t.title, t.state, t.created_at, t.closed_at, "
     "(SELECT COUNT(*) FROM comment_entries e WHERE e.thread_id = t.id), "
     "CASE WHEN t.subject_kind = 'task' "
-    "THEN (SELECT i.ref_number FROM action_items i WHERE i.id = t.subject_key) END"
+    "THEN (SELECT i.ref_number FROM action_items i WHERE i.id = t.subject_key) "
+    "WHEN t.subject_kind = 'decision' "
+    "THEN (SELECT d.ref_number FROM action_decisions d WHERE d.id = t.subject_key) END, "
+    "(SELECT c.reason FROM comment_thread_closures c WHERE c.thread_id = t.id)"
 )
+#: The display alias prefix of a subject whose record has a ``ref_number``.
+_SUBJECT_REF_PREFIX = {"task": "T", "decision": "D"}
 _ENTRY_COLUMNS = (
     "id, thread_id, number, kind, author_type, author_id, author_label, source, "
     "relay_provider_id, relay_message_id, body, created_at"
@@ -144,6 +158,75 @@ def capabilities() -> Any:
     from lens.domains.comments import capabilities as module
 
     return module
+
+
+class CommentMembershipChanged(RuntimeError):
+    """Who a thread goes to changed since the caller read it (explicit-choice
+    successor 3, Bravo 2026-11-24). Raised inside the write transaction, before
+    any mutation or event: nothing is added or admitted."""
+
+    code = "comment_membership_changed"
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(
+            f"{self.code}: who comment thread {thread_id} goes to changed since it was read; "
+            "nothing was added or admitted"
+        )
+
+
+def require_membership(conn: Any, thread_id: str, expected: Any) -> None:
+    """The thread's recipient rows are exactly ``expected`` (its active ids
+    and, when given, its removed ids), checked in the caller's transaction."""
+    if expected is None:
+        return
+    rows = conn.execute(
+        "SELECT id, removed_at FROM comment_thread_recipients WHERE thread_id = ?", (thread_id,)
+    ).fetchall()
+    active = sorted(str(row[0]) for row in rows if row[1] is None)
+    if active != sorted(set(expected.active)):
+        raise CommentMembershipChanged(thread_id)
+    if expected.removed is not None:
+        removed = sorted(str(row[0]) for row in rows if row[1] is not None)
+        if removed != sorted(set(expected.removed)):
+            raise CommentMembershipChanged(thread_id)
+
+
+class CommentLinkChanged(RuntimeError):
+    """A link the person chose is no longer the project's current link for
+    its identity, or a written row has no chosen link (explicit-choice
+    successor 4, Bravo 2026-11-24). Raised inside the write transaction, before
+    any mutation or event: nothing is added or admitted, and no other link
+    is frozen in its place."""
+
+    code = "comment_link_changed"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"{self.code}: {detail}; nothing was added or admitted")
+
+
+def require_links(
+    conn: Any,
+    project_id: str | None,
+    expected: Any,
+    covering: list[tuple[str, ...]],
+) -> None:
+    """Every chosen link (``expected``) is still the project's CURRENT link
+    for its exact identity, and every identity in ``covering`` (the rows this
+    write adds or admits) is one of them; checked in the caller's
+    transaction. ``None``: no precondition."""
+    if expected is None:
+        return
+    proved: dict[tuple[str, ...], str] = {}
+    for proof in expected:
+        identity = _recipient_identity(proof.recipient)
+        if project_id is not None and identity[0] != project_id:
+            raise CommentLinkChanged("a chosen link is not of the thread's project")
+        if _current_link(conn, list(identity)) != proof.link_id:
+            raise CommentLinkChanged(f"link {proof.link_id} is no longer the project's link for that agent")
+        proved[tuple(identity)] = proof.link_id
+    for identity in covering:
+        if tuple(identity) not in proved:
+            raise CommentLinkChanged("a recipient has no chosen link")
 
 
 class CommentSubjectHasThreadsError(RuntimeError):
@@ -186,24 +269,26 @@ def _comment_read() -> Iterator[Any]:
 def _thread_from_row(row: Any) -> CommentThread:
     (
         thread_id, ref_number, subject_kind, subject_key, subject_json, project_id,
-        title, state, created_at, closed_at, entry_count, task_number,
+        title, state, created_at, closed_at, entry_count, subject_number, closed_reason,
     ) = row
     try:
         subject = json.loads(str(subject_json))
     except ValueError:
         subject = {}
+    prefix = _SUBJECT_REF_PREFIX.get(str(subject_kind))
     return CommentThread(
         id=str(thread_id),
         ref=thread_ref(ref_number),
         subject_kind=str(subject_kind),
         subject_key=str(subject_key),
         subject=subject if isinstance(subject, dict) else {},
-        subject_ref=None if task_number is None else f"T-{int(task_number)}",
+        subject_ref=None if subject_number is None or prefix is None else f"{prefix}-{int(subject_number)}",
         project_id=None if project_id is None else str(project_id),
         title=None if title is None else str(title),
         state=str(state),
         created_at=_project_ms(created_at),
         closed_at=None if closed_at is None else _project_ms(closed_at),
+        closed_reason=None if closed_reason is None or state != "closed" else str(closed_reason),
         entry_count=int(entry_count),
     )
 
@@ -342,11 +427,29 @@ def _read_thread(conn: Any, thread_id: str) -> CommentThread | None:
     return with_file_anchors(conn, [thread])[0] if thread.subject_kind == "file" else thread
 
 
+def _thread_label(thread: CommentThread) -> str:
+    """``T-12/TH-3`` (``TH-3`` when the subject has no alias)."""
+    return f"{thread.subject_ref}/{thread.ref}" if thread.subject_ref else thread.ref
+
+
 def _require_thread(conn: Any, thread_id: str) -> CommentThread:
     thread = _read_thread(conn, thread_id)
     if thread is None:
         raise RuntimeError(f"comment thread not found: {thread_id}")
     return thread
+
+
+def _require_decision(conn: Any, thread: CommentThread) -> None:
+    """A decision thread's decision still exists, in the caller's write transaction.
+
+    Decisions have no delete verb, so their threads are never deleted with
+    them (as a task's are); a thread whose decision is gone takes no new
+    comment and sends nothing.
+    """
+    if thread.subject_kind == "decision" and conn.execute(
+        "SELECT 1 FROM action_decisions WHERE id = ?", (thread.subject_key,)
+    ).fetchone() is None:
+        raise RuntimeError(f"action decision not found: {thread.subject_key}")
 
 
 def _entry_page(
@@ -492,23 +595,25 @@ def latest_entry_id() -> str | None:
     return row[0] if row else None
 
 
-def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSummaries:
-    ids = [entity_id(task_id, "task id") for task_id in body.task_ids]
+def _subject_summaries(kind: str, ids: list[str]) -> list[dict[str, Any]]:
+    """Per subject key of ``kind`` with at least one thread: counts, state,
+    the sole thread and the latest entry, in one read snapshot."""
     marks = ", ".join("?" for _ in ids)
     # Count on the (thread_id, number) index, then fetch only the last appended
-    # entry per task. A single snapshot includes closed and still-empty threads.
+    # entry per subject. A single snapshot includes closed and still-empty threads.
     with _comment_read() as conn:
         rows = conn.execute(
             f"""
             WITH totals AS (
                 SELECT t.subject_key, COUNT(e.rowid) AS count, MAX(e.rowid) AS last_row,
                        MAX(t.state = 'open') AS has_open,
+                       COUNT(DISTINCT CASE WHEN t.state = 'open' THEN t.id END) AS open_threads,
                        CASE WHEN MIN(t.ref_number) = MAX(t.ref_number) THEN MIN(t.ref_number) END AS only_ref
                 FROM comment_threads t LEFT JOIN comment_entries e ON e.thread_id = t.id
-                WHERE t.subject_kind = 'task' AND t.subject_key IN ({marks})
+                WHERE t.subject_kind = ? AND t.subject_key IN ({marks})
                 GROUP BY t.subject_key
             )
-            SELECT totals.subject_key, totals.count,
+            SELECT totals.subject_key, totals.count, totals.open_threads,
                    COALESCE(t.state, CASE WHEN totals.has_open THEN 'open' ELSE 'closed' END),
                    single_thread.id, single_thread.created_at,
                    e.id, substr(e.body, 1, 160), e.created_at,
@@ -518,16 +623,17 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSumm
             LEFT JOIN comment_threads t ON t.id = e.thread_id
             LEFT JOIN comment_threads single_thread ON single_thread.ref_number = totals.only_ref
             """,
-            ids,
+            [kind, *ids],
         ).fetchall()
     summaries = []
-    for (task_id, count, state, thread_id, thread_created_at, entry_id, preview, created_at,
-         kind, author_type, author_id, label, source, provider_id, message_id, reply_to, capability_id) in rows:
+    for (key, count, open_threads, state, thread_id, thread_created_at, entry_id, preview, created_at,
+         entry_kind, author_type, author_id, label, source, provider_id, message_id, reply_to,
+         capability_id) in rows:
         latest = None
         if entry_id is not None:
             source, relay = _provenance(entry_id, source, provider_id, message_id)
             latest = CommentEntryPreview(
-                id=entry_id, preview=preview, created_at=_project_ms(created_at), kind=kind,
+                id=entry_id, preview=preview, created_at=_project_ms(created_at), kind=entry_kind,
                 author=CommentAuthor(type=author_type, id=author_id, label=label), source=source,
                 relay=relay,
                 reply_to_entry_id=reply_to, reply_capability_id=capability_id,
@@ -535,10 +641,73 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSumm
         only_thread = None if thread_id is None else OnlyCommentThread(
             id=thread_id, created_at=_project_ms(thread_created_at),
         )
-        summaries.append(TaskDiscussionSummary(
-            task_id=task_id, count=count, state=state, only_thread=only_thread, latest=latest,
-        ))
-    return TaskDiscussionSummaries(summaries=summaries)
+        summaries.append({
+            "key": key, "count": count, "open_threads": int(open_threads), "state": state,
+            "only_thread": only_thread, "latest": latest,
+        })
+    return summaries
+
+
+def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSummaries:
+    ids = [entity_id(task_id, "task id") for task_id in body.task_ids]
+    return TaskDiscussionSummaries(summaries=[
+        TaskDiscussionSummary(
+            task_id=row["key"], count=row["count"], state=row["state"],
+            only_thread=row["only_thread"], latest=row["latest"],
+        )
+        for row in _subject_summaries("task", ids)
+    ])
+
+
+#: At most this many discussed decisions in one project read.
+_PROJECT_DECISIONS_MAX = 200
+
+
+def comment_decision_summaries(body: CommentDecisionSummariesArgs) -> DecisionDiscussionSummaries:
+    """A decision's discussions as a task card reads its own, plus its open
+    threads, its ``D-<n>`` and its question. By ``project_id``: the project's
+    decisions that have a thread, the latest activity first (bounded)."""
+    has_more = False
+    if body.project_id is not None:
+        project_id = _validate_project_id(body.project_id)
+        with _comment_read() as conn:
+            keys = [str(row[0]) for row in conn.execute(
+                """
+                SELECT t.subject_key, MAX(COALESCE(e.created_at, t.created_at)) AS active_at
+                FROM comment_threads t LEFT JOIN comment_entries e ON e.thread_id = t.id
+                WHERE t.subject_kind = 'decision' AND t.project_id = ?
+                GROUP BY t.subject_key
+                ORDER BY active_at DESC, t.subject_key
+                LIMIT ?
+                """,
+                (project_id, _PROJECT_DECISIONS_MAX + 1),
+            ).fetchall()]
+        has_more = len(keys) > _PROJECT_DECISIONS_MAX
+        ids = keys[:_PROJECT_DECISIONS_MAX]
+    else:
+        ids = [entity_id(decision_id, "decision id") for decision_id in body.decision_ids or []]
+    rows = _subject_summaries("decision", ids) if ids else []
+    names: dict[str, tuple[Any, Any]] = {}
+    if rows:
+        marks = ", ".join("?" for _ in rows)
+        with _read_connection() as conn:
+            for decision_id, ref_number, title in conn.execute(
+                f"SELECT id, ref_number, title FROM action_decisions WHERE id IN ({marks})",
+                [row["key"] for row in rows],
+            ).fetchall():
+                names[str(decision_id)] = (ref_number, title)
+    order = {key: index for index, key in enumerate(ids)}
+    rows.sort(key=lambda row: order.get(row["key"], len(order)))
+    return DecisionDiscussionSummaries(has_more=has_more, summaries=[
+        DecisionDiscussionSummary(
+            decision_id=row["key"],
+            ref=None if row["key"] not in names else f"D-{int(names[row['key']][0])}",
+            title=None if row["key"] not in names else str(names[row["key"]][1]),
+            count=row["count"], open_threads=row["open_threads"],
+            state=row["state"], only_thread=row["only_thread"], latest=row["latest"],
+        )
+        for row in rows
+    ])
 
 
 async def comment_threads_list_impl(
@@ -576,9 +745,17 @@ async def comment_threads_list_impl(
         for thread in threads:
             entries, entries_before = _entry_page(conn, thread, None, entry_limit)
             pages.append(CommentThreadPage(thread=thread, entries=entries, entries_before=entries_before))
+        last_sent = _last_sent(conn)
+        subject_closed = None
+        if body.subject is not None:
+            ref, word = lifecycle.subject_terminal(conn, kind, key)
+            if word is not None:
+                subject_closed = lifecycle.closed_subject_message(kind, ref, word)
     return CommentThreadsListResult(
         threads=pages,
         threads_before=int(threads[-1].ref[3:]) if more and threads else None,
+        last_sent=last_sent,
+        subject_closed=subject_closed,
     )
 
 
@@ -612,9 +789,62 @@ async def comment_recipients_list_impl(
             """,
             (thread_id, 1 if body.include_removed else 0),
         ).fetchall()
+        repliers = _repliers(conn, thread_id)
     return CommentRecipientsListResult(
-        thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows]
+        thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows], repliers=repliers,
     )
+
+
+#: At most this many of a thread's newest agent replies are read for its repliers.
+_REPLIER_ROWS_MAX = 500
+
+
+def _repliers(conn: Any, thread_id: str) -> list[CommentReplier]:
+    """Who replied on the thread, one per way of arriving and stored author id,
+    with the newest time and label of its own replies; newest first. A
+    SUGGESTION source only (Bravo 2026-11-24): nothing here binds an identity,
+    and no reply makes its author a recipient. A script row is a relay row
+    under the script's provider whose message id is its own entry id."""
+    rows = conn.execute(
+        """
+        SELECT id, source, relay_provider_id, relay_message_id, author_id, author_label, created_at
+        FROM comment_entries
+        WHERE thread_id = ? AND author_type = 'agent' AND author_id IS NOT NULL AND author_id <> ''
+        ORDER BY created_at DESC, number DESC
+        LIMIT ?
+        """,
+        (thread_id, _REPLIER_ROWS_MAX),
+    ).fetchall()
+    groups: dict[tuple[str, str], CommentReplier] = {}
+    for entry_id, source, provider, message_id, author_id, label, created_at in rows:
+        how = "local_script" if source == "relay" and provider == SCRIPT_PROVIDER_ID and message_id == entry_id else str(source)
+        key = (how, str(author_id))
+        if key in groups:
+            continue
+        groups[key] = CommentReplier(source=how, author_id=str(author_id), author_label=str(label or ""),
+                                     last_reply_at=_project_ms(created_at))
+        if len(groups) >= _ACTIVE_RECIPIENTS_MAX:
+            break
+    return list(groups.values())
+
+
+def _last_sent(conn: Any) -> CommentLastSent | None:
+    """The newest snapshot recipient whose send the bus accepted (any thread): a suggestion only."""
+    row = conn.execute(
+        """
+        SELECT s.project_id, s.kind, s.source, s.target_id, s.label, r.recorded_at
+        FROM comment_entry_receipts r
+        JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
+        WHERE r.state = 'accepted_by_bus'
+        ORDER BY r.recorded_at DESC, r.rowid DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return None
+    project_id, kind, source, target_id, label, sent_at = row
+    return CommentLastSent(recipient=_identity(project_id, kind, source, target_id), label=str(label or ""),
+                           sent_at=_project_ms(sent_at))
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +855,12 @@ async def comment_thread_open_impl(
     body: CommentThreadOpenArgs,
     app_handle: "AppHandle",
 ) -> CommentThread:
-    """Open a thread about a subject, with the caller's explicit recipients."""
+    """Open a thread about a subject, with the caller's explicit recipients.
+
+    A task or decision subject must exist in this transaction, and the
+    thread takes its stored project. With ``expect_project_id`` the derived
+    project must be exactly that one, else nothing is written.
+    """
     subject = validate_subject(body.subject)
     title = (
         None
@@ -635,16 +870,27 @@ async def comment_thread_open_impl(
     identities = list(dict.fromkeys(_recipient_identity(r) for r in body.recipients))
     if len(identities) > _ACTIVE_RECIPIENTS_MAX:
         raise RuntimeError(f"a comment thread has at most {_ACTIVE_RECIPIENTS_MAX} recipients")
+    expected = None if body.expect_project_id is None else _validate_project_id(body.expect_project_id)
     now = time.time()
     with _comment_write() as conn:
         project_id = subject.project_id
+        label = "this comment subject"
         if subject.task_id is not None:
             row = conn.execute(
-                "SELECT project_id FROM action_items WHERE id = ?", (subject.task_id,)
+                "SELECT project_id, ref_number FROM action_items WHERE id = ?", (subject.task_id,)
             ).fetchone()
             if row is None:
                 raise RuntimeError(f"action item not found: {subject.task_id}")
             project_id = None if row[0] is None else str(row[0])
+            label = "this task" if row[1] is None else f"T-{int(row[1])}"
+        elif subject.decision_id is not None:
+            row = conn.execute(
+                "SELECT project_id, ref_number FROM action_decisions WHERE id = ?", (subject.decision_id,)
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"action decision not found: {subject.decision_id}")
+            project_id = None if row[0] is None else str(row[0])
+            label = f"D-{int(row[1])}"
         elif subject.kind == "file" and (found := project_for_path(conn, subject.key)) is not None:
             # The project the file belongs to (its Nerve Center or linked
             # folder), so its agents can be asked, whatever project the
@@ -653,25 +899,13 @@ async def comment_thread_open_impl(
         elif project_id is not None:
             if conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
                 raise RuntimeError(f"project not found: {project_id}")
-        thread_id = uuid.uuid4().hex
-        conn.execute(
-            """
-            INSERT INTO comment_threads (
-                id, ref_number, subject_kind, subject_version, subject_key, subject_json,
-                project_id, title, state, created_at, closed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)
-            """,
-            (
-                thread_id,
-                allocate_ref_number(conn, "thread"),
-                subject.kind,
-                subject.version,
-                subject.key,
-                subject.json(),
-                project_id,
-                title,
-                now,
-            ),
+        if expected is not None and project_id != expected:
+            raise RuntimeError(f"{label} belongs to another project")
+        # The one insert the agent thread script shares; it refuses a
+        # subject that is done, dropped, decided or withdrawn first.
+        thread_id, _ref_number = lifecycle.insert_thread(
+            conn, subject_kind=subject.kind, subject_version=subject.version, subject_key=subject.key,
+            subject_json=subject.json(), project_id=project_id, title=title, now=now,
         )
         for identity in identities:
             _insert_recipient(conn, thread_id, identity, now)
@@ -706,7 +940,10 @@ async def comment_entry_append_impl(
         raise RuntimeError("mentions are allowed only on note and ask comments")
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
+        _require_decision(conn, thread)
         if thread.state == "closed" and body.kind != "system":
+            if thread.closed_reason is not None:
+                raise lifecycle.SubjectClosed(lifecycle.closed_thread_message(_thread_label(thread), thread.closed_reason))
             raise RuntimeError(f"comment thread is closed: {thread_id}")
         for item in metadata["mentions"]:
             if item["recipient"]["project_id"] != thread.project_id:
@@ -733,6 +970,14 @@ async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, s
         thread = _require_thread(conn, thread_id)
         if thread.state == state:
             return thread
+        if state == "open":
+            # Nothing reopens on a terminal subject, and a discussion its
+            # subject closed stays closed: a new one is started instead.
+            lifecycle.refuse_if_terminal(conn, thread.subject_kind, thread.subject_key)
+            if thread.closed_reason is not None:
+                raise lifecycle.SubjectClosed(
+                    f"{_thread_label(thread)} was closed ({thread.closed_reason}); start a new discussion"
+                )
         conn.execute(
             "UPDATE comment_threads SET state = ?, closed_at = ? WHERE id = ?",
             (state, time.time() if state == "closed" else None, thread_id),
@@ -797,6 +1042,10 @@ async def comment_recipient_add_impl(
     identity = _recipient_identity(body.recipient)
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
+        # The membership the registration was decided on, before any write.
+        require_membership(conn, thread_id, body.expected_membership)
+        # The whole chosen set's links, each still current, this one among them.
+        require_links(conn, thread.project_id or identity[0], body.expected_links, [tuple(identity)])
         _adopt_recipient_project(conn, thread, identity[0])
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(
@@ -959,6 +1208,8 @@ def freeze_comment_recipients(
         raise RuntimeError("only local note and ask comments are delivered")
     check_authority(conn, authority)
     thread = _require_thread(conn, str(entry[1]))
+    # Before a replay too: nothing is handed out to send once the decision is gone.
+    _require_decision(conn, thread)
     request, default_parts, mention_parts = _admission_request(
         conn, entry, thread, defaults, mention_evidence, authority
     )
@@ -1222,5 +1473,6 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     conn.execute(f"DELETE FROM comment_entry_recipients WHERE entry_id IN ({entries})", (kind, key))
     conn.execute(f"DELETE FROM comment_entries WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_thread_recipients WHERE thread_id IN ({threads})", (kind, key))
+    conn.execute(f"DELETE FROM comment_thread_closures WHERE thread_id IN ({threads})", (kind, key))
     conn.execute("DELETE FROM comment_threads WHERE subject_kind = ? AND subject_key = ?", (kind, key))
     return count

@@ -19,6 +19,10 @@ import type {
   ActionDecisionEvent,
   ActionDecisionOption,
   ActionDecisionState,
+  ActionItemLatestUpdate,
+  ActionItemUpdate,
+  ActionItemUpdateKind,
+  ActionItemUpdateSource,
   ActionTrack,
   PersistedActionItem,
   ProjectMeta,
@@ -149,6 +153,15 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     create: domain.createActionItem,
     update: domain.updateActionItem,
     delete: domain.deleteActionItem,
+    listAssociations: domain.listActionItemAssociations,
+    addDocument: domain.addActionItemDocument,
+    removeDocument: domain.removeActionItemDocument,
+    readDocumentImage: domain.readActionItemDocumentImage,
+    addLink: domain.addActionItemLink,
+    updateLink: domain.updateActionItemLink,
+    removeLink: domain.removeActionItemLink,
+    listUpdates: domain.listActionItemUpdates,
+    addUpdate: domain.addActionItemUpdate,
     listTracks: domain.listActionTracks,
     createTrack: domain.createActionTrack,
     updateTrack: domain.updateActionTrack,
@@ -176,6 +189,8 @@ export function domainCommentsRuntime(): LensCommentsRuntime {
     latestEntryId: domain.latestCommentEntryId,
     listThreads: domain.listCommentThreads,
     listTaskSummaries: domain.listCommentTaskSummaries,
+    listDecisionSummaries: domain.listCommentDecisionSummaries,
+    listProjectDecisionSummaries: domain.listProjectCommentDecisionSummaries,
     listEntries: domain.listCommentEntries,
     openThread: domain.openCommentThread,
     append: domain.appendComment,
@@ -207,6 +222,40 @@ export function createFakeActionItemsBackend() {
   /** action_decision_events: append-only, never changed or removed. */
   const decisionEvents: ActionDecisionEvent[] = [];
   const decisionCounter = { value: 0 };
+  /** action_item_updates: newest first by insertion / clock. */
+  const updates = new Map<string, ActionItemUpdate[]>();
+  const updateCounter = { value: 0 };
+
+  function projectItemUpdates(item: PersistedActionItem): PersistedActionItem {
+    const list = updates.get(item.id) ?? [];
+    const first = list[0];
+    const latestUpdate: ActionItemLatestUpdate | null = first
+      ? {
+          id: first.id,
+          kind: first.kind,
+          body: first.body,
+          author: first.author,
+          auto: first.auto,
+          createdAt: first.createdAt,
+        }
+      : null;
+    return { ...clone(item), latestUpdate, updateCount: list.length };
+  }
+
+  function pushUpdate(itemId: string, entry: Omit<ActionItemUpdate, "id" | "itemId" | "createdAt">): ActionItemUpdate {
+    updateCounter.value += 1;
+    state.clock += 10;
+    const created: ActionItemUpdate = {
+      id: `upd_${updateCounter.value}`,
+      itemId,
+      createdAt: state.clock,
+      ...entry,
+    };
+    const list = updates.get(itemId) ?? [];
+    list.unshift(created);
+    updates.set(itemId, list);
+    return created;
+  }
   const state = {
     listCalls: 0,
     updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
@@ -541,6 +590,7 @@ export function createFakeActionItemsBackend() {
     };
     decisionEvents.push(event);
     const decided = change.state === "decided";
+    const wasTerminal = comments.terminal("decision", id) !== null;
     decisions.set(id, {
       ...stored,
       state: change.state,
@@ -550,6 +600,7 @@ export function createFakeActionItemsBackend() {
       decided_at: decided ? state.clock : null,
     });
     const updated = decisionView(decisions.get(id)!);
+    comments.subjectStateChanged("decision", id, wasTerminal);
     emitFrame("action_items_changed", { ...decisionEvent(updated), change: change.change });
     return { status: "ok", decision: updated };
   }
@@ -561,6 +612,7 @@ export function createFakeActionItemsBackend() {
   const comments = createFakeCommentsStore({
     emitFrame,
     tasks: table,
+    decisions,
     now: () => {
       state.clock += 1000;
       return state.clock;
@@ -587,7 +639,7 @@ export function createFakeActionItemsBackend() {
         if (state.failList) throw state.failList;
         const items = [...table.values()]
           .sort((a, b) => b.updatedAt - a.updatedAt)
-          .map(clone);
+          .map(projectItemUpdates);
         if (state.hold) await new Promise<void>((resolve) => state.held.push(resolve));
         return { items };
       }
@@ -617,9 +669,38 @@ export function createFakeActionItemsBackend() {
         state.clock += 1000;
         patch.updatedAt = state.clock;
         if (patch.status === "done" && !patch.completedAt) patch.completedAt = state.clock;
+        // As the store: time in status is its own, restarted only by a change of column.
+        delete patch.statusChangedAt;
+        if (typeof patch.status === "string" && patch.status !== previous.status) patch.statusChangedAt = state.clock;
         const item = { ...previous, ...patch, id } as PersistedActionItem;
         item.trackId = resolveUpdateTrack(command, previous, patch, item.egregoreProjectId ?? "");
+        const wasTerminal = comments.terminal("task", id) !== null;
         table.set(id, item);
+        if (previous.status !== item.status) {
+          pushUpdate(id, {
+            kind: "status_change",
+            body: `Status: ${previous.status || "none"} -> ${item.status}`,
+            findings: [],
+            author: "system",
+            source: "auto",
+            auto: true,
+            busMessageId: null,
+          });
+        }
+        const prevAssignee = previous.assignee?.id ?? "";
+        const nextAssignee = item.assignee?.id ?? "";
+        if (prevAssignee !== nextAssignee) {
+          pushUpdate(id, {
+            kind: "assignee_change",
+            body: nextAssignee ? `Assigned to ${nextAssignee}` : "Unassigned",
+            findings: [],
+            author: "system",
+            source: "auto",
+            auto: true,
+            busMessageId: null,
+          });
+        }
+        comments.subjectStateChanged("task", id, wasTerminal);
         const previousTrack = previous.trackId ?? null;
         emitFrame("action_items_changed", {
           id,
@@ -628,7 +709,26 @@ export function createFakeActionItemsBackend() {
             ? { trackChanged: true, trackId: item.trackId, previousTrackId: previousTrack }
             : {}),
         });
-        return clone(item);
+        return projectItemUpdates(item);
+      }
+      case "projects.action_item_updates_list": {
+        const itemId = String(args.item_id ?? "").trim();
+        if (!itemId) fail(command, "item_id cannot be empty");
+        return { updates: (updates.get(itemId) ?? []).map(clone) };
+      }
+      case "projects.action_item_update_add": {
+        const itemId = String(args.item_id ?? "").trim();
+        if (!itemId || !table.has(itemId)) fail(command, `action item not found: ${itemId}`);
+        const body = String(args.body ?? "").trim();
+        if (!body) fail(command, "body cannot be empty");
+        const kind = (typeof args.kind === "string" ? args.kind : "note") as ActionItemUpdateKind;
+        const findings = Array.isArray(args.findings) ? args.findings.map(String) : [];
+        const author = typeof args.author === "string" && args.author.trim() ? args.author.trim() : "user";
+        const source = (typeof args.source === "string" ? args.source : "ui") as ActionItemUpdateSource;
+        const busMessageId = typeof args.bus_message_id === "string" ? args.bus_message_id : null;
+        const created = pushUpdate(itemId, { kind, body, findings, author, source, auto: false, busMessageId });
+        emitFrame("action_items_changed", { id: itemId, updated: true, updateAdded: true, updateId: created.id });
+        return clone(created);
       }
       case "projects.action_item_delete": {
         const id = String(args.id);
@@ -644,6 +744,7 @@ export function createFakeActionItemsBackend() {
           );
         }
         const threadsDeleted = threadCount > 0 ? comments.deleteTaskThreads(id) : 0;
+        updates.delete(id);
         table.delete(id);
         emitFrame("action_items_changed", {
           id,
@@ -869,6 +970,27 @@ export function createFakeActionItemsBackend() {
           next_cursor: hasMore ? String(page[page.length - 1].number) : null,
         });
       }
+      case "projects.ref_lookup": {
+        // As refs.py, for the aliases this fake keeps: D-<n> and T-<n>.
+        const ref = typeof args.ref === "string" ? args.ref : "";
+        if (!/^(?:D|T)-[1-9]\d*$/.test(ref)) fail(command, "invalid reference: expected T-<n>, TR-<n>, TH-<n>, TH-<n>#<m> or D-<n>");
+        const none = { task: null, track: null, thread: null, comment: null, decision: null };
+        const decision = [...decisions.values()].find((stored) => stored.ref === ref);
+        if (decision) return clone({ ...none, ref, kind: "decision", decision: decisionView(decision) });
+        const task = [...table.values()].find((item) => item.ref === ref);
+        if (task) return clone({ ...none, ref, kind: "task", task });
+        return fail(command, `reference not found: ${ref}`);
+      }
+      case "projects.action_item_associations_list": {
+        const itemId = String(args.item_id ?? "");
+        return {
+          item_id: itemId,
+          documents: [],
+          links: [],
+          blocked: false,
+          blocked_by_refs: [],
+        };
+      }
       default: {
         if (command.startsWith("comments.")) {
           const handled = await comments.handle(command, args);
@@ -988,6 +1110,8 @@ export function createFakeActionItemsBackend() {
       decisions.clear();
       decisionEvents.length = 0;
       decisionCounter.value = 0;
+      updates.clear();
+      updateCounter.value = 0;
       state.failDecisionList = null;
       state.holdDecisionReads = false;
       state.heldDecisionReads = [];

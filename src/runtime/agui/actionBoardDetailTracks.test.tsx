@@ -59,6 +59,7 @@ function renderDetail({ bridge = true }: { bridge?: boolean } = {}) {
 
 async function editTab(name: string) {
   fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
   fireEvent.click(screen.getByRole("tab", { name }));
 }
 
@@ -122,7 +123,9 @@ describe("Action Board task detail", () => {
     backend.table.set("a1", action("a1", { description: "First line\nSecond line" }));
     renderDetail();
     expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
-    expect(screen.getByText("First line Second line")).toBeTruthy();
+    // Each authored line is its own paragraph (the Markdown renderer arrives as its own chunk).
+    expect(await screen.findByText("First line")).toBeTruthy();
+    expect(screen.getByText("Second line")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Priority" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();

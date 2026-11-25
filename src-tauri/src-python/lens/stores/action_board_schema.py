@@ -100,6 +100,15 @@ _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
     ("backfill", "action_items.ref_number", "task"),
     ("backfill", "action_tracks.ref_number", "track"),
+    # When the task last changed column (its "time in status"). Mirrors
+    # ``statusChangedAt`` in ``item_json``; NULL on rows written before it
+    # existed, which read it from their best stored time until their next
+    # write stores it (``action_items._normalize_action_item_dict``).
+    (
+        "column",
+        "action_items.status_changed_at",
+        "ALTER TABLE action_items ADD COLUMN status_changed_at REAL",
+    ),
 )
 
 # Decisions (contract C43): a question with frozen options and an
@@ -283,7 +292,133 @@ _COLUMN_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_COLUMN_OBJECTS, *_DECISION_OBJECTS)
+# Ticket updates (T-278): append-only progress log per action item, apart from
+# Discussion. ``bus_message_id`` has a partial unique index for idempotent
+# Nexus bus ingestion.
+_UPDATE_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    (
+        "table",
+        "action_item_updates",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_updates (
+            id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN (
+                'started', 'sent_to_review', 'held', 'passed', 'shipped',
+                'blocked', 'note', 'status_change', 'assignee_change'
+            )),
+            body TEXT NOT NULL,
+            findings_json TEXT,
+            author TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('ui', 'cli', 'bus', 'auto')),
+            auto INTEGER NOT NULL DEFAULT 0 CHECK (auto IN (0, 1)),
+            created_at REAL NOT NULL,
+            bus_message_id TEXT
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_updates_item_created",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_updates_item_created
+        ON action_item_updates (item_id, created_at DESC)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_updates_bus_message_id",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_updates_bus_message_id
+        ON action_item_updates (bus_message_id) WHERE bus_message_id IS NOT NULL
+        """,
+    ),
+)
+
+_ASSOCIATION_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    (
+        "table",
+        "action_item_documents",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_documents (
+            id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('file', 'url')),
+            target TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL DEFAULT ''
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_documents_item_target",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_documents_item_target
+        ON action_item_documents (item_id, target)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_documents_item",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_documents_item
+        ON action_item_documents (item_id, created_at)
+        """,
+    ),
+    (
+        "table",
+        "action_item_links",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_links (
+            id TEXT PRIMARY KEY,
+            source_item_id TEXT NOT NULL,
+            target_item_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('relates_to', 'blocks', 'duplicates', 'causes')),
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            CHECK (source_item_id <> target_item_id)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_links_source",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_links_source
+        ON action_item_links (source_item_id)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_links_target",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_links_target
+        ON action_item_links (target_item_id)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_links_pair",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_links_pair
+        ON action_item_links (
+            CASE WHEN source_item_id < target_item_id THEN source_item_id ELSE target_item_id END,
+            CASE WHEN source_item_id < target_item_id THEN target_item_id ELSE source_item_id END
+        )
+        """,
+    ),
+)
+
+_ACTION_BOARD_OBJECTS = (
+    *_ACTION_BOARD_OBJECTS,
+    *_COLUMN_OBJECTS,
+    *_UPDATE_OBJECTS,
+    *_ASSOCIATION_OBJECTS,
+    # Decision steps stay last: they follow the shared counter table.
+    *_DECISION_OBJECTS,
+)
 
 
 def ensure_action_board_schema(conn: Any) -> None:

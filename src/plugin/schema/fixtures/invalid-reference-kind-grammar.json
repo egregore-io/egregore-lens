@@ -1,0 +1,25 @@
+{
+  "name": "invalid-reference-kind-grammar",
+  "folder": "lens.badrefgrammar",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrefgrammar",
+    "contributes.referenceKinds[0].grammar",
+    "grammar must be one of at-name, hash-name, prefixed-hex",
+    "Use a host grammar; a plugin declares no pattern of its own"
+  ],
+  "raw": {
+    "id": "lens.badrefgrammar",
+    "name": "Bad reference grammar",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "conversation", "label": "Conversation", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "(?<name>\\w+)", "surface": "conversation" }
+      ]
+    },
+    "capabilities": []
+  }
+}

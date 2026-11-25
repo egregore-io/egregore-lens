@@ -128,6 +128,21 @@ export type CommentSubjectInput =
       title?: string | null;
     }
   | {
+      /** An Action Board decision; its threads take the decision's own project. */
+      kind: "decision";
+      decisionId: string;
+      /** `D-<n>` and the question: display hints for the subject chip only, never stored. */
+      alias?: string | null;
+      title?: string | null;
+      /**
+       * The project the host shows the decision in. Opening a thread is
+       * refused, before anything is written, when the stored decision is in
+       * another project. `null` or absent: no expectation (a view of every
+       * project).
+       */
+      projectId?: string | null;
+    }
+  | {
       kind: "file_range";
       path: string;
       range: CommentRange;
@@ -234,6 +249,22 @@ export type TaskDiscussionSummary = {
   latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number } | null;
 };
 
+/** A decision's discussions, as a task card reads its own, plus its open threads. */
+export type DecisionDiscussionSummary = {
+  decisionId: string;
+  /** The decision's `D-<n>` and question as the store names them; null once it is gone. */
+  decisionRef: string | null;
+  title: string | null;
+  /** Every comment on every thread of the decision. */
+  count: number;
+  /** How many of its comment threads are open. */
+  openThreads: number;
+  /** The latest entry's thread state, else open when any thread is. */
+  state: CommentThreadView["state"];
+  /** Null if all of this decision's threads are empty. */
+  latest: TaskDiscussionSummary["latest"];
+};
+
 /** One comment thread on a current project task, including empty discussions. */
 export type ProjectTaskCommentThread = TaskDiscussionSummary & {
   threadId: string;
@@ -247,11 +278,18 @@ export type CommentThreadView = {
   alias: string;
   state: "open" | "closed";
   title: string | null;
-  /** `T-<n>` when the subject is a task. */
+  /** `T-<n>` when the subject is a task, `D-<n>` when it is a decision. */
   subjectAlias: string | null;
+  /** The project the thread was opened in (it never changes); absent when the store did not say. */
+  projectId?: string | null;
   entryCount: number;
   createdAt: number;
   closedAt: number | null;
+  /**
+   * Why its ticket or decision closed it ("ticket done"); absent when open or
+   * closed by hand. Such a thread never reopens: a new discussion starts instead.
+   */
+  closedReason?: string | null;
   /** File-reader comments: what it points at and where it is now. */
   location?: CommentFileLocationView | null;
 };
@@ -270,6 +308,36 @@ export type CommentThreadsPageView = {
   /** Newest thread first. */
   threads: CommentThreadPageView[];
   olderThreads: CommentCursor;
+  /** The agent of the newest accepted comment send (any thread): a suggestion only. */
+  lastSent?: CommentLastSentView | null;
+  /**
+   * The subject is done, dropped, decided or withdrawn: why no discussion may
+   * start on it now ("T-12 is done: reopen it to start a discussion").
+   */
+  subjectClosed?: string | null;
+};
+
+/** The agent of the newest accepted comment send: an exact identity, offered, never applied. */
+export type CommentLastSentView = CommentRecipientInput & { label: string; sentAt: number };
+
+/**
+ * An agent that replied on a thread: a SUGGESTION source only (Bravo
+ * 2026-11-24). `via` says how its replies arrived: a relay reply was checked
+ * against a current link when it was filed ("verified sender"); a script
+ * reply only names someone ("suggested from reply name"). No identity is
+ * bound, and a reply never makes its author a recipient.
+ */
+export type CommentReplierView = {
+  via: "relay" | "reply_door" | "script";
+  authorId: string;
+  label: string;
+  lastReplyAt: number;
+};
+
+/** A thread's recipients (removed ones included) and who replied on it, in one read. */
+export type CommentRecipientContextView = {
+  recipients: CommentRecipientView[];
+  repliers: CommentReplierView[];
 };
 
 export type CommentEntriesPageView = {
@@ -294,11 +362,31 @@ export type CommentRecipientInput = {
 };
 
 /** A committed comment thread write, as the backend reported it. */
+/** A thread's recipient rows as a caller proved them: exact active ids, and removed ids when known (else null). */
+export type CommentExpectedMembershipView = { active: readonly string[]; removed: readonly string[] | null };
+
+/**
+ * One link chosen at the click: the runtime link id and its exact identity.
+ * Carried by every NEW registration and admission of that choice; the store
+ * refuses (`link_changed`) unless the link is still the project's current
+ * link for that identity.
+ */
+export type CommentLinkProof = { linkId: string; recipient: CommentRecipientInput };
+
+/** Preconditions a NEW registration or admission carries (each checked by the store in its write). */
+export type CommentWritePreconditions = {
+  expectedMembership?: CommentExpectedMembershipView;
+  /** The WHOLE chosen set's links (the row written among them). */
+  expectedLinks?: readonly CommentLinkProof[];
+};
+
 export type CommentsChange = {
   threadId: string | null;
   subjectKind: string | null;
   subjectKey: string | null;
   change: string | null;
+  /** The recipient row a recipient change names (`recipient_added` / `recipient_removed`), when the event says. */
+  recipientId?: string | null;
 };
 
 /**
@@ -311,6 +399,10 @@ export type CommentsPortErrorCode =
   | "store_unavailable"
   | "not_found"
   | "thread_closed"
+  /** A write whose expected thread membership no longer holds in the store (nothing written). */
+  | "membership_changed"
+  /** A write whose chosen link is no longer the project's link for that identity (nothing written). */
+  | "link_changed"
   | "invalid"
   | "unavailable"
   | "failed";
@@ -330,6 +422,16 @@ export interface CommentsPort {
   /** Includes only tasks with a thread. Legacy thread-only ports can omit this read. */
   listTaskSummaries?(taskIds: readonly string[]): Promise<TaskDiscussionSummary[]>;
   listTaskCommentThreads?(taskIds: readonly string[]): Promise<ProjectTaskCommentThread[]>;
+  /**
+   * Includes only decisions with a thread: a decision missing from a
+   * successful answer has none. A failed read rejects; it is never an empty list.
+   */
+  listDecisionSummaries?(decisionIds: readonly string[]): Promise<DecisionDiscussionSummary[]>;
+  /**
+   * A project's decisions that have a comment thread, the latest activity
+   * first; `more`: the read is bounded and more exist. A failed read rejects.
+   */
+  listProjectDecisionSummaries?(projectId: string): Promise<{ rows: DecisionDiscussionSummary[]; more: boolean }>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
   listThreads(
@@ -349,9 +451,17 @@ export interface CommentsPort {
   closeThread(threadId: string): Promise<CommentThreadView>;
   reopenThread(threadId: string): Promise<CommentThreadView>;
   listRecipients(threadId: string): Promise<CommentRecipientView[]>;
+  /** Recipients (removed ones included, so an explicit removal keeps its record) and repliers. */
+  listRecipientContext?(threadId: string): Promise<CommentRecipientContextView>;
+  /**
+   * Register a recipient. `expectedMembership`: the thread's rows as the
+   * caller proved them; the store refuses (`membership_changed`) inside its
+   * transaction when they differ, adding no one.
+   */
   addRecipient(
     threadId: string,
     recipient: CommentRecipientInput,
+    options?: CommentWritePreconditions,
   ): Promise<CommentRecipientView>;
   removeRecipient(threadId: string, recipientId: string): Promise<CommentRecipientView>;
   /**
@@ -363,6 +473,8 @@ export interface CommentsPort {
   admitForDelivery?(
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
+    /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
+    options?: CommentWritePreconditions,
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;

@@ -41,13 +41,19 @@ _DECISION_TRIGGERS = (
     "trg_action_decision_events_no_delete",
 )
 _COLUMN_TABLES = ("action_columns", "action_column_scopes")
-_NEW_TABLES = ("action_tracks", "ref_counters", *_COLUMN_TABLES, *_DECISION_TABLES)
+_UPDATE_TABLES = ("action_item_updates",)
+_UPDATE_INDEXES = (
+    "idx_action_item_updates_item_created",
+    "idx_action_item_updates_bus_message_id",
+)
+_NEW_TABLES = ("action_tracks", "ref_counters", *_COLUMN_TABLES, *_DECISION_TABLES, *_UPDATE_TABLES)
 _NEW_INDEXES = (
     "idx_action_tracks_project_position",
     "idx_action_items_track",
     "idx_action_items_ref_number",
     "idx_action_tracks_ref_number",
     *_DECISION_INDEXES,
+    *_UPDATE_INDEXES,
 )
 _NEW_TRIGGERS = _DECISION_TRIGGERS
 _PREVIOUS_ACTION_ITEM_COLUMNS = [
@@ -254,11 +260,14 @@ def test_fresh_store_creates_action_board_tables(db_path: Path) -> None:
 def test_fresh_store_gives_action_items_a_nullable_track_column(db_path: Path) -> None:
     _open_store()
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number"]
-    _cid, _name, col_type, notnull, default, pk = columns[-2]
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at"]
+    _cid, _name, col_type, notnull, default, pk = columns[-3]
     assert (col_type, notnull, default, pk) == ("TEXT", 0, None, 0)
-    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    _cid, _name, col_type, notnull, default, pk = columns[-2]
     assert (col_type, notnull, default, pk) == ("INTEGER", 0, None, 0)
+    # Time in status: nullable, no default (a row from before reads its best stored time).
+    _cid, _name, col_type, notnull, default, pk = columns[-1]
+    assert (col_type, notnull, default, pk) == ("REAL", 0, None, 0)
     conn = _raw(db_path)
     try:
         info = conn.execute("PRAGMA index_info(idx_action_items_track)").fetchall()
@@ -315,7 +324,7 @@ def test_upgrade_keeps_previous_rows_ids_and_bytes(db_path: Path, monkeypatch: p
     for name in _NEW_TABLES + _NEW_INDEXES:
         assert name in after_schema
     columns = _columns(db_path, "action_items")
-    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number"]
+    assert [row[1] for row in columns] == [*_PREVIOUS_ACTION_ITEM_COLUMNS, "track_id", "ref_number", "status_changed_at"]
     conn = _raw(db_path)
     try:
         assert conn.execute(

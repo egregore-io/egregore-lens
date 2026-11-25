@@ -31,6 +31,23 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByRole("status").getAttribute("aria-label")).toBe("Loading file");
   });
 
+  it("shows a failed read with a way to read it again, not a skeleton", () => {
+    const onOpenPath = vi.fn();
+    render(
+      <FileViewer
+        {...baseProps}
+        activePath="/repo/missing.md"
+        error="No such file: /repo/missing.md"
+        onOpenPath={onOpenPath}
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("Could not open file")).toBeTruthy();
+    expect(screen.getByText("No such file: /repo/missing.md")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onOpenPath).toHaveBeenCalledWith("/repo/missing.md");
+  });
+
   it("does not show skeleton when not loading", () => {
     render(<FileViewer {...baseProps} loading={false} />);
     expect(screen.queryByRole("status")).toBeNull();
@@ -668,7 +685,8 @@ describe("FileViewer stale draft from another pane owner", () => {
     const editor = EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
     act(() => editor.dispatch({ changes: { from: 7, insert: " kept" }, userEvent: "input" }));
     pane.rerender(<FileViewer {...props} fileEditOwner="pane-2" />);
-    expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
+    expect(pane.container.querySelector('.cm-content[contenteditable="true"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "Read mode" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Copy kept text" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard kept text" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Copy kept text" })).toBeNull());

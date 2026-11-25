@@ -70,6 +70,7 @@ it("opens a task named by reference (T-12 in a document) with no thread selected
   const { updateParams } = taskTab(undefined);
 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
+  // The ticket's own rail tab: its number and a short title (hand check 2026-11-25).
   expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -91,14 +92,17 @@ it("opens the independent right surface at its task and thread, with its title, 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
   expect(screen.getByText(task.description)).toBeTruthy();
   expect(screen.getByRole("button", { name: /Blocked/ })).toBeTruthy();
+  // The ticket's own rail tab: its number and a short title (hand check 2026-11-25).
   expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
+  // Adapted (task card mock-up): the requested thread is the one on the card; the other is one click away.
   const discussion = await screen.findByRole("article", { name: "Comment thread TH-2" });
-  expect(discussion.querySelector("details")?.open).toBe(true);
+  expect(screen.getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
   expect(within(discussion).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
   expect(screen.getAllByRole("textbox")).toHaveLength(1);
   act(() => writeSelectedActionId("changed-elsewhere"));
   expect(screen.getByRole("heading", { name: task.title })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
   expect(screen.getByDisplayValue(task.title)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.click(screen.getByRole("button", { name: "Close action detail" }));
@@ -113,4 +117,27 @@ it("finds the requested alias beyond the first page and selects it for replies",
   const discussion = await screen.findByRole("article", { name: "Comment thread " + chosen.ref });
   expect(discussion.querySelector("details")?.open).toBe(true);
   expect(within(discussion).getByRole("textbox", { name: "Comment on " + chosen.ref })).toBeTruthy();
+});
+
+// Hand check 2026-11-25: a chip opened another ticket in the right rail but the
+// tab title stayed on the previous ticket. The title follows the ticket the
+// tab shows (its number) at once, also when the ticket is still loading or is
+// not on this board.
+it("a tab that shows another ticket than its title names is re-titled to that ticket, even when it is not on the board", async () => {
+  const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
+  for (const [ref, expected] of [["T-99", "T-99"], ["T-12", "T-12"]] as const) {
+    const updateParams = vi.fn();
+    const props = {
+      extension, surface, updateParams,
+      pane: { chatBinding: { resolverId: "lens.comments.task-thread", target: { taskRef: ref } } },
+      contract: { params: { taskRef: ref }, title: "T-31 · Other task", actions: { close: vi.fn(), updateParams } },
+    } as unknown as ExtensionSurfaceRenderProps;
+    const Render = surface.Render;
+    const view = render(<Render {...props} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    // The ticket's own number leads the title (its short title follows once it is loaded).
+    expect(updateParams.mock.calls.some((call) => String(call[1]?.title ?? "").startsWith(expected))).toBe(true);
+    expect(updateParams.mock.calls.every((call) => !String(call[1]?.title ?? "").startsWith("T-31"))).toBe(true);
+    view.unmount();
+  }
 });

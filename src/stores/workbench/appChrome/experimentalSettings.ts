@@ -3,6 +3,10 @@ export type ExperimentalSettings = {
   contextExplorerEnabled: boolean;
   contextExplorerMaxChars: number;
   contextExplorerShowMetadata: boolean;
+  // Editor preview features (dev and prealpha builds only; release builds
+  // ignore both). Vim needs both on.
+  editorPreview: boolean;
+  editorVim: boolean;
 };
 
 const STORAGE_KEY = "lens.experimental.v1";
@@ -12,10 +16,18 @@ export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   contextExplorerEnabled: true,
   contextExplorerMaxChars: 24_000,
   contextExplorerShowMetadata: true,
+  editorPreview: false,
+  editorVim: false,
 };
+
+// The last write that could not be saved: until a save succeeds, it is what
+// readers see, so a change (an opt-out) takes effect in this window at once
+// instead of readers going back to the older stored value.
+let unsaved: ExperimentalSettings | null = null;
 
 export function readExperimentalSettings(): ExperimentalSettings {
   if (typeof window === "undefined") return DEFAULT_EXPERIMENTAL_SETTINGS;
+  if (unsaved) return unsaved;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_EXPERIMENTAL_SETTINGS;
@@ -25,13 +37,26 @@ export function readExperimentalSettings(): ExperimentalSettings {
   }
 }
 
+// Readers outside the settings provider (the editor) subscribe here; every
+// write notifies them, and they re-read.
+const listeners = new Set<() => void>();
+export function subscribeExperimentalSettings(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function writeExperimentalSettings(settings: ExperimentalSettings): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    unsaved = null;
   } catch {
-    // Keep the in-memory setting alive if storage is unavailable.
+    // Storage is unavailable: keep the new setting in memory for this window.
+    unsaved = normalizeExperimentalSettings(settings);
   }
+  for (const listener of listeners) listener();
 }
 
 export function normalizeExperimentalSettings(
@@ -59,5 +84,7 @@ export function normalizeExperimentalSettings(
       typeof candidate.contextExplorerShowMetadata === "boolean"
         ? candidate.contextExplorerShowMetadata
         : DEFAULT_EXPERIMENTAL_SETTINGS.contextExplorerShowMetadata,
+    editorPreview: candidate.editorPreview === true,
+    editorVim: candidate.editorVim === true,
   };
 }

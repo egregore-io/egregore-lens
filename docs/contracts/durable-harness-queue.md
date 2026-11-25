@@ -171,10 +171,25 @@ fact keyed by stable identity.
   a native success receipt. Post-attempt redirect errors are inspection outcomes, not
   automatic draft restoration. Credential-rotated unresolved entries still count toward
   the 128-entry cap; no automatic archival or outcome-resolution UI is provided yet.
-  Explicit Dismiss persists only visibility in the same private journal's separate
-  `queue_dismissals` table. Inspections and original-ID duplicate guards remain
-  intact. Recovery returns only dismissal matches for its bounded current viewport
-  and retained inspection selectors, not the lifetime ledger. Client-ID aliases
+  Explicit Dismiss persists only the user's acknowledgement, in the same private
+  journal's `queue_dismissal_acks` table, keyed by WHO dismissed: the Gateway and
+  the proved local operator (login and whoami: name, project), so it survives
+  Lens restarts and the operator token minted on each start. Explicit
+  credentials, or an operator whose identity is not proved, keep the narrower
+  credential digest, which never matches a proved operator (2026-11-25: the
+  credential-keyed `queue_dismissals` table made every dismissed Unconfirmed
+  row return on restart; it is no longer read or written). At most 512
+  dismissals per viewer, oldest out. The click sends what it acknowledged
+  (`unconfirmed` for an Unconfirmed or Reconnecting row, else `other`); a row
+  dismissed as unconfirmed shows its real state again once it has real
+  evidence (held by the daemon, completed, or failed for certain). Matching is
+  for the same submission only: its command id with no conflicting client id,
+  or its client id where one side is still the local alias (command id equal to
+  the client id); another command reusing a client id, or a command id with
+  another client id, is another submission. Inspections and original-ID
+  duplicate guards remain intact. Recovery returns only dismissal matches for
+  its bounded current viewport and retained inspection selectors, not the
+  lifetime ledger, and always says which (never omitted). Client-ID aliases
   hide later mapped rows only with current caller-owned/local correlation.
   The UI shows **Reconnecting** during inspection and retains **Unconfirmed** when
   that budget cannot establish acceptance. A typed local pre-enqueue rejection is

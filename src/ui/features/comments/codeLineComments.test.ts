@@ -39,6 +39,21 @@ describe("code line comments", () => {
     });
   });
 
+  it("keeps the selected text the lines were chosen from as the new comment's words, never on opened threads", () => {
+    const focus = codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 6, end: 7 }, marks: [], quote: " jq .cwd)\nmodel " });
+    expect(focus.placement).toEqual({
+      startLine: 6, endLine: 7, block: "code", anchor: "cwd=$(jq .cwd)\nmodel=$(jq .model)", quote: "jq .cwd)\nmodel",
+    });
+    const opened = codeLineFocus({
+      path: PATH, contents: CONTENTS, range: { start: 6, end: 6 }, marks: [mark("TH-1", { startLine: 6, endLine: 6 })],
+      threadAliases: ["TH-1"], quote: "cwd",
+    });
+    expect(opened.placement.quote).toBeUndefined();
+    // Lines cut to the file are not the lines the words were selected on.
+    expect(codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 6, end: 99 }, marks: [], quote: "cwd" }).placement.quote)
+      .toBeUndefined();
+  });
+
   it("a single line, a reversed or out-of-file range stays within the file", () => {
     expect(codeLineFocus({ path: PATH, contents: CONTENTS, range: { start: 4, end: 4 }, marks: [] }).placement)
       .toMatchObject({ startLine: 4, endLine: 4, anchor: "input=$(cat)" });

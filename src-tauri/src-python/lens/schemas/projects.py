@@ -395,6 +395,46 @@ class ActionItemOrigin(BaseModel):
     id: str = ""
 
 
+class ActionItemLatestUpdate(BaseModel):
+    id: str
+    kind: str
+    body: str
+    author: str
+    auto: bool = False
+    createdAt: int
+
+
+class ActionItemUpdate(BaseModel):
+    id: str
+    itemId: str
+    kind: str
+    body: str
+    findings: list[str] = []
+    author: str
+    source: str
+    auto: bool = False
+    createdAt: int
+    busMessageId: str | None = None
+
+
+class ActionItemUpdatesListArgs(BaseModel):
+    item_id: str
+
+
+class ActionItemUpdatesListResult(BaseModel):
+    updates: list[ActionItemUpdate] = []
+
+
+class ActionItemUpdateAddArgs(BaseModel):
+    item_id: str
+    body: str
+    kind: str = "note"
+    findings: list[str] | None = None
+    author: str | None = None
+    source: str = "ui"
+    bus_message_id: str | None = None
+
+
 class ActionItem(BaseModel):
     id: str
     # Display alias ``T-<n>`` of ``id`` (the immutable primary id). Unique
@@ -446,7 +486,112 @@ class ActionItem(BaseModel):
     createdAt: int
     updatedAt: int
     completedAt: int | None = None
+    # When the ticket last changed column (epoch ms): its time in status.
+    # Owned by the store (stamped on create and on every column change);
+    # ignored when sent.
+    statusChangedAt: int | None = None
     metadata: dict[str, Any] = {}
+    # Output only: derived from action_item_documents and action_item_links.
+    blocked: bool = False
+    blockedByCount: int = 0
+    blockedByRefs: list[str] = []
+    documentCount: int = 0
+    linkCount: int = 0
+    # Output only: projected from action_item_updates in batch (never stored in item_json).
+    latestUpdate: ActionItemLatestUpdate | None = None
+    updateCount: int = 0
+
+
+ActionItemDocumentKind = Literal["file", "url"]
+ActionItemLinkKind = Literal[
+    "relates_to",
+    "blocks",
+    "blocked_by",
+    "duplicates",
+    "duplicated_by",
+    "causes",
+    "caused_by",
+]
+
+
+class ActionItemDocument(BaseModel):
+    id: str
+    item_id: str
+    kind: ActionItemDocumentKind
+    target: str
+    label: str = ""
+    file_name: str = ""
+    location: str = ""
+    exists: bool = True
+    is_image: bool = False
+    created_at: int
+    created_by: str = ""
+
+
+class ActionItemLink(BaseModel):
+    id: str
+    kind: ActionItemLinkKind
+    target_item_id: str
+    target_ref: str | None = None
+    target_title: str = ""
+    target_status: str = ""
+    target_status_kind: str = "not_started"
+    target_assignee: ActionItemAssignee = ActionItemAssignee()
+    target_project_id: str = ""
+    created_at: int
+    created_by: str = ""
+
+
+class ActionItemAssociationsListArgs(BaseModel):
+    item_id: str
+
+
+class ActionItemAssociationsResult(BaseModel):
+    item_id: str
+    documents: list[ActionItemDocument] = []
+    links: list[ActionItemLink] = []
+    blocked: bool = False
+    blocked_by_refs: list[str] = []
+
+
+class ActionItemDocumentAddArgs(BaseModel):
+    item_id: str
+    kind: ActionItemDocumentKind
+    target: str
+    label: str = ""
+    created_by: str = ""
+
+
+class ActionItemDocumentRemoveArgs(BaseModel):
+    id: str
+
+
+class ActionItemDocumentReadImageArgs(BaseModel):
+    document_id: str
+
+
+class ActionItemDocumentImageResult(BaseModel):
+    document_id: str
+    mime_type: str
+    byte_length: int
+    data_url: str
+
+
+class ActionItemLinkAddArgs(BaseModel):
+    source_item_id: str
+    target_item_id: str
+    kind: ActionItemLinkKind
+    created_by: str = ""
+
+
+class ActionItemLinkUpdateArgs(BaseModel):
+    id: str
+    kind: ActionItemLinkKind
+    item_id: str | None = None
+
+
+class ActionItemLinkRemoveArgs(BaseModel):
+    id: str
 
 
 class ActionItemsListResult(BaseModel):
@@ -1230,3 +1375,36 @@ class RefLookupResult(BaseModel):
     thread: CommentThread | None = None
     comment: CommentEntry | None = None
     decision: ActionDecision | None = None
+
+
+class ProjectActivityListArgs(BaseModel):
+    """Bounded keyset-paginated read of a project's recent activity stream (T-306)."""
+
+    project_id: StrictStr
+    limit: int = 50
+    before_cursor: str | None = None
+    actor: str | None = None
+    kind: str | None = None
+
+
+class ProjectActivityEntry(BaseModel):
+    id: str
+    source_kind: str
+    kind: str
+    auto: bool = False
+    actor: str
+    summary: str
+    created_at: int
+    target_kind: Literal["ticket", "decision", "thread"]
+    target_id: str
+    target_ref: str | None = None
+    ticket_id: str | None = None
+    ticket_ref: str | None = None
+
+
+class ProjectActivityListResult(BaseModel):
+    items: list[ProjectActivityEntry] = []
+    has_more: bool = False
+    next_cursor: str | None = None
+    actors: list[str] = []
+    kinds: list[str] = []

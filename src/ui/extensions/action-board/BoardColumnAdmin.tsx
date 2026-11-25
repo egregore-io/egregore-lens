@@ -61,6 +61,10 @@ export type ColumnAdminState = {
   deletingIntent: BoardIntent | null;
   setRenaming(id: string | null, intent?: BoardIntent | null): void;
   setDeleting(id: string | null, intent?: BoardIntent | null): void;
+  /** A kind change waiting for confirmation (the board's only Done column), and its intent. */
+  rekinding: { id: string; kind: ActionColumnKind } | null;
+  rekindingIntent: BoardIntent | null;
+  setRekinding(choice: { id: string; kind: ActionColumnKind } | null, intent?: BoardIntent | null): void;
   /** An intent for a control displayed or opened now, on this scope. */
   intent(columnId: string): BoardIntent;
   /** Every column write goes through the one dispatch, with the intent it carries. */
@@ -80,6 +84,7 @@ export type ColumnAdminState = {
 export function useColumnAdminState(scope: string, onError: (message: string | null) => void): ColumnAdminState {
   const [renamingOn, setRenamingOn] = useState<{ id: string; intent: BoardIntent } | null>(null);
   const [deletingOn, setDeletingOn] = useState<{ id: string; intent: BoardIntent } | null>(null);
+  const [rekindingOn, setRekindingOn] = useState<{ id: string; kind: ActionColumnKind; intent: BoardIntent } | null>(null);
   const loaded = columnsState(scope) === "loaded";
   const stands = (entry: { intent: BoardIntent } | null) =>
     Boolean(entry && loaded && boardIntentCurrent(entry.intent, scope));
@@ -92,6 +97,9 @@ export function useColumnAdminState(scope: string, onError: (message: string | n
     deletingIntent: stands(deletingOn) ? deletingOn!.intent : null,
     setRenaming: (id, given) => setRenamingOn(id === null ? null : { id, intent: given ?? intent(id) }),
     setDeleting: (id, given) => setDeletingOn(id === null ? null : { id, intent: given ?? intent(id) }),
+    rekinding: stands(rekindingOn) ? { id: rekindingOn!.id, kind: rekindingOn!.kind } : null,
+    rekindingIntent: stands(rekindingOn) ? rekindingOn!.intent : null,
+    setRekinding: (choice, given) => setRekindingOn(choice === null ? null : { ...choice, intent: given ?? intent(choice.id) }),
     intent,
     run(given, write) {
       onError(null);
@@ -189,7 +197,12 @@ export function ColumnMenu({ column, board, admin, state }: {
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>Kind: {COLUMN_KIND_LABEL[column.kind]}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              <DropdownMenuRadioGroup value={column.kind} onValueChange={(kind) => state.run(openWith, () => admin.update(column.id, { kind: kind as ActionColumnKind }))}>
+              <DropdownMenuRadioGroup value={column.kind} onValueChange={(value) => {
+                const kind = value as ActionColumnKind;
+                // The board's only Done column asks first: nothing else is re-kinded for it.
+                if (onlyDoneColumn(board, column) && kind !== "done") state.setRekinding({ id: column.id, kind }, openWith);
+                else state.run(openWith, () => admin.update(column.id, { kind }));
+              }}>
                 {COLUMN_KINDS.map((kind) => (
                   <DropdownMenuRadioItem key={kind} value={kind} disabled={fallback && kind !== "not_started"}>
                     {COLUMN_KIND_LABEL[kind]}
@@ -241,8 +254,10 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
   const [destination, setDestination] = useState(
     others.find((entry) => entry.id === board.fallback_id)?.id ?? others[0]?.id ?? "",
   );
+  const lastDone = onlyDoneColumn(board, column);
   return (
     <div className="lens-board-column-delete" role="group" aria-label={`Delete ${column.name}`}>
+      {lastDone ? <LastDoneWarning /> : null}
       <span className="lens-board-column-delete-count">{count === 1 ? "1 ticket" : `${count} tickets`}</span>
       <Select aria-label="Move its tickets to" value={destination} onChange={(event) => setDestination(event.target.value)}>
         {others.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
@@ -252,8 +267,46 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
           const confirmed = state.deletingIntent;
           state.setDeleting(null);
           state.run(confirmed, () => admin.remove(column.id, destination));
-        }}>Delete</Button>
+        }}>{lastDone ? "Delete anyway" : "Delete"}</Button>
         <Button size="sm" variant="ghost" onClick={() => state.setDeleting(null)}>Cancel</Button>
+      </span>
+    </div>
+  );
+}
+
+/** Whether this is the board's one column of the done kind (Mark done uses it). */
+function onlyDoneColumn(board: ActionColumnsResult, column: ActionColumn): boolean {
+  return column.kind === "done" && board.columns.filter((entry) => entry.kind === "done").length === 1;
+}
+
+function LastDoneWarning() {
+  return (
+    <span className="lens-board-column-warning" role="note">
+      The only Done column: without it, Mark done is unavailable.
+    </span>
+  );
+}
+
+/** Changing the kind of the board's only Done column: asked first, never replaced by another. */
+export function RekindColumnPanel({ column, board, admin, state }: {
+  column: ActionColumn;
+  board: ActionColumnsResult;
+  admin: ActionColumnsAdmin;
+  state: ColumnAdminState;
+}) {
+  const choice = state.rekinding;
+  if (!choice || choice.id !== column.id) return null;
+  return (
+    <div className="lens-board-column-delete" role="group" aria-label={`Change the kind of ${column.name}`}>
+      {onlyDoneColumn(board, column) ? <LastDoneWarning /> : null}
+      <span className="lens-board-column-delete-count">{COLUMN_KIND_LABEL[column.kind]} → {COLUMN_KIND_LABEL[choice.kind]}</span>
+      <span className="lens-board-column-delete-actions">
+        <Button size="sm" variant="destructive" onClick={() => {
+          const confirmed = state.rekindingIntent;
+          state.setRekinding(null);
+          state.run(confirmed, () => admin.update(column.id, { kind: choice.kind }));
+        }}>Change kind</Button>
+        <Button size="sm" variant="ghost" onClick={() => state.setRekinding(null)}>Cancel</Button>
       </span>
     </div>
   );

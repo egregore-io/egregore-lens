@@ -7,7 +7,7 @@
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import type { ReactNode } from "react";
-import { parseTaskDiscussion, type TaskDiscussionMessage } from "./messageThread";
+import { isDecisionDiscussion, parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
@@ -18,26 +18,41 @@ export const NEXUS_SIGNAL_KIND = "nexus_signal";
 // contain "</nexus>". Other bus messages end at the ordinary closing tag.
 const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
 
+/** One bus block starting exactly at `at` (sticky), or null. */
+export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
+  const sticky = new RegExp(NEXUS_BLOCK.source, "y");
+  sticky.lastIndex = at;
+  return sticky.exec(content);
+}
+
 export function hasNexusTag(content: string): boolean {
   return /<nexus(?![\w-])[^>]*>[\s\S]*?<\/nexus>/.test(content);
 }
 
-type NexusBlock = {
+export type NexusBlock = {
   from: string;
   kind: string;
+  scope: string;
   thread: string | null;
   id: string | null;
   body: string;
 };
 
-type Segment =
+export type NexusSegment =
   | { type: "nexus"; block: NexusBlock }
   | { type: "text"; text: string };
 
-function parseSegments(content: string): Segment[] {
-  const segments: Segment[] = [];
+/** A turn's bus blocks and the text around them, in order. */
+export function parseNexusSegments(content: string): NexusSegment[] {
+  return parseSegments(content);
+}
+
+function parseSegments(content: string): NexusSegment[] {
+  const segments: NexusSegment[] = [];
   let cursor = 0;
   NEXUS_BLOCK.lastIndex = 0;
+  // The paste envelope is removed before the row gets here (chatContract),
+  // and only when well formed; anything left is the person's own text.
   const stripWrapper = (text: string) =>
     text.replace(/<\/?nexus-batch[^>]*>/g, "").trim();
   for (const match of content.matchAll(NEXUS_BLOCK)) {
@@ -53,6 +68,7 @@ function parseSegments(content: string): Segment[] {
       block: {
         from: attrs.from ?? "?",
         kind: attrs.kind ?? "",
+        scope: attrs.scope ?? "",
         thread: attrs.thread ?? null,
         id: attrs.id ?? null,
         body: match[2]!.trim(),
@@ -95,15 +111,23 @@ function SignalSummary({ sender, children }: { sender: string; children: ReactNo
 }
 
 type OpenTaskTab = (taskRef: string, threadRef: string) => void;
+type OpenDecisionTab = (decisionRef: string, threadRef: string) => void;
 
-function DiscussionTile({ sender, message, openTask, layoutWidth }: {
+/** A task's or a decision's comment: one tile, each opening its own discussion. */
+function DiscussionTile({ sender, message, openTask, openDecision, layoutWidth }: {
   sender: string;
-  message: TaskDiscussionMessage;
+  message: DiscussionMessage;
   openTask?: OpenTaskTab;
+  openDecision?: OpenDecisionTab;
   layoutWidth?: number;
 }) {
-  const { taskRef, threadRef, content } = message;
-  const label = `Open task ${taskRef}, comment thread ${threadRef} in a side tab`;
+  const { threadRef, content } = message;
+  const decision = isDecisionDiscussion(message);
+  const subjectRef = decision ? message.decisionRef : message.taskRef;
+  const open = decision
+    ? openDecision && (() => openDecision(message.decisionRef, threadRef))
+    : openTask && (() => openTask(message.taskRef, threadRef));
+  const label = `Open ${decision ? "decision" : "task"} ${subjectRef}, comment thread ${threadRef} in a side tab`;
   return (
     <SignalTileShell
       tone="post"
@@ -115,7 +139,7 @@ function DiscussionTile({ sender, message, openTask, layoutWidth }: {
       }
       tag={
         <>
-          {openTask ? (
+          {open ? (
             <button
               type="button"
               className="nx-signal-lane-link"
@@ -123,12 +147,12 @@ function DiscussionTile({ sender, message, openTask, layoutWidth }: {
               title={label}
               onClick={(event) => {
                 event.stopPropagation();
-                openTask(taskRef, threadRef);
+                open();
               }}
             >
-              {taskRef}
+              {subjectRef}
             </button>
-          ) : taskRef}
+          ) : subjectRef}
           {" · "}{threadRef}
         </>
       }
@@ -146,8 +170,10 @@ function SignalTile({
   laneOwner,
   openSideChat,
   openTask,
+  openDecision,
 }: {
   openTask?: OpenTaskTab;
+  openDecision?: OpenDecisionTab;
   block: NexusBlock;
   when: string | null;
   layoutWidth?: number;
@@ -160,12 +186,23 @@ function SignalTile({
 }) {
   const discussion = parseTaskDiscussion(block.body);
   if (discussion) {
-    return <DiscussionTile sender={block.from} message={discussion} openTask={openTask} layoutWidth={layoutWidth} />;
+    return (
+      <DiscussionTile
+        sender={block.from}
+        message={discussion}
+        openTask={openTask}
+        openDecision={openDecision}
+        layoutWidth={layoutWidth}
+      />
+    );
   }
-  // Collapsed by default (Owner, 2026-11-22): the head names the sender.
-  // The shell (glyph, head toggle, caret button, body) is shared with the
-  // harness notice tiles.
-  const isDm = /\bdm\b/i.test(block.kind) && !block.thread;
+  // The head names the sender and the place; the message text always shows
+  // under it, as a conversation row (Owner, 2026-11-25). The envelope details
+  // (from, received) stay collapsed by default (Owner, 2026-11-22). The shell
+  // (glyph, head toggle, caret button, body) is shared with the harness
+  // notice tiles.
+  // Today's bus marks a DM by scope="dm" (kind is the sender's kind).
+  const isDm = (block.scope === "dm" || /\bdm\b/i.test(block.kind)) && !block.thread;
   const lane = block.thread ? `# ${block.thread}` : isDm ? "DM" : "post";
   const initials = block.from.slice(0, 2).toUpperCase();
   const received = [block.id, when].filter(Boolean).join(" · ");
@@ -196,7 +233,9 @@ function SignalTile({
           </button>
         </SignalSummary>
       }
-      // Same envelope rows as the opened send chip (O1).
+      preview={<AssistantMarkdown content={block.body} layoutWidth={layoutWidth} />}
+      // Same envelope rows as the opened send chip (O1), less the message
+      // text, which the preview above already shows.
       body={() => (
         <dl className="lens-tool-envelope">
           <dt>from</dt>
@@ -214,10 +253,6 @@ function SignalTile({
               </button>
             </span>
           </dd>
-          <dt>msg</dt>
-          <dd className="lens-tool-envelope-msg">
-            <AssistantMarkdown content={block.body} layoutWidth={layoutWidth} />
-          </dd>
           {received ? (
             <>
               <dt>recvd</dt>
@@ -230,6 +265,29 @@ function SignalTile({
   );
 }
 
+/** The comment a projected row carries (chatContract's `taskDiscussion` or `decisionDiscussion`). */
+function discussionOf(
+  metadata: SpecialChatRowRendererProps["metadata"],
+  content: string,
+): { sender: string; message: DiscussionMessage } | null {
+  const text = (record: object, key: string) => {
+    const value = (record as Record<string, unknown>)[key];
+    return typeof value === "string" ? value : null;
+  };
+  for (const [key, refKey] of [["taskDiscussion", "taskRef"], ["decisionDiscussion", "decisionRef"]] as const) {
+    const value = metadata?.[key];
+    if (!value || typeof value !== "object") continue;
+    const ref = text(value, refKey);
+    const threadRef = text(value, "threadRef");
+    if (!ref || !threadRef) continue;
+    const message: DiscussionMessage = refKey === "taskRef"
+      ? { taskRef: ref, threadRef, content }
+      : { decisionRef: ref, threadRef, content };
+    return { sender: text(value, "sender") ?? "?", message };
+  }
+  return null;
+}
+
 export function makeNexusSignalTurn(
   openSideChat?: (
     mode: "thread" | "session" | "dm",
@@ -237,6 +295,7 @@ export function makeNexusSignalTurn(
     me?: string,
   ) => void,
   openTask?: OpenTaskTab,
+  openDecision?: OpenDecisionTab,
 ) {
   return function NexusSignalTurn({
     content,
@@ -244,19 +303,15 @@ export function makeNexusSignalTurn(
     timestamp,
     metadata,
   }: SpecialChatRowRendererProps) {
-    const discussion = metadata?.taskDiscussion;
-    if (
-      discussion && typeof discussion === "object" &&
-      "taskRef" in discussion && typeof discussion.taskRef === "string" &&
-      "threadRef" in discussion && typeof discussion.threadRef === "string"
-    ) {
-      const sender = "sender" in discussion && typeof discussion.sender === "string" ? discussion.sender : "?";
+    const discussion = discussionOf(metadata, content);
+    if (discussion) {
       return (
         <div className="nx-signal-turn u-stack u-min-w-0" data-testid="nexus-signal">
           <DiscussionTile
-            sender={sender}
-            message={{ taskRef: discussion.taskRef, threadRef: discussion.threadRef, content }}
+            sender={discussion.sender}
+            message={discussion.message}
             openTask={openTask}
+            openDecision={openDecision}
             layoutWidth={layoutWidth}
           />
         </div>
@@ -290,6 +345,7 @@ export function makeNexusSignalTurn(
               laneOwner={laneOwner}
               openSideChat={openSideChat}
               openTask={openTask}
+              openDecision={openDecision}
             />
           ),
         )}

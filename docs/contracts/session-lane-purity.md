@@ -22,6 +22,60 @@ renderKind inside a `presentation: "conversation"` lane. The LAW is amended:
 
 I1 below is superseded accordingly; I2 stands. Ratifier (liv) notified.
 
+## 0.b Amendment — the lane inbox (Owner, 2026-11-25, card T-248)
+
+Owner: "nexus comments come as tool chips; I don't want it to look like a
+tool chip, instead we put it in something like an inbox". This supersedes
+0.a for the turns Nexus DELIVERS into an agent's session lane:
+
+- A delivered turn is an input row whose text, once the paste envelope is
+  removed, IS the daemon's envelope (a `<nexus-batch>` wrapper, or nothing
+  but `<nexus …>` elements), anchored at its start; text after it counts as
+  the person's own only on a new line. A harness notice, or any row that
+  merely mentions a tag (prose, a code block, a quote, the agent's own text),
+  is not one and stays whole as written. One classification
+  (`sessionDelivery`) feeds both the conversation and the inbox. A delivered
+  turn is no longer drawn as a D5 signal tile, nor as any row: no pill,
+  icon or line in the conversation (Owner, 2026-11-25). Where it arrived is
+  a quiet mark in the gutter right of the conversation column, level with
+  the message row that follows it (the sender's 14 px avatar, a tiny count
+  when more than one): an overlay of the inbox that adds no height to the
+  rows, hidden when the gutter has no room; hover peeks inside the gutter,
+  click opens the inbox at that item, and the inbox item can show its place
+  in the conversation (a brief mark). Text typed after a paste stays the
+  person's own row. The transcript's messages keep the turn as it came.
+- The inbox floats over the conversation as an OVERLAY (the chat panel's
+  `overlays` slot), never lane chrome and never a composer add-on, so I2
+  stands: `addOns.custom` stays empty. It takes no width, never covers the
+  composer or the scroll bar, and splits what Nexus delivered into DIRECT
+  MESSAGES (DMs to the agent), CHANNELS (posts in channels it received,
+  each marked with its channel) and NOTIFICATIONS (everything else;
+  `kind="notification"` decides before `scope`), each with its own count
+  and tab (Owner, 2026-11-25: channel posts are not DMs).
+- The agent program's own events (a task notification, a subagent's
+  report) are not Nexus deliveries: they stay in the conversation as
+  harness notice rows. A subagent's report is folded by default (D-45):
+  which subagent, that it reported, when; its text one click away, never
+  drawn as the person's text.
+- An agent's own text quoting a bus block keeps the D5 signal tile;
+  channels and DMs are unchanged.
+- Keys: Alt+I opens and closes the inbox from the lane, never from a place
+  that types or keeps its own keys (input, textarea, select, editable or
+  editor surface, another dialog); Esc closes it only when the inbox has
+  focus or focus was left on nothing with no other layer open.
+- Read state is per viewer (Gateway and proved local operator), kept beside
+  the rail unread marks (`rail-read-marks.sqlite3`; commands
+  `nexus.inbox_marks`, `nexus.inbox_seen`) and survives a restart.
+
+Pins: /home/developer/Projects/egregore-project/egregore-lens-inbox/plugins/lens.nexus/ui/laneInbox.test.ts
+(classification, counts, read state, held and failed),
+laneInboxLandings.test.ts (a delivery draws no row; where it arrived),
+LaneInbox.test.tsx (tab, peek, panel, focus, narrow, the gutter mark),
+laneInboxReads.test.ts and lens_nexus_plugin/tests/test_lane_inbox_read_marks.py
+(persistence), tests/browser/lane-inbox.mjs (Chromium: nothing overlaps the
+composer or the scroll bar at narrow and wide lane widths; marks sit in the
+gutter and add no height; the failed-delivery dot; a folded builder's report).
+
 ## 0. Decision — what owns this seam
 
 The chat contract derivation owns lane purity. A conversation surface whose

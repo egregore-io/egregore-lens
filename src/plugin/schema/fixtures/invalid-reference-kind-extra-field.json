@@ -1,0 +1,24 @@
+{
+  "name": "invalid-reference-kind-extra-field",
+  "folder": "lens.badrefextra",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrefextra",
+    "contributes.referenceKinds[0].pattern",
+    "extra fields are not allowed"
+  ],
+  "raw": {
+    "id": "lens.badrefextra",
+    "name": "Reference kind with a pattern",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "conversation", "label": "Conversation", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "conversation", "pattern": "@\\w+" }
+      ]
+    },
+    "capabilities": []
+  }
+}

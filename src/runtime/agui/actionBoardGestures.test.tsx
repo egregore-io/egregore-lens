@@ -86,6 +86,11 @@ function install(overrides: Record<string, unknown> = {}) {
 const list = { view: "list", projectId: "p1", project: "Project One" };
 const kanban = { view: "kanban", projectId: "p1", project: "Project One" };
 
+// Done starts folded in the List view; open it so its rows can be read.
+function unfoldAll(): void {
+  for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
+}
+
 beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
@@ -121,7 +126,7 @@ describe("an intent never outlives its visit", () => {
     install({update,listColumns:async(scope:string)=>builtInColumns(scope)});
     render(<GlobalBoard initial={list}/>);
     await flush();
-    const button=await screen.findByRole("button",{name:"Reopen Wire it"});
+    const button=await waitFor(()=>{ unfoldAll(); return screen.getByRole("button",{name:"Reopen Wire it"}); });
     act(()=>{__actionColumnsTest.publish({...builtInColumns("p1"),fallback_id:"backlog"});fireEvent.click(button)});
     await flush();
     expect(update.mock.calls.map(([,patch])=>patch.status)).not.toContain("todo");
@@ -266,6 +271,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button",{name:"Edit"}));
+    fireEvent.click(screen.getByRole("button",{name:"More fields"})); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab",{name:"More"}));
     fireEvent.click(screen.getByRole("button",{name:"Delete"}));
     await screen.findByRole("button",{name:"Delete task and 1 comment thread"});
@@ -298,6 +304,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "More" }));
     const remove = await screen.findByRole("button", { name: "Delete" });
     const deleteB = vi.fn(async () => undefined);
@@ -372,6 +379,7 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited in P1" } });
     const { updateActionBoardItem } = await import("@/ui/extensions/action-board/actionBoardStore");
@@ -388,6 +396,7 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited here" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });

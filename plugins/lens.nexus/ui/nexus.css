@@ -2486,6 +2486,20 @@
   padding: var(--lens-space-2, 8px) calc(var(--lens-space-2, 8px) + 2px);
 }
 
+/* A message's own text, readable without opening the tile; the opened
+   body below it holds the envelope details. */
+.nx-signal-preview {
+  border-top: 1px solid
+    color-mix(
+      in srgb,
+      var(--lens-border-subtle, rgba(255, 255, 255, 0.04)) 40%,
+      transparent
+    );
+  padding: var(--lens-space-2, 8px) calc(var(--lens-space-2, 8px) + 2px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Markdown renders real block elements — pre-wrap belongs to plain-text
    payloads only, and the msg cell here holds rich markdown. */
 .nx-signal-body .lens-tool-envelope-msg {
@@ -2737,6 +2751,35 @@ button.nx-project-link-main:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Unread since the operator last looked: a small accent count pill when the
+   count is exact, an accent dot when it is not. Sits at the row's end, before
+   the member count or presence; no mark at all when unread is not known. */
+.nx-project-unread {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-accent, #2563eb);
+  color: var(--lens-text-on-accent, #ffffff);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.nx-project-unread[data-kind="count"] {
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding-inline: var(--lens-space-1);
+}
+
+.nx-project-unread[data-kind="dot"] {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+
 /* Presence: a filled dot for online, a ring for offline, faint when it
    cannot be established, amber when the link needs relinking. */
 .nx-project-presence {
@@ -2789,12 +2832,133 @@ button.nx-project-link-main:focus-visible {
   font-size: var(--lens-text-sm);
 }
 
+/* Project Nexus tab (C35 "Project tab"): visual hub over linked channels and agents. */
+.nx-project-hub {
+  display: grid;
+  gap: var(--lens-space-4);
+}
+
+.nx-project-hub-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-bg-secondary);
+}
+
+.nx-project-hub-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-4);
+  font-size: var(--lens-text-sm);
+  color: var(--lens-text-secondary);
+}
+
+.nx-project-hub-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  font-weight: 500;
+  color: var(--lens-text-primary);
+}
+
+.nx-project-hub-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--lens-space-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-project-hub-stat strong {
+  color: var(--lens-text-primary);
+  font-weight: 600;
+}
+
+.nx-project-hub-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.nx-project-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: var(--lens-space-4);
+  align-items: start;
+}
+
+.nx-project-hub-card {
+  display: grid;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  padding: var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-bg-secondary);
+}
+
+.nx-project-hub-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+}
+
+.nx-project-hub-count {
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-project-hub-row-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.nx-project-hub-row-top {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.nx-project-hub-work {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-project-harness {
+  flex: none;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-tertiary);
+  padding-inline: var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  line-height: var(--lens-line-tight);
+}
+
 .nx-project-picker {
+  /* Beside the + (T-201): the room below the button when it was pressed
+     (set inline when usable), never more than the window allows now. */
+  --nx-picker-height: min(var(--nx-picker-room, 100vh), var(--radix-popover-content-available-height));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   width: min(18rem, var(--radix-popover-content-available-width));
-  max-height: var(--radix-popover-content-available-height);
+  max-height: var(--nx-picker-height);
   padding: var(--lens-space-2);
   gap: var(--lens-space-2);
 }
@@ -2834,7 +2998,7 @@ button.nx-project-link-main:focus-visible {
 
 .nx-project-picker-rows {
   min-height: 0;
-  max-height: clamp(0rem, calc((var(--radix-popover-content-available-height) - 8rem) / 2), 12rem);
+  max-height: clamp(0rem, calc((var(--nx-picker-height) - 8rem) / 2), 12rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -2885,11 +3049,12 @@ button.nx-project-link-main:focus-visible {
 }
 
 /* The same view in the Projects bar, under Fleet (the host's
-   .lens-rail-agents-channels): the bar's row size and section labels. The
-   agents sit straight under FLEET; Channels reads as the bar's next label. */
+   .lens-rail-agents-channels): the bar's row size and section labels.
+   Channels come first and sit straight under FLEET; Agents reads as the
+   bar's next label. */
 .lens-rail-agents-channels .nx-project { gap: 0; }
 .lens-rail-agents-channels .nx-project-section { max-width: none; gap: 0; }
-.lens-rail-agents-channels .nx-project-section[aria-label="Linked agents"] > .nx-project-section-title { display: none; }
+.lens-rail-agents-channels .nx-project-section[aria-label="Linked channels"] > .nx-project-section-title { padding-top: var(--lens-space-1); }
 .lens-rail-agents-channels .nx-project-section-title {
   padding: var(--lens-space-4) var(--lens-space-1) var(--lens-space-1);
   color: var(--lens-text-muted);

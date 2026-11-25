@@ -65,6 +65,47 @@ export const lensCodeTheme = EditorView.theme({
     backgroundColor: "var(--lens-bg-tertiary)",
     color: "var(--lens-text-muted)",
   },
+  ".cm-vim-panel": {
+    backgroundColor: "var(--lens-bg-secondary)",
+    color: "var(--lens-text-secondary)",
+    borderTop: "var(--lens-border-width) solid var(--lens-border-subtle)",
+    fontFamily: "var(--lens-font-code)",
+    fontSize: "var(--lens-text-xs)",
+    padding: "var(--lens-space-1) var(--lens-space-3)",
+    display: "flex",
+    alignItems: "center",
+    gap: "var(--lens-space-2)",
+    minHeight: "1.6em",
+  },
+  ".cm-vim-panel input": {
+    backgroundColor: "transparent",
+    color: "var(--lens-text-primary)",
+    caretColor: "var(--lens-text-primary)",
+    fontFamily: "var(--lens-font-code)",
+    fontSize: "var(--lens-text-xs)",
+    border: "none",
+    outline: "none",
+    flex: "1",
+  },
+  ".cm-vimMode .cm-fat-cursor": {
+    backgroundColor: "var(--lens-accent)",
+    color: "var(--lens-bg-primary)",
+    border: "none",
+    whiteSpace: "pre",
+  },
+  "&:not(.cm-focused) .cm-vimMode .cm-fat-cursor": {
+    backgroundColor: "transparent",
+    outline: "var(--lens-border-width) solid var(--lens-accent)",
+    color: "transparent",
+  },
+  ".code-editor-vim-status": {
+    backgroundColor: "var(--lens-bg-secondary)",
+    color: "var(--lens-danger)",
+    borderTop: "var(--lens-border-width) solid var(--lens-border-subtle)",
+    fontFamily: "var(--lens-font-code)",
+    fontSize: "var(--lens-text-xs)",
+    padding: "var(--lens-space-1) var(--lens-space-3)",
+  },
 });
 
 export const lensHighlightStyle = HighlightStyle.define([

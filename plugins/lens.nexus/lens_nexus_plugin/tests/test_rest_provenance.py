@@ -25,6 +25,7 @@ import httpx
 from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import (
+    NexusDmHistoryArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusLoginArgs,
@@ -161,7 +162,7 @@ def test_dm_history_records_row(monkeypatch, tmp_path):
     backend = _backend(monkeypatch)
     _mock_async_client(monkeypatch, _handler)
 
-    _run(backend.dm_history(NexusHistoryArgs(name="Prism"), object()))
+    _run(backend.dm_history(NexusDmHistoryArgs(name="Prism"), object()))
 
     row = _row_for(tmp_path, "/api/v1/dms/Prism/history")
     assert row["authenticated"] is True
@@ -174,7 +175,7 @@ def test_dm_history_view_as_records_authenticated_false(monkeypatch, tmp_path):
     backend = _backend(monkeypatch)
     _mock_async_client(monkeypatch, _handler)
 
-    _run(backend.dm_history(NexusHistoryArgs(name="osprey", me="harbor"), object()))
+    _run(backend.dm_history(NexusDmHistoryArgs(name="osprey", me="harbor"), object()))
 
     row = _row_for(tmp_path, "/api/v1/dms/osprey/history")
     assert row["authenticated"] is False

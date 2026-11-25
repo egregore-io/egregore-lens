@@ -24,9 +24,24 @@ from lens.schemas import (
     ActionColumnsResult,
     ActionColumnUpdateArgs,
     ActionItem,
+    ActionItemAssociationsListArgs,
+    ActionItemAssociationsResult,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
+    ActionItemDocument,
+    ActionItemDocumentAddArgs,
+    ActionItemDocumentImageResult,
+    ActionItemDocumentReadImageArgs,
+    ActionItemDocumentRemoveArgs,
+    ActionItemLink,
+    ActionItemLinkAddArgs,
+    ActionItemLinkRemoveArgs,
+    ActionItemLinkUpdateArgs,
+    ActionItemUpdate,
+    ActionItemUpdateAddArgs,
     ActionItemUpdateArgs,
+    ActionItemUpdatesListArgs,
+    ActionItemUpdatesListResult,
     ActionItemsListResult,
     ActionTrack,
     ActionTrackCreateArgs,
@@ -44,6 +59,8 @@ from lens.schemas import (
     CreateProjectArgs,
     GetProjectArgs,
     Project,
+    ProjectActivityListArgs,
+    ProjectActivityListResult,
     ProjectDashboardLayoutArgs,
     ProjectDashboardLayoutResult,
     ProjectDashboardLayoutWriteArgs,
@@ -354,6 +371,82 @@ class ProjectsService(CommandService):
         from lens.domains.projects.action_items import action_item_delete_impl
         return await action_item_delete_impl(body, app_handle)
 
+    @register_command
+    async def action_item_updates_list(
+        self, body: ActionItemUpdatesListArgs, app_handle: "AppHandle"
+    ) -> ActionItemUpdatesListResult:
+        """wire: projects.action_item_updates_list"""
+        from lens.domains.projects.action_item_updates import action_item_updates_list_impl
+        return await action_item_updates_list_impl(body, app_handle)
+
+    @register_command
+    async def action_item_update_add(
+        self, body: ActionItemUpdateAddArgs, app_handle: "AppHandle"
+    ) -> ActionItemUpdate:
+        """wire: projects.action_item_update_add"""
+        from lens.domains.projects.action_item_updates import action_item_update_add_impl
+        return await action_item_update_add_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Action item associations (documents & ticket links)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_item_associations_list(
+        self, body: ActionItemAssociationsListArgs, app_handle: "AppHandle"
+    ) -> ActionItemAssociationsResult:
+        """wire: projects.action_item_associations_list"""
+        from lens.domains.projects.action_item_associations import action_item_associations_list_impl
+        return await action_item_associations_list_impl(body, app_handle)
+
+    @register_command
+    async def action_item_document_add(
+        self, body: ActionItemDocumentAddArgs, app_handle: "AppHandle"
+    ) -> ActionItemDocument:
+        """wire: projects.action_item_document_add"""
+        from lens.domains.projects.action_item_associations import action_item_document_add_impl
+        return await action_item_document_add_impl(body, app_handle)
+
+    @register_command
+    async def action_item_document_remove(
+        self, body: ActionItemDocumentRemoveArgs, app_handle: "AppHandle"
+    ) -> bool:
+        """wire: projects.action_item_document_remove"""
+        from lens.domains.projects.action_item_associations import action_item_document_remove_impl
+        return await action_item_document_remove_impl(body, app_handle)
+
+    @register_command
+    async def action_item_document_read_image(
+        self, body: ActionItemDocumentReadImageArgs, app_handle: "AppHandle"
+    ) -> ActionItemDocumentImageResult:
+        """wire: projects.action_item_document_read_image"""
+        from lens.domains.projects.action_item_associations import action_item_document_read_image_impl
+        return await action_item_document_read_image_impl(body, app_handle)
+
+    @register_command
+    async def action_item_link_add(
+        self, body: ActionItemLinkAddArgs, app_handle: "AppHandle"
+    ) -> ActionItemLink:
+        """wire: projects.action_item_link_add"""
+        from lens.domains.projects.action_item_associations import action_item_link_add_impl
+        return await action_item_link_add_impl(body, app_handle)
+
+    @register_command
+    async def action_item_link_update(
+        self, body: ActionItemLinkUpdateArgs, app_handle: "AppHandle"
+    ) -> ActionItemLink:
+        """wire: projects.action_item_link_update"""
+        from lens.domains.projects.action_item_associations import action_item_link_update_impl
+        return await action_item_link_update_impl(body, app_handle)
+
+    @register_command
+    async def action_item_link_remove(
+        self, body: ActionItemLinkRemoveArgs, app_handle: "AppHandle"
+    ) -> bool:
+        """wire: projects.action_item_link_remove"""
+        from lens.domains.projects.action_item_associations import action_item_link_remove_impl
+        return await action_item_link_remove_impl(body, app_handle)
+
     # ------------------------------------------------------------------
     # Action Board tracks
     # ------------------------------------------------------------------
@@ -478,3 +571,11 @@ class ProjectsService(CommandService):
         """wire: projects.ref_lookup"""
         from lens.domains.projects.refs import ref_lookup_impl
         return await ref_lookup_impl(body, app_handle)
+
+    @register_command
+    async def project_activity_list(
+        self, body: ProjectActivityListArgs, app_handle: "AppHandle"
+    ) -> ProjectActivityListResult:
+        """wire: projects.project_activity_list"""
+        from lens.domains.projects.project_activity import project_activity_list_impl
+        return await project_activity_list_impl(body, app_handle)

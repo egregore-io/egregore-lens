@@ -29,10 +29,10 @@ describe("Electron scoped artifact server registry", () => {
       lensPort: 17631,
       projectPort: 17632,
     });
-    registry.registerRoot("project", root);
+    const reg = registry.registerRoot("project", root);
 
     expect(registry.urlForPath("project", inside)).toBe(
-      `http://127.0.0.1:17632/files/${encodeURIComponent(await realpath(inside))}`,
+      `http://127.0.0.1:17632/${reg.token}/files/${encodeURIComponent(await realpath(inside))}`,
     );
     expect(() => registry.urlForPath("project", outside)).toThrow(
       "Artifact path is outside registered project roots.",
@@ -64,6 +64,7 @@ describe("Electron scoped artifact server registry", () => {
       const denied = await fetch(url, {
         headers: { Origin: "http://evil.localhost:1421" },
       });
+      expect(denied.status).toBe(403);
       expect(denied.headers.get("access-control-allow-origin")).toBeNull();
     } finally {
       await registry.stop("project");

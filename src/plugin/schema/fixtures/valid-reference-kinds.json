@@ -1,0 +1,21 @@
+{
+  "name": "valid-reference-kinds",
+  "folder": "lens.validrefs",
+  "valid": true,
+  "raw": {
+    "id": "lens.validrefs",
+    "name": "Valid references",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "conversation", "label": "Conversation", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "conversation" },
+        { "id": "channel", "title": "Channel", "grammar": "hash-name", "surface": "conversation" },
+        { "id": "message", "title": "Message", "grammar": "prefixed-hex", "prefix": "m_", "surface": "conversation" }
+      ]
+    },
+    "capabilities": []
+  }
+}

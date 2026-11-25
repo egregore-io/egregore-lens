@@ -25,6 +25,7 @@ import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { ChatPanel } from "./ChatPanel";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
+import { afterEditorKeyHandled } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 
 type FloatingChatWindowProps = {
   target: FleetChatSessionTarget;
@@ -81,13 +82,19 @@ export function FloatingChatWindow({
   // listener, regardless of registration order. stopImmediatePropagation then
   // prevents any remaining capture AND the subsequent bubble listeners from
   // firing, making the ordering unconditionally safe.
+  //
+  // Except for an Escape aimed at a Lens editor with the editor preview on
+  // (§6c R4): the editor has it first (vim leaving Insert mode, Find closing,
+  // a selection collapsing), and the window closes only on an Escape the
+  // editor left unconsumed, which is then consumed so the takeover exit does
+  // not also act on it.
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        event.stopImmediatePropagation();
-        event.preventDefault();
-        onClose();
-      }
+      if (event.key !== "Escape") return;
+      if (afterEditorKeyHandled(event, onClose)) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      onClose();
     }
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);

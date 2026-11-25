@@ -248,15 +248,15 @@ async def test_dismiss_persists_exact_source_without_upstream_mutation(tmp_path,
     assert args_type is not None, "dismissal needs a typed durable plugin command"
     args = args_type(name="Claude", agentId="a", sessionId="s", gateway=gateway,
         sourceGeneration=client.sessions.source_generation,
-        commandId="original", clientMessageId="original")
+        commandId="original", clientMessageId="original", evidence="unconfirmed")
     result = await backend.queue_dismiss(args, None)
-    assert result.model_dump(by_alias=True)["dismissed"] == [{"commandId": "original", "clientMessageId": "original"}]
+    assert result.model_dump(by_alias=True)["dismissed"] == [{"commandId": "original", "clientMessageId": "original", "evidence": "unconfirmed"}]
     restarted, _ = make_backend(tmp_path)
     async def missing(*a, **k):
         return QueueSnapshot(target="Claude", sessionId="s", seq=9, revision=9, commands=[])
     monkeypatch.setattr(SessionsResource, "queue_snapshot", missing)
     result = await restarted.submission_recovery(NexusSubmissionRecoveryArgs(name="Claude", agentId="a", sessionId="s", gateway=gateway), None)
-    assert result.model_dump(by_alias=True)["dismissed"] == [{"commandId": "original", "clientMessageId": "original"}]
+    assert result.model_dump(by_alias=True)["dismissed"] == [{"commandId": "original", "clientMessageId": "original", "evidence": "unconfirmed"}]
     assert len(journal.pending(scope, "a", "s")) == 1
     values["bearer"] = "changed"
     with pytest.raises(Exception, match="source changed"):
@@ -333,7 +333,7 @@ async def test_dismiss_storage_failure_does_not_report_success(tmp_path):
     with pytest.raises(Exception):
         await backend.queue_dismiss(NexusQueueDismissArgs(name="Claude", agentId="a", sessionId="s",
             gateway=client.configured_gateway, sourceGeneration=client.sessions.source_generation,
-            commandId="original"), None)
+            commandId="original", evidence="unconfirmed"), None)
 
 
 @pytest.mark.asyncio
@@ -343,7 +343,8 @@ async def test_recovery_restores_nonjournal_viewport_dismissals_in_exact_scope(t
     client = await backend._nexus()
     gateway = client.configured_gateway
     await backend.queue_dismiss(NexusQueueDismissArgs(name="Claude", agentId="a", sessionId="s",
-        gateway=gateway, sourceGeneration=client.sessions.source_generation, commandId="terminal"), None)
+        gateway=gateway, sourceGeneration=client.sessions.source_generation, commandId="terminal",
+        evidence="unconfirmed"), None)
     restarted, _ = make_backend(tmp_path)
     args = dict(name="Claude", agentId="a", sessionId="s", gateway=gateway,
                 queueEntries=[{"commandId": "terminal"}, {"commandId": "unrelated"}])

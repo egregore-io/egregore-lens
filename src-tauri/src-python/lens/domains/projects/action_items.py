@@ -26,6 +26,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.domains.comments import lifecycle
 from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
 from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
@@ -130,6 +131,10 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["status"] = _stored_status(item.get("status"))
     # Output only (the served projection); never stored.
     item.pop("statusRaw", None)
+    for derived_key in ("blocked", "blockedByCount", "blockedByRefs", "documentCount", "linkCount"):
+        item.pop(derived_key, None)
+    item.pop("latestUpdate", None)
+    item.pop("updateCount", None)
     priority = str(item.get("priority") or "").strip()
     item["priority"] = priority if priority in _ACTION_PRIORITIES else "medium"
     assignee = item.get("assignee")
@@ -183,6 +188,17 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["createdAt"] = item.get("createdAt") if isinstance(item.get("createdAt"), int) else now
     item["updatedAt"] = item.get("updatedAt") if isinstance(item.get("updatedAt"), int) else now
     item["completedAt"] = item.get("completedAt") if isinstance(item.get("completedAt"), int) else None
+    # When the item last changed column ("time in status"). Owned by the
+    # store: stamped on create and on every write that changes the column
+    # (``_status_after_update``, the column rewrites). A row stored before
+    # the field existed reads it from its best stored time: when it was done
+    # (exact for a finished ticket), else its last write (the latest moment
+    # its column could have changed, so its time in status is never
+    # overstated). The next write stores that value.
+    changed = item.get("statusChangedAt")
+    if not isinstance(changed, int) or isinstance(changed, bool):
+        changed = item["completedAt"] if item["completedAt"] is not None else item["updatedAt"]
+    item["statusChangedAt"] = changed
     # The display alias lives only in the ref_number column, never in item_json.
     item.pop("ref", None)
     return item
@@ -373,15 +389,22 @@ def _stored_item(row: Any) -> dict[str, Any]:
 def _patch_stored_item(conn: Any, row_id: str, payload: dict[str, Any], fields: dict[str, Any]) -> None:
     """Write only `fields` into a stored item and their SQL mirrors; every other byte of
     the item is kept (a bulk write owns its fields, nothing else)."""
+    if not isinstance(payload.get("statusChangedAt"), int) and "statusChangedAt" not in fields:
+        # A row from before the field: its time in status is fixed from the
+        # times it has NOW, before this write moves its last-write time.
+        fields = {**fields, "statusChangedAt": _normalize_action_item_dict(payload)["statusChangedAt"]}
     payload = {**payload, **fields}
-    mirrors = {"status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id"}
+    mirrors = {
+        "status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id",
+        "statusChangedAt": "status_changed_at",
+    }
     sets = ["item_json = ?"]
     values: list[Any] = [_json_text(payload)]
     for key, column in mirrors.items():
         if key not in fields:
             continue
         value = fields[key]
-        if key in ("completedAt", "updatedAt"):
+        if key in ("completedAt", "updatedAt", "statusChangedAt"):
             value = float(value) / 1000 if isinstance(value, int) else None
         sets.append(f"{column} = ?")
         values.append(value)
@@ -437,9 +460,10 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             id, title, description, status, priority,
             assignee_json, acceptance_criteria, origin_json, parent_id,
             project_id, repo, metadata_json, item_json,
-            created_at, updated_at, completed_at, track_id, ref_number
+            created_at, updated_at, completed_at, track_id, ref_number,
+            status_changed_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -455,7 +479,8 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             item_json = excluded.item_json,
             updated_at = excluded.updated_at,
             completed_at = excluded.completed_at,
-            track_id = excluded.track_id
+            track_id = excluded.track_id,
+            status_changed_at = excluded.status_changed_at
         """,
         (
             item["id"],
@@ -476,6 +501,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             float(completed) / 1000 if isinstance(completed, int) else None,
             item["trackId"],
             ref_number,
+            float(item["statusChangedAt"]) / 1000,
         ),
     )
     return ref_number
@@ -486,14 +512,23 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    # Items and the columns that serve them come from one snapshot: a column
-    # write between the two reads can never mix states.
+    from lens.domains.projects.action_item_associations import attach_item_association_summaries
+    from lens.domains.projects.action_item_updates import batch_update_summaries
+
+    # Items, columns, and update summaries come from one snapshot: a concurrent
+    # write between reads can never mix states.
     with _read_connection() as conn, _snapshot(conn):
         rows = conn.execute(
             "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
         columns = ColumnsCache(conn)
-        items = [served_item(columns, _action_item_from_row(row)) for row in rows]
+        summaries = batch_update_summaries(conn)
+        items = []
+        for row in rows:
+            served = served_item(columns, _action_item_from_row(row))
+            latest, count = summaries.get(served.id, (None, 0))
+            items.append(served.model_copy(update={"latestUpdate": latest, "updateCount": count}))
+        items = attach_item_association_summaries(conn, columns, items)
     return ActionItemsListResult(items=items)
 
 
@@ -525,6 +560,8 @@ async def action_item_create_impl(
         item["completedAt"] = completion_after(
             None, scope.kind_of(item["status"]), None, item.get("completedAt"), item["updatedAt"]
         )
+        # Its time in status starts now: a caller's value is never taken.
+        item["statusChangedAt"] = item["updatedAt"]
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
@@ -581,6 +618,9 @@ def _status_after_update(
             item["status"] = kept
     new_served = new_scope.serve(item["status"])
     new_kind = new_scope.kind_of(new_served)
+    # Time in status restarts only when the column the ticket shows changes
+    # (a move that keeps its column, or any other edit, keeps it).
+    item["statusChangedAt"] = now_ms if new_served != old_served else previous["statusChangedAt"]
     item["completedAt"] = completion_after(
         old_kind, new_kind, previous.get("completedAt"), patch.get("completedAt"), now_ms
     )
@@ -616,6 +656,8 @@ async def action_item_update_impl(
             raise ActionItemProjectMismatchError(action_id)
         patch = dict(body.patch or {})
         patch.pop("statusRaw", None)
+        # Owned by the store: a client's echo (it sends whole items) is never a request.
+        patch.pop("statusChangedAt", None)
         patch["id"] = action_id
         patch["updatedAt"] = int(time.time() * 1000)
         item = _normalize_action_item_dict({**previous, **patch})
@@ -623,8 +665,31 @@ async def action_item_update_impl(
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         parent_report = _parent_after_update(conn, previous, patch, item)
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
+        was_terminal = lifecycle.is_terminal(conn, "task", action_id)
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
+        from lens.domains.projects.action_item_updates import batch_update_summaries, record_auto_updates
+
+        old_served_status = columns.get(item_scope(previous)).serve(previous["status"])
+        old_assignee_id = str((previous.get("assignee") or {}).get("id") or "")
+        new_assignee_id = str((item.get("assignee") or {}).get("id") or "")
+        record_auto_updates(
+            conn,
+            item_id=action_id,
+            old_status=old_served_status,
+            new_status=served.status,
+            old_assignee_id=old_assignee_id,
+            new_assignee_id=new_assignee_id,
+            now_s=float(patch["updatedAt"]) / 1000.0,
+        )
+        latest, count = batch_update_summaries(conn, [action_id]).get(action_id, (None, 0))
+        served = served.model_copy(update={"latestUpdate": latest, "updateCount": count})
+        from lens.domains.projects.action_item_associations import attach_item_association_summaries
+        served = attach_item_association_summaries(conn, columns, [served])[0]
+        # Done or dropped closes the ticket's open discussions in this write.
+        closed = lifecycle.Closed()
+        lifecycle.close_for_subject(conn, "task", action_id, was_terminal, closed)
+    lifecycle.announce(app_handle, closed)
     emit_change(
         app_handle,
         "action_items_changed",
@@ -693,6 +758,9 @@ async def action_item_delete_impl(
         if _subtask_count(conn, action_id):
             raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")
         threads_deleted = _delete_task_threads(conn, action_id, body.delete_threads)
+        from lens.domains.projects.action_item_associations import delete_item_associations
+        delete_item_associations(conn, action_id)
+        conn.execute("DELETE FROM action_item_updates WHERE item_id = ?", (action_id,))
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
     payload: dict[str, Any] = {"id": action_id, "deleted": True}
     if threads_deleted:

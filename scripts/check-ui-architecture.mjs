@@ -103,6 +103,19 @@ const checks = [
       /egregore-lens\.workbench-windows\.v1/,
     ],
   },
+  {
+    // C42: No raw CodeMirror/Lezer/codemirror-vim imports in plugin UI or @lens/plugin barrel.
+    name: "plugins must not import CodeMirror, Lezer, or codemirror-vim directly",
+    root: "plugins",
+    deny: [
+      /from\s+["']@codemirror\//,
+      /from\s+["']@lezer\//,
+      /from\s+["']@replit\/codemirror-vim/,
+      /import\s*\(\s*["']@codemirror\//,
+      /import\s*\(\s*["']@lezer\//,
+      /import\s*\(\s*["']@replit\/codemirror-vim/,
+    ],
+  },
 ];
 
 const failures = [];

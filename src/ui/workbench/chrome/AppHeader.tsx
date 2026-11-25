@@ -1,6 +1,8 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   type ComponentType,
   type CSSProperties,
   type SVGProps,
@@ -664,8 +666,15 @@ function HeaderEditorTabs({
   /** ⓘ is selectable only while a session owns the main region. */
   sessionAvailable?: boolean;
 }) {
+  // The active tab is always in view: a tab opened past the strip's edge
+  // (a ticket opened from the board) is scrolled to, never hidden.
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]:not([aria-label="Session"])')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeId, panes.length]);
   return (
-    <div className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}>
+    <div ref={strip} className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}>
       <Button
         aria-selected={exclusive ? undefined : sessionActive}
         aria-label="Session"

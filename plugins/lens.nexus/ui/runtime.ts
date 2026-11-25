@@ -6,6 +6,8 @@ import { NexusStore } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
+import { RailUnreadTracker } from "./railUnread";
+import { LaneInboxReads } from "./laneInboxReads";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -24,6 +26,14 @@ import {
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
 import { isLivePresence, type NexusMember } from "./model";
+import {
+  CHANNEL_WINDOW,
+  ChannelLanes,
+  type ChannelBeforeAnswer,
+  type ChannelEntry,
+  type ChannelLaneIo,
+  type ChannelSyncAnswer,
+} from "./channelHistoryLane";
 import {
   EMPTY_SESSION_MODEL_SNAPSHOT,
   NexusSessionModelState,
@@ -159,6 +169,8 @@ type HistoryRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
   markdownSettled?: boolean;
+  /** Saved history this lane has not read lies just before this row. */
+  gapBefore?: boolean;
 };
 
 type NexusTranscriptPageWire = {
@@ -267,6 +279,10 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
+  /** Unread marks for the project rail's linked conversations (C35). */
+  readonly unread: RailUnreadTracker;
+  /** Read state of the lane inbox in agents' session lanes (T-248). */
+  readonly inbox: LaneInboxReads;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -321,6 +337,9 @@ export class NexusUi {
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: number | null = null;
   private sessionSourceEpoch = {};
+  /** Every channel's history as Lens holds it, per (Gateway, channel). */
+  readonly channelLanes = new ChannelLanes(this.channelLaneIo());
+  private readonly channelRowCache = new WeakMap<ChannelEntry, HistoryRow>();
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
@@ -378,6 +397,9 @@ export class NexusUi {
         if (this.sessionSourceGeneration !== null) {
           this.historySourceEpoch = {};
           this.scheduleGatewayHistoryPoll();
+          // Another source generation: nothing a lane holds belongs to it.
+          // (The first generation learned is not a change.)
+          this.channelLanes.clear();
         }
         this.sessionStream.invalidateCallerCorrelations();
         this.sessionModels.invalidateCallerCorrelations();
@@ -434,6 +456,14 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.unread = new RailUnreadTracker({
+      invoke: (command, args) => this.ctx.backend.invoke(command, args),
+      store: this.store,
+    });
+    this.inbox = new LaneInboxReads({
+      invoke: (command, args) => this.ctx.backend.invoke(command, args),
+      store: this.store,
+    });
     this.sessionStream = new NexusSessionStreamStore(
       (receipt) => this.acceptSessionModelReceipt(receipt),
       (laneKey, command) => {
@@ -502,9 +532,11 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.unread.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;
     this.submissionRecovery.dispose();
+    this.historyBehindSince.clear();
     for (const watch of this.submissionRecoveryWatches.values())
       watch.unsubscribe();
     this.submissionRecoveryWatches.clear();
@@ -698,6 +730,7 @@ export class NexusUi {
   }
 
   private notifyIdentity(): void {
+    this.channelLanes.clear();
     // Another operator identity is another source authority: the store
     // advances its source epoch (list item answers of the old one retire).
     this.store.noteAuthorityChange();
@@ -854,6 +887,8 @@ export class NexusUi {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        // A released lane keeps no follow state: reopened, its grace period starts over.
+        this.stopFollowingSavedHistory(this.sessionLaneKey(pending.target, pending.authority));
         this.discardSessionModelBinding(
           pending.target,
           pending.sessionId,
@@ -1030,6 +1065,7 @@ export class NexusUi {
   ): Promise<string | null> {
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
+    this.channelLanes.clear();
     const epoch = this.sessionSourceEpoch;
     this.sessionSourceGeneration = null;
     this.sessionStream.invalidateCallerCorrelations();
@@ -1065,18 +1101,157 @@ export class NexusUi {
   }
 
   // -- conversations ----------------------------------------------------------
+  private mapHistoryEntries(
+    entries: readonly HistoryEntry[],
+    me: string,
+  ): readonly HistoryRow[] {
+    const seen = new Set<string>();
+    return entries.flatMap((entry) => {
+      const key = historyEntryKey(entry);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [
+        {
+          key,
+          messageId: entry.messageId ?? null,
+          author: entry.from,
+          authorKind: this.kindForAgent(entry.from),
+          sessionId: this.sessionForAgent(entry.from),
+          mine: entry.from === me,
+          when: entry.when,
+          summary: entry.summary ?? null,
+          body: entry.body,
+          presence: this.memberForAgent(entry.from)?.presence ?? null,
+          currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+          model: null,
+          replies: normalizeReplies(entry),
+        },
+      ];
+    });
+  }
+
+  /** Channel rows for what a lane holds. A row object is rebuilt only when
+   * its message or its sender's roster facts changed, so a pane re-rendered
+   * for an appended message keeps every existing row (T-200). */
+  channelRows(entries: readonly ChannelEntry[]): readonly HistoryRow[] {
+    const me = this.identityName();
+    const seen = new Set<string>();
+    const rows: HistoryRow[] = [];
+    for (const entry of entries) {
+      const key = historyEntryKey(entry as HistoryEntry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const member = this.memberForAgent(entry.from);
+      const authorKind = this.kindForAgent(entry.from);
+      const sessionId = this.sessionForAgent(entry.from);
+      const presence = member?.presence ?? null;
+      const currentWork = member?.currentWork ?? null;
+      const mine = entry.from === me;
+      const held = this.channelRowCache.get(entry);
+      if (
+        held && held.key === key && held.mine === mine && held.authorKind === authorKind &&
+        held.sessionId === sessionId && (held.presence ?? null) === presence &&
+        (held.currentWork ?? null) === currentWork
+      ) {
+        rows.push(held);
+        continue;
+      }
+      const row: HistoryRow = {
+        key,
+        messageId: entry.messageId ?? null,
+        author: entry.from,
+        authorKind,
+        sessionId,
+        mine,
+        when: entry.when,
+        summary: entry.summary ?? null,
+        body: entry.body,
+        presence,
+        currentWork,
+        model: null,
+        replies: normalizeReplies(entry as HistoryEntry),
+      };
+      this.channelRowCache.set(entry, row);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  /** Open (or refresh) a channel's lane on `gatewayUrl`: shows what Lens
+   * holds, then asks the Gateway only for newer messages (T-200). */
+  async syncChannel(target: string, gatewayUrl: string): Promise<void> {
+    const lane = this.channelLanes.lane(gatewayUrl, target);
+    await lane.open();
+    // Cleared meanwhile (another operator or source): read once for the new one.
+    if (lane.isDisposed) await this.channelLanes.lane(gatewayUrl, target).open();
+  }
+
+  /** A channel's held entries on `gatewayUrl` after bringing them up to date. */
+  async channelEntries(target: string, gatewayUrl: string): Promise<readonly ChannelEntry[]> {
+    await this.syncChannel(target, gatewayUrl);
+    return this.channelLanes.peek(gatewayUrl, target)?.entries ?? [];
+  }
+
+  private channelLaneIo(): ChannelLaneIo {
+    // Resolved at call time: lanes are made before the constructor body runs.
+    const invoke = <T,>(verb: string, args: Record<string, unknown>) =>
+      this.ctx.backend.invoke<T>(verb, args);
+    return {
+      cached: async (name, gateway) =>
+        (await invoke<{ entries?: ChannelEntry[] }>("thread_history_cached", {
+          name,
+          limit: CHANNEL_WINDOW,
+          expectedGatewayUrl: gateway,
+        })).entries ?? [],
+      // One history route: `keep` asks only for what is newer than `anchor`
+      // (an older backend, or a test double, answers the whole window, which
+      // the lane takes as a replace).
+      sync: async (name, gateway, anchor, verify) => {
+        const answer = await invoke<Partial<ChannelSyncAnswer> & { entries?: ChannelEntry[] }>("thread_history", {
+          name,
+          limit: CHANNEL_WINDOW,
+          expectedGatewayUrl: gateway,
+          keep: true,
+          ...(anchor ? { anchor } : {}),
+          ...(verify ? { verify: true } : {}),
+        });
+        return {
+          gatewayUrl: answer.gatewayUrl ?? gateway,
+          mode: answer.mode === "append" ? "append" : "replace",
+          entries: answer.entries ?? [],
+        };
+      },
+      before: async (name, gateway, anchor) => {
+        const answer = await invoke<Partial<ChannelBeforeAnswer> & { entries?: ChannelEntry[] }>("thread_history", {
+          name,
+          limit: 50,
+          expectedGatewayUrl: gateway,
+          beforeAnchor: anchor,
+        });
+        return {
+          gatewayUrl: answer.gatewayUrl ?? gateway,
+          entries: answer.entries ?? [],
+          hasBefore: answer.hasBefore === true,
+        };
+      },
+      revision: (name) => this.store.getSnapshot().conversationRevisions[`thread:${name}`] ?? 0,
+      entryKey: (entry) => historyEntryKey(entry as HistoryEntry),
+    };
+  }
+
   async conversationRows(
     mode: ConversationMode,
     target: string,
     viewAs?: string,
-    /** A linked thread's captured Gateway: the read is source-fenced. */
-    threadGatewayUrl?: string,
+    /** The Gateway a thread or DM read is bound to: the read is source-fenced
+     * (a linked thread, or a conversation whose list items may be answered). */
+    gatewayUrl?: string,
   ): Promise<readonly HistoryRow[]> {
     const me = mode === "dm" && viewAs ? viewAs : this.identityName();
     if (mode === "thread" || mode === "dm") {
       const entries =
         mode === "thread"
-          ? await this.store.threadHistory(target, 200, threadGatewayUrl)
+          ? await this.store.threadHistory(target, 200, gatewayUrl)
           : (
               await this.ctx.backend.invoke<{
                 entries: HistoryEntry[];
@@ -1084,31 +1259,10 @@ export class NexusUi {
                 name: target,
                 ...(viewAs ? { me: viewAs } : {}),
                 limit: 200,
+                ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
               })
             ).entries;
-      const seen = new Set<string>();
-      return entries.flatMap((entry) => {
-        const key = historyEntryKey(entry);
-        if (seen.has(key)) return [];
-        seen.add(key);
-        return [
-          {
-            key,
-            messageId: entry.messageId ?? null,
-            author: entry.from,
-            authorKind: this.kindForAgent(entry.from),
-            sessionId: this.sessionForAgent(entry.from),
-            mine: entry.from === me,
-            when: entry.when,
-            summary: entry.summary ?? null,
-            body: entry.body,
-            presence: this.memberForAgent(entry.from)?.presence ?? null,
-            currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-            model: null,
-            replies: normalizeReplies(entry),
-          },
-        ];
-      });
+      return this.mapHistoryEntries(entries, me);
     }
     await this.bootstrapSession(target);
     return this.sessionConversationRows(target, me);
@@ -1251,6 +1405,7 @@ export class NexusUi {
           events: NexusStreamRow[];
           turnActive?: boolean;
           queue?: unknown;
+          live?: boolean;
         }>("observe_tail", observeArgs)
       : Promise.reject(
           new Error("Live session read requires the exact selected agent and runtime session"),
@@ -1267,6 +1422,9 @@ export class NexusUi {
         ) {
           return;
         }
+        // A failed history read (which pauses polling) ends following: the
+        // lane never keeps drawing, or marking, history it can no longer read.
+        if (pactResult.status === "rejected") this.stopFollowingSavedHistory(key);
         if (
           pactResult.status === "rejected" &&
           observeResult.status === "rejected"
@@ -1339,6 +1497,13 @@ export class NexusUi {
             laneKey: key,
             observationReadCurrent: observationCurrent,
           });
+        // Stopgap (2026-11-25): a live stream stuck behind the saved history.
+        if (gatewayHistory && pactResult.status === "fulfilled") {
+          this.followSavedHistory(
+            key,
+            observeResult.status === "fulfilled" ? observeResult.value.live : false,
+          );
+        }
         // Live observation is usable even when durable history is unavailable,
         // but it is not a successful history read. Keep the retained viewport
         // above and let the visible caller surface this lane's PACT failure.
@@ -1514,6 +1679,149 @@ export class NexusUi {
     return this.hydrateLatestSessionPage(target, authority);
   }
 
+  /**
+   * Per mounted lane: since when its live stream has been behind the saved
+   * history, for which runtime session. Cleared when the lane is released,
+   * on dispose, on a failed history read, and on a runtime session rollover.
+   */
+  private readonly historyBehindSince = new Map<string, { since: number; runtimeSessionId: string | null }>();
+
+  /** The lane stops following its saved history; its grace period starts over. */
+  private stopFollowingSavedHistory(key: string): void {
+    this.historyBehindSince.delete(key);
+    this.sessionStream.setFollowingHistory(key, false);
+  }
+
+  /**
+   * Stopgap (2026-11-25): a lane whose live observe stream is stuck behind its
+   * saved Gateway history draws that history itself, and returns to live once
+   * the stream has passed the history's position.
+   *
+   * Position: the newest saved tool call (its id is the live toolCallId).
+   * Behind: the live rows do not show it, and the stream is down or has shown
+   * no agent row at all; without a saved tool call, only a down stream counts.
+   * Following starts after HISTORY_FOLLOW_AFTER_MS behind. It ends only when
+   * the stream shows the newest saved tool call and is not down (without one,
+   * only an explicitly live stream counts): never a claim of live unproved.
+   */
+  private followSavedHistory(key: string, live: boolean | undefined): void {
+    const state = this.sessionStream.getSnapshot(key);
+    let newest: { id: string; revision: number; ordinal: number } | null = null;
+    const liveTools = new Set<string>();
+    let liveAgent = false;
+    for (const row of state.rows.values()) {
+      if (!row.evidence) {
+        if (row.tool?.id) liveTools.add(row.tool.id);
+        if (row.role !== "operator") liveAgent = true;
+        continue;
+      }
+      const document = savedHookDocument(row);
+      const id = document?.kind === "tool_call" ? document.data.id : undefined;
+      if (typeof id !== "string" || !id) continue;
+      const { revision, ordinal } = row.evidence.entry;
+      if (!newest || revision > newest.revision || (revision === newest.revision && ordinal > newest.ordinal))
+        newest = { id, revision, ordinal };
+    }
+    const down = live === false;
+    const behind = newest !== null && !liveTools.has(newest.id);
+    const lagging = newest !== null ? behind && (down || !liveAgent) : down;
+    const now = Date.now();
+    const recorded = this.historyBehindSince.get(key);
+    // Another runtime session's clock never counts for this one.
+    const current = recorded?.runtimeSessionId === state.runtimeSessionId ? recorded : undefined;
+    if (!lagging) this.historyBehindSince.delete(key);
+    else if (!current) this.historyBehindSince.set(key, { since: now, runtimeSessionId: state.runtimeSessionId });
+    if (!this.sessionStream.followingHistory(key)) {
+      const since = this.historyBehindSince.get(key)?.since;
+      if (since !== undefined && now - since >= HISTORY_FOLLOW_AFTER_MS)
+        this.sessionStream.setFollowingHistory(key, true);
+      return;
+    }
+    const caughtUp = newest !== null ? !behind && !down : live === true;
+    if (caughtUp) this.stopFollowingSavedHistory(key);
+  }
+
+  /** Whether the lane is drawing its saved history (its live stream is stuck). */
+  sessionFollowingHistory(key: string): boolean {
+    return this.sessionStream.followingHistory(key);
+  }
+
+  /**
+   * The saved history drawn as the lane's rows while it is followed: agent
+   * text, tool calls (start and completion merged into one row per tool call,
+   * keyed by its first record) and user inputs, in record order. Turn ends and
+   * other saved records draw nothing; the stuck live rows are not drawn, so no
+   * row appears twice.
+   */
+  private historyFollowRows(
+    target: string,
+    me: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    events: readonly NexusStreamRow[],
+    breaks: ReadonlySet<string> = new Set(),
+  ): HistoryRow[] {
+    const member = this.memberForAgent(target, authority);
+    const sessionId = this.sessionForAgent(target, authority);
+    const rows: HistoryRow[] = [];
+    const tools = new Map<string, HistoryRow>();
+    // An unread stretch of history before a record marks the next drawn row
+    // (the record itself may draw nothing, such as a turn end).
+    let gapPending = false;
+    const push = (row: HistoryRow) => {
+      if (gapPending) row.gapBefore = true;
+      gapPending = false;
+      rows.push(row);
+    };
+    for (const event of events) {
+      if (!event.evidence) continue;
+      if (rows.length > 0 && breaks.has(rowIdentity(event))) gapPending = true;
+      const document = savedHookDocument(event);
+      if (!document) continue;
+      const { kind, data } = document;
+      const base = {
+        key: observeEventKey(event),
+        messageId: null,
+        sessionId,
+        when: event.when,
+        summary: null,
+        model: null,
+      };
+      const agentFields = {
+        author: member?.name ?? target,
+        authorKind: member?.agent ?? "other",
+        mine: false,
+        presence: member?.presence ?? null,
+        currentWork: member?.currentWork ?? null,
+      };
+      if (kind === "text" && typeof data.text === "string") {
+        push({ ...base, ...agentFields, body: data.text, tool: null });
+      } else if (kind === "user_input" && typeof data.text === "string") {
+        push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
+          currentWork: null, body: data.text, tool: null });
+      } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
+        const existing = tools.get(data.id);
+        const previous = existing?.tool;
+        const input = data.input == null ? undefined
+          : typeof data.input === "string" ? data.input : JSON.stringify(data.input);
+        const tool = {
+          id: data.id,
+          name: typeof data.tool === "string" && data.tool ? data.tool : previous?.name ?? "tool",
+          status: typeof data.status === "string" ? data.status : previous?.status ?? "unknown",
+          args: input ?? previous?.args ?? "",
+          result: typeof data.content === "string" ? data.content : previous?.result ?? "",
+        };
+        if (existing) {
+          existing.tool = tool;
+          continue;
+        }
+        const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
+        tools.set(data.id, row);
+        push(row);
+      }
+    }
+    return rows;
+  }
+
   sessionConversationRows(
     target: string,
     me = this.identityName(),
@@ -1522,8 +1830,14 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
     const events = [...state.rows.values()];
+    // Saved rows after an unread stretch of history: one divider each, drawn
+    // between the windows, never a seamless run of old and new rows.
+    const breaks = this.sessionStream.historyBreaks(key);
+    if (state.followingHistory) return this.historyFollowRows(target, me, authority, events, breaks);
     const member = this.memberForAgent(target, authority);
     return events.map((event) => ({
+      // A marked row always has a saved row before it (historyBreaks).
+      ...(breaks.has(rowIdentity(event)) ? { gapBefore: true } : {}),
       key: observeEventKey(event),
       ...(event.evidence
         ? { evidence: event.evidence }
@@ -1983,6 +2297,7 @@ export class NexusUi {
         wire.sourceGeneration !== this.sessionSourceGeneration
       )
         throw new Error("Foreign submission inspection");
+      // A missing list can only show rows again (never hide one); the backend always sends it.
       const dismissed = parseQueueDismissals(wire.dismissed ?? []);
       if (!dismissed) throw new Error("Invalid queue dismissal inspection");
       syncSelectorScope();
@@ -2153,6 +2468,11 @@ export class NexusUi {
         "Queue dismissal does not match the captured runtime session",
       );
     const selector = this.queueDismissalSelector(command);
+    // What the row showed when clicked, recorded for diagnostics only: the
+    // dismissal is final whatever evidence arrives later.
+    const evidence = UNCONFIRMED_DELIVERY.has(command.deliveryEvidence ?? "")
+      ? "unconfirmed"
+      : "other";
     const result = await this.ctx.backend.invoke<unknown>("queue_dismiss", {
       name: lane.args.name,
       agentId: lane.args.agentId,
@@ -2160,6 +2480,7 @@ export class NexusUi {
       gateway: lane.args.expectedGatewayUrl,
       sourceGeneration,
       ...selector,
+      evidence,
     });
     if (
       this.disposed ||
@@ -2179,12 +2500,14 @@ export class NexusUi {
       dismissed.length !== 1 ||
       dismissed[0]?.commandId !== selector.commandId ||
       (dismissed[0].clientMessageId !== undefined &&
-        dismissed[0].clientMessageId !== selector.clientMessageId)
+        dismissed[0].clientMessageId !== selector.clientMessageId) ||
+      (dismissed[0].evidence !== undefined &&
+        dismissed[0].evidence !== evidence)
     )
       throw new Error(
         "Queue dismissal acknowledgement does not match the captured row",
       );
-    this.sessionStream.restoreQueueDismissals(key, dismissed);
+    this.sessionStream.restoreQueueDismissals(key, [{ ...dismissed[0]!, evidence }]);
   }
 
   /** Immediate redirect through the daemon-advertised adapter. */
@@ -2392,15 +2715,26 @@ export class NexusUi {
   /** Open a THREAD's brief in the right rail — the ⓘ gesture for thread
    * lanes. Same inspector pattern as the agent brief: one shared kernel
    * renderer, thread-lane contract. */
-  openThreadBrief(target: string | undefined): void {
+  openThreadBrief(target: string | undefined, gatewayUrl?: string): void {
     if (!target) return;
+    const lane = this.lane;
+    const laneGateway =
+      lane?.mode === "thread" && lane.target === target && lane.gatewayUrl
+        ? lane.gatewayUrl
+        : undefined;
+    const resolvedGateway =
+      gatewayUrl ?? laneGateway ?? this.store.getSnapshot().status?.gatewayUrl ?? undefined;
+    const params = {
+      target,
+      ...(resolvedGateway ? { gatewayUrl: resolvedGateway } : {}),
+    };
     this.ctx.nav.openSurface(
       "nexus-thread-brief",
-      { target },
+      params,
       { title: `#${target}` },
     );
     window.dispatchEvent(
-      new CustomEvent("lens:nexus-thread-brief-params", { detail: { target } }),
+      new CustomEvent("lens:nexus-thread-brief-params", { detail: params }),
     );
   }
 
@@ -2632,9 +2966,9 @@ export class NexusUi {
    */
   async channelRoster(
     gatewayUrl: string,
-  ): Promise<readonly { name: string; kind?: string | null }[]> {
+  ): Promise<readonly { name: string; kind?: string | null; agent?: string | null }[]> {
     const result = await this.ctx.backend.invoke<{
-      members?: readonly { name: string; kind?: string | null }[];
+      members?: readonly { name: string; kind?: string | null; agent?: string | null }[];
     }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
     return Array.isArray(result?.members) ? result.members : [];
   }
@@ -2961,27 +3295,29 @@ export class NexusUi {
       clientMessageId?: string;
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
-      /** A linked thread's captured Gateway: the post is source-fenced. */
+      /** The Gateway a thread post or a DM is fenced to (a linked thread, or
+       * answers bound to the Gateway their conversation was read from). */
       gatewayUrl?: string;
     } = {},
   ): Promise<void> {
-    if (mode === "thread") {
+    if (mode === "thread" || mode === "dm") {
       const gatewayUrl = options.gatewayUrl;
-      if (gatewayUrl === undefined) {
-        await this.ctx.backend.invoke("post", { thread: target, message: body });
-      } else {
+      if (gatewayUrl !== undefined) {
         const status = this.store.getSnapshot().status;
         if (!gatewayUrl || status?.connected !== true || status.gatewayUrl !== gatewayUrl) {
-          throw new Error("This thread is linked on another Gateway; nothing was sent.");
+          throw new Error(
+            mode === "thread"
+              ? "This thread is linked on another Gateway; nothing was sent."
+              : "This direct chat was read on another Gateway; nothing was sent.",
+          );
         }
-        await this.ctx.backend.invoke("post", {
-          thread: target,
-          message: body,
-          expectedGatewayUrl: gatewayUrl,
-        });
       }
-    } else if (mode === "dm") {
-      await this.ctx.backend.invoke("dm", { name: target, message: body });
+      const fence = gatewayUrl === undefined ? {} : { expectedGatewayUrl: gatewayUrl };
+      if (mode === "thread") {
+        await this.ctx.backend.invoke("post", { thread: target, message: body, ...fence });
+      } else {
+        await this.ctx.backend.invoke("dm", { name: target, message: body, ...fence });
+      }
     } else {
       const lane = this.captureSessionMutation(
         target,
@@ -3846,6 +4182,23 @@ function sessionPageMovesBefore(
   return true;
 }
 
+/** How long a live stream may stay behind its saved history before the lane follows the history. */
+const HISTORY_FOLLOW_AFTER_MS = 10_000;
+
+/** The agent-hook document a saved Gateway record carries, if it is one. */
+function savedHookDocument(
+  row: NexusStreamRow,
+): { kind: string; data: Record<string, unknown> } | null {
+  const entry = row.evidence?.entry;
+  if (!entry || entry.record.schema !== "nexus.recording.hook.v1") return null;
+  const payload = entry.record.payload as { event?: unknown } | undefined;
+  const event = (payload?.event ?? entry.hook) as { document?: unknown } | undefined;
+  const document = event?.document as { kind?: unknown; data?: unknown } | undefined;
+  if (!document || typeof document.kind !== "string" || !document.data
+      || typeof document.data !== "object" || Array.isArray(document.data)) return null;
+  return { kind: document.kind, data: document.data as Record<string, unknown> };
+}
+
 function reconcilePactAndLiveRows(
   durableRows: readonly NexusStreamRow[],
   liveRows: readonly NexusStreamRow[],
@@ -3875,6 +4228,13 @@ function makeClientMessageId(target: string): string {
     .slice(2, 10)}`;
 }
 
+/** Delivery evidence shown as Unconfirmed (recorded on a dismissal for diagnostics). */
+const UNCONFIRMED_DELIVERY: ReadonlySet<string> = new Set([
+  "reconciling",
+  "ack_pending_uncertain",
+  "terminal_uncertain",
+]);
+
 function parseQueueDismissals(value: unknown): NexusQueueDismissal[] | null {
   if (!Array.isArray(value) || value.length > 256) return null;
   const selectors: NexusQueueDismissal[] = [];
@@ -3886,13 +4246,19 @@ function parseQueueDismissals(value: unknown): NexusQueueDismissal[] | null {
       !wire.commandId.trim() ||
       (wire.clientMessageId != null &&
         (typeof wire.clientMessageId !== "string" ||
-          !wire.clientMessageId.trim()))
+          !wire.clientMessageId.trim())) ||
+      (wire.evidence != null &&
+        wire.evidence !== "unconfirmed" &&
+        wire.evidence !== "other")
     )
       return null;
     selectors.push({
       commandId: wire.commandId,
       ...(typeof wire.clientMessageId === "string"
         ? { clientMessageId: wire.clientMessageId }
+        : {}),
+      ...(wire.evidence === "unconfirmed" || wire.evidence === "other"
+        ? { evidence: wire.evidence }
         : {}),
     });
   }

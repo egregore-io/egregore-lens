@@ -75,10 +75,10 @@ async function renderDetailWithPanel() {
 }
 const title = () => screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
 
-const preview = (text: string) => within(panel()).findByText(text, { selector: "summary span" });
+// Adapted (task card mock-up, screen 05): the card shows a thread's latest comments in full, no fold.
+const preview = (text: string) => within(panel()).findByText(text, { selector: ".lens-comments-card-text, .lens-comments-card-text *" });
 async function expandPreview(text: string) {
-  const summary = (await preview(text)).closest("summary")!;
-  fireEvent.click(summary);
+  await preview(text);
 }
 
 async function flush() {
@@ -117,7 +117,7 @@ describe("Action Board task detail: comment threads", () => {
     await domain.appendComment(thread.id, { kind: "note", body: "About the release" });
     await renderDetailWithPanel();
     const snippet = await preview("About the release");
-    expect(snippet.closest("details")?.open).toBe(false);
+    expect(snippet.closest("li")?.getAttribute("aria-label")).toBe("Comment TH-1#1");
     expect(screen.getByRole("heading", { name: "Plan release" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy task alias T-1" })).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
@@ -162,6 +162,7 @@ describe("Action Board task detail: comment threads", () => {
     const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     renderDetail();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Plan release"));
     fireEvent.change(title(), { target: { value: "Plan the release well" } });
     expect(screen.getByText("Unsaved")).toBeTruthy();
@@ -205,6 +206,8 @@ describe("Action Board task detail: comment threads", () => {
     expect(alert.textContent).toContain("comments store is offline");
 
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await waitFor(() => expect(title().value).toBe("Plan release"));
     fireEvent.change(title(), { target: { value: "Still editable" } });
     await act(async () => {
@@ -303,6 +306,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     backend.comments.reset();
   });
 
+  // Adapted (ruling 1, Bravo 2026-11-24): a new thread's first send adds its agent, and the action says so.
   it("addresses an unassigned task's first comment to its project manager over Nexus", async () => {
     const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_pm", reason: "" }));
     installWithLinks({ hasManager: true });
@@ -311,7 +315,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Please coordinate the review." },
     });
-    fireEvent.click(await within(panel()).findByRole("button", { name: "Send to triage" }));
+    fireEvent.click(await within(panel()).findByRole("button", { name: "Add triage to thread and send" }));
     await expandPreview("Please coordinate the review.");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
     expect(await within(entry).findByTitle("triage: Sent · m_pm")).toBeTruthy();
@@ -341,7 +345,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Can you check the query string?" },
     });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Send to triage" }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add triage to thread and send" }));
 
     await expandPreview("Can you check the query string?");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
@@ -375,8 +379,8 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     expect(within(reply).getByText("Checked: the redirect drops it.")).toBeTruthy();
     expect(within(reply).getByRole("button", { name: "Posted with the comment thread reply script" })).toBeTruthy();
     expect(invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1);
-    const summary = (await preview("Checked: the redirect drops it.")).closest("summary")!;
-    expect(within(summary).getByText("triage")).toBeTruthy();
+    const latest = (await preview("Checked: the redirect drops it.")).closest("li")!;
+    expect(within(latest).getByText("triage")).toBeTruthy();
   });
 
   it("does not preselect an assignee that only names the agent, and shows a Nexus refusal", async () => {
@@ -400,7 +404,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.click(within(picker).getByRole("checkbox", { name: "triage" }));
     fireEvent.keyDown(picker, { key: "Escape" });
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Send to triage" }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add triage to thread and send" }));
 
     await expandPreview("Ping");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });

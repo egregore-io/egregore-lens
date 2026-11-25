@@ -13,6 +13,7 @@
 import type { CommentFileBlockKind, CommentFilePlacement } from "@/ports/comments/CommentsPort";
 import {
   ANCHOR_MAX_CHARS,
+  QUOTE_MAX_CHARS,
   lineLabel,
   sourceLines,
   type FileCommentFocus,
@@ -139,6 +140,7 @@ export function codeLineFocus({
   threadAlias,
   threadAliases,
   truncated = false,
+  quote,
 }: {
   path: string;
   /** The saved file. */
@@ -151,6 +153,8 @@ export function codeLineFocus({
   threadAliases?: readonly string[];
   /** The saved file was read cut short: its last line is not exact source. */
   truncated?: boolean;
+  /** The selected text the lines were chosen from: a new comment's words (crit's quote). */
+  quote?: string;
 }): Extract<FileCommentFocus, { kind: "place" }> {
   const opened = threadAliases?.length ? threadAliases : threadAlias ? [threadAlias] : [];
   const located = opened.flatMap((alias) => locationOf(marks, alias) ?? []);
@@ -168,12 +172,16 @@ export function codeLineFocus({
       others.push({ start: thread.start, end: thread.end, kind });
     }
   }
+  // Words only for a new comment on exactly the lines they were selected on.
+  const words = !opened.length && quote && start === range.start && end === range.end
+    ? quote.trim().slice(0, QUOTE_MAX_CHARS)
+    : "";
   return {
     kind: "place",
     path,
     block,
     blocks: [block, ...others],
-    placement: exactLinesPlacement(lines, block, { truncated }),
+    placement: { ...exactLinesPlacement(lines, block, { truncated }), ...(words ? { quote: words } : {}) },
     exact: true,
     intent: opened.length ? "open" : "create",
     ...(opened.length ? { threadAlias: opened[0] } : {}),

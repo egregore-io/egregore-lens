@@ -1,10 +1,11 @@
-import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
-import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
+import { BoardColumnsViewport, globalDropTarget, isTerminalColumn, statusColumns } from "./BoardColumnsViewport";
+import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, RekindColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
 import { StorySubtasks } from "./BoardStoryParts";
 import { backendRefusalText } from "./actionBoardStore";
 import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
+  ChevronDown,
   CalendarDays,
   Circle,
   ClipboardList,
@@ -29,7 +30,7 @@ import {
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import { TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
+import { flushExtensionStorage, TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
 import {
   CopyAlias,
   StatusRing,
@@ -39,6 +40,10 @@ import {
 
 import { useActionCardDrag } from "./useActionCardDrag";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
+import { BoardTicketCard } from "./ActionBoardTicketCard";
+import { useListContext } from "./ActionBoardList";
+import { listSignals } from "./actionBoardListModel";
+import type { TicketTarget } from "./actionBoardTicketOpen";
 
 export function EmptyActionBoard({
   onCreate,
@@ -143,6 +148,79 @@ function moveOrRefuse(
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
+// Folded List sections and Board columns, per board, in this browser only:
+// a convenience, never needed for the view to draw (storage may be absent).
+const FOLDED_GROUPS_KEY = "lens.action-board.list-folded.v1";
+const FOLDED_COLUMNS_KEY = "lens.action-board.board-folded.v1";
+
+/** Every board's folds as stored under `key`, or an empty record when the value is missing, corrupt or not a plain object. */
+function readAllFolded(key: string): Record<string, unknown> {
+  try {
+    const all: unknown = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+    if (typeof all !== "object" || all === null || Array.isArray(all)) return Object.create(null);
+    return Object.assign(Object.create(null), all) as Record<string, unknown>;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+/**
+ * The person's own fold choices for a board: section or column -> folded or
+ * not. One with no choice takes its default. An older stored list of folded
+ * sections reads as "folded" for each.
+ */
+function readFoldChoices(key: string, scope: string | null): ReadonlyMap<string, boolean> {
+  const all = readAllFolded(key);
+  const board = scope ?? "";
+  const mine = Object.hasOwn(all, board) ? all[board] : null;
+  const choices = new Map<string, boolean>();
+  if (Array.isArray(mine)) {
+    for (const entry of mine) if (typeof entry === "string") choices.set(entry, true);
+  } else if (typeof mine === "object" && mine !== null) {
+    for (const [status, folded] of Object.entries(mine)) if (typeof folded === "boolean") choices.set(status, folded);
+  }
+  return choices;
+}
+
+/** A corrupt stored value is replaced by the first write, so the fold heals. */
+function writeFoldChoices(key: string, scope: string | null, choices: ReadonlyMap<string, boolean>): void {
+  const all = readAllFolded(key);
+  const board = scope ?? "";
+  if (choices.size === 0) delete all[board];
+  else all[board] = Object.fromEntries(choices);
+  try {
+    window.localStorage.setItem(key, JSON.stringify(all));
+  } catch {
+    // Not remembered; the fold still works for this view.
+    return;
+  }
+  // On disk at once, so a quick restart keeps it.
+  flushExtensionStorage();
+}
+
+/**
+ * Which sections or columns are folded on a board: the person's choice when
+ * they made one (remembered per board in this browser), else the default.
+ * The choices are held with the board they belong to: another board never
+ * shows them, not even for the render in which the board changes.
+ */
+function useFoldChoices(key: string, scope: string | null, foldedByDefault: (status: string) => boolean) {
+  const [state, setState] = useState<{ scope: string | null; choices: ReadonlyMap<string, boolean> }>(() => ({
+    scope,
+    choices: readFoldChoices(key, scope),
+  }));
+  const choices = state.scope === scope ? state.choices : readFoldChoices(key, scope);
+  const isFolded = (status: string) => choices.get(status) ?? foldedByDefault(status);
+  // `folded`: what the person sees changes to (by default the opposite of the stored fold).
+  const toggleFold = (status: string, folded = !isFolded(status)) => {
+    const next = new Map(choices);
+    next.set(status, folded);
+    setState({ scope, choices: next });
+    writeFoldChoices(key, scope, next);
+  };
+  return { isFolded, toggleFold };
+}
+
 export function TickTickActionList({
   inline,
   compact = false,
@@ -187,6 +265,9 @@ export function TickTickActionList({
   const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
+  // Done sections start folded: finished work is reference, not the list to work from.
+  const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
+  const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
   return (
     <div className="lens-board-triage">
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
@@ -204,10 +285,25 @@ export function TickTickActionList({
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
-          />
-          {group.items.map((item) => (
+            data-folded={isFolded(group.status) || undefined}
+            onClick={() => toggleFold(group.status)}
+          >
+            <button
+              type="button"
+              className="lens-board-triage-fold"
+              aria-expanded={!isFolded(group.status)}
+              aria-label={`${isFolded(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleFold(group.status);
+              }}
+            >
+              <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
+            </button>
+          </SectionHeaderCount>
+          {isFolded(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
-              <div className="lens-board-triage-item">
+              <div className="lens-board-triage-item" data-open={inline?.openId === item.id ? "true" : undefined}>
                 <TriageRow
                   disclosureProps={disclosure(item, inline)}
                   item={item}
@@ -221,7 +317,8 @@ export function TickTickActionList({
                 />
                 {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
                 {inline?.openId === item.id && inline.content}
-                <StorySubtasks
+                {/* An open task lists its own subtasks: the folded line steps aside. */}
+                {inline?.openId === item.id ? null : <StorySubtasks
                   story={item}
                   subtasks={stories.get(item.id) ?? []}
                   defaultOpen={revealed.has(item.id)}
@@ -231,7 +328,7 @@ export function TickTickActionList({
                     else onSelect(id);
                   }}
                   onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                />
+                />}
               </div>
             </Fragment>
           ))}
@@ -357,9 +454,16 @@ export function KanbanBoard({
   allItems,
   onCreateSubtask,
   onOpenSubtask,
+  onOpenTicket,
 }: {
   inline?: InlineTask;
   items: ActionItem[];
+  /**
+   * Open a ticket where the click asked (the rail; Ctrl or middle click the
+   * pop-up): the card face of the list's language, outlined when open, never
+   * expanded in place (Owner 2026-11-25). Absent: the older card, opening in place.
+   */
+  onOpenTicket?: (id: string, target: TicketTarget, from: Element | null) => void;
   onOpenDetail: (id: string) => void;
   selectedId: string | null;
   /** A refusal rejects: the board says why (board split (a)). */
@@ -386,6 +490,8 @@ export function KanbanBoard({
   // Unreadable columns are never presented as the built-ins: no administration, and a notice.
   const editable = board.state !== "unavailable";
   const stories = subtasksByStory(whole);
+  const listCtx = useListContext(scope);
+  const signals = useMemo(() => listSignals(listCtx), [listCtx]);
   // A subtask has no card: it opens in a task tab of its own (never replacing the board).
   const openTask = useOpenTaskTabOptional();
   const drag = useActionCardDrag(cards, (item, status, started) => {
@@ -398,17 +504,41 @@ export function KanbanBoard({
     move(item.id, target, started);
     onSelect(item.id);
   });
+  const columns = statusColumns(cards, scope);
+  // Finished columns (done or dropped kind) start folded on every board, as
+  // the List view's Done does; the person's open or fold is remembered per
+  // board and wins. An empty column is a strip whatever its fold.
+  const terminal = new Set(columns.filter(isTerminalColumn).map((entry) => entry.status));
+  const fold = useFoldChoices(FOLDED_COLUMNS_KEY, scope, (status) => terminal.has(status));
+  // Only finished columns fold; a choice kept for one re-kinded since is ignored.
+  const foldable = (entry: (typeof columns)[number]) => entry.items.length > 0 && terminal.has(entry.status);
+  // The column of the task open inline is never folded away from it.
+  const folded = new Set(columns
+    .filter((entry) => foldable(entry) && fold.isFolded(entry.status) && !entry.items.some((row) => row.id === inline?.openId))
+    .map((entry) => entry.status));
   return (
     <>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-      columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
+      columns={columns} folded={folded} columnProps={drag.columnProps} openId={inline?.openId}
+      expandedId={admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
       trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
-      {({ status, items: columnItems, column, label }) => (
+      {(entry) => {
+        const { status, items: columnItems, column, label } = entry;
+        const name = column?.name ?? label ?? statusLabel(status);
+        const isFolded = folded.has(status);
+        return (
         <>
           <SectionHeaderCount
             className="lens-board-kanban-col-header"
+            data-folded={isFolded || undefined}
+            // The whole folded strip opens on a click (its control is the keyboard way).
+            onClick={isFolded ? (event: ReactMouseEvent<HTMLElement>) => {
+              const target = event.target as Element;
+              if (!event.currentTarget.contains(target) || target.closest("button, input, [role^='menu']")) return;
+              fold.toggleFold(status, false);
+            } : undefined}
             leading={<span className="lens-project-action-dot" data-stage={statusStage(status, scope ?? "")} data-colour={column?.colour || undefined} aria-hidden="true" />}
             title={column && admin.renaming === column.id
               ? <ColumnRename column={column} admin={board.admin} state={admin} />
@@ -418,22 +548,45 @@ export function KanbanBoard({
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
           >
+            {foldable(entry) ? (
+              <button
+                type="button"
+                className="lens-board-kanban-col-fold"
+                aria-expanded={!isFolded}
+                aria-label={`${isFolded ? "Unfold" : "Fold"} ${name}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  // From what is shown: the open task's column shows open whatever its fold.
+                  fold.toggleFold(status, !isFolded);
+                }}
+              >
+                <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
+              </button>
+            ) : null}
             {column && editable ? <ColumnMenu column={column} board={board} admin={board.admin} state={admin} /> : null}
           </SectionHeaderCount>
           {column && admin.deleting === column.id ? (
             <DeleteColumnPanel column={column} board={board} count={columnItems.length} admin={board.admin} state={admin} />
           ) : null}
+          {column && editable ? <RekindColumnPanel column={column} board={board} admin={board.admin} state={admin} /> : null}
           <div className="lens-board-kanban-col-body">
             {columnItems.length === 0 ? (
               <div className="lens-board-kanban-empty">
                 Drop actions here
               </div>
             ) : (
-              columnItems.map((item) => (
+              columnItems.map((item) => onOpenTicket ? (
+                <article key={item.id} className="lens-board-kanban-card lens-abc-wrap" data-selected={selectedId === item.id ? "true" : "false"}>
+                  <BoardTicketCard item={item} subtasks={stories.get(item.id) ?? []} signals={signals}
+                    discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
+                    dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
+                </article>
+              ) : (
                 <article
                   key={item.id}
                   className="lens-board-kanban-card"
                   data-selected={selectedId === item.id ? "true" : "false"}
+                  data-open={inline?.openId === item.id ? "true" : undefined}
                 >
                   <ActionCardFace
                     dragProps={drag.cardProps(item.id)}
@@ -445,7 +598,7 @@ export function KanbanBoard({
                       onClick: () => onOpenDetail(item.id),
                     }}
                   />
-                  <StorySubtasks
+                  {inline?.openId === item.id ? null : <StorySubtasks
                     story={item}
                     subtasks={stories.get(item.id) ?? []}
                     defaultOpen={revealed.has(item.id)}
@@ -456,14 +609,15 @@ export function KanbanBoard({
                       else onOpenDetail(id);
                     }}
                     onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                  />
+                  />}
                   {inline?.openId === item.id && inline.content}
                 </article>
               ))
             )}
           </div>
         </>
-      )}
+        );
+      }}
     </BoardColumnsViewport>
     </>
   );

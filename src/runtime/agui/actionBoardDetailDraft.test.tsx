@@ -110,6 +110,7 @@ beforeEach(async () => {
   writeSelectedActionId("a1");
   renderDetail();
   fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
   await waitFor(() => expect(title().value).toBe("Plan"));
   await flush();
 });
@@ -131,6 +132,7 @@ describe("Action Board detail draft ownership", () => {
 
     // Reopen the editor while the read carrying the accepted save's echo is held.
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await type(title(), "Plan v2 and more");
     await releaseReads();
 
@@ -148,6 +150,7 @@ describe("Action Board detail draft ownership", () => {
     await save();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     const input = title();
     input.focus();
     input.setSelectionRange(2, 4);
@@ -203,6 +206,7 @@ describe("Action Board detail draft ownership", () => {
     backend.state.hold = true;
     await save();
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     await type(title(), "Plan v2 more");
     await releaseReads();
 

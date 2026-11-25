@@ -467,6 +467,11 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Null outside a NavigationProvider (a leaf that degrades instead of throwing). */
+export function useNavigationOptional(): Navigation | null {
+  return useContext(NavigationContext);
+}
+
 export function useNavigation(): Navigation {
   const ctx = useContext(NavigationContext);
   if (ctx === null)

@@ -3,7 +3,10 @@ import {
   PROJECT_DASHBOARD_TABS,
   projectDashboardTabForScopeChange,
   projectDashboardTabLabel,
+  projectIntegrationTabId,
+  projectIntegrationTabs,
 } from "./projectDashboardTabs";
+import type { OwnedProjectIntegration } from "./projectDependencyState";
 
 describe("projectDashboardTabForScopeChange", () => {
   it("resets every project scope change to Overview", () => {
@@ -24,6 +27,26 @@ describe("project dashboard tabs", () => {
       "Decisions",
       "Action Board",
       "Threads",
+    ]);
+  });
+
+  it("collects plugin project tabs only for integrations that declare projectTab", () => {
+    const owned = [
+      {
+        extension: { id: "lens.action-board" },
+        integration: { id: "action-board", title: "Action Board" },
+      },
+      {
+        extension: { id: "lens.nexus" },
+        integration: { id: "nexus", title: "Agents and channels", projectTab: { label: "Nexus" } },
+      },
+    ] as unknown as OwnedProjectIntegration[];
+    expect(projectIntegrationTabs(owned)).toEqual([
+      {
+        id: projectIntegrationTabId("lens.nexus", "nexus"),
+        label: "Nexus",
+        owned: owned[1],
+      },
     ]);
   });
 });

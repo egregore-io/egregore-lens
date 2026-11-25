@@ -9,7 +9,7 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -94,10 +94,19 @@ class NexusQueueDismissal(_Camel):
     client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", min_length=1, max_length=256)
 
 
+class NexusQueueDismissed(NexusQueueDismissal):
+    """A stored dismissal matching a selector, with what the row showed when
+    it was dismissed: `unconfirmed` or `other`. Diagnostics only: the
+    dismissal is final whatever evidence arrives later."""
+
+    evidence: Literal["unconfirmed", "other"]
+
+
 class NexusQueueDismissResult(_Camel):
     source_generation: StrictStr = Field(alias="sourceGeneration")
     session_id: StrictStr = Field(alias="sessionId")
-    dismissed: list[NexusQueueDismissal] = Field(default_factory=list)
+    # Always computed by the door: no default, so "unknown" is never "none".
+    dismissed: list[NexusQueueDismissed]
 
 
 class NexusSubmissionRecoveryResult(NexusQueueDismissResult):
@@ -134,6 +143,13 @@ class NexusHistoryEntry(_Camel):
 
 class NexusHistoryResult(_Camel):
     entries: list[NexusHistoryEntry]
+    #: Kept channel reads only (T-200): the Gateway read, and whether entries
+    #: are only messages newer than the anchor (``append``) or the channel's
+    #: whole newest window (``replace``).
+    gateway_url: str | None = Field(default=None, alias="gatewayUrl")
+    mode: Literal["append", "replace"] | None = None
+    stored: bool | None = None
+    has_before: bool | None = Field(default=None, alias="hasBefore")
 
 
 class NexusMember(_Camel):
@@ -229,11 +245,6 @@ class NexusRegisterArgs(_Camel):
     name: str
 
 
-class NexusDmArgs(_Camel):
-    name: str
-    message: str
-
-
 class NexusDmAgentArgs(_Camel):
     """One DM to one agent by its stable id, for a Lens comment delivery.
 
@@ -321,13 +332,186 @@ class NexusChannelRosterArgs(_GatewaySelectorArgs):
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
 
 
+class NexusRailAgentRef(_Camel):
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+
+
+class NexusRailUnreadArgs(_GatewaySelectorArgs):
+    """`rail_unread`: unread marks for the rail's linked conversations on ONE
+    Gateway (required, source-fenced). Bounded: 64 channels, 32 agent chats."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    threads: list[Annotated[StrictStr, Field(min_length=1, max_length=512)]] = Field(
+        default_factory=list, max_length=64)
+    agents: list[NexusRailAgentRef] = Field(default_factory=list, max_length=32)
+
+
+class NexusRailMark(_Camel):
+    """One conversation's mark. ``unread`` with a ``count`` is exact; with
+    ``count`` None it is a dot (``atLeast`` when a lower bound is known).
+    ``unknown`` is never zero and never read: the rail shows no mark."""
+
+    kind: Literal["thread", "agent"]
+    name: StrictStr | None = None
+    agent_id: StrictStr | None = Field(default=None, alias="agentId")
+    session_id: StrictStr | None = Field(default=None, alias="sessionId")
+    state: Literal["read", "unread", "unknown"]
+    count: StrictInt | None = None
+    at_least: StrictInt | None = Field(default=None, alias="atLeast")
+    reason: StrictStr | None = None
+
+
+class NexusRailUnreadResult(_Camel):
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    marks: list[NexusRailMark]
+
+
+class NexusRailSeenArgs(_GatewaySelectorArgs):
+    """`rail_seen`: what the operator was shown in one conversation. A
+    channel: its newest shown message (id and time). An agent's chat: the
+    saved-history root and revision it showed, or ``atHead`` when the
+    operator leaves a live chat (the backend reads the head then: saved
+    history lags what the live stream already showed)."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    kind: Literal["thread", "agent"]
+    name: StrictStr | None = Field(default=None, min_length=1, max_length=512)
+    message_id: StrictStr | None = Field(default=None, alias="messageId", min_length=1, max_length=256)
+    when: StrictInt | None = Field(default=None, gt=0)
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1, max_length=256)
+    root_id: StrictStr | None = Field(default=None, alias="rootId", min_length=1, max_length=4096)
+    revision: StrictInt | None = Field(default=None, ge=0)
+    at_head: Literal[True] | None = Field(default=None, alias="atHead")
+
+    @model_validator(mode="after")
+    def _one_conversation(self):
+        thread = (self.name, self.message_id, self.when)
+        agent = (self.agent_id, self.session_id)
+        position = (self.root_id, self.revision)
+        if self.kind == "thread" and (None in thread or any(value is not None for value in (*agent, *position, self.at_head))):
+            raise ValueError("a channel mark needs name, messageId and when, and nothing else")
+        if self.kind == "agent":
+            if None in agent or any(value is not None for value in thread):
+                raise ValueError("an agent chat mark needs agentId and sessionId, and no channel fields")
+            if self.at_head is not None and any(value is not None for value in position):
+                raise ValueError("an agent chat mark is either atHead or rootId and revision")
+            if self.at_head is None and None in position:
+                raise ValueError("an agent chat mark needs rootId and revision, or atHead")
+        return self
+
+
+class NexusRailSeenResult(_Camel):
+    recorded: bool
+    reason: StrictStr | None = None
+
+
+class NexusChannelAnchor(_Camel):
+    """One message the renderer holds: the newest (sync) or oldest (scroll
+    back). The Gateway's forward/backward cursor is made from it."""
+
+    message_id: StrictStr = Field(alias="messageId", min_length=1)
+    when: int
+
+
+class NexusInboxMarksArgs(_GatewaySelectorArgs):
+    """`inbox_marks`: the lane inbox's read state for one agent chat on ONE
+    Gateway (required, source-fenced), for the proved local operator."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+
+
+class NexusInboxMarksResult(_Camel):
+    """``known``: ``since`` (the inbox's first sight of the chat for this
+    viewer; what arrived before is not new) and the opened and dismissed item
+    ids. ``unknown`` (no proved operator): nothing is stored for the viewer."""
+
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    state: Literal["known", "unknown"]
+    since: StrictInt | None = None
+    anchor: StrictStr | None = None
+    read: list[StrictStr] = Field(default_factory=list)
+    dismissed: list[StrictStr] = Field(default_factory=list)
+    reason: StrictStr | None = None
+
+
+class NexusInboxTimeItem(_Camel):
+    """One inbox item to date: its id, and where it came from (a channel, or
+    the member who sent it)."""
+
+    id: StrictStr = Field(min_length=1, max_length=256)
+    sender: StrictStr | None = Field(default=None, max_length=512)
+    thread: StrictStr | None = Field(default=None, max_length=512)
+
+
+class NexusInboxTimesArgs(_GatewaySelectorArgs):
+    """`inbox_times`: the Gateway's creation time of inbox items in one agent's
+    lane (``owner`` is the agent's name: its DMs are read as that agent sees
+    them). Read once and kept; bounded per call."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    owner: StrictStr = Field(min_length=1, max_length=512)
+    items: list[NexusInboxTimeItem] = Field(min_length=1, max_length=256)
+
+
+class NexusInboxTimesResult(_Camel):
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    #: Message id to its creation time (ms); an id that could not be dated is absent.
+    times: dict[StrictStr, StrictInt]
+
+
+class NexusInboxSeenArgs(_GatewaySelectorArgs):
+    """`inbox_seen`: items the operator opened (``read``) or, a failed
+    delivery, dismissed, in one agent chat's lane inbox; or (``anchor``, one
+    item) the newest item the inbox had to show at its first sight."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    items: list[Annotated[StrictStr, Field(min_length=1, max_length=256)]] = Field(min_length=1, max_length=256)
+    state: Literal["read", "dismissed", "anchor"] = "read"
+
+
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
-    """Thread history only. DM history keeps NexusHistoryArgs, which has no
-    selector, so a selector sent there is never silently ignored."""
+    """Thread history. DM history has its own args, NexusDmHistoryArgs; the
+    shared NexusHistoryArgs carries no selector, so a selector is never
+    silently ignored by a route that does not honour it."""
+
+    #: Lens's kept channel (T-200), with ``expectedGatewayUrl`` only: bring
+    #: the copy up to date. With ``anchor`` only newer messages are asked for.
+    keep: bool = False
+    anchor: NexusChannelAnchor | None = None
+    #: Read the newest window whole once, to reconcile edits and removals.
+    verify: bool = False
+    #: One older page before this message (scrolling back).
+    before_anchor: NexusChannelAnchor | None = Field(default=None, alias="beforeAnchor")
+
+
+class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    """Lens's kept copy of a channel (T-200): never contacts the Gateway.
+    Only for a captured Gateway: the copy is keyed by it."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
 
 
 class NexusPostArgs(_GatewaySelectorArgs):
     thread: str
+    message: str
+
+
+# DM routes. Answers to an agent's list items in a direct chat are bound to the
+# Gateway the DM was read from, as in a channel. Omitted: the legacy ambient
+# behaviour. Present: the route reads or sends only through the client captured
+# for exactly that Gateway, or refuses.
+class NexusDmHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    pass
+
+
+class NexusDmArgs(_GatewaySelectorArgs):
+    name: str
     message: str
 
 
@@ -663,6 +847,8 @@ class NexusQueueDismissArgs(_Camel):
     source_generation: StrictStr = Field(alias="sourceGeneration", min_length=1)
     command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
     client_message_id: StrictStr | None = Field(default=None, alias="clientMessageId", min_length=1, max_length=256)
+    #: What the click acknowledged, captured with the row: required.
+    evidence: Literal["unconfirmed", "other"]
 
 
 class NexusReadMessageArgs(_Camel):

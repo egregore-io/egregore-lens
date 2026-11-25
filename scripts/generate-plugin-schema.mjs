@@ -58,10 +58,16 @@ const context = {
   runtimeLinkKindPattern: defs.runtimeLinkKind.pattern,
   projectIntegrationFleetFields: fieldNames(defs.projectIntegrationFleet),
   projectIntegrationFleetLabelMaxLength: defs.projectIntegrationFleet.properties.label.maxLength,
+  projectIntegrationProjectTabFields: fieldNames(defs.projectIntegrationProjectTab),
+  projectIntegrationProjectTabLabelMaxLength: defs.projectIntegrationProjectTab.properties.label.maxLength,
   agentToolFields: fieldNames(defs.agentTool),
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
   panePickerPlacements: enumValues("panePickerPlacement"),
+  referenceKindFields: fieldNames(defs.referenceKind),
+  referenceKindGrammars: defs.referenceKind.properties.grammar.enum,
+  referenceKindIdPattern: defs.referenceKind.properties.id.pattern,
+  referenceKindPrefixPattern: defs.referenceKind.properties.prefix.pattern,
   settingFields: fieldNames(defs.setting),
   settingRailFields: fieldNames(defs.setting.properties.rail),
   backendPythonFields: fieldNames(defs.backend.oneOf[0]),
@@ -115,10 +121,16 @@ const PROJECT_INTEGRATION_FIELDS = ${json(c.projectIntegrationFields)} as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = ${json(c.projectIntegrationRuntimeLinksFields)} as const;
 const PROJECT_INTEGRATION_FLEET_FIELDS = ${json(c.projectIntegrationFleetFields)} as const;
 const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength};
+const PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = ${json(c.projectIntegrationProjectTabFields)} as const;
+const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProjectTabLabelMaxLength};
 // Unicode category Cc, as the Projects locator rule.
 const FLEET_LABEL_CONTROL = /[\\u0000-\\u001f\\u007f-\\u009f]/;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
 const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
+const REFERENCE_KIND_FIELDS = ${json(c.referenceKindFields)} as const;
+export const REFERENCE_KIND_GRAMMARS = ${json(c.referenceKindGrammars)} as const;
+const REFERENCE_KIND_ID_PATTERN = new RegExp(${q(c.referenceKindIdPattern)});
+const REFERENCE_KIND_PREFIX_PATTERN = new RegExp(${q(c.referenceKindPrefixPattern)});
 const SETTING_FIELDS = ${json(c.settingFields)} as const;
 const SETTING_RAIL_FIELDS = ${json(c.settingRailFields)} as const;
 const BACKEND_PYTHON_FIELDS = ${json(c.backendPythonFields)} as const;
@@ -172,6 +184,13 @@ export interface PluginProjectIntegrationContribution {
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
   projectManagerKind?: string;
+  /** Absent: Overview widget only. Present: declares one project-page tab. */
+  projectTab?: PluginProjectIntegrationProjectTab;
+}
+
+export interface PluginProjectIntegrationProjectTab {
+  /** Tab label shown on the project page. */
+  label: string;
 }
 
 export interface PluginProjectIntegrationFleet {
@@ -200,6 +219,19 @@ export interface PluginSettingContribution {
     order?: number;
   };
   dataBoundary: "plugin";
+}
+
+export type PluginReferenceKindGrammar = ${c.referenceKindGrammars.map((value) => q(value)).join(" | ")};
+
+/** A kind of reference this plugin resolves in text it does not own (presentation only). */
+export interface PluginReferenceKindContribution {
+  id: string;
+  title: string;
+  grammar: PluginReferenceKindGrammar;
+  /** prefixed-hex only: the id's fixed prefix (\`m_\`). */
+  prefix?: string;
+  /** The surface of THIS plugin a reference opens. */
+  surface: string;
 }
 
 export type PluginPanePickerRegion = ${c.panePickerRegions.map((value) => q(value)).join(" | ")};
@@ -260,6 +292,7 @@ export interface PluginContributes {
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
+  referenceKinds?: readonly PluginReferenceKindContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -310,6 +343,7 @@ export interface RawPluginManifest {
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
+    referenceKinds?: PluginReferenceKindContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -714,6 +748,45 @@ export function validateRawPluginManifest(
       }
     }
 
+    const seenReferenceKindIds = new Set<string>();
+    const seenReferenceGrammars = new Set<string>();
+    for (const [index, kind] of ((raw.contributes.referenceKinds ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.referenceKinds[\${index}]\`;
+      if (!isRecord(kind)) return fail(folder, locus, "referenceKindObject");
+      const extra = firstExtraKey(kind, REFERENCE_KIND_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (typeof kind.id !== "string" || !REFERENCE_KIND_ID_PATTERN.test(kind.id)) {
+        return fail(folder, \`\${locus}.id\`, "referenceKindIdInvalid");
+      }
+      if (!stringValue(kind.title)) return fail(folder, \`\${locus}.title\`, "referenceKindTitleMissing");
+      if (typeof kind.grammar !== "string" || !(REFERENCE_KIND_GRAMMARS as readonly string[]).includes(kind.grammar)) {
+        return fail(folder, \`\${locus}.grammar\`, "referenceKindGrammarInvalid");
+      }
+      const prefixed = kind.grammar === "prefixed-hex";
+      if (
+        prefixed
+          ? typeof kind.prefix !== "string" || !REFERENCE_KIND_PREFIX_PATTERN.test(kind.prefix)
+          : kind.prefix !== undefined
+      ) {
+        return fail(folder, \`\${locus}.prefix\`, "referenceKindPrefixInvalid");
+      }
+      const grammarKey = prefixed ? \`prefixed-hex:\${kind.prefix}\` : kind.grammar;
+      if (seenReferenceKindIds.has(kind.id) || seenReferenceGrammars.has(grammarKey)) {
+        return fail(folder, locus, "referenceKindDuplicate");
+      }
+      seenReferenceKindIds.add(kind.id);
+      seenReferenceGrammars.add(grammarKey);
+      const kindSurface = stringValue(kind.surface);
+      if (!kindSurface || !seenSurfaceIds.has(kindSurface)) {
+        return fail(
+          folder,
+          \`\${locus}.surface\`,
+          "referenceKindSurfaceUnknown",
+          \`unknown surface "\${String(kind.surface ?? "")}"\`,
+        );
+      }
+    }
+
     for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
       const locus = \`lens-plugin.json#contributes.rail[\${index}]\`;
       if (!isRecord(rail)) return fail(folder, locus, "railObject");
@@ -849,6 +922,23 @@ export function validateRawPluginManifest(
           FLEET_LABEL_CONTROL.test(fleetLabel)
         ) {
           return fail(folder, \`\${fleetLocus}.label\`, "projectIntegrationFleetLabelInvalid");
+        }
+      }
+      if (integration.projectTab !== undefined) {
+        const tabLocus = \`\${locus}.projectTab\`;
+        if (!isRecord(integration.projectTab)) {
+          return fail(folder, tabLocus, "projectIntegrationProjectTabObject");
+        }
+        const tabExtra = firstExtraKey(integration.projectTab, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS);
+        if (tabExtra) return fail(folder, \`\${tabLocus}.\${tabExtra}\`, "extraField");
+        const tabLabel = integration.projectTab.label;
+        if (
+          typeof tabLabel !== "string" ||
+          tabLabel.trim().length === 0 ||
+          Array.from(tabLabel).length > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(tabLabel)
+        ) {
+          return fail(folder, \`\${tabLocus}.label\`, "projectIntegrationProjectTabLabelInvalid");
         }
       }
     }
@@ -1062,10 +1152,16 @@ PROJECT_INTEGRATION_FIELDS = frozenset(${pyTuple(c.projectIntegrationFields)})
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(${pyTuple(c.projectIntegrationRuntimeLinksFields)})
 PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(${pyTuple(c.projectIntegrationFleetFields)})
 PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength}
+PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = frozenset(${pyTuple(c.projectIntegrationProjectTabFields)})
+PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProjectTabLabelMaxLength}
 # Unicode category Cc, as the Projects locator rule.
 FLEET_LABEL_CONTROL = re.compile(r"[\\u0000-\\u001f\\u007f-\\u009f]")
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
 PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
+REFERENCE_KIND_FIELDS = frozenset(${pyTuple(c.referenceKindFields)})
+REFERENCE_KIND_GRAMMARS = frozenset(${pyTuple(c.referenceKindGrammars)})
+REFERENCE_KIND_ID_PATTERN = re.compile(${q(c.referenceKindIdPattern)})
+REFERENCE_KIND_PREFIX_PATTERN = re.compile(${q(c.referenceKindPrefixPattern)})
 SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
 SETTING_RAIL_FIELDS = frozenset(${pyTuple(c.settingRailFields)})
 BACKEND_PYTHON_FIELDS = frozenset(${pyTuple(c.backendPythonFields)})
@@ -1135,6 +1231,10 @@ class ProjectIntegrationFleet(_Model):
     label: str = Field(min_length=1)
 
 
+class ProjectIntegrationProjectTab(_Model):
+    label: str = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
@@ -1146,6 +1246,7 @@ class ProjectIntegrationContribution(_Model):
     )
     fleet: ProjectIntegrationFleet | None = None
     project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
+    project_tab: ProjectIntegrationProjectTab | None = Field(default=None, alias="projectTab")
 
 
 class AgentToolContribution(_Model):
@@ -1170,6 +1271,14 @@ class PanePickerContribution(_Model):
     params: dict | None = None
     requires_context: dict | None = Field(default=None, alias="requiresContext")
     pane_context: dict | None = Field(default=None, alias="paneContext")
+
+
+class ReferenceKindContribution(_Model):
+    id: str
+    title: str
+    grammar: Literal${pyLiteral(c.referenceKindGrammars)}
+    prefix: str | None = None
+    surface: str
 
 
 class SettingsRailContribution(_Model):
@@ -1203,6 +1312,9 @@ class Contributions(_Model):
     settings: list[SettingContribution] = Field(default_factory=list)
     pane_picker: list[PanePickerContribution] = Field(
         default_factory=list, alias="panePicker"
+    )
+    reference_kinds: list[ReferenceKindContribution] = Field(
+        default_factory=list, alias="referenceKinds"
     )
 
 
@@ -1528,6 +1640,47 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     "panePickerCapabilitiesInvalid",
                 )
 
+        seen_reference_kind_ids: set[str] = set()
+        seen_reference_grammars: set[str] = set()
+        for index, kind in enumerate(contributes_record.get("referenceKinds", [])):
+            locus = f"lens-plugin.json#contributes.referenceKinds[{index}]"
+            kind_record = _record(kind)
+            if kind_record is None:
+                return _gate(folder, locus, "referenceKindObject")
+            extra = _extra_key(kind_record, REFERENCE_KIND_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            kind_id = kind_record.get("id")
+            if not isinstance(kind_id, str) or not REFERENCE_KIND_ID_PATTERN.fullmatch(kind_id):
+                return _gate(folder, f"{locus}.id", "referenceKindIdInvalid")
+            if not _string(kind_record.get("title")):
+                return _gate(folder, f"{locus}.title", "referenceKindTitleMissing")
+            grammar = kind_record.get("grammar")
+            if not isinstance(grammar, str) or grammar not in REFERENCE_KIND_GRAMMARS:
+                return _gate(folder, f"{locus}.grammar", "referenceKindGrammarInvalid")
+            prefixed = grammar == "prefixed-hex"
+            prefix = kind_record.get("prefix")
+            if (
+                (not isinstance(prefix, str) or not REFERENCE_KIND_PREFIX_PATTERN.fullmatch(prefix))
+                if prefixed
+                else "prefix" in kind_record
+            ):
+                return _gate(folder, f"{locus}.prefix", "referenceKindPrefixInvalid")
+            grammar_key = f"prefixed-hex:{prefix}" if prefixed else grammar
+            if kind_id in seen_reference_kind_ids or grammar_key in seen_reference_grammars:
+                return _gate(folder, locus, "referenceKindDuplicate")
+            seen_reference_kind_ids.add(kind_id)
+            seen_reference_grammars.add(grammar_key)
+            kind_surface = _string(kind_record.get("surface"))
+            if not kind_surface or kind_surface not in seen_surface_ids:
+                surface_text = kind_record.get("surface")
+                return _gate(
+                    folder,
+                    f"{locus}.surface",
+                    "referenceKindSurfaceUnknown",
+                    f'unknown surface "{surface_text if isinstance(surface_text, str) else ""}"',
+                )
+
         for index, rail in enumerate(contributes_record.get("rail", [])):
             locus = f"lens-plugin.json#contributes.rail[{index}]"
             rail_record = _record(rail)
@@ -1661,6 +1814,22 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or FLEET_LABEL_CONTROL.search(fleet_label)
                 ):
                     return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
+            if "projectTab" in integration_record:
+                tab_locus = f"{locus}.projectTab"
+                tab_record = _record(integration_record["projectTab"])
+                if tab_record is None:
+                    return _gate(folder, tab_locus, "projectIntegrationProjectTabObject")
+                tab_extra = _extra_key(tab_record, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS)
+                if tab_extra:
+                    return _gate(folder, f"{tab_locus}.{tab_extra}", "extraField")
+                tab_label = tab_record.get("label")
+                if (
+                    not isinstance(tab_label, str)
+                    or not tab_label.strip()
+                    or len(tab_label) > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH
+                    or FLEET_LABEL_CONTROL.search(tab_label)
+                ):
+                    return _gate(folder, f"{tab_locus}.label", "projectIntegrationProjectTabLabelInvalid")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

@@ -32,11 +32,30 @@ describe("action item track normalisation", () => {
 
   it("leaves every other field as before", () => {
     const legacy = { id: "a1", title: "Old row", egregoreProjectId: "p1", createdAt: 1, updatedAt: 2 };
-    const { trackId, ref, ...rest } = normalizeActionItem(legacy) as ActionItem;
+    const { trackId, ref, latestUpdate, updateCount, ...rest } = normalizeActionItem(legacy) as ActionItem;
     expect(trackId).toBeNull();
     expect(ref).toBeNull();
+    expect(latestUpdate).toBeNull();
+    expect(updateCount).toBe(0);
     // Adapted (board successor 3, Bravo ruling (a)): a missing status stays missing (""), never an invented "todo".
-    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "" });
+    // A row from before time in status reads it from its last write (as the store does).
+    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2 });
+  });
+
+  it("preserves derived association fields when served by the backend", () => {
+    const item = normalizeActionItem({
+      id: "a2",
+      blocked: true,
+      blockedByCount: 1,
+      blockedByRefs: ["T-156"],
+      documentCount: 3,
+      linkCount: 2,
+    });
+    expect(item?.blocked).toBe(true);
+    expect(item?.blockedByCount).toBe(1);
+    expect(item?.blockedByRefs).toEqual(["T-156"]);
+    expect(item?.documentCount).toBe(3);
+    expect(item?.linkCount).toBe(2);
   });
 });
 
@@ -73,6 +92,16 @@ describe("action board display labels", () => {
     expect(actionDisplayTitle(action({ title: "", description: "" }))).toBe(
       "Untitled action",
     );
+  });
+
+  it("takes an untitled task's title from its description as clean text, past a leading Now: label", () => {
+    const fourPart = "**Now:** The references open in the Control Center; not started.\n\n**Left:**\n- wire the links\n\n**What it is:** a check.";
+    expect(actionDisplayTitle(action({ title: "Untitled action", description: fourPart })))
+      .toBe("The references open in the Control Center; not started.");
+    expect(actionDisplayTitle(action({ title: "", description: "- `lens_thread.py` reads **one** [thread](https://x.example)" })))
+      .toBe("lens_thread.py reads one thread");
+    expect(actionDisplayTitle(action({ title: "", description: "Now: start with the daemon" }))).toBe("start with the daemon");
+    expect(actionDisplayTitle(action({ title: "", description: "**Now:**\nThe second line" }))).toBe("The second line");
   });
 });
 

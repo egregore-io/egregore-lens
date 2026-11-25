@@ -165,6 +165,7 @@ export interface LensProjectsRuntime {
   resetManagerToAuto: typeof Domain.resetProjectManagerToAuto;
   setSessionProject: typeof Domain.setSessionProject;
   lookupRef: typeof Domain.lookupRef;
+  listActivity?: typeof Domain.listProjectActivity;
 }
 
 export interface LensActionItemsRuntime {
@@ -172,6 +173,15 @@ export interface LensActionItemsRuntime {
   create: typeof Domain.createActionItem;
   update: typeof Domain.updateActionItem;
   delete: typeof Domain.deleteActionItem;
+  listAssociations: typeof Domain.listActionItemAssociations;
+  addDocument: typeof Domain.addActionItemDocument;
+  removeDocument: typeof Domain.removeActionItemDocument;
+  readDocumentImage: typeof Domain.readActionItemDocumentImage;
+  addLink: typeof Domain.addActionItemLink;
+  updateLink: typeof Domain.updateActionItemLink;
+  removeLink: typeof Domain.removeActionItemLink;
+  listUpdates?: typeof Domain.listActionItemUpdates;
+  addUpdate?: typeof Domain.addActionItemUpdate;
   listTracks: typeof Domain.listActionTracks;
   createTrack: typeof Domain.createActionTrack;
   updateTrack: typeof Domain.updateActionTrack;
@@ -198,6 +208,10 @@ export interface LensCommentsRuntime {
   getReplyStatus: typeof Domain.getCommentReplyStatus;
   latestEntryId: typeof Domain.latestCommentEntryId;
   listTaskSummaries: typeof Domain.listCommentTaskSummaries;
+  /** Decision cards' summaries, as tasks', with each decision's open-thread count. */
+  listDecisionSummaries: typeof Domain.listCommentDecisionSummaries;
+  /** A project's decisions that have a comment thread (the project page's Threads tab). */
+  listProjectDecisionSummaries: typeof Domain.listProjectCommentDecisionSummaries;
   listThreads: typeof Domain.listCommentThreads;
   listEntries: typeof Domain.listCommentEntries;
   openThread: typeof Domain.openCommentThread;

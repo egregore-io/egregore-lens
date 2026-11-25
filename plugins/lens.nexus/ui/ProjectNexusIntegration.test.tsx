@@ -75,10 +75,10 @@ describe("Nexus project integration: threads", () => {
     expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
   });
 
-  it("lists linked agents followed by channels, with channel terminology throughout", () => {
+  it("lists linked channels first, then agents, with channel terminology throughout", () => {
     render(view({ runtimeLinkActions: fakeActions() }));
     expect(screen.getAllByRole("region").map(region => region.getAttribute("aria-label"))).toEqual([
-      "Linked agents", "Linked channels",
+      "Linked channels", "Linked agents",
     ]);
     expect(document.body.textContent).toContain("No channels linked");
     expect(document.body.textContent).not.toMatch(/thread/i);
@@ -203,6 +203,61 @@ describe("Nexus project integration: threads", () => {
     expect(screen.getByText("Linked on another Gateway")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^#far-thread/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Actions for #far-thread" })).toBeTruthy();
+  });
+});
+
+describe("Nexus project integration: where the link chooser opens", () => {
+  const atRect = (button: HTMLElement, top: number) =>
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+      left: 341, right: 365, top, bottom: top + 24, width: 24, height: 24, x: 341, y: top, toJSON: () => ({}),
+    } as DOMRect);
+  const withHeight = (height: number) => {
+    const before = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
+    return () => Object.defineProperty(window, "innerHeight", { value: before, configurable: true });
+  };
+  const chooser = () => screen.getByRole("dialog", { name: "Link an agent or channel" });
+
+  it("opens to the right of the +, its top aligned with the button, shrunk to the room below it", () => {
+    const restore = withHeight(900);
+    try {
+      render(view({ ui: fakeUi({ members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+      atRect(linkButton(), 367);
+      openPicker();
+      const picker = document.querySelector(".nx-project-picker");
+      expect(picker).toBe(chooser());
+      expect(picker?.getAttribute("data-side")).toBe("right");
+      expect(picker?.getAttribute("data-align")).toBe("start");
+      expect(chooser().getAttribute("data-side")).toBe("right");
+      // Never bottom-aligned with the button (which the collision shift then pinned to the window top).
+      expect(chooser().getAttribute("data-align")).toBe("start");
+      // The list scrolls inside the room below the button's top, in the window's padding.
+      expect(chooser().style.getPropertyValue("--nx-picker-room")).toBe(`${900 - 367 - 8}px`);
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not shrink below a usable height near the window's bottom: the chooser moves up instead, inside the window", () => {
+    const restore = withHeight(600);
+    try {
+      render(view({ ui: fakeUi({ members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+      atRect(linkButton(), 520);
+      openPicker();
+      expect(chooser().getAttribute("data-align")).toBe("start");
+      expect(chooser().style.getPropertyValue("--nx-picker-room")).toBe("");
+    } finally {
+      restore();
+    }
+  });
+
+  it("closes on Escape and opens again beside the +", async () => {
+    render(view({ ui: fakeUi({ members: [member({ name: "Alpha", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+    openPicker();
+    fireEvent.keyDown(pickerInput(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Link an agent or channel" })).toBeNull());
+    openPicker();
+    expect(chooser().getAttribute("data-align")).toBe("start");
   });
 });
 
@@ -738,6 +793,64 @@ describe("Nexus project integration: compact rows", () => {
   });
 });
 
+describe("Nexus project integration: expanded project hub (Nexus tab)", () => {
+  it("declares the Nexus project tab in the plugin manifest", () => {
+    expect(nexusManifest.contributes.projectIntegrations[0]).toMatchObject({
+      id: "nexus",
+      projectTab: { label: "Nexus" },
+    });
+  });
+
+  it("renders the project hub with gateway status, linked channels, and linked agents with state, harness, and current work", () => {
+    const onSelect = vi.fn();
+    render(
+      view({
+        mode: "expanded",
+        ui: fakeUi({
+          threads: [{ name: "ops-room", members: ["mel", "triage"], lastAt: 20 }],
+          members: [
+            member({
+              name: "mel",
+              agentId: "a_mel",
+              sessionId: "s_mel",
+              agent: "claude",
+              presence: "online",
+              currentWork: "Building Nexus tab",
+            }),
+            member({
+              name: "pulse",
+              agentId: "a_pulse",
+              sessionId: "s_pulse",
+              agent: "codex",
+              presence: "offline",
+              currentWork: null,
+            }),
+          ],
+        }),
+        runtimeLinks: [
+          runtimeLink("nexus-thread", "ops-room"),
+          agentLink("a_mel"),
+          agentLink("a_pulse"),
+        ],
+        runtimeLinkActions: fakeActions(),
+        onSelect,
+      }),
+    );
+    expect(screen.getByTestId("nexus-project-hub")).toBeTruthy();
+    expect(screen.getByText("#ops-room")).toBeTruthy();
+    expect(screen.getByText("mel")).toBeTruthy();
+    expect(screen.getByText("Building Nexus tab")).toBeTruthy();
+    expect(screen.getByText("pulse")).toBeTruthy();
+    expect(screen.getByText(/claude/i)).toBeTruthy();
+    expect(screen.getByText(/codex/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^#ops-room,/ }));
+    expect(onSelect).toHaveBeenCalledWith("link-ops-room");
+    fireEvent.click(screen.getByRole("button", { name: /^mel,/ }));
+    expect(onSelect).toHaveBeenCalledWith("link-a_mel");
+    expect(linkButton()).toBeTruthy();
+  });
+});
+
 describe("Nexus project integration: open", () => {
   const HOME = {
     extensionId: "lens.nexus",
@@ -915,7 +1028,7 @@ describe("Nexus project integration: fleet source", () => {
       ]),
     ).toEqual([
       // Amendment 1: the mark carries harness + state; the detail is its fallback.
-      { linkId: "link-a_alpha", label: "alpha-renamed", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_alpha", label: "alpha-renamed", state: "online", activity: "working", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
       { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex", detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } },
       { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex", detailMark: { id: "codex", label: "Codex, status unknown", tooltip: "Status unknown", emphasis: "muted" } },
       { linkId: "link-a_gone", label: "gone", state: "unavailable" },
@@ -1078,6 +1191,7 @@ describe("Nexus project integration: manifest entry", () => {
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
         projectManagerKind: "nexus-agent",
         fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        projectTab: { label: "Nexus" },
       },
     ]);
   });

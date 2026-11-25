@@ -1,0 +1,25 @@
+{
+  "name": "invalid-reference-kind-surface-unknown",
+  "folder": "lens.badrefsurface",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrefsurface",
+    "contributes.referenceKinds[0].surface",
+    "unknown surface \"elsewhere\"",
+    "Reference a surface declared under contributes.surfaces"
+  ],
+  "raw": {
+    "id": "lens.badrefsurface",
+    "name": "Bad reference surface",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "conversation", "label": "Conversation", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "elsewhere" }
+      ]
+    },
+    "capabilities": []
+  }
+}

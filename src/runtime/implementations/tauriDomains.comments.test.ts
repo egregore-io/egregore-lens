@@ -29,6 +29,8 @@ import {
   COMMENT_STORE_UNAVAILABLE,
   deleteActionItem,
   isCommentStoreUnavailableError,
+  listCommentDecisionSummaries,
+  listProjectCommentDecisionSummaries,
   listCommentEntries,
   listCommentRecipients,
   listCommentThreads,
@@ -112,6 +114,25 @@ describe("comments runtime domain", () => {
     ]);
   });
 
+  it("sends decision subjects, the expected project and decision summaries with exact arguments", async () => {
+    await listCommentThreads({ subject: { kind: "decision", decisionId: "decision-1" } });
+    await openCommentThread({ kind: "decision", v: 1, decisionId: "decision-1" });
+    await openCommentThread({ kind: "decision", v: 1, decisionId: "decision-1" }, { expect_project_id: "project-1" });
+    await listCommentDecisionSummaries(["decision-1", "decision-2"]);
+    await listProjectCommentDecisionSummaries("project-1");
+
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["comments.threads_list", { subject: { kind: "decision", decisionId: "decision-1" } }],
+      ["comments.thread_open", { subject: { kind: "decision", v: 1, decisionId: "decision-1" } }],
+      [
+        "comments.thread_open",
+        { subject: { kind: "decision", v: 1, decisionId: "decision-1" }, expect_project_id: "project-1" },
+      ],
+      ["comments.decision_summaries", { decision_ids: ["decision-1", "decision-2"] }],
+      ["comments.decision_summaries", { project_id: "project-1" }],
+    ]);
+  });
+
   it("sends mention metadata only when given", async () => {
     const metadata: CommentMetadata = { v: 1, mentions: [{ recipient, label: "Prism" }] };
     await appendComment("thread-1", { kind: "ask", body: "@Prism check?", metadata });
@@ -188,12 +209,18 @@ describe("comments runtime domain", () => {
     await expect(listCommentThreads({ project_id: "p" })).resolves.toStrictEqual({
       threads: [],
       threads_before: null,
+      last_sent: null,
+      subject_closed: null,
     });
     vi.mocked(invokeBackend).mockResolvedValueOnce({ threads: [{ thread: {} }], threads_before: 3 });
     await expect(listCommentThreads({ project_id: "p" })).resolves.toStrictEqual({
       threads: [{ thread: {} }],
       threads_before: 3,
+      last_sent: null,
+      subject_closed: null,
     });
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ subject_closed: "T-1 is done: reopen it to start a discussion" });
+    expect((await listCommentThreads({ project_id: "p" })).subject_closed).toBe("T-1 is done: reopen it to start a discussion");
     vi.mocked(invokeBackend).mockResolvedValueOnce(null);
     await expect(listCommentEntries("thread-1")).resolves.toStrictEqual({
       thread_id: "thread-1",
@@ -204,6 +231,7 @@ describe("comments runtime domain", () => {
     await expect(listCommentRecipients("thread-1")).resolves.toStrictEqual({
       thread_id: "thread-1",
       recipients: [],
+      repliers: [],
     });
   });
 
@@ -252,6 +280,8 @@ describe("comments runtime domain", () => {
     await comments.getReplyStatus();
     await comments.latestEntryId();
     await comments.listTaskSummaries(["a", "b"]);
+    await comments.listDecisionSummaries(["d"]);
+    await comments.listProjectDecisionSummaries("p");
     await comments.listThreads({ project_id: "p" });
     await comments.listEntries("thread-1");
     await comments.openThread({ kind: "task", v: 1, taskId: "item-1" });
@@ -268,6 +298,8 @@ describe("comments runtime domain", () => {
       "comments.reply_status",
       "comments.latest_entry_id",
       "comments.task_summaries",
+      "comments.decision_summaries",
+      "comments.decision_summaries",
       "comments.threads_list",
       "comments.entries_list",
       "comments.thread_open",

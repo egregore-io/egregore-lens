@@ -1,6 +1,57 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import { buildThreadBriefContract } from "./threadBrief";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NexusSnapshot, NexusStore } from "./store";
+import type { NexusUi } from "./runtime";
+import { buildThreadBriefContract, ThreadBrief } from "./threadBrief";
+
+afterEach(() => {
+  cleanup();
+});
+
+function makeUi(overrides: {
+  snapshot: NexusSnapshot;
+  threadHistory?: ReturnType<typeof vi.fn>;
+  openConversation?: ReturnType<typeof vi.fn>;
+  openAgentBrief?: ReturnType<typeof vi.fn>;
+  refresh?: ReturnType<typeof vi.fn>;
+}) {
+  const threadHistory = overrides.threadHistory ?? vi.fn(async () => []);
+  const openConversation = overrides.openConversation ?? vi.fn();
+  const openAgentBrief = overrides.openAgentBrief ?? vi.fn();
+  const refresh = overrides.refresh ?? vi.fn(async () => {});
+  const listeners = new Set<() => void>();
+  const store = {
+    getSnapshot: () => overrides.snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    threadHistory,
+    refresh,
+  } as unknown as NexusStore;
+  const ui = {
+    store,
+    openConversation,
+    openAgentBrief,
+    // The runtime reads a known Gateway's channel through its lane; here it
+    // is the history double, so calls are asserted on one function.
+    channelEntries: (name: string, gateway: string) => (threadHistory as unknown as (...args: unknown[]) => Promise<unknown>)(name, 200, gateway),
+  } as unknown as NexusUi;
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  return { ui, threadHistory, openConversation, openAgentBrief, refresh, notify };
+}
 
 describe("buildThreadBriefContract", () => {
   it("maps a Nexus thread to the shared session brief contract", () => {
@@ -122,5 +173,339 @@ describe("buildThreadBriefContract", () => {
     const byBody = await contract.drilldown.search("binding");
     expect(byBody.map((a) => a.name)).toEqual(["indigo"]);
     expect(await contract.drilldown.search("   ")).toEqual([]);
+  });
+
+  it("orders chronological (oldest-first) Gateway history newest-first for Latest, latestAt, and Earlier", () => {
+    const base = Date.now() - 600_000;
+    const chronological = [
+      { messageId: "m1", from: "owner", when: base + 1_000, summary: "onboarding", body: "welcome" },
+      { messageId: "m2", from: "ray", when: base + 2_000, summary: "second", body: "second body" },
+      { messageId: "m3", from: "triage", when: base + 3_000, summary: "third", body: "third body" },
+      { messageId: "m4", from: "bravo", when: base + 4_000, summary: "fourth", body: "fourth body" },
+      { messageId: "m5", from: "prism", when: base + 5_000, summary: "fifth", body: "fifth body" },
+      { messageId: "m6", from: "vector", when: base + 6_000, summary: "newest post", body: "newest body" },
+    ];
+    const contract = buildThreadBriefContract({
+      thread: { name: "nexus-team", members: ["owner", "vector"], lastAt: base + 6_000 },
+      members: [],
+      history: chronological,
+      openThread: vi.fn(),
+      openAgentBrief: vi.fn(),
+    });
+
+    expect(contract.drilldown.latestAt).toBe(base + 6_000);
+    expect(contract.drilldown.latest.map((post) => post.name)).toEqual([
+      "vector",
+      "prism",
+      "bravo",
+      "triage",
+    ]);
+    expect(contract.drilldown.history.initial[0]?.artifacts.map((post) => post.name)).toEqual([
+      "ray",
+      "owner",
+    ]);
+  });
+
+  it("marks 24h traffic as capped when every post in the fetch window is within 24h", () => {
+    const now = Date.now();
+    const fullWindow = Array.from({ length: 200 }, (_, index) => ({
+      messageId: `m${index}`,
+      from: "triage",
+      when: now - (200 - index) * 1_000,
+      summary: null,
+      body: `msg ${index}`,
+    }));
+    const contract = buildThreadBriefContract({
+      thread: { name: "Nexus", members: ["triage"], lastAt: now },
+      members: [],
+      history: fullWindow,
+      openThread: vi.fn(),
+      openAgentBrief: vi.fn(),
+    });
+    if (contract.context.kind !== "traffic") throw new Error("wrong kind");
+    expect(contract.context.countLabel).toBe("200+ msgs · 24h");
+  });
+});
+
+describe("ThreadBrief component", () => {
+  const snapshot = (
+    gatewayUrl: string,
+    overrides: Partial<NexusSnapshot> = {},
+  ): NexusSnapshot => ({
+    status: { configured: true, connected: true, gatewayUrl },
+    threads: ["alpha", "beta"].map((name) => ({ name, members: [], lastAt: null })),
+    members: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+    ...overrides,
+  });
+  const rowA = {
+    messageId: "m1",
+    from: "alice",
+    when: Date.now(),
+    summary: "private alpha row",
+    body: "private",
+  };
+  const rowB = {
+    messageId: "m2",
+    from: "bravo",
+    when: Date.now() + 1_000,
+    summary: "fresh beta row",
+    body: "beta body",
+  };
+
+  it("witness: retargeting the open brief never shows Alpha's posts in Beta", async () => {
+    const history = vi.fn((name: string) =>
+      name === "alpha" ? Promise.resolve([rowA]) : new Promise(() => {}),
+    );
+    const { ui } = makeUi({ snapshot: snapshot("https://a"), threadHistory: history });
+    const view = render(<ThreadBrief ui={ui} name="alpha" />);
+    await screen.findByText("private alpha row");
+    view.rerender(<ThreadBrief ui={ui} name="beta" />);
+    expect(history.mock.calls.map((c) => c[0])).toEqual(["alpha", "beta"]);
+    expect(screen.queryByText("private alpha row")).toBeNull();
+    // Loading state must never claim 0 msgs · 24h.
+    expect(screen.queryByText("0 msgs · 24h")).toBeNull();
+  });
+
+  it("witness: same-name channel refresh cannot adopt a previous gateway's late history", async () => {
+    let answer!: (rows: unknown[]) => void;
+    const opts = {
+      snapshot: snapshot("https://a"),
+      threadHistory: vi.fn(() => new Promise((r) => (answer = r))),
+    };
+    const { ui } = makeUi(opts);
+    const view = render(<ThreadBrief ui={ui} name="alpha" />);
+    const answerA = answer;
+    expect(opts.threadHistory).toHaveBeenCalledWith("alpha", 200, "https://a");
+    opts.snapshot = snapshot("https://b");
+    view.rerender(<ThreadBrief ui={ui} name="alpha" />);
+    expect(opts.threadHistory).toHaveBeenCalledWith("alpha", 200, "https://b");
+    await act(async () => answerA([rowA]));
+    expect(screen.queryByText("private alpha row")).toBeNull();
+  });
+
+  it("loads fresh Beta after retargeting from Alpha and View opens Beta", async () => {
+    let answerB!: (rows: unknown[]) => void;
+    const history = vi.fn((name: string) =>
+      name === "alpha"
+        ? Promise.resolve([rowA])
+        : new Promise((resolve) => {
+            answerB = resolve;
+          }),
+    );
+    const { ui, openConversation } = makeUi({
+      snapshot: snapshot("https://a"),
+      threadHistory: history,
+    });
+    const view = render(<ThreadBrief ui={ui} name="alpha" />);
+    await screen.findByText("private alpha row");
+
+    view.rerender(<ThreadBrief ui={ui} name="beta" />);
+    expect(screen.queryByText("private alpha row")).toBeNull();
+
+    await act(async () => answerB([rowB]));
+    expect(await screen.findByText("fresh beta row")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    expect(openConversation).toHaveBeenCalledWith("thread", "beta");
+  });
+
+  it("refreshes the same channel on conversationRevisions and preserves labeled last-known data on transient refresh failure", async () => {
+    const rowA2 = {
+      messageId: "m3",
+      from: "carol",
+      when: Date.now() + 2_000,
+      summary: "live revision post",
+      body: "new post",
+    };
+    let call = 0;
+    const opts = {
+      snapshot: snapshot("https://a", { conversationRevisions: { "thread:alpha": 1 } }),
+      threadHistory: vi.fn(() => {
+        call += 1;
+        if (call === 1) return Promise.resolve([rowA]);
+        if (call === 2) return Promise.resolve([rowA, rowA2]);
+        return Promise.reject(new Error("transient gateway timeout"));
+      }),
+    };
+    const { ui, notify } = makeUi(opts);
+    render(<ThreadBrief ui={ui} name="alpha" />);
+    expect(await screen.findByText("private alpha row")).toBeTruthy();
+
+    opts.snapshot = snapshot("https://a", { conversationRevisions: { "thread:alpha": 2 } });
+    act(() => notify());
+    expect(await screen.findByText("live revision post")).toBeTruthy();
+
+    opts.snapshot = snapshot("https://a", { conversationRevisions: { "thread:alpha": 3 } });
+    act(() => notify());
+    await waitFor(() =>
+      expect(screen.getByText(/last known/)).toBeTruthy(),
+    );
+    expect(screen.getByText("live revision post")).toBeTruthy();
+  });
+
+  it("renders initial history rejection as unavailable (never 0 msgs) and recovers on retry", async () => {
+    let fail = true;
+    const opts = {
+      snapshot: snapshot("https://a", { conversationRevisions: { "thread:alpha": 1 } }),
+      threadHistory: vi.fn(() =>
+        fail ? Promise.reject(new Error("gateway down")) : Promise.resolve([rowA]),
+      ),
+    };
+    const { ui, notify } = makeUi(opts);
+    render(<ThreadBrief ui={ui} name="alpha" />);
+
+    await waitFor(() =>
+      expect(screen.getAllByText(/history unavailable/i).length).toBeGreaterThanOrEqual(1),
+    );
+    expect(screen.queryByText("0 msgs · 24h")).toBeNull();
+
+    fail = false;
+    opts.snapshot = snapshot("https://a", { conversationRevisions: { "thread:alpha": 2 } });
+    act(() => notify());
+    expect(await screen.findByText("private alpha row")).toBeTruthy();
+    expect(screen.getByText("1 msgs · 24h")).toBeTruthy();
+  });
+
+  it("clears prior cards, search, and traffic immediately on disconnect or login change", async () => {
+    const opts = {
+      snapshot: snapshot("https://a", {
+        status: {
+          configured: true,
+          connected: true,
+          gatewayUrl: "https://a",
+          localOperatorName: "Operator",
+          writeAuthenticated: true,
+        },
+      }),
+      threadHistory: vi.fn(() => Promise.resolve([rowA])),
+    };
+    const { ui, notify } = makeUi(opts);
+    render(<ThreadBrief ui={ui} name="alpha" />);
+    expect(await screen.findByText("private alpha row")).toBeTruthy();
+
+    // Disconnect clears prior owner immediately.
+    opts.snapshot = snapshot("https://a", {
+      status: {
+        configured: true,
+        connected: false,
+        gatewayUrl: "https://a",
+        localOperatorName: "Operator",
+        writeAuthenticated: true,
+      },
+    });
+    act(() => notify());
+    expect(screen.queryByText("private alpha row")).toBeNull();
+    expect(screen.queryByText("0 msgs · 24h")).toBeNull();
+
+    // Reconnect as a different principal re-fetches and does not reuse old cards while pending.
+    let answerNewPrincipal!: (rows: (typeof rowB)[]) => void;
+    opts.threadHistory.mockImplementationOnce(
+      () => new Promise<(typeof rowB)[]>((resolve) => (answerNewPrincipal = resolve)),
+    );
+    opts.snapshot = snapshot("https://a", {
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "https://a",
+        localOperatorName: "Other Human",
+        writeAuthenticated: true,
+      },
+    });
+    act(() => notify());
+    expect(screen.queryByText("private alpha row")).toBeNull();
+    await act(async () => answerNewPrincipal([rowB]));
+    expect(await screen.findByText("fresh beta row")).toBeTruthy();
+  });
+
+  it("renders newest posts with enabled View buttons, shows every channel member with neutral unreported presence, fetches 200 posts, and avoids fake hero labels", async () => {
+    const now = Date.now();
+    const chronological = [
+      { messageId: "m1", from: "Operator", when: now - 60_000, summary: "oldest onboarding post", body: "welcome" },
+      { messageId: "m2", from: "triage", when: now - 50_000, summary: "post two", body: "body two" },
+      { messageId: "m3", from: "bravo", when: now - 40_000, summary: "post three", body: "body three" },
+      { messageId: "m4", from: "prism", when: now - 30_000, summary: "post four", body: "body four" },
+      { messageId: "m5", from: "vector", when: now - 10_000, summary: "brand new update", body: "body five" },
+    ];
+    const snapshot: NexusSnapshot = {
+      status: {
+        configured: true,
+        connected: true,
+        localOperatorName: "Operator",
+      },
+      threads: [
+        {
+          name: "nexus-team",
+          members: ["Operator", "triage", "ray"],
+          lastAt: now - 10_000,
+        },
+      ],
+      members: [
+        {
+          agentId: "a_triage",
+          name: "triage",
+          sessionId: "s_triage",
+          agent: "claude",
+          role: "pm",
+          presence: "online",
+          currentWork: "coordinating",
+        },
+      ],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+    };
+    const { ui, threadHistory, openConversation, openAgentBrief } = makeUi({
+      snapshot,
+      threadHistory: vi.fn(async () => chronological),
+    });
+
+    render(<ThreadBrief ui={ui} name="nexus-team" />);
+
+    await waitFor(() =>
+      expect(screen.getByText("brand new update")).toBeTruthy(),
+    );
+    expect(threadHistory).toHaveBeenCalledWith("nexus-team", 200);
+
+    // Hero must not invent Model: thread, Project: nexus, or Worktree: 3 members.
+    expect(screen.queryByText("Model")).toBeNull();
+    expect(screen.queryByText("Worktree")).toBeNull();
+    expect(screen.queryByText("Project")).toBeNull();
+    expect(screen.queryByText("thread")).toBeNull();
+
+    // Latest tray starts with the newest post and has an enabled View button that opens the thread.
+    const viewButtons = screen.getAllByRole("button", { name: "View" });
+    expect(viewButtons.length).toBeGreaterThanOrEqual(4);
+    for (const button of viewButtons) {
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+    }
+    fireEvent.click(viewButtons[0]!);
+    expect(openConversation).toHaveBeenCalledWith("thread", "nexus-team");
+
+    // Members tab shows all 3 channel members, with neutral unreported presence for non-roster names (Operator and ray).
+    const membersTab = screen.getByRole("tab", { name: /Members\s*3/ });
+    fireEvent.click(membersTab);
+    expect(screen.getByText("Operator")).toBeTruthy();
+    expect(screen.getByText("human")).toBeTruthy();
+    expect(screen.getByText("triage")).toBeTruthy();
+    expect(screen.getByText("ray")).toBeTruthy();
+
+    const operatorRow = screen.getByText("Operator").closest(".lens-brief-member");
+    const agentRow = screen.getByText("triage").closest(".lens-brief-member");
+    const rayRow = screen.getByText("ray").closest(".lens-brief-member");
+    expect(operatorRow?.getAttribute("data-presence")).toBe("unknown");
+    expect(rayRow?.getAttribute("data-presence")).toBe("unknown");
+    expect(agentRow?.getAttribute("data-presence")).toBe("online");
+
+    // Only the live agent has an agent Brief action; clicking it routes to triage.
+    const briefButtons = screen.getAllByRole("button", { name: "Brief" });
+    expect(briefButtons).toHaveLength(1);
+    fireEvent.click(briefButtons[0]!);
+    expect(openAgentBrief).toHaveBeenCalledWith("triage");
   });
 });

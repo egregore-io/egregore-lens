@@ -13,12 +13,10 @@ import {
   Activity,
   BarChart3,
   CircleHelp,
-  Clock,
   Columns3,
   FileText,
   FolderGit2,
   Gauge,
-  GitBranch,
   ListChecks,
   MessageSquare,
   Plus,
@@ -27,8 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ResizeHandle } from "@/ui/design/patterns";
-import { Button, Identicon, TooltipProvider } from "@/ui/design/primitives";
-import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { Button, TooltipProvider } from "@/ui/design/primitives";
 import { actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
 import type {
   ExtensionSurfaceRenderProps,
@@ -38,10 +35,20 @@ import type {
   ProjectStatusDigestResult,
 } from "@/ui/extensions/host";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
+import { ProjectActivityPanel } from "./ProjectActivityPanel";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import { OverviewActionablesBlock, useOverviewActionables, type OverviewActionables } from "./OverviewActionables";
+import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import { ProjectManagerControl } from "./ProjectManagerControl";
-import { EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
-import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
+import { DecisionNoticeLine, EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
+import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
+import {
+  buildProjectFleetSummary,
+  type ProjectFleetLinkMember,
+  type ProjectFleetMember,
+  type ProjectFleetSessionMember,
+} from "./projectFleet";
+import { useProjectLinkedFleet } from "./useProjectLinkedFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
   isHiddenByDefault,
@@ -74,6 +81,8 @@ export type ProjectOverviewProps = {
   actionsUnavailable: boolean;
   session: DashboardSessionCapability;
   decisions: ProjectOpenDecisions;
+  /** The project's ticket comment threads (the Threads tab's read); null while unread or unavailable. */
+  discussionThreads?: readonly ProjectTaskCommentThread[] | null;
   integrations: readonly OwnedProjectIntegration[];
   /** The shown project visit and the surface's commit-time ref to it (runtime link writers retire on a switch). */
   visit: object;
@@ -84,9 +93,12 @@ export type ProjectOverviewProps = {
   onSelectAction(id: string): void;
   onSelectThread(id: string): void;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
-  onOpenActionBoardTab(selectedId: string | null): void;
+  /** With a comment thread: the ticket opens at that thread. */
+  onOpenActionBoardTab(selectedId: string | null, threadId?: string): void;
   onOpenSession(sessionId: string): void;
   onOpenPlan(slug: string): void;
+  onOpenDecision?(decisionRef: string): void;
+  onOpenThread?(threadId: string): void;
   onBrowseFolder(): Promise<FolderLinkOutcome | null>;
   onDetachFolder(resourceId: string): void;
   onLinkFolder(path: string): Promise<FolderLinkOutcome>;
@@ -226,6 +238,10 @@ function readHiddenWidgets(key: string): ProjectOverviewWidgetId[] {
 export function ProjectOverview(props: ProjectOverviewProps) {
   const { projectId, detail, session, statusDigest } = props;
   const sessions = props.sessions ?? (detail?.sessions.length ? detail.sessions : null);
+  const linkedFleet = useProjectLinkedFleet({
+    projectId,
+    links: detail?.runtime_links ?? [],
+  });
   const fleet = useMemo(
     () => {
       const detailsById = new Map(detail?.sessions.map((row) => [row.id, row]));
@@ -236,6 +252,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         activeInFlight: session.available ? Boolean(session.inFlight) : false,
         activeSessionMeta: session.available ? session.activeSessionMeta ?? null : null,
         detail,
+        linkMembers: linkedFleet.members,
         projects: [],
         scope: { kind: "project", projectId },
         sessions: (sessions ?? []).map((row) => {
@@ -249,7 +266,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
         }),
       });
     },
-    [detail, projectId, session, sessions, statusDigest],
+    [detail, linkedFleet.members, projectId, session, sessions, statusDigest],
   );
   // The archive supplies membership. The digest counts every running session,
   // including those beyond its eight named rows. The active lane can be newer.
@@ -305,19 +322,26 @@ export function ProjectOverview(props: ProjectOverviewProps) {
       ?.querySelector<HTMLElement>(`[data-widget-control="${focus.control}:${focus.id}"]`)
       ?.focus();
   }, [removed, added]);
+  // Everything waiting on the person (Actionables): one list for the Action
+  // Board widget's top block and the stats strip's count.
+  const actionables = useOverviewActionables(props);
   const removeControl = (id: ProjectOverviewWidgetId) =>
     props.editing ? <WidgetRemoveButton id={id} onRemove={() => remove(id)} /> : null;
   const widgets: Record<ProjectOverviewWidgetId, (control: ReactNode) => ReactNode> = {
-    stats: (control) => <StatsWidget {...props} running={running} control={control} />,
-    "action-board": (control) => <ActionBoardWidget {...props} control={control} />,
+    stats: (control) => <StatsWidget {...props} running={running} needYou={actionables} control={control} />,
+    "action-board": (control) => <ActionBoardWidget {...props} actionables={actionables} control={control} />,
     trackers: (control) => (
       <TrackersWidget statusDigest={props.statusDigest} onOpenPlan={props.onOpenPlan} control={control} />
     ),
     activity: (control) => (
       <ActivityWidget
+        projectId={projectId}
         members={fleet.members}
-        knownIdle={sessions !== null && running === 0}
+        actions={props.actions}
         onOpenSession={props.onOpenSession}
+        onOpenLinkMember={linkedFleet.open}
+        onOpenDecision={props.onOpenDecision}
+        onOpenThread={props.onOpenThread}
         control={control}
       />
     ),
@@ -434,7 +458,8 @@ function StatsWidget({
   statusDigest,
   running,
   control,
-}: ProjectOverviewProps & { running: number | null; control: ReactNode }) {
+  needYou,
+}: ProjectOverviewProps & { running: number | null; control: ReactNode; needYou: OverviewActionables }) {
   useActionColumns(projectId);
   const live = countedActionItems(actions).filter((item) => actionItemKind(item) !== "dropped");
   const cells: StatCell[] = [
@@ -445,6 +470,9 @@ function StatsWidget({
     },
     { label: "Draft plans", value: statusDigest?.draft_plans ?? null },
     { label: "Actions total", value: actionsUnavailable ? null : live.length },
+    // Everything waiting on the person, of every kind (Actionables).
+    // Unknown (a source unread) with none known: a dash, as the other counts.
+    { label: "need you", value: needYou.unknown && needYou.items.length === 0 ? null : needYou.items.length },
   ];
   return (
     <section className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
@@ -461,7 +489,7 @@ function StatsWidget({
   );
 }
 
-function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode }) {
+function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode; actionables: OverviewActionables }) {
   const { integrations, projectId, visit, currentVisit, refreshProjectDetail } = props;
   const state = useProjectDependency(integrations, "action-board");
   // With the provider's own project view, "Go to Action Board" selects the
@@ -486,6 +514,7 @@ function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode })
       onSelect={props.onSelectAction}
       onNavigate={props.onNavigate}
       headerEnd={props.control}
+      bodyTop={<OverviewActionablesBlock actionables={props.actionables} decisions={props.decisions} onOpenActionBoardTab={props.onOpenActionBoardTab} />}
       {...(hasTab ? { onGoTo: props.onOpenActionBoardTab } : {})}
     />
   );
@@ -527,7 +556,12 @@ function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
 function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecisions; control: ReactNode }) {
   const baseId = useId();
   if (decisions.view.state === "current" && decisions.view.openTotal === 0) {
-    return <EmptyNeedsYou controls={control} />;
+    return (
+      <>
+        <DecisionNoticeLine decisions={decisions} />
+        <EmptyNeedsYou controls={control} />
+      </>
+    );
   }
   return (
     <TooltipProvider>
@@ -537,7 +571,12 @@ function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecision
         adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
         controls={control}
       >
-        <NeedsYouBody decisions={decisions} baseId={baseId} />
+        <NeedsYouBody
+          decisions={decisions}
+          baseId={baseId}
+          discuss={renderDecisionDiscuss}
+          useNoteSender={useDecisionCardSender}
+        />
       </OverviewWidgetFrame>
     </TooltipProvider>
   );
@@ -653,59 +692,40 @@ export function workingMembers(members: readonly { kind: string }[]): ProjectFle
   );
 }
 
-function isSubagent(member: ProjectFleetSessionMember): boolean {
-  const { parent_id: parent, branch_kind: branch } = member.session;
-  return Boolean(parent) || branch === "worker" || branch === "auxiliary";
-}
-
 function ActivityWidget({
+  projectId,
   members,
-  knownIdle,
+  actions,
   onOpenSession,
+  onOpenLinkMember,
+  onOpenDecision,
+  onOpenThread,
   control,
 }: {
-  members: readonly { kind: string }[];
-  knownIdle: boolean;
+  projectId: string;
+  members: readonly ProjectFleetMember[];
+  actions: readonly PersistedActionItem[];
   onOpenSession(sessionId: string): void;
+  onOpenLinkMember(member: ProjectFleetLinkMember): void;
+  onOpenDecision?(decisionRef: string): void;
+  onOpenThread?(threadId: string): void;
   control: ReactNode;
 }) {
-  const working = workingMembers(members);
-  const unavailable = working.length === 0 && !knownIdle;
-  const emptyLabel = knownIdle ? "No agents working" : "Session activity unavailable";
   return (
     <OverviewWidgetFrame
       widgetId="activity"
       title="Activity"
-      count={unavailable ? { text: "—", name: emptyLabel } : undefined}
-      emptyMessage={working.length === 0 ? emptyLabel : undefined}
       controls={control}
     >
-      <ul className="lens-projects-widget-rows" aria-label="Agents working now">
-        {working.map((member) => {
-          const what = member.title !== member.agentLabel ? member.title : member.contextLabel;
-          const subagent = isSubagent(member);
-          const age = formatRelativeTime(member.updatedAt);
-          return (
-            <li key={member.id}>
-              <button
-                type="button"
-                className="lens-projects-activity-row"
-                aria-label={[`${member.agentLabel}${subagent ? " (subagent)" : ""}`, what, age].filter(Boolean).join(", ")}
-                onClick={() => onOpenSession(member.id)}
-              >
-                <Identicon seed={member.agentLabel} className="lens-projects-avatar" />
-                <span className="lens-projects-activity-name">{member.agentLabel}</span>
-                {subagent ? <GitBranch aria-hidden="true" className="lens-projects-row-glyph" /> : null}
-                <span className="lens-projects-row-title">{what}</span>
-                <span className="lens-projects-row-age">
-                  <Clock aria-hidden="true" className="lens-projects-row-glyph" />
-                  {age}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <ProjectActivityPanel
+        projectId={projectId}
+        members={members}
+        actions={actions}
+        onOpenSession={onOpenSession}
+        onOpenLinkMember={onOpenLinkMember}
+        onOpenDecision={onOpenDecision}
+        onOpenThread={onOpenThread}
+      />
     </OverviewWidgetFrame>
   );
 }

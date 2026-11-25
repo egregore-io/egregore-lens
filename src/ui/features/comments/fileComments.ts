@@ -175,50 +175,110 @@ export function blockPlacement(lines: readonly string[], block: SourceBlock): Co
   };
 }
 
-const MARKUP = /!?\[|\]\([^)]*\)|[*_`~|]|^\s*(?:#{1,6}\s|>\s?|[-+*]\s|\d+[.)]\s)/g;
+// Rendered words and source lines are compared as the same characters with
+// markup set aside on both sides: the marks that inline Markdown may or may
+// not have rendered (emphasis, code, strike, table pipes, brackets, escapes)
+// and all whitespace (soft breaks, list and cell boundaries, joins between
+// sections). Removing the marks from both sides, not only the source, keeps
+// words that really hold them (`after_receipt`, `a|b`) comparable.
+const INLINE_MARKS = /[[\]*_`~|\\]/g;
+// Only the source holds these: a line's block markers, link targets,
+// entities, tags, and lines that render no text at all. Lines inside a code
+// fence are shown as they are, so only the inline marks are set aside there.
+const QUOTE_MARKERS = /^\s*(?:>\s?)+/;
+const LINE_MARKER = /^\s*(?:#{1,6}(?=\s|$)|[-+*](?=\s)(?:\s+\[[ xX]\](?=\s))?|\d+[.)](?=\s))/;
+const TEXTLESS_LINE = /^\s*(?:(?:[-*_=]\s*){3,}|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?)\s*$/;
+const FENCE = /^\s*(?:>\s?)*\s*(`{3,}|~{3,})/;
+const LINK_TARGET = /\]\([^)]*\)/g;
+const TAG = /<\/?[A-Za-z][^>]*>/g;
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " ", "#39": "'" };
+const ENTITY = /&(amp|lt|gt|quot|apos|nbsp|#39);/g;
 
-/** A source line as it reads when rendered, roughly: markup characters removed. */
-function plain(line: string): string {
-  return line.replace(MARKUP, "");
-}
-
-function normalise(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toLowerCase();
+/** Text as compared: no inline marks, no whitespace, lower case. */
+export function comparableText(text: string): string {
+  return text.replace(INLINE_MARKS, "").replace(/\s+/g, "").toLowerCase();
 }
 
 /**
- * A highlight: the block's lines that hold the selected words (crit stores
- * the lines and the exact quote). Rendered text drops markup, so the search
- * runs on the lines with markup characters removed; when the words cannot be
- * placed on lines, the comment covers the whole block, still with its quote.
+ * Lines `start`..`end` as compared with rendered text, each line's own. Raw
+ * HTML tags are set aside only on request (`tags`): a code span such as
+ * `Map<K, V>` shows its brackets.
+ */
+function comparableLines(lines: readonly string[], start: number, end: number, tags: boolean): string[] {
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (let line = start; line <= end; line += 1) {
+    const text = lines[line - 1] ?? "";
+    const opens = FENCE.exec(text);
+    if (fence !== null) {
+      if (opens && opens[1][0] === fence[0] && opens[1].length >= fence.length) {
+        fence = null;
+        out.push("");
+      } else {
+        out.push(comparableText(text));
+      }
+      continue;
+    }
+    if (opens) {
+      fence = opens[1];
+      // Its info string (a language) may be shown as the block's label.
+      out.push(comparableText(text.slice(opens.index + opens[0].length)));
+      continue;
+    }
+    if (TEXTLESS_LINE.test(text)) {
+      out.push("");
+      continue;
+    }
+    let body = text.replace(QUOTE_MARKERS, "").replace(LINE_MARKER, "").replace(LINK_TARGET, "");
+    body = body.replace(ENTITY, (_, name: string) => ENTITIES[name] ?? "");
+    out.push(comparableText(tags ? body.replace(TAG, "") : body));
+  }
+  return out;
+}
+
+/**
+ * A highlight: the lines that hold the selected words (crit stores the lines
+ * and the exact quote). `block` is the selection's sections: one, or from
+ * the first it touches to the last. `before` is the rendered text of the
+ * first section ahead of the selection, so repeated words are placed on the
+ * copy that was selected. Only words that cannot be found in the source
+ * cover all of the sections' lines, still with their quote.
  */
 export function selectionPlacement(
   lines: readonly string[],
   block: SourceBlock,
   selected: string,
+  before = "",
 ): CommentFilePlacement {
   const quote = selected.trim().slice(0, QUOTE_MAX_CHARS);
   const whole = { ...blockPlacement(lines, block), ...(quote ? { quote } : {}) };
-  const needle = normalise(quote);
+  const needle = comparableText(selected);
   if (!needle) return whole;
-  // Each block line's normalised plain text, joined by spaces, with the line
-  // each character came from.
-  let haystack = "";
-  const lineOf: number[] = [];
-  for (let line = block.start; line <= block.end; line += 1) {
-    const text = normalise(plain(lines[line - 1] ?? ""));
-    if (!text) continue;
-    if (haystack) {
-      haystack += " ";
-      lineOf.push(line);
+  // The selected copy comes after as many copies as the text before it holds.
+  const lead = comparableText(before);
+  const rendered = lead + needle;
+  let earlier = 0;
+  for (let at = rendered.indexOf(needle); at >= 0 && at < lead.length; at = rendered.indexOf(needle, at + 1)) earlier += 1;
+  const place = (tags: boolean): { startLine: number; endLine: number } | null => {
+    // The sections' lines as compared, with the line each character came from.
+    let haystack = "";
+    const lineOf: number[] = [];
+    comparableLines(lines, block.start, block.end, tags).forEach((text, index) => {
+      haystack += text;
+      for (let char = 0; char < text.length; char += 1) lineOf.push(block.start + index);
+    });
+    let found = -1;
+    for (let at = haystack.indexOf(needle), copy = 0; at >= 0; at = haystack.indexOf(needle, at + 1), copy += 1) {
+      found = at;
+      if (copy === earlier) break;
     }
-    haystack += text;
-    for (let index = 0; index < text.length; index += 1) lineOf.push(line);
-  }
-  const found = haystack.indexOf(needle);
-  if (found < 0) return whole;
-  const startLine = lineOf[found] ?? block.start;
-  const endLine = lineOf[found + needle.length - 1] ?? startLine;
+    if (found < 0) return null;
+    const startLine = lineOf[found] ?? block.start;
+    return { startLine, endLine: lineOf[found + needle.length - 1] ?? startLine };
+  };
+  const at = place(false) ?? place(true);
+  if (!at) return whole;
+  const { startLine, endLine } = at;
   return {
     startLine,
     endLine,

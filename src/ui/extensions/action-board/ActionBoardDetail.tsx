@@ -1,9 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
   CalendarDays,
-  Pencil,
   Link2,
   Trash2,
 } from "lucide-react";
@@ -15,11 +14,12 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import {
-  CommentThreads,
   useProjectCommentDelivery,
   type CommentSubjectInput,
   type ProjectMeta,
+  ProjectReferenceScope,
 } from "@/ui/extensions/host";
+import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
@@ -41,7 +41,12 @@ import {
 import { columnsFor, type BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
-import { ActionStatusChip, CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
+import { CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
+import {
+  CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks,
+  TaskTextField, TaskTitleField, type TaskOwnerControl,
+} from "./ActionBoardTaskOpen";
+import { ActionBoardAssociations, hasDraggedFilePath, LENS_FILE_PATH_MIME } from "./ActionBoardAssociations";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -111,7 +116,7 @@ function threadCountText(count: number | null): string {
 }
 
 /** A row or card already supplies part of the detail header. */
-export type ActionDetailPlacement = "companion" | "page" | "overview-row" | "list-row" | "card";
+export type ActionDetailPlacement = "companion" | "page" | "overview-row" | "list-row" | "card" | "nested";
 
 const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: label, label }));
 
@@ -142,7 +147,50 @@ export function ActionDetail({
   selected,
   tracks = [],
   tracksUnavailable = false,
+  depth = 0,
+  path = [],
+  subtasks = [],
+  renderSubtask,
+  onOpenOwn = null,
+  onOpenTask,
+  changingOwner = false,
+  onAssign,
+  onAddSubtask = null,
+  pathProgress = null,
+  headerActions = null,
+  showBack = true,
+  sections,
 }: {
+  /** The controls at the end of the heading (the rail: Pop out; the pop-up: Dock, Link, Close). */
+  headerActions?: ReactNode;
+  /** The back arrow at the start of the heading (the rail has it; the pop-up closes from its own controls). */
+  showBack?: boolean;
+  /**
+   * The ticket's sections built elsewhere, in Owner's order: Description,
+   * Subtasks, Documents, Related, Updates, Discussion (2026-11-25). Documents,
+   * Related and Updates are separate builds: each has its slot here, empty
+   * until it exists.
+   */
+  sections?: { documents?: ReactNode; related?: ReactNode; updates?: ReactNode };
+  /** Add a subtask to this ticket (the + in its Subtasks head); absent where it cannot be added. */
+  onAddSubtask?: ((title: string, intent: BoardIntent) => Promise<void>) | null;
+  /** The story's subtasks done out of total, shown at the end of the path. */
+  pathProgress?: { done: number; total: number } | null;
+  /** How many open cards this one is inside (0: it stands under its own row, card or heading). */
+  depth?: number;
+  /** The tickets above this one, root first. Shown only when it stands on its own with no row above it. */
+  path?: readonly ActionItem[];
+  /** This ticket's own subtasks, in the order shown. */
+  subtasks?: readonly ActionItem[];
+  /** A subtask opened in place: the same card, one level in. */
+  renderSubtask?: (item: ActionItem) => ReactNode;
+  /** Open a ticket in a tab of its own, when the workbench has task tabs. */
+  onOpenOwn?: ((item: ActionItem) => void) | null;
+  /** Open a ticket of the path (a tab of its own, else this detail moves to it). */
+  onOpenTask?: (item: ActionItem) => void;
+  changingOwner?: boolean;
+  /** Give the task to a linked agent ("" for nobody). Absent: the owner is read-only. */
+  onAssign?: (id: string) => void;
   placement?: ActionDetailPlacement;
   initialThreadRef?: string;
   editing: boolean;
@@ -177,15 +225,29 @@ export function ActionDetail({
 }) {
   const inline = placement !== "companion";
   const showHeading = placement === "companion" || placement === "page";
-  const showHeader = placement !== "card" || !editing;
+  // Edit makes the card's own text editable where it stands (Owner
+  // 2026-11-25); the full form, with the rarely used fields, is one click
+  // further ("More fields").
+  const [fullForm, setFullForm] = useState(false);
+  if (!editing && fullForm) setFullForm(false);
+  // Escape with unsaved text asks first: "Discard" or "Keep editing".
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  if (!editing && confirmDiscard) setConfirmDiscard(false);
+  const form = editing && fullForm;
+  const inPlace = editing && !fullForm;
+  const escape = () => (dirty ? setConfirmDiscard(true) : onCancel());
+  // Read: the meta line carries the status and Edit. Form: this header names the form's status.
+  const showHeader = showHeading || (form && placement !== "card");
   const [tab, setTab] = useState("Details");
+  const [fileDropActive, setFileDropActive] = useState(false);
+  const [fileDropRequest, setFileDropRequest] = useState<{ path: string; nonce: number } | null>(null);
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const detail = detailRef.current;
-    if (!inline || !editing || !detail) return;
+    if (!inline || !form || !detail) return;
     detail.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
     revealBlock(detail, detail, false);
-  }, [inline, editing]);
+  }, [inline, form]);
 
   // Where this task's comments can be sent: its STORED project's linked
   // agents; the stored assignee preselects one only by its exact agent id.
@@ -196,6 +258,12 @@ export function ActionDetail({
   if (!selected) {
     return null;
   }
+  // The owner changes in place only where the board can name who to give it to: the project's linked agents.
+  const ownerNames = [...new Set((commentDelivery?.targets ?? []).map((target) => target.label).filter(Boolean))];
+  // An owned task can always be given to nobody, also with no other name to offer.
+  const ownerControl: TaskOwnerControl | null = onAssign && (ownerNames.length > 0 || Boolean(stored.assignee.id))
+    ? { candidates: ownerNames.filter((name) => name !== stored.assignee.id), busy: changingOwner, assign: onAssign }
+    : null;
   const waitingOn = waitingOnLabel(draft);
   const alias = selected.ref ?? null;
   const trackOptions = draft.egregoreProjectId
@@ -212,12 +280,47 @@ export function ActionDetail({
     title: actionDisplayTitle(stored),
   };
 
+  const handleCardDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFilePath(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "link";
+    setFileDropActive(true);
+  };
+
+  const handleCardDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setFileDropActive(false);
+    }
+  };
+
+  const handleCardDrop = (event: DragEvent<HTMLElement>) => {
+    setFileDropActive(false);
+    if (!hasDraggedFilePath(event.dataTransfer)) return;
+    event.preventDefault();
+    const droppedPath = event.dataTransfer.getData(LENS_FILE_PATH_MIME).trim();
+    if (droppedPath) {
+      setFileDropRequest((prev) => ({ path: droppedPath, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
+  };
+
   return (
-    <aside ref={detailRef} className={cn("lens-board-detail-aside", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}>
+    <aside
+      ref={detailRef}
+      className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
+      data-placement={placement}
+      data-depth={depth}
+      data-editing={editing ? (form ? "form" : "inline") : undefined}
+      data-file-drop={fileDropActive ? "true" : undefined}
+      onDragOver={handleCardDragOver}
+      onDragLeave={handleCardDragLeave}
+      onDrop={handleCardDrop}
+    >
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
+          {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
+          {depth === 0 && showHeading && !form ? <TaskPath path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} /> : null}
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
-            {showHeading && (
+            {showHeading && showBack && (
               <IconButton
                 type="button"
                 className="lens-board-detail-back-btn"
@@ -230,32 +333,21 @@ export function ActionDetail({
                 <ArrowLeft className="lens-board-rail-heading-glyph" />
               </IconButton>
             )}
+            {showHeading ? <span className="lens-board-detail-ring" aria-hidden="true"><StatusRing status={stored.status} scope={stored.egregoreProjectId} /></span> : null}
             {showHeading && alias ? <CopyAlias alias={alias} what="task" className="lens-board-detail-alias" /> : null}
-            {showHeading && (
+            {showHeading && !inPlace && (
               <h2 className="lens-board-detail-title u-min-w-0 u-flex-1">
                 {actionDisplayTitle(stored)}
               </h2>
             )}
-            {placement !== "card" && editing && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
-            {placement !== "card" && !editing && (
-              <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId} target={selected?.id ?? ""} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
-            )}
-            {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
-            {!editing && (
-              <IconButton
-                title="Edit"
-                aria-label="Edit"
-                size="icon-xs"
-                variant="ghost"
-                disabled={changingStatus}
-                onClick={() => {
-                  setTab("Details");
-                  onEdit();
-                }}
-              >
-                <Pencil className="lens-board-rail-heading-glyph" />
-              </IconButton>
-            )}
+            {showHeading && inPlace ? (
+              <span className="lens-board-detail-title-edit u-min-w-0">
+                <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={escape} autoFocus />
+              </span>
+            ) : null}
+            {placement !== "card" && form && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
+            {form && showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
+            {showHeading && headerActions ? <span className="lens-board-detail-head-actions u-row">{headerActions}</span> : null}
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
@@ -294,7 +386,7 @@ export function ActionDetail({
               })}
             </section>
           ) : null}
-          {editing ? (
+          {form ? (
             <>
               <TabStrip className="lens-board-detail-tabs" ariaLabel="Edit task" activeId={tab} items={editTabs} onSelect={setTab} />
               <section className="lens-board-detail-section" role="tabpanel" aria-label={tab}>
@@ -657,20 +749,104 @@ export function ActionDetail({
                 )}
               </section>
             </>
-          ) : stored.description ? (
-            <p className="lens-board-detail-description">{stored.description}</p>
           ) : null}
-          <div hidden={editing}>
-            <CommentThreads
-              initialThreadRef={initialThreadRef}
-              presentation="discussion"
-              label="Task comments"
-              subject={commentSubject}
-              delivery={commentDelivery}
-            />
+          {/* The read card stays mounted under the full form, so a reply being written is kept. */}
+          <div className="lens-task-read" hidden={form}>
+              {inPlace && !showHeading ? (
+                <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={escape} autoFocus />
+              ) : null}
+              <TaskMetaLine
+                item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
+                status={stored.status}
+                busy={changingStatus || pendingSave}
+                editBusy={changingStatus}
+                showStatus={placement !== "card"}
+                dirty={dirty && !form && !inPlace}
+                owner={ownerControl}
+                onStatusChange={onStatusChange}
+                onOpenOwn={depth > 0 && onOpenOwn && selected.ref ? () => onOpenOwn(selected) : null}
+                onEdit={() => {
+                  setTab("Details");
+                  onEdit();
+                }}
+                // Editing in place, Save and Cancel sit under the edited text (below), never off screen.
+                editActions={inPlace ? <></> : undefined}
+              />
+              <div className="lens-task-cols" data-wide={placement === "overview-row" || placement === "list-row" ? "true" : undefined}>
+                <div className="lens-task-col-text">
+                  {inPlace ? (
+                    <TaskTextField label="Description" placeholder="Add a description" value={draft.description}
+                      onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
+                  ) : stored.description.trim() ? (
+                    <TaskCut cut={placement === "card" || placement === "nested"}>
+                      {/* Its @agents and &channels resolve against the task's project (chips with peeks). */}
+                      <ProjectReferenceScope projectId={stored.egregoreProjectId || null}>
+                        <TaskDescription text={stored.description} />
+                      </ProjectReferenceScope>
+                    </TaskCut>
+                  ) : null}
+                  {inPlace && stored.acceptance_criteria.trim() ? (
+                    <TaskTextField label="Acceptance criteria" placeholder="What must be true for this ticket to be done..."
+                      value={draft.acceptance_criteria} onChange={(acceptance_criteria) => onChange({ acceptance_criteria })}
+                      onSave={onSave} onCancel={escape} />
+                  ) : inPlace ? null : (
+                    <TaskCriteria text={stored.acceptance_criteria} />
+                  )}
+                  {inPlace ? (
+                    // Right under the edited text and held at the bottom of the view while the text is
+                    // taller than it: Save and Cancel are always in reach (Owner 2026-11-25).
+                    <div className="lens-task-edit-bar">
+                      {confirmDiscard ? (
+                        <span className="lens-task-edit-actions" role="group" aria-label="Discard changes">
+                          <span className="lens-task-edit-ask">Discard your changes?</span>
+                          <Button size="xs" variant="destructive" onClick={onCancel}>Discard</Button>
+                          <Button size="xs" variant="ghost" autoFocus onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+                        </span>
+                      ) : (
+                        <span className="lens-task-edit-actions" role="group" aria-label="Edit in place">
+                          {/* The rarely used fields: a quiet link at the start; Cancel and Save at the end, as buttons. */}
+                          <Button size="xs" variant="link" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
+                          {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
+                          <span className="lens-task-edit-pair">
+                            <Button size="sm" variant="outline" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
+                            <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty} onClick={onSave}>Save</Button>
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="lens-task-col-side">
+                  {renderSubtask && subtasks.length ? (
+                    <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
+                      shownCount={placement === "card" ? CARD_SUBTASKS_SHOWN : SUBTASKS_SHOWN} onAdd={onAddSubtask} />
+                  ) : null}
+                  {/* Documents and Related (T-269), in Owner's order after the subtasks. */}
+                  <ActionBoardAssociations
+                    item={selected}
+                    onOpenTask={onOpenTask}
+                    externalDropRequest={fileDropRequest}
+                  />
+                </div>
+                {/* Separate builds fill these, in this order (Owner 2026-11-25). */}
+                {sections?.documents ? <div className="lens-task-section" data-section="documents">{sections.documents}</div> : null}
+                {sections?.related ? <div className="lens-task-section" data-section="related">{sections.related}</div> : null}
+                {sections?.updates ? <div className="lens-task-section" data-section="updates">{sections.updates}</div> : null}
+                <div className="lens-task-col-discussion">
+                  <ActionBoardUpdates item={selected} />
+                  <ActionBoardDiscussion
+                    initialThreadRef={initialThreadRef}
+                    presentation="card"
+                    tight={placement === "card"}
+                    label="Task comments"
+                    subject={commentSubject}
+                    delivery={commentDelivery}
+                  />
+                </div>
+              </div>
           </div>
         </div>
-        {editing && (
+        {form && (
           <div className="lens-board-detail-footer">
             {!showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
             <Button size="sm" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>

@@ -6,7 +6,7 @@ import { CircleCheck, MessageCircle } from "lucide-react";
 import type { TaskDiscussionSummary } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
-import { useProjectCommentThreads, useTaskDiscussionRows } from "./useTaskDiscussionRows";
+import { useProjectCommentThreads, useProjectDecisionDiscussions, useTaskDiscussionRows } from "./useTaskDiscussionRows";
 import { hasSeenTaskEntry, subscribeTaskSeen } from "./taskDiscussionSeen";
 import { replyDoorAuthorText, UNKNOWN_AUTHOR_NAME } from "./commentFormat";
 import "./comment-threads.css";
@@ -39,6 +39,19 @@ export function TaskDiscussionSummaries({ tasks, children, initialCommentThread 
 }
 
 TaskDiscussionSummaries.useProject = useProjectCommentThreads;
+// The project's decisions that have a comment thread (the Threads tab), through the same door.
+TaskDiscussionSummaries.useProjectDecisions = useProjectDecisionDiscussions;
+
+/** Every task's discussion summary read by the nearest `TaskDiscussionSummaries` (empty outside one). */
+export function useTaskDiscussionSummaryMap(): ReadonlyMap<string, TaskDiscussionSummary> {
+  return useContext(Summaries);
+}
+
+/** Whether a task's latest discussion entry is new to this browser (C39 seen state). */
+export function useTaskDiscussionUnread(taskId: string, latestId: string | null): boolean {
+  const subscribe = useCallback((notify: () => void) => subscribeTaskSeen(taskId, notify), [taskId]);
+  return useSyncExternalStore(subscribe, () => Boolean(latestId && !hasSeenTaskEntry(taskId, latestId)), () => false);
+}
 
 export function TaskDiscussionMark({ taskId, summary }: { taskId: string; summary?: TaskDiscussionSummary }) {
   const taskSummary = useContext(Summaries).get(taskId);

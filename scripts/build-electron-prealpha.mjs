@@ -19,6 +19,16 @@ const skipBuild =
   process.argv.includes("--skip-build") ||
   process.env.LENS_ELECTRON_PREALPHA_SKIP_BUILD === "1";
 
+// Reusing earlier output is refused: it could predate the approved patched vim
+// core, and only a fresh build runs the vim core guard. Refused before anything
+// is copied, deleted or downloaded.
+if (skipBuild) {
+  console.error(
+    "Refused: --skip-build / LENS_ELECTRON_PREALPHA_SKIP_BUILD would package an existing dist/ that no current build verified. Run without it so the build (and its vim core guard) runs first.",
+  );
+  process.exit(2);
+}
+
 if (!skipBuild) {
   await run(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"], {
     LENS_BUILD_FLAVOR: "prealpha-dev",

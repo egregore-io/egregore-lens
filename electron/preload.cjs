@@ -32,6 +32,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   getUserHomePath() {
     return ipcRenderer.invoke("lens:get-user-home-path");
   },
+  flushStorage() {
+    return ipcRenderer.invoke("lens:flush-storage");
+  },
   getPathForFile(file) {
     return webUtils.getPathForFile(file);
   },
@@ -51,11 +54,11 @@ contextBridge.exposeInMainWorld("lensElectron", {
   readToolImageThumbnail(filePath) {
     return ipcRenderer.invoke("lens:read-tool-image-thumbnail", filePath);
   },
-  registerArtifactRoot(scope, rootPath) {
-    return ipcRenderer.invoke("lens:artifact-server-register-root", scope, rootPath);
+  registerArtifactRoot(scope, rootPath, options) {
+    return ipcRenderer.invoke("lens:artifact-server-register-root", scope, rootPath, options);
   },
-  artifactUrlForPath(scope, filePath) {
-    return ipcRenderer.invoke("lens:artifact-server-url-for-path", scope, filePath);
+  artifactUrlForPath(scope, filePath, rootPath, options) {
+    return ipcRenderer.invoke("lens:artifact-server-url-for-path", scope, filePath, rootPath, options);
   },
   listArtifactRoots(scope) {
     return ipcRenderer.invoke("lens:artifact-server-list-roots", scope);

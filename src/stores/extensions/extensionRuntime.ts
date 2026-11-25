@@ -1,6 +1,10 @@
 import { useMemo } from "react";
 import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
-import type { ActionDecisionsListResult } from "@/runtime/types/projects";
+import type {
+  ActionDecisionAnswerInput,
+  ActionDecisionWriteResult,
+  ActionDecisionsListResult,
+} from "@/runtime/types/projects";
 
 type AgentsRuntime = LensRuntimeContract["agents"];
 type ChatRuntime = LensRuntimeContract["chat"];
@@ -59,6 +63,47 @@ export function useOpenDecisionsReader(): OpenDecisionsReader | null {
       );
   }, [actionItems]);
 }
+/**
+ * The Decisions tab's write door (C43 answer and reopen) and its read of
+ * DECIDED decisions, bound like {@link useOpenDecisionsReader} to the runtime
+ * this hook resolved and never re-resolved. Every write carries the decision
+ * id and the revision the user was looking at; the store commits only at that
+ * revision, in its own transaction, and otherwise answers `conflict`.
+ */
+export type DecisionWriter = Readonly<{
+  answer(id: string, expectedRevision: number, answer: ActionDecisionAnswerInput): Promise<ActionDecisionWriteResult>;
+  reopen(id: string, expectedRevision: number): Promise<ActionDecisionWriteResult>;
+  /** Take an open decision off the board (C43 withdraw); reopen puts it back. */
+  withdraw(id: string, expectedRevision: number): Promise<ActionDecisionWriteResult>;
+  listDecided(scope: Readonly<{ projectId: string | null }>, limit: number): Promise<ActionDecisionsListResult>;
+}>;
+
+export function useDecisionWriter(): DecisionWriter | null {
+  const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
+  return useMemo(() => {
+    if (
+      !actionItems ||
+      typeof actionItems.answerDecision !== "function" ||
+      typeof actionItems.reopenDecision !== "function" ||
+      typeof actionItems.withdrawDecision !== "function" ||
+      typeof actionItems.listDecisions !== "function"
+    ) {
+      return null;
+    }
+    return Object.freeze({
+      answer: (id: string, expectedRevision: number, answer: ActionDecisionAnswerInput) =>
+        actionItems.answerDecision(id, expectedRevision, answer),
+      reopen: (id: string, expectedRevision: number) => actionItems.reopenDecision(id, expectedRevision),
+      withdraw: (id: string, expectedRevision: number) => actionItems.withdrawDecision(id, expectedRevision),
+      listDecided: (scope: Readonly<{ projectId: string | null }>, limit: number) =>
+        actionItems.listDecisions(
+          scope.projectId === null
+            ? { state: "decided", limit }
+            : { project_id: scope.projectId, state: "decided", limit },
+        ),
+    });
+  }, [actionItems]);
+}
 export const getProject: ProjectsRuntime["get"] = (...args) =>
   getLensRuntime().projects.get(...args);
 export const ensureProjectConciergeSession: ProjectsRuntime["ensureConciergeSession"] = (...args) =>
@@ -85,6 +130,21 @@ export const projectGitChanges: ProjectsRuntime["gitChanges"] = (...args) =>
   getLensRuntime().projects.gitChanges(...args);
 export const projectStatusDigest: ProjectsRuntime["statusDigest"] = (...args) =>
   getLensRuntime().projects.statusDigest(...args);
+export const listProjectActivity = (
+  input: Parameters<NonNullable<ProjectsRuntime["listActivity"]>>[0],
+) => {
+  const fn = getLensRuntime().projects.listActivity;
+  if (!fn) {
+    return Promise.resolve({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+      actors: [],
+      kinds: [],
+    });
+  }
+  return fn(input);
+};
 export const getProjectPlanComments: ProjectsRuntime["getComments"] = (...args) =>
   getLensRuntime().projects.getComments(...args);
 export const addProjectPlanComment: ProjectsRuntime["addComment"] = (...args) =>
@@ -105,6 +165,30 @@ export const updateActionItem: ActionItemsRuntime["update"] = (...args) =>
   getLensRuntime().actionItems.update(...args);
 export const deleteActionItem: ActionItemsRuntime["delete"] = (...args) =>
   getLensRuntime().actionItems.delete(...args);
+export const listActionItemAssociations: ActionItemsRuntime["listAssociations"] = (...args) =>
+  getLensRuntime().actionItems.listAssociations(...args);
+export const addActionItemDocument: ActionItemsRuntime["addDocument"] = (...args) =>
+  getLensRuntime().actionItems.addDocument(...args);
+export const removeActionItemDocument: ActionItemsRuntime["removeDocument"] = (...args) =>
+  getLensRuntime().actionItems.removeDocument(...args);
+export const readActionItemDocumentImage: ActionItemsRuntime["readDocumentImage"] = (...args) =>
+  getLensRuntime().actionItems.readDocumentImage(...args);
+export const addActionItemLink: ActionItemsRuntime["addLink"] = (...args) =>
+  getLensRuntime().actionItems.addLink(...args);
+export const updateActionItemLink: ActionItemsRuntime["updateLink"] = (...args) =>
+  getLensRuntime().actionItems.updateLink(...args);
+export const removeActionItemLink: ActionItemsRuntime["removeLink"] = (...args) =>
+  getLensRuntime().actionItems.removeLink(...args);
+export const listActionItemUpdates = (itemId: string) => {
+  const fn = getLensRuntime().actionItems.listUpdates;
+  if (!fn) return Promise.resolve({ updates: [] });
+  return fn(itemId);
+};
+export const addActionItemUpdate = (input: Parameters<NonNullable<ActionItemsRuntime["addUpdate"]>>[0]) => {
+  const fn = getLensRuntime().actionItems.addUpdate;
+  if (!fn) return Promise.reject(new Error("Action item updates are not available in this window."));
+  return fn(input);
+};
 export const readWorkspaceFile: WorkspaceRuntime["readFile"] = (...args) =>
   getLensRuntime().workspace.readFile(...args);
 export const readWorkspaceTree: WorkspaceRuntime["readTree"] = (...args) =>
@@ -126,7 +210,24 @@ export function supportsAgentExecution(): boolean {
 export type { RestoredMessage, TurnCompletePayload } from "@/runtime/types/chat";
 export type { WorkspaceTreeResult } from "@/runtime/types/workspace";
 export type {
+  ActionItemAssociationsResult,
+  ActionItemDocument,
+  ActionItemDocumentImageResult,
+  ActionItemDocumentKind,
+  ActionItemLink,
+  ActionItemLinkKind,
+  ActionItemAutoUpdateKind,
+  ActionItemLatestUpdate,
+  ActionItemManualUpdateKind,
+  ActionItemUpdate,
+  ActionItemUpdateAddInput,
+  ActionItemUpdateKind,
+  ActionItemUpdateSource,
+  ActionItemUpdatesListResult,
   PersistedActionItem,
+  ProjectActivityEntry,
+  ProjectActivityListInput,
+  ProjectActivityListResult,
   ProjectDoc,
   ProjectDocIndexResult,
   ProjectDocsListResult,

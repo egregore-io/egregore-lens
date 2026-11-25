@@ -216,6 +216,12 @@ function FileTreeRow({
       type="button"
       className="file-tree-row"
       data-active={active ? "true" : "false"}
+      draggable={!node.is_dir && Boolean(node.path)}
+      onDragStart={(event) => {
+        if (node.is_dir || !node.path) return;
+        event.dataTransfer.setData("application/x-lens-file-path", node.path);
+        event.dataTransfer.effectAllowed = "link";
+      }}
       // Directories collapse/expand on click (real file-tree behavior);
       // files open as a view.
       onClick={() => (node.is_dir ? onToggle() : onOpenFile(node))}

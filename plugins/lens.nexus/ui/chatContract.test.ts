@@ -601,7 +601,6 @@ describe("buildNexusChatContract", () => {
 });
 
 // --- union coverage: cara's session-lane suite over the chatPlane path -------
-import { NEXUS_SIGNAL_KIND } from "./signalTile";
 
 describe("buildNexusChatContract (session-lane suite)", () => {
   const chatPlane2 = createChatPlaneContract();
@@ -625,7 +624,10 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     });
   });
 
-  it("session rows with <nexus> blocks upgrade to the D5 signal tile", () => {
+  // T-248 and review L3: only a delivered turn (input that IS the daemon's
+  // envelope) leaves the conversation, as a trace; an agent's own text that
+  // contains a nexus tag stays whole as written.
+  it("an agent's session row containing a <nexus> block stays whole, as written", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
@@ -642,13 +644,11 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       onSubmit: async () => {},
     });
     const row = contract.core.transcript.rows[0];
-    expect(row).toMatchObject({
-      kind: "message",
-      renderKind: NEXUS_SIGNAL_KIND,
-    });
+    expect(row).toMatchObject({ kind: "message", content: '<nexus from="liv" kind="agent">status?</nexus>' });
+    expect(row).not.toHaveProperty("renderKind");
   });
 
-  it("routes a canonical nexus-batch envelope through the signal tile", () => {
+  it("a canonical nexus-batch envelope delivered as input draws no row in the conversation", () => {
     const contract = buildNexusChatContract({
       chatPlane: chatPlane2,
       mode: "session",
@@ -657,6 +657,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       rows: [
         {
           ...ROWS[0],
+          mine: true,
           body: [
             '<nexus-batch dms="1" thread="1" total="2" receiver="s_prism">',
             '  <nexus from="Bravo" kind="agent" scope="dm" id="m_dm" target="dm:s_prism" receiver="s_prism">DM update</nexus>',
@@ -670,10 +671,9 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       onSubmit: async () => {},
     });
 
-    expect(contract.core.transcript.rows[0]).toMatchObject({
-      kind: "message",
-      renderKind: NEXUS_SIGNAL_KIND,
-    });
+    // It draws no row: the inbox holds it (and marks the place in the gutter).
+    expect(contract.core.transcript.rows).toEqual([]);
+    expect(contract.core.transcript.messages).toHaveLength(1);
   });
 
   it.each([false, true])(

@@ -28,6 +28,29 @@ def submission_scope(gateway: str, auth: NexusAuth) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+#: Dismissals kept per viewer (Gateway and operator); the oldest go first.
+DISMISSAL_CAPACITY = 512
+
+#: What a dismissal acknowledged: an unconfirmed row, or what any other row showed.
+DISMISSAL_EVIDENCE = ("unconfirmed", "other")
+
+
+def dismissal_viewer(gateway: str, principal: list[str]) -> str:
+    """Who dismissed: the Gateway and the operator it was seen under.
+
+    A dismissal is the user's acknowledgement, so it is kept for that
+    person, not for a credential: the local operator's access token is
+    minted again on every start, and a key derived from it never matched
+    after a restart. ``principal`` is ``["local-operator", name, project]``
+    for the proved local operator, else ``["credentials", <scope digest>]``
+    (explicit credentials, or an operator whose identity is not proved),
+    which is narrower and never matches the first form. Never exposed.
+    """
+    encoded = json.dumps(["nexus-queue-dismissal-viewer-v1", normalize_gateway_url(gateway), principal],
+                         ensure_ascii=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 class SubmissionJournal:
     def __init__(self, directory: Path, *, capacity: int = 128):
         self.path = directory / "submission-inspection.sqlite3"
@@ -63,6 +86,18 @@ class SubmissionJournal:
                 PRIMARY KEY(scope, agent, session, command))""")
             connection.execute("""CREATE INDEX IF NOT EXISTS queue_dismissals_client
                 ON queue_dismissals(scope, agent, session, client)""")
+            # The user's acknowledgements, per viewer (Gateway and operator).
+            # The credential-keyed table above is no longer read or written.
+            connection.execute("""CREATE TABLE IF NOT EXISTS queue_dismissal_acks (
+                viewer TEXT NOT NULL, agent TEXT NOT NULL, session TEXT NOT NULL,
+                command TEXT NOT NULL, client TEXT,
+                evidence TEXT NOT NULL CHECK (evidence IN ('unconfirmed', 'other')),
+                created INTEGER NOT NULL,
+                PRIMARY KEY(viewer, agent, session, command))""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS queue_dismissal_acks_client
+                ON queue_dismissal_acks(viewer, agent, session, client)""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS queue_dismissal_acks_age
+                ON queue_dismissal_acks(viewer, created)""")
             connection.execute("BEGIN IMMEDIATE")
             yield connection
             connection.commit()
@@ -127,27 +162,48 @@ class SubmissionJournal:
             db.execute("DELETE FROM inspections WHERE scope=? AND agent=? AND session=? AND client=? AND command=?", (scope, agent, session, client, command))
             db.execute("DELETE FROM inspection_cursors WHERE scope=? AND agent=? AND session=? AND NOT EXISTS (SELECT 1 FROM inspections WHERE scope=? AND agent=? AND session=?)", (scope, agent, session, scope, agent, session))
 
-    def dismiss(self, scope, agent, session, command, client=None):
-        # A display preference, not cancellation or resolution. Keep the
-        # inspection/idempotency guard, including a never-enqueued unknown.
+    def dismiss(self, viewer, agent, session, command, client, evidence, *, now):
+        # The user's acknowledgement, a display preference: not cancellation
+        # or resolution, and it never touches the inspection/idempotency
+        # guard (a never-enqueued unknown included). Bounded per viewer.
+        if evidence not in DISMISSAL_EVIDENCE:
+            raise ValueError("dismissal evidence must be unconfirmed or other")
         with self._db() as db:
-            db.execute("""INSERT INTO queue_dismissals VALUES (?,?,?,?,?)
-                ON CONFLICT(scope, agent, session, command) DO UPDATE
-                SET client=COALESCE(queue_dismissals.client, excluded.client)""",
-                (scope, agent, session, command, client))
+            # Another submission reusing this command id with another client
+            # id takes the row over: the earlier one then shows again (a
+            # dismissal never hides a submission it was not made on).
+            db.execute("""INSERT INTO queue_dismissal_acks VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(viewer, agent, session, command) DO UPDATE
+                SET client=COALESCE(excluded.client, queue_dismissal_acks.client),
+                    evidence=excluded.evidence, created=excluded.created""",
+                (viewer, agent, session, command, client, evidence, now))
+            db.execute("""DELETE FROM queue_dismissal_acks WHERE viewer=? AND rowid NOT IN (
+                SELECT rowid FROM queue_dismissal_acks WHERE viewer=?
+                ORDER BY created DESC, rowid DESC LIMIT ?)""", (viewer, viewer, DISMISSAL_CAPACITY))
 
-    def dismissed(self, scope, agent, session, selectors):
+    def dismissed(self, viewer, agent, session, selectors):
         # Query only this bounded viewport and retained inspections, rather
-        # than returning the lifetime dismissal ledger to the renderer.
+        # than returning the lifetime dismissal ledger to the renderer. A
+        # selector matches only the SAME submission: its command id with no
+        # conflicting client id, or its client id where one side is still the
+        # local alias (command id equal to the client id, before the daemon
+        # mapped it). Another command reusing a client id, or a command id
+        # with another client id, is a different submission.
         result = []
         with self._db() as db:
             for selector in selectors:
                 command = selector["commandId"]
                 client = selector.get("clientMessageId")
-                row = db.execute("""SELECT 1 FROM queue_dismissals
-                    WHERE scope=? AND agent=? AND session=?
-                    AND (command=? OR (? IS NOT NULL AND client=?)) LIMIT 1""",
-                    (scope, agent, session, command, client, client)).fetchone()
-                if row is not None and selector not in result:
-                    result.append(selector)
+                row = db.execute("""SELECT evidence FROM queue_dismissal_acks
+                    WHERE viewer=? AND agent=? AND session=? AND (
+                        (command=? AND (client IS NULL OR ? IS NULL OR client=?))
+                        OR (? IS NOT NULL AND client=? AND (command=client OR ?=?)))
+                    ORDER BY (command=?) DESC LIMIT 1""",
+                    (viewer, agent, session, command, client, client,
+                     client, client, command, client, command)).fetchone()
+                if row is None:
+                    continue
+                match = {**selector, "evidence": row[0]}
+                if match not in result:
+                    result.append(match)
         return result

@@ -31,11 +31,14 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
-import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
-import { parseTaskDiscussion } from "./messageThread";
+import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
+import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
+import { sessionDelivery } from "./laneInbox";
 import {
+  NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
   type RecordingEvidence,
@@ -46,6 +49,9 @@ import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/u
 
 export type NexusConversationRow = {
   evidence?: RecordingEvidence;
+  /** Saved history the lane has not read lies just before this row: drawn as
+   * one quiet divider, so rows on either side never read as one run. */
+  gapBefore?: boolean;
   projection?: "live-aggregate";
   key: string;
   channel?: "reasoning" | null;
@@ -72,9 +78,11 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
-  /** This row's exact sender is an agent by a roster read bound to the same
-   * Gateway, in the same source epoch, as the channel history it came from
-   * (set by the conversation; the proof list item answers need). */
+  /** Set by the conversation; the proof list item answers need. In a channel
+   * or DM: this row's exact sender is an agent by a roster read bound to the
+   * same Gateway, in the same source epoch, as the history it came from. In
+   * an agent's session lane: the row is that agent's settled message, in a
+   * lane bound to its exact session in the current source visit. */
   boundAgent?: boolean;
 };
 
@@ -218,6 +226,16 @@ function parseToolArgs(raw: string): unknown {
  * author metadata at all: a 1:1 lane repeating "faye AGENT claude · s_…"
  * on every turn is noise (Owner, 2026-07-05). Threads and synthetic DM
  * threads keep the byline, including the RAW harness for the avatar mark. */
+/** An agent session lane's input row draws what the harness's paste
+ * envelope holds (a Nexus batch, a pasted text), never the envelope: the
+ * live stream, the Gateway history and the PACT recording all carry the raw
+ * user-turn text and all pass through here. Display only. */
+function unwrapSessionInput(row: NexusConversationRow, mode: ConversationMode): NexusConversationRow {
+  if (mode !== "session" || !row.mine || row.evidence || row.tool) return row;
+  if (!hasPastedContentWrapper(row.body)) return row;
+  return { ...row, body: unwrapPastedContent(row.body) };
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
@@ -257,6 +275,11 @@ export function toChatMessage(
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+            // The lane's agent's settled message, answerable item by item
+            // (no byline: the session row stays a 1:1 bubble).
+            ...(row.boundAgent === true && row.messageId
+              ? { nexusSession: { messageId: row.messageId, boundAgent: true } }
+              : {}),
           }
         : {
             author: {
@@ -331,6 +354,10 @@ export function buildNexusChatContract(options: {
   };
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   surfaceRole?: NexusSurfaceRole;
+  /** Filled with each Nexus delivery's row key and the drawn row where it
+   * arrived (session lanes: deliveries are not drawn; the inbox shows the
+   * place). */
+  landings?: Map<string, string>;
 }) {
   // Message rows keep the 1:1 bubbles; consecutive tool rows collapse into
   // one tool_call_group so the house turn builder renders them as chips.
@@ -349,7 +376,52 @@ export function buildNexusChatContract(options: {
   // Saved evidence stays in the transcript's messages unchanged, but is drawn
   // as one collapsed line per run of consecutive evidence rows.
   let openRun: RecordingEvidenceRunMetadata | null = null;
-  for (const row of options.rows) {
+  // An agent's session lane: what Nexus delivered to the agent lives in the
+  // lane inbox (T-248) and leaves nothing in the conversation (Owner,
+  // 2026-11-25: no pill, icon or line). Where it arrived is kept as a
+  // landing: the drawn row that follows it (else the one before), so the
+  // inbox can show the place in the conversation.
+  // For each source row: whether it was a delivery and how many rows were
+  // drawn before it (worked into landings after the loop).
+  const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
+  for (const sourceRow of options.rows) {
+    const row = unwrapSessionInput(sourceRow, options.mode);
+    if (row.gapBefore && rows.length > 0) {
+      openRun = null;
+      openGroup = null;
+      rows.push({
+        id: `nexus-history-gap:${row.key}`,
+        role: "system",
+        content: "",
+        timestamp: row.when,
+        kind: "message" as const,
+        renderKind: NEXUS_HISTORY_GAP_KIND,
+        metadata: { source: "nexus-history-gap" },
+      });
+    }
+    // The one classification shared with the inbox, made on the row as it
+    // came (it removes the paste envelope itself).
+    const delivery = sessionDelivery(sourceRow, options.mode);
+    marks.push({ key: row.key, delivery: delivery !== null, before: rows.length });
+    if (delivery) {
+      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
+      // The transcript keeps the turn as it came; it is not drawn.
+      messages.push(message);
+      // What the person typed after a paste stays theirs, in the conversation.
+      const typed = delivery.typed;
+      if (typed) {
+        openGroup = null;
+        openRun = null;
+        rows.push({
+          ...message,
+          id: `${row.key}:typed`,
+          content: typed,
+          kind: "message" as const,
+          ...(parseHarnessNotice(typed) ? { renderKind: NEXUS_HARNESS_NOTICE_KIND } : {}),
+        });
+      }
+      continue;
+    }
     if (row.evidence) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
@@ -415,28 +487,32 @@ export function buildNexusChatContract(options: {
       options.surfaceRole ?? "main",
     );
     if (discussion) {
-      const { taskRef, threadRef } = discussion;
+      // A task's discussion and a decision's carry their own metadata key, so
+      // no reader of one ever takes a decision's ref for a task's.
+      const place = isDecisionDiscussion(discussion)
+        ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
+        : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
       const projected = {
         ...message, renderKind: NEXUS_SIGNAL_KIND,
-        metadata: { ...message.metadata, taskDiscussion: { taskRef, threadRef, sender: row.author } },
+        metadata: { ...message.metadata, ...place },
       };
       messages.push(projected);
       rows.push({ ...projected, kind: "message" });
       continue;
     }
     messages.push(message);
-    // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
-    // only the turns that carry <nexus …> bus blocks to the D5 signal tile
-    // (checked first), and input rows that are wholly one supported harness
-    // notice to the notice tile (presentation only, never authority).
+    // Threads and DM threads keep the channel renderer. In SESSION lanes the
+    // turns Nexus delivered were drawn as inbox traces above; any other row
+    // that merely mentions a <nexus …> tag (prose, a code block, a quote, the
+    // agent's own text) stays whole as typed. Input rows that are wholly one
+    // supported harness notice get the notice tile (presentation only, never
+    // authority).
     const renderKind =
       row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
         ? "provider_reasoning"
         : options.mode === "thread" || options.mode === "dm"
         ? NEXUS_CHANNEL_MESSAGE_KIND
-        : hasNexusTag(row.body)
-          ? NEXUS_SIGNAL_KIND
-          : row.mine && parseHarnessNotice(row.body)
+        : row.mine && parseHarnessNotice(row.body)
             ? NEXUS_HARNESS_NOTICE_KIND
             : null;
     rows.push({
@@ -444,6 +520,22 @@ export function buildNexusChatContract(options: {
       kind: "message" as const,
       ...(renderKind ? { renderKind } : {}),
     });
+  }
+  if (options.landings) {
+    // A delivery lands on the first message row drawn after it (its own
+    // typed text, or the next message), else the last one drawn before it.
+    // Message rows carry the row marker the conversation can find.
+    for (const mark of marks) {
+      if (!mark.delivery) continue;
+      let landing: string | undefined;
+      for (let index = mark.before; landing === undefined && index < rows.length; index += 1) {
+        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+      }
+      for (let index = mark.before - 1; landing === undefined && index >= 0; index -= 1) {
+        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+      }
+      if (landing) options.landings.set(mark.key, landing);
+    }
   }
   // Thread transcripts open with the channel intro hero (#39) — a plugin
   // render kind, sorted strictly before the earliest real message.

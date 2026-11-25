@@ -8,8 +8,12 @@ its line numbers:
 
 1. the exact anchor lines (nearest copy to where the old line now is);
 2. the same lines ignoring whitespace differences;
-3. the most similar window of about the same height (``edited``);
-4. otherwise the comment is ``drifted``: kept, near where its line went, with
+3. for a highlight, its quoted words, as the reader shows them (Markdown
+   marks and whitespace set aside, as the reader places a selection): the
+   comment is on those words, so it is ``placed`` on the lines holding
+   them, however the lines around them were edited;
+4. the most similar window of about the same height (``edited``);
+5. otherwise the comment is ``drifted``: kept, near where its line went, with
    its original anchor shown. A comment is never dropped.
 
 The old position is first mapped through the change (when the previous text
@@ -19,6 +23,7 @@ Pure functions over lists of lines; nothing here reads a file.
 from __future__ import annotations
 
 import difflib
+import re
 from dataclasses import dataclass
 
 #: A window at least this similar to the anchor is the same block, edited.
@@ -72,11 +77,83 @@ def _clamp(value: int, low: int, high: int) -> int:
     return max(low, min(value, high))
 
 
+# Words compared as the reader compares a selection with the source
+# (src/ui/features/comments/fileComments.ts): inline marks and whitespace set
+# aside on both sides; block markers, link targets, entities, tags and lines
+# that render no text only on the source side; code fence lines as shown.
+_INLINE_MARKS = re.compile(r"[\[\]*_`~|\\]")
+_WHITESPACE = re.compile(r"\s+")
+_QUOTE_MARKERS = re.compile(r"^\s*(?:>\s?)+")
+_LINE_MARKER = re.compile(r"^\s*(?:#{1,6}(?=\s|$)|[-+*](?=\s)(?:\s+\[[ xX]\](?=\s))?|\d+[.)](?=\s))")
+_TEXTLESS_LINE = re.compile(r"^\s*(?:(?:[-*_=]\s*){3,}|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?)\s*$")
+_FENCE = re.compile(r"^\s*(?:>\s?)*\s*(`{3,}|~{3,})")
+_LINK_TARGET = re.compile(r"\]\([^)]*\)")
+_TAG = re.compile(r"</?[A-Za-z][^>]*>")
+_ENTITIES = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'", "nbsp": " ", "#39": "'"}
+_ENTITY = re.compile(r"&(amp|lt|gt|quot|apos|nbsp|#39);")
+
+
+def comparable_text(text: str) -> str:
+    """Text as compared: no inline marks, no whitespace, lower case."""
+    return _WHITESPACE.sub("", _INLINE_MARKS.sub("", text)).lower()
+
+
+def comparable_lines(lines: list[str], *, tags: bool = False) -> list[str]:
+    """Each source line as the reader shows it, compared as ``comparable_text``."""
+    out: list[str] = []
+    fence: str | None = None
+    for text in lines:
+        opens = _FENCE.match(text)
+        if fence is not None:
+            if opens and opens.group(1)[0] == fence[0] and len(opens.group(1)) >= len(fence):
+                fence = None
+                out.append("")
+            else:
+                out.append(comparable_text(text))
+            continue
+        if opens:
+            fence = opens.group(1)
+            out.append(comparable_text(text[opens.end():]))
+            continue
+        if _TEXTLESS_LINE.match(text):
+            out.append("")
+            continue
+        body = _LINK_TARGET.sub("", _LINE_MARKER.sub("", _QUOTE_MARKERS.sub("", text)))
+        body = _ENTITY.sub(lambda found: _ENTITIES.get(found.group(1), ""), body)
+        out.append(comparable_text(_TAG.sub("", body) if tags else body))
+    return out
+
+
+def find_quote(quote: str, lines: list[str], hint: int) -> tuple[int, int] | None:
+    """The 1-based lines holding ``quote`` (the copy nearest line ``hint``), or None."""
+    shown = comparable_text(quote)
+    # A quote taken in the source view holds its lines' markers too.
+    source = "".join(comparable_lines(split_lines(quote)))
+    needles = [needle for needle in dict.fromkeys((shown, source)) if needle]
+    for tags in (False, True):
+        texts = comparable_lines(lines, tags=tags)
+        haystack = "".join(texts)
+        line_of = [number for number, text in enumerate(texts, start=1) for _ in text]
+        for needle in needles:
+            spans: list[tuple[int, int]] = []
+            at = haystack.find(needle)
+            while at >= 0:
+                spans.append((line_of[at], line_of[at + len(needle) - 1]))
+                at = haystack.find(needle, at + 1)
+            if spans:
+                return min(spans, key=lambda span: (abs(span[0] - hint), span[0]))
+    return None
+
+
 def relocate(
     anchor: str, start_line: int, end_line: int,
     old_lines: list[str] | None, new_lines: list[str],
+    *, quote: str | None = None,
 ) -> Placement:
-    """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``."""
+    """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
+
+    ``quote``: a highlight's words, looked for when the anchor lines are not there as they were.
+    """
     target = split_lines(anchor)
     while len(target) > 1 and target[-1] == "":
         target.pop()
@@ -102,7 +179,10 @@ def relocate(
     loose = [i for i in range(total - height + 1) if normal_lines[i:i + height] == normal_target]
     if loose:
         return at(nearest(loose), "placed")
-    similar = _most_similar("\n".join(target), height, new_lines, hint - 1)
+    words = find_quote(quote, new_lines, hint) if quote and quote.strip() else None
+    if words is not None:
+        return Placement(words[0], words[1], "placed")
+    similar =_most_similar("\n".join(target), height, new_lines, hint - 1)
     if similar is not None:
         index, size = similar
         start = index + 1

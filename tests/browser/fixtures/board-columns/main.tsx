@@ -8,6 +8,7 @@
 import "@/app/layer-order.css";
 import "@/app/styles.css";
 import "@/ui/extensions/action-board/action-board.css";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BoardColumnsViewport, statusColumns } from "@/ui/extensions/action-board/BoardColumnsViewport";
 import { AddColumn, type ColumnAdminState } from "@/ui/extensions/action-board/BoardColumnAdmin";
@@ -30,7 +31,12 @@ __actionColumnsTest.publish({
   columns: [...base.columns, { ...base.columns[0]!, id: "triage", name: "Triage queue", kind: "active", position: 99 }],
 });
 
-const items = [{ id: "t1", title: "Wire it", status: "in_progress", egregoreProjectId: SCOPE }] as unknown as ActionItem[];
+// Two tickets in "In Progress": a drop of one elsewhere leaves two occupied columns,
+// so a narrow board splits into pages (the destination must stay in view).
+const initial = [
+  { id: "t1", title: "Wire it", status: "in_progress", egregoreProjectId: SCOPE },
+  { id: "t2", title: "Ship it", status: "in_progress", egregoreProjectId: SCOPE },
+] as unknown as ActionItem[];
 
 const state: ColumnAdminState = {
   scope: SCOPE,
@@ -50,13 +56,16 @@ const admin = {
 } as unknown as ActionColumnsAdmin;
 
 function Board() {
+  // A drop moves the ticket (as the store's answer would), and is published.
+  const [items, setItems] = useState(initial);
   const drag = useActionCardDrag(items, (item, status) => {
     window.__moved = { id: item.id, status };
+    setItems((rows) => rows.map((row) => (row.id === item.id ? { ...row, status } : row)));
   });
   return (
     <main style={{ padding: 0 }}>
       <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-        columns={statusColumns(items, SCOPE)} columnProps={drag.columnProps}
+        columns={statusColumns(items, SCOPE)} columnProps={drag.columnProps} landed={drag.landed}
         trailing={<AddColumn admin={admin} state={state} />}>
         {({ status, items: rows, column }) => (
           <>

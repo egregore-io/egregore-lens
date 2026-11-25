@@ -1,0 +1,18 @@
+{
+  "id": "lens.editor.fixture",
+  "name": "Editor Fixture",
+  "version": "0.1.0",
+  "capabilities": ["kernel:editor-plane"],
+  "contributes": {
+    "surfaces": [
+      {
+        "id": "editor-surface",
+        "label": "Editor",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset"
+      }
+    ]
+  },
+  "frontend": { "entry": "ui" }
+}

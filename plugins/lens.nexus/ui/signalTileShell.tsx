@@ -1,11 +1,13 @@
 // The D5 signal tile shell, shared by every tile in an agent session lane
-// and ordinary discussion messages. A collapsed tile defers its body.
+// and ordinary discussion messages. A collapsed tile defers its body; a
+// `preview` (a message's own text) shows whether the tile is open or not.
 import { useId, useState, type ReactNode } from "react";
 
 export function SignalTileShell({
   body,
   initiallyExpanded = false,
   glyph,
+  preview,
   summary,
   tag,
   toggleLabel,
@@ -14,6 +16,7 @@ export function SignalTileShell({
   body: () => ReactNode;
   initiallyExpanded?: boolean;
   glyph: ReactNode;
+  preview?: ReactNode;
   summary: ReactNode;
   tag: ReactNode;
   toggleLabel: string;
@@ -52,6 +55,7 @@ export function SignalTileShell({
           </span>
         </button>
       </div>
+      {preview ? <div className="nx-signal-preview">{preview}</div> : null}
       {!collapsed ? (
         <div className="nx-signal-body" id={bodyId}>
           {body()}

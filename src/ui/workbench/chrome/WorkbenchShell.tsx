@@ -40,6 +40,7 @@ import {
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
 
 const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
@@ -224,6 +225,8 @@ function WorkbenchShellFrame({
         ) : null}
       </div>
       <OverlayHost />
+      {/* References (a ticket, decision or message clicked anywhere) open over the window. */}
+      <ReferenceOverlayRoot />
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>
   );

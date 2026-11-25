@@ -328,6 +328,7 @@ export const PLUGIN_CAPABILITIES = [
   "network:internet",
   "sidecar",
   "kernel:chat-plane",
+  "kernel:editor-plane",
   "kernel:sessions:read",
   "kernel:terminal"
 ] as const;
@@ -388,7 +389,8 @@ const CONTRIBUTES_FIELDS = [
   "projectIntegrations",
   "agentTools",
   "settings",
-  "panePicker"
+  "panePicker",
+  "referenceKinds"
 ] as const;
 const SURFACE_FIELDS = [
   "id",
@@ -424,7 +426,8 @@ const PROJECT_INTEGRATION_FIELDS = [
   "goToLabel",
   "runtimeLinks",
   "projectManagerKind",
-  "fleet"
+  "fleet",
+  "projectTab"
 ] as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
   "write"
@@ -434,6 +437,10 @@ const PROJECT_INTEGRATION_FLEET_FIELDS = [
   "label"
 ] as const;
 const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64;
+const PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = [
+  "label"
+] as const;
+const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = 32;
 // Unicode category Cc, as the Projects locator rule.
 const FLEET_LABEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const AGENT_TOOL_FIELDS = [
@@ -454,6 +461,20 @@ const PANE_PICKER_FIELDS = [
   "requiresContext",
   "paneContext"
 ] as const;
+const REFERENCE_KIND_FIELDS = [
+  "id",
+  "title",
+  "grammar",
+  "prefix",
+  "surface"
+] as const;
+export const REFERENCE_KIND_GRAMMARS = [
+  "at-name",
+  "hash-name",
+  "prefixed-hex"
+] as const;
+const REFERENCE_KIND_ID_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,31}$");
+const REFERENCE_KIND_PREFIX_PATTERN = new RegExp("^[a-z]{1,8}_$");
 const SETTING_FIELDS = [
   "id",
   "title",
@@ -624,6 +645,33 @@ const GATE_FIXES = {
   "panePickerSurfaceUnknown": {
     "fix": "Reference a surface declared under contributes.surfaces"
   },
+  "referenceKindObject": {
+    "violation": "reference kind must be an object",
+    "fix": "Declare { id, title, grammar, surface }"
+  },
+  "referenceKindIdInvalid": {
+    "violation": "reference kind id must be a lowercase letter, then letters, digits or dashes (at most 32)",
+    "fix": "Use an id such as \"agent\""
+  },
+  "referenceKindDuplicate": {
+    "violation": "two reference kinds share an id or a grammar",
+    "fix": "Give each reference kind its own id and its own grammar"
+  },
+  "referenceKindTitleMissing": {
+    "violation": "missing title",
+    "fix": "Add a reference kind title"
+  },
+  "referenceKindGrammarInvalid": {
+    "violation": "grammar must be one of at-name, hash-name, prefixed-hex",
+    "fix": "Use a host grammar; a plugin declares no pattern of its own"
+  },
+  "referenceKindPrefixInvalid": {
+    "violation": "a prefixed-hex kind needs a prefix of 1 to 8 lowercase letters and an underscore; other grammars take none",
+    "fix": "Give prefixed-hex a prefix such as \"m_\", and no other grammar a prefix"
+  },
+  "referenceKindSurfaceUnknown": {
+    "fix": "Reference a surface declared under contributes.surfaces"
+  },
   "panePickerRegionInvalid": {
     "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
     "fix": "Use \"main\", \"right\", or \"floating\""
@@ -723,6 +771,14 @@ const GATE_FIXES = {
   "projectIntegrationFleetLabelInvalid": {
     "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
     "fix": "Use a short human label such as \"Linked agent\""
+  },
+  "projectIntegrationProjectTabObject": {
+    "violation": "projectTab must be an object",
+    "fix": "Use { \"label\": \"<tab label>\" }"
+  },
+  "projectIntegrationProjectTabLabelInvalid": {
+    "violation": "projectTab.label must be a non-blank string of at most 32 characters without control characters",
+    "fix": "Use a short tab label such as \"Nexus\""
   },
   "settingObject": {
     "violation": "settings contribution must be an object",
@@ -881,6 +937,13 @@ export interface PluginProjectIntegrationContribution {
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
   projectManagerKind?: string;
+  /** Absent: Overview widget only. Present: declares one project-page tab. */
+  projectTab?: PluginProjectIntegrationProjectTab;
+}
+
+export interface PluginProjectIntegrationProjectTab {
+  /** Tab label shown on the project page. */
+  label: string;
 }
 
 export interface PluginProjectIntegrationFleet {
@@ -909,6 +972,19 @@ export interface PluginSettingContribution {
     order?: number;
   };
   dataBoundary: "plugin";
+}
+
+export type PluginReferenceKindGrammar = "at-name" | "hash-name" | "prefixed-hex";
+
+/** A kind of reference this plugin resolves in text it does not own (presentation only). */
+export interface PluginReferenceKindContribution {
+  id: string;
+  title: string;
+  grammar: PluginReferenceKindGrammar;
+  /** prefixed-hex only: the id's fixed prefix (`m_`). */
+  prefix?: string;
+  /** The surface of THIS plugin a reference opens. */
+  surface: string;
 }
 
 export type PluginPanePickerRegion = "main" | "right" | "floating";
@@ -969,6 +1045,7 @@ export interface PluginContributes {
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
+  referenceKinds?: readonly PluginReferenceKindContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -1019,6 +1096,7 @@ export interface RawPluginManifest {
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
+    referenceKinds?: PluginReferenceKindContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -1423,6 +1501,45 @@ export function validateRawPluginManifest(
       }
     }
 
+    const seenReferenceKindIds = new Set<string>();
+    const seenReferenceGrammars = new Set<string>();
+    for (const [index, kind] of ((raw.contributes.referenceKinds ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.referenceKinds[${index}]`;
+      if (!isRecord(kind)) return fail(folder, locus, "referenceKindObject");
+      const extra = firstExtraKey(kind, REFERENCE_KIND_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (typeof kind.id !== "string" || !REFERENCE_KIND_ID_PATTERN.test(kind.id)) {
+        return fail(folder, `${locus}.id`, "referenceKindIdInvalid");
+      }
+      if (!stringValue(kind.title)) return fail(folder, `${locus}.title`, "referenceKindTitleMissing");
+      if (typeof kind.grammar !== "string" || !(REFERENCE_KIND_GRAMMARS as readonly string[]).includes(kind.grammar)) {
+        return fail(folder, `${locus}.grammar`, "referenceKindGrammarInvalid");
+      }
+      const prefixed = kind.grammar === "prefixed-hex";
+      if (
+        prefixed
+          ? typeof kind.prefix !== "string" || !REFERENCE_KIND_PREFIX_PATTERN.test(kind.prefix)
+          : kind.prefix !== undefined
+      ) {
+        return fail(folder, `${locus}.prefix`, "referenceKindPrefixInvalid");
+      }
+      const grammarKey = prefixed ? `prefixed-hex:${kind.prefix}` : kind.grammar;
+      if (seenReferenceKindIds.has(kind.id) || seenReferenceGrammars.has(grammarKey)) {
+        return fail(folder, locus, "referenceKindDuplicate");
+      }
+      seenReferenceKindIds.add(kind.id);
+      seenReferenceGrammars.add(grammarKey);
+      const kindSurface = stringValue(kind.surface);
+      if (!kindSurface || !seenSurfaceIds.has(kindSurface)) {
+        return fail(
+          folder,
+          `${locus}.surface`,
+          "referenceKindSurfaceUnknown",
+          `unknown surface "${String(kind.surface ?? "")}"`,
+        );
+      }
+    }
+
     for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
       const locus = `lens-plugin.json#contributes.rail[${index}]`;
       if (!isRecord(rail)) return fail(folder, locus, "railObject");
@@ -1558,6 +1675,23 @@ export function validateRawPluginManifest(
           FLEET_LABEL_CONTROL.test(fleetLabel)
         ) {
           return fail(folder, `${fleetLocus}.label`, "projectIntegrationFleetLabelInvalid");
+        }
+      }
+      if (integration.projectTab !== undefined) {
+        const tabLocus = `${locus}.projectTab`;
+        if (!isRecord(integration.projectTab)) {
+          return fail(folder, tabLocus, "projectIntegrationProjectTabObject");
+        }
+        const tabExtra = firstExtraKey(integration.projectTab, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS);
+        if (tabExtra) return fail(folder, `${tabLocus}.${tabExtra}`, "extraField");
+        const tabLabel = integration.projectTab.label;
+        if (
+          typeof tabLabel !== "string" ||
+          tabLabel.trim().length === 0 ||
+          Array.from(tabLabel).length > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(tabLabel)
+        ) {
+          return fail(folder, `${tabLocus}.label`, "projectIntegrationProjectTabLabelInvalid");
         }
       }
     }

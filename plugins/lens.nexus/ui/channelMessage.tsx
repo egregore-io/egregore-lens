@@ -92,11 +92,12 @@ export function ChannelMessageTurn({
   const { quotes, body: visibleContent } = parseQuotedMessage(
     stripNexusAttachmentBlock(content),
   );
-  // An agent's whole post in a channel may offer a reply per list item;
-  // anything unproved renders as before. A post that may become answerable
-  // always draws through the reply overrides, which show buttons only once
-  // its sender is proved by the Gateway-bound roster and the chat has a chat
-  // bar and a bound source visit, so none of those arriving redraws the text.
+  // An agent's whole post in a channel or a DM may offer a reply per list
+  // item; anything unproved renders as before. A post that may become
+  // answerable always draws through the reply overrides, which show buttons
+  // only once its sender is proved by the Gateway-bound roster and the chat
+  // has a chat bar and a bound source visit, so none of those arriving
+  // redraws the text.
   const drawProof = listItemRowProof({ role, metadata, streaming });
   const replyProof = drawProof ? listItemAnswerProof({ role, metadata, streaming }) : null;
   return (

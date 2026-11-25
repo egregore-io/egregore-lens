@@ -1,0 +1,26 @@
+{
+  "name": "invalid-reference-kind-duplicate-grammar",
+  "folder": "lens.badrefdup",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrefdup",
+    "contributes.referenceKinds[1]",
+    "two reference kinds share an id or a grammar",
+    "Give each reference kind its own id and its own grammar"
+  ],
+  "raw": {
+    "id": "lens.badrefdup",
+    "name": "Duplicate reference grammar",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "conversation", "label": "Conversation", "slot": "main", "chrome": "main", "headerInset": "offset" }
+      ],
+      "referenceKinds": [
+        { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "conversation" },
+        { "id": "person", "title": "Person", "grammar": "at-name", "surface": "conversation" }
+      ]
+    },
+    "capabilities": []
+  }
+}

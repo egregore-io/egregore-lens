@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CommentLatestEntry(BaseModel):
@@ -166,7 +166,8 @@ class CommentThread(BaseModel):
     versioned subject object (``{kind, v, ...}``); ``subject_key`` is its
     canonical lookup key. ``project_id`` is derived from the subject when it
     has one, at creation, and never changes. ``subject_ref`` is the task's
-    ``T-<n>`` for task subjects.
+    ``T-<n>`` for task subjects and the decision's ``D-<n>`` for decision
+    subjects (``None`` once the task or decision no longer exists).
     """
 
     id: str
@@ -180,6 +181,10 @@ class CommentThread(BaseModel):
     state: str = "open"
     created_at: int
     closed_at: int | None = None
+    #: Why the thread was closed by its subject's lifecycle (``ticket done``,
+    #: ``decision withdrawn``); ``None`` when open or closed by hand. Such a
+    #: thread is never reopened: a new discussion is started instead.
+    closed_reason: str | None = None
     entry_count: int = 0
     #: ``file`` subjects only: where the comment is now.
     file_anchor: CommentFileAnchor | None = None
@@ -201,7 +206,8 @@ class CommentThreadsListArgs(BaseModel):
     """Threads newest first, by subject and/or project; at least one filter.
 
     ``subject`` names the subject's key fields only: ``{kind: "task",
-    taskId}`` or ``{kind: "file_range", projectId?, path}``.
+    taskId}``, ``{kind: "decision", decisionId}``, ``{kind: "file", path}``
+    or ``{kind: "file_range", projectId?, path}``.
     ``threads_before`` (a ``TH`` number, exclusive) pages older threads.
     """
 
@@ -212,15 +218,44 @@ class CommentThreadsListArgs(BaseModel):
     threads_before: int | None = None
 
 
+class CommentLastSent(BaseModel):
+    """The agent of the newest accepted comment send (any thread): a suggestion only."""
+
+    recipient: CommentRecipientIdentity
+    label: str = ""
+    sent_at: int
+
+
 class CommentThreadsListResult(BaseModel):
     threads: list[CommentThreadPage] = []
     threads_before: int | None = None
+    last_sent: CommentLastSent | None = None
+    #: Listed by a task or decision subject in a terminal state (done or
+    #: dropped; decided or withdrawn): why no discussion may start on it now,
+    #: e.g. ``T-12 is done: reopen it to start a discussion``.
+    subject_closed: str | None = None
 
 
 class CommentTaskSummariesArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class CommentDecisionSummariesArgs(BaseModel):
+    """Exactly one of: ``decision_ids`` (1-200 stable decision ids), or
+    ``project_id``: that project's decisions that have a comment thread."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision_ids: list[str] | None = Field(default=None, min_length=1, max_length=200)
+    project_id: str | None = None
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> "CommentDecisionSummariesArgs":
+        if (self.decision_ids is None) == (self.project_id is None):
+            raise ValueError("decision summaries take decision_ids or project_id, not both")
+        return self
 
 
 class CommentEntryPreview(BaseModel):
@@ -264,6 +299,10 @@ class CommentThreadOpenArgs(BaseModel):
 
     ``recipients`` is the caller's explicit initial selection (for example a
     copy of a project default made by the caller); never a live alias.
+    ``expect_project_id`` is the project the caller showed the subject in:
+    when given, the open is refused, before anything is written, unless the
+    project derived from the stored subject in the open's own transaction is
+    exactly that project. It never sets the thread's project.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -271,6 +310,7 @@ class CommentThreadOpenArgs(BaseModel):
     subject: dict[str, Any]
     title: str | None = None
     recipients: list[CommentRecipientIdentity] = []
+    expect_project_id: str | None = None
 
 
 class CommentLocalAuthor(BaseModel):
@@ -308,9 +348,50 @@ class CommentRecipientsListArgs(BaseModel):
     include_removed: bool = False
 
 
+class CommentReplier(BaseModel):
+    """An agent that replied on a thread: a SUGGESTION source only (the
+    explicit-choice cut, Bravo 2026-11-24). No identity is bound here and a
+    reply never makes its author a recipient."""
+
+    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
+    #: or ``local_script`` (a name given to the board script).
+    source: str
+    author_id: str
+    author_label: str = ""
+    #: The newest reply of this author and way of arriving (epoch ms).
+    last_reply_at: int
+
+
 class CommentRecipientsListResult(BaseModel):
     thread_id: str
     recipients: list[CommentThreadRecipient] = []
+    #: Who replied on the thread, newest first (at most 32, over its newest 500 agent replies).
+    repliers: list[CommentReplier] = []
+
+
+class CommentExpectedMembership(BaseModel):
+    """The thread's recipients as the caller proved them: the exact active
+    thread-recipient ids and, when known (``None`` otherwise), the exact
+    removed ones. The store refuses a write whose thread differs, inside its
+    transaction (``comment_membership_changed``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active: list[str] = Field(default_factory=list, max_length=256)
+    removed: list[str] | None = Field(default=None, max_length=1024)
+
+
+class CommentExpectedLink(BaseModel):
+    """One runtime link the person chose at the click: its row id and its
+    exact identity. The store refuses a write (``comment_link_changed``),
+    inside its transaction, unless that id is still the project's current
+    link for that identity (a link replaced by another for the same identity
+    is not)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    link_id: str = Field(min_length=1, max_length=256)
+    recipient: CommentRecipientIdentity
 
 
 class CommentRecipientAddArgs(BaseModel):
@@ -318,6 +399,11 @@ class CommentRecipientAddArgs(BaseModel):
 
     thread_id: str
     recipient: CommentRecipientIdentity
+    #: Optional precondition: the membership this registration was decided on.
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    #: Optional precondition: the WHOLE chosen set's links (the one added among
+    #: them), each still current. A precondition: never dumped.
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
 
 
 class CommentRecipientRemoveArgs(BaseModel):
@@ -414,6 +500,13 @@ class CommentEntryAdmitArgs(BaseModel):
 
     entry_id: str
     recipients: list[CommentEntryAdmitRecipient] = Field(min_length=1, max_length=32)
+    #: Optional precondition for a NEW admission (a frozen admission's replay
+    #: ignores it): the membership the send was decided on. A precondition,
+    #: not part of the admission request: never dumped.
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    #: Optional precondition for a NEW admission, as on recipient_add: every
+    #: admitted row has its chosen link, still current. Never dumped.
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
 
 
 class CommentDeliveryRecipient(BaseModel):

@@ -554,6 +554,57 @@ export interface ActionItemOrigin {
   id: string;
 }
 
+export type ActionItemManualUpdateKind =
+  | "started"
+  | "sent_to_review"
+  | "held"
+  | "passed"
+  | "shipped"
+  | "blocked"
+  | "note";
+
+export type ActionItemAutoUpdateKind = "status_change" | "assignee_change";
+
+export type ActionItemUpdateKind = ActionItemManualUpdateKind | ActionItemAutoUpdateKind;
+
+export type ActionItemUpdateSource = "ui" | "cli" | "bus" | "auto";
+
+export interface ActionItemLatestUpdate {
+  id: string;
+  kind: ActionItemUpdateKind;
+  body: string;
+  author: string;
+  auto: boolean;
+  createdAt: number;
+}
+
+export interface ActionItemUpdate {
+  id: string;
+  itemId: string;
+  kind: ActionItemUpdateKind;
+  body: string;
+  findings: string[];
+  author: string;
+  source: ActionItemUpdateSource;
+  auto: boolean;
+  createdAt: number;
+  busMessageId?: string | null;
+}
+
+export interface ActionItemUpdatesListResult {
+  updates: ActionItemUpdate[];
+}
+
+export interface ActionItemUpdateAddInput {
+  item_id: string;
+  body: string;
+  kind?: ActionItemManualUpdateKind;
+  findings?: string[];
+  author?: string;
+  source?: Exclude<ActionItemUpdateSource, "auto">;
+  bus_message_id?: string;
+}
+
 export interface PersistedActionItem {
   id: string;
   /**
@@ -606,7 +657,80 @@ export interface PersistedActionItem {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /**
+   * When the ticket last changed column (epoch ms): its time in status.
+   * Owned by the store; ignored when sent. Absent on an older backend.
+   */
+  statusChangedAt?: number | null;
   metadata: Record<string, string | number | boolean | null>;
+  /** Output only: derived from linked tickets (unfinished `blocked_by`). */
+  blocked?: boolean;
+  /** Output only: count of unfinished `blocked_by` tickets. */
+  blockedByCount?: number;
+  /** Output only: refs of unfinished `blocked_by` tickets (e.g. `["T-156"]`). */
+  blockedByRefs?: string[];
+  /** Output only: number of documents linked to this ticket. */
+  documentCount?: number;
+  /** Output only: number of ticket-to-ticket links on this ticket. */
+  linkCount?: number;
+  /** Output only: latest update summary projected in batch from action_item_updates. */
+  latestUpdate?: ActionItemLatestUpdate | null;
+  /** Output only: total update count projected in batch from action_item_updates. */
+  updateCount?: number;
+}
+
+export type ActionItemDocumentKind = "file" | "url";
+
+export type ActionItemLinkKind =
+  | "relates_to"
+  | "blocks"
+  | "blocked_by"
+  | "duplicates"
+  | "duplicated_by"
+  | "causes"
+  | "caused_by";
+
+export interface ActionItemDocument {
+  id: string;
+  item_id: string;
+  kind: ActionItemDocumentKind;
+  target: string;
+  label: string;
+  file_name: string;
+  location: string;
+  exists: boolean;
+  is_image: boolean;
+  created_at: number;
+  created_by: string;
+}
+
+export interface ActionItemLink {
+  id: string;
+  kind: ActionItemLinkKind;
+  target_item_id: string;
+  target_ref: string | null;
+  target_title: string;
+  target_status: ActionTicketStatus;
+  target_status_kind: ActionColumnKind;
+  target_assignee: ActionItemAssignee;
+  target_project_id: string;
+  created_at: number;
+  created_by: string;
+}
+
+export interface ActionItemAssociationsResult {
+  item_id: string;
+  documents: ActionItemDocument[];
+  links: ActionItemLink[];
+  blocked: boolean;
+  blocked_by_refs: string[];
+}
+
+export interface ActionItemDocumentImageResult {
+  document_id: string;
+  mime_type: string;
+  byte_length: number;
+  data_url: string;
 }
 
 export interface ActionItemsListResult {
@@ -802,6 +926,14 @@ export interface CommentTaskSubject {
   taskId: string;
 }
 
+/** An Action Board decision (C43); the thread takes the decision's own project. */
+export interface CommentDecisionSubject {
+  kind: "decision";
+  v: 1;
+  /** The decision's stable primary id. */
+  decisionId: string;
+}
+
 /**
  * CodeMirror convention: 1-based lines, 0-based UTF-16 columns, start
  * inclusive, end exclusive. Without columns: whole lines, inclusive.
@@ -866,11 +998,16 @@ export interface CommentFileSubject {
   projectId?: string;
 }
 
-export type CommentSubject = CommentTaskSubject | CommentFileRangeSubject | CommentFileSubject;
+export type CommentSubject =
+  | CommentTaskSubject
+  | CommentDecisionSubject
+  | CommentFileRangeSubject
+  | CommentFileSubject;
 
 /** The key fields that select a subject's threads. */
 export type CommentSubjectFilter =
   | { kind: "task"; taskId: string }
+  | { kind: "decision"; decisionId: string }
   | { kind: "file_range"; projectId?: string; path: string }
   | { kind: "file"; path: string };
 
@@ -1045,7 +1182,7 @@ export interface CommentThread {
   subject_kind: string;
   subject_key: string;
   subject: CommentSubject | Record<string, unknown>;
-  /** `T-<n>` for task subjects. */
+  /** `T-<n>` for task subjects, `D-<n>` for decision subjects. */
   subject_ref: string | null;
   /** Derived from the subject at creation; never changes. */
   project_id: string | null;
@@ -1053,6 +1190,8 @@ export interface CommentThread {
   state: "open" | "closed";
   created_at: number;
   closed_at: number | null;
+  /** Why its ticket or decision closed it ("ticket done"); absent when open or closed by hand. */
+  closed_reason?: string | null;
   entry_count: number;
   /** `file` subjects: where the comment is now. */
   file_anchor?: CommentFileAnchor | null;
@@ -1067,6 +1206,9 @@ export interface CommentThreadPage {
 export interface CommentThreadsListResult {
   threads: CommentThreadPage[];
   threads_before: number | null;
+  last_sent: CommentLastSent | null;
+  /** Listed by a ticket or decision that is done, dropped, decided or withdrawn: why no discussion may start. */
+  subject_closed?: string | null;
 }
 
 export type CommentEntryPreview = Pick<CommentEntry,
@@ -1077,15 +1219,54 @@ export interface CommentTaskSummariesResult {
   summaries: { task_id: string; count: number; latest: CommentEntryPreview | null }[];
 }
 
+/** One decision with at least one comment thread (`comments.decision_summaries`). */
+export interface CommentDecisionSummary {
+  decision_id: string;
+  /** The decision's `D-<n>` and question; null once the decision is gone. */
+  ref?: string | null;
+  title?: string | null;
+  /** Every comment on every thread of the decision. */
+  count: number;
+  /** How many of its threads are open. */
+  open_threads: number;
+  /** The latest entry's thread state, else open when any thread is. */
+  state: "open" | "closed";
+  only_thread: { id: string; created_at: number } | null;
+  latest: CommentEntryPreview | null;
+}
+
+export interface CommentDecisionSummariesResult {
+  summaries: CommentDecisionSummary[];
+  /** By project only: more discussed decisions than this read returns. */
+  has_more?: boolean;
+}
+
 export interface CommentEntriesListResult {
   thread_id: string;
   entries: CommentEntry[];
   before: number | null;
 }
 
+/** Who replied on a thread: a suggestion source only (no identity binding). */
+export interface CommentReplier {
+  source: "relay" | "local_reply_door" | "local_script" | string;
+  author_id: string;
+  author_label: string;
+  last_reply_at: number;
+}
+
 export interface CommentRecipientsListResult {
   thread_id: string;
   recipients: CommentThreadRecipient[];
+  /** Newest reply first. */
+  repliers: CommentReplier[];
+}
+
+/** The agent of the newest accepted comment send (any thread): a suggestion only. */
+export interface CommentLastSent {
+  recipient: CommentRecipientIdentity;
+  label: string;
+  sent_at: number;
 }
 
 export interface CommentAppendInput {
@@ -1112,6 +1293,8 @@ export interface CommentThreadsChangedPayload {
     | "receipt"
     | "reply"
     | "subject_deleted"
+    /** A ticket or decision entered or left done (threadId null): whether a discussion may start changed. */
+    | "subject_state"
     /** A commented file changed on disk: its comments were relocated (threadId null). */
     | "file_changed";
   entryId?: string;
@@ -1512,6 +1695,95 @@ export async function deleteActionItem(
   });
 }
 
+export async function listActionItemAssociations(
+  item_id: string,
+): Promise<ActionItemAssociationsResult> {
+  return invokeBackend<ActionItemAssociationsResult>("projects.action_item_associations_list", {
+    item_id,
+  });
+}
+
+export async function listActionItemUpdates(
+  item_id: string,
+): Promise<ActionItemUpdatesListResult> {
+  return invokeBackend<ActionItemUpdatesListResult>("projects.action_item_updates_list", {
+    item_id,
+  });
+}
+
+export async function addActionItemDocument(input: {
+  item_id: string;
+  kind: ActionItemDocumentKind;
+  target: string;
+  label?: string;
+  created_by?: string;
+}): Promise<ActionItemDocument> {
+  return invokeBackend<ActionItemDocument>("projects.action_item_document_add", {
+    item_id: input.item_id,
+    kind: input.kind,
+    target: input.target,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.created_by !== undefined ? { created_by: input.created_by } : {}),
+  });
+}
+
+export async function removeActionItemDocument(id: string): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_document_remove", { id });
+}
+
+export async function readActionItemDocumentImage(
+  document_id: string,
+): Promise<ActionItemDocumentImageResult> {
+  return invokeBackend<ActionItemDocumentImageResult>(
+    "projects.action_item_document_read_image",
+    { document_id },
+  );
+}
+
+export async function addActionItemLink(input: {
+  source_item_id: string;
+  target_item_id: string;
+  kind: ActionItemLinkKind;
+  created_by?: string;
+}): Promise<ActionItemLink> {
+  return invokeBackend<ActionItemLink>("projects.action_item_link_add", {
+    source_item_id: input.source_item_id,
+    target_item_id: input.target_item_id,
+    kind: input.kind,
+    ...(input.created_by !== undefined ? { created_by: input.created_by } : {}),
+  });
+}
+
+export async function updateActionItemLink(input: {
+  id: string;
+  kind: ActionItemLinkKind;
+  item_id?: string;
+}): Promise<ActionItemLink> {
+  return invokeBackend<ActionItemLink>("projects.action_item_link_update", {
+    id: input.id,
+    kind: input.kind,
+    ...(input.item_id !== undefined ? { item_id: input.item_id } : {}),
+  });
+}
+
+export async function removeActionItemLink(id: string): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_link_remove", { id });
+}
+
+export async function addActionItemUpdate(
+  input: ActionItemUpdateAddInput,
+): Promise<ActionItemUpdate> {
+  return invokeBackend<ActionItemUpdate>("projects.action_item_update_add", {
+    item_id: input.item_id,
+    body: input.body,
+    ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(input.findings !== undefined ? { findings: input.findings } : {}),
+    ...(input.author !== undefined ? { author: input.author } : {}),
+    ...(input.source !== undefined ? { source: input.source } : {}),
+    ...(input.bus_message_id !== undefined ? { bus_message_id: input.bus_message_id } : {}),
+  });
+}
+
 /**
  * Resolve an exact display alias (`T-<n>`, `TR-<n>`, `TH-<n>`, `TH-<n>#<m>`,
  * `D-<n>`); case-sensitive and not trimmed. Rejects with "reference not
@@ -1519,6 +1791,49 @@ export async function deleteActionItem(
  */
 export async function lookupRef(ref: string): Promise<RefLookupResult> {
   return invokeBackend<RefLookupResult>("projects.ref_lookup", { ref });
+}
+
+export interface ProjectActivityEntry {
+  id: string;
+  source_kind: string;
+  kind: string;
+  auto: boolean;
+  actor: string;
+  summary: string;
+  created_at: number;
+  target_kind: "ticket" | "decision" | "thread";
+  target_id: string;
+  target_ref: string | null;
+  ticket_id: string | null;
+  ticket_ref: string | null;
+}
+
+export interface ProjectActivityListInput {
+  project_id: string;
+  limit?: number;
+  before_cursor?: string | null;
+  actor?: string | null;
+  kind?: string | null;
+}
+
+export interface ProjectActivityListResult {
+  items: ProjectActivityEntry[];
+  has_more: boolean;
+  next_cursor: string | null;
+  actors: string[];
+  kinds: string[];
+}
+
+export async function listProjectActivity(
+  input: ProjectActivityListInput,
+): Promise<ProjectActivityListResult> {
+  return invokeBackend<ProjectActivityListResult>("projects.project_activity_list", {
+    project_id: input.project_id,
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    ...(input.before_cursor ? { before_cursor: input.before_cursor } : {}),
+    ...(input.actor ? { actor: input.actor } : {}),
+    ...(input.kind ? { kind: input.kind } : {}),
+  });
 }
 
 function actionTracksResult(result: unknown): ActionTracksListResult {
@@ -1886,12 +2201,26 @@ export async function listCommentThreads(
   return {
     threads: Array.isArray(result?.threads) ? result.threads : [],
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
+    last_sent: result?.last_sent && typeof result.last_sent === "object" ? result.last_sent : null,
+    subject_closed: typeof result?.subject_closed === "string" && result.subject_closed ? result.subject_closed : null,
   };
 }
 
 /** Counts and bounded latest previews across all threads of the requested tasks. */
 export function listCommentTaskSummaries(task_ids: readonly string[]): Promise<CommentTaskSummariesResult> {
   return invokeBackend<CommentTaskSummariesResult>("comments.task_summaries", { task_ids });
+}
+
+/** The same summaries for 1-200 decisions, with each one's open-thread count. */
+export function listCommentDecisionSummaries(
+  decision_ids: readonly string[],
+): Promise<CommentDecisionSummariesResult> {
+  return invokeBackend<CommentDecisionSummariesResult>("comments.decision_summaries", { decision_ids });
+}
+
+/** A project's decisions that have a comment thread, latest activity first (bounded; `has_more`). */
+export function listProjectCommentDecisionSummaries(project_id: string): Promise<CommentDecisionSummariesResult> {
+  return invokeBackend<CommentDecisionSummariesResult>("comments.decision_summaries", { project_id });
 }
 
 export function getCommentReplyStatus(): Promise<{ available: boolean; reason: string }> {
@@ -1919,10 +2248,15 @@ export async function listCommentEntries(
   };
 }
 
-/** `recipients` is the caller's explicit selection (copied, never a live alias). */
+/**
+ * `recipients` is the caller's explicit selection (copied, never a live alias).
+ * `expect_project_id`: the project the caller shows the subject in; the open
+ * is refused, before anything is written, when the stored subject's project
+ * is another one.
+ */
 export async function openCommentThread(
   subject: CommentSubject,
-  options: { title?: string; recipients?: CommentRecipientIdentity[] } = {},
+  options: { title?: string; recipients?: CommentRecipientIdentity[]; expect_project_id?: string } = {},
 ): Promise<CommentThread> {
   return invokeBackend<CommentThread>("comments.thread_open", {
     subject,
@@ -1976,14 +2310,42 @@ export async function listCommentRecipients(
   return {
     thread_id: result?.thread_id ?? thread_id,
     recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+    repliers: Array.isArray(result?.repliers) ? result.repliers : [],
   };
+}
+
+/**
+ * The thread's recipients as the caller proved them (exact active ids; the
+ * removed ids when known, else `null`): the store refuses a write whose
+ * thread differs, inside its transaction (`comment_membership_changed`).
+ */
+export interface CommentExpectedMembership {
+  active: string[];
+  removed: string[] | null;
+}
+
+/**
+ * One runtime link chosen at the click: its row id and exact identity. The
+ * store refuses a write (`comment_link_changed`), inside its transaction,
+ * unless that id is still the project's current link for that identity.
+ */
+export interface CommentExpectedLink {
+  link_id: string;
+  recipient: CommentRecipientIdentity;
 }
 
 export async function addCommentRecipient(
   thread_id: string,
   recipient: CommentRecipientIdentity,
+  expected_membership?: CommentExpectedMembership,
+  expected_links?: CommentExpectedLink[],
 ): Promise<CommentThreadRecipient> {
-  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", { thread_id, recipient });
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", {
+    thread_id,
+    recipient,
+    ...(expected_membership ? { expected_membership } : {}),
+    ...(expected_links ? { expected_links } : {}),
+  });
 }
 
 /** Tombstones the recipient; history is kept. */
@@ -2035,6 +2397,8 @@ export type CommentReceiptInput =
 export async function admitComment(
   entry_id: string,
   recipients: CommentAdmitRecipient[],
+  expected_membership?: CommentExpectedMembership,
+  expected_links?: CommentExpectedLink[],
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2042,6 +2406,8 @@ export async function admitComment(
       thread_recipient_id: recipient.thread_recipient_id,
       label: recipient.label,
     })),
+    ...(expected_membership ? { expected_membership } : {}),
+    ...(expected_links ? { expected_links } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

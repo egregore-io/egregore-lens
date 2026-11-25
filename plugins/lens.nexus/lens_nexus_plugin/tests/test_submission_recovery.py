@@ -72,16 +72,17 @@ def test_dismissal_survives_restart_without_erasing_inspection_or_granting_resen
     journal = SubmissionJournal(tmp_path)
     args = ("scope", "http://localhost:19999", "a", "s", "name", "original", "prompt", "hello")
     journal.capture(*args, now=1)
-    journal.dismiss("scope", "a", "s", "original", "original")
+    journal.dismiss("scope", "a", "s", "original", "original", "unconfirmed", now=1)
     restarted = SubmissionJournal(tmp_path)
     selectors = [{"commandId": "original", "clientMessageId": "original"}]
-    assert restarted.dismissed("scope", "a", "s", selectors) == selectors
+    acknowledged = lambda found: [{**selector, "evidence": "unconfirmed"} for selector in found]  # noqa: E731
+    assert restarted.dismissed("scope", "a", "s", selectors) == acknowledged(selectors)
     assert len(restarted.pending("scope", "a", "s")) == 1
     assert restarted.capture(*args, now=2) is False
     # Stable caller-owned correlation carries the display preference to the
     # durable command; the dismissal itself does not manufacture that mapping.
     mapped = [{"commandId": "cmd-original", "clientMessageId": "original"}]
-    assert restarted.dismissed("scope", "a", "s", mapped) == mapped
+    assert restarted.dismissed("scope", "a", "s", mapped) == acknowledged(mapped)
     assert restarted.pending("scope", "a", "s")[0]["commandId"] is None
     for scope, agent, session in [("other", "a", "s"), ("scope", "b", "s"), ("scope", "a", "new")]:
         assert restarted.dismissed(scope, agent, session, selectors) == []
@@ -90,8 +91,8 @@ def test_dismissal_survives_restart_without_erasing_inspection_or_granting_resen
 
 def test_dismissal_query_only_returns_requested_matching_selectors(tmp_path):
     journal = SubmissionJournal(tmp_path)
-    journal.dismiss("scope", "a", "s", "cmd-one", None)
-    journal.dismiss("scope", "a", "s", "cmd-two", "client-two")
+    journal.dismiss("scope", "a", "s", "cmd-one", None, "other", now=1)
+    journal.dismiss("scope", "a", "s", "cmd-two", "client-two", "unconfirmed", now=2)
     selected = [{"commandId": "cmd-one"}, {"commandId": "unrelated", "clientMessageId": "other"}]
-    assert journal.dismissed("scope", "a", "s", selected) == selected[:1]
+    assert journal.dismissed("scope", "a", "s", selected) == [{"commandId": "cmd-one", "evidence": "other"}]
     assert journal.dismissed("scope", "a", "s", []) == []

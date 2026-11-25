@@ -8,6 +8,8 @@ import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/fe
 import { registerInteractiveElementType } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND } from "./interactiveElements";
 import {
+  HistoryGapDivider,
+  NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
   RecordingEvidenceRun,
@@ -41,6 +43,7 @@ import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
+import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -73,9 +76,11 @@ const plugin: LensPlugin = {
     unregisterRecordingEvidence?.();
     const unregisterEvidenceTurn = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
     const unregisterEvidenceRun = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_RUN_KIND, RecordingEvidenceRun);
+    const unregisterHistoryGap = registerChatRowRenderer(NEXUS_HISTORY_GAP_KIND, HistoryGapDivider);
     unregisterRecordingEvidence = () => {
       unregisterEvidenceTurn();
       unregisterEvidenceRun();
+      unregisterHistoryGap();
     };
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,
@@ -161,6 +166,13 @@ const plugin: LensPlugin = {
             ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef, threadRef });
           } catch (error) {
             ctx.fail("Open task", error);
+          }
+        },
+        (decisionRef, threadRef) => {
+          try {
+            ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef, threadRef });
+          } catch (error) {
+            ctx.fail("Open decision", error);
           }
         },
       ),
@@ -273,6 +285,19 @@ const plugin: LensPlugin = {
       "nexus",
       createProjectNexusIntegrationBinding(ui),
     );
+    // The Nexus native references (@agent, #channel, message id): declared
+    // kinds, resolved against the surface's exact Gateway or project links.
+    if (ctx.references) {
+      const owners = createNexusReferenceOwners({
+        store: ui.store,
+        messages: loadedMessagesOf(ui),
+        // A full message id written anywhere is read by id (the existing read_message verb).
+        readMessage: (id) => ctx.backend.invoke("read_message", { id }),
+      });
+      ctx.references.bind("agent", owners.agent);
+      ctx.references.bind("channel", owners.channel);
+      ctx.references.bind("message", owners.message);
+    }
     return bindNexusChat(ctx);
   },
   deactivate() {

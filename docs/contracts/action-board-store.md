@@ -248,13 +248,23 @@ nothing enumerates other projects' columns for them.
   - the column menu renames in place, sets the kind and the colour, moves
     the column left or right, makes a not-started column the start column,
     and deletes it, asking where its tickets go;
+  - the board's ONLY done-kind column asks first before it is deleted or
+    given another kind ("The only Done column: without it, Mark done is
+    unavailable.", then Delete anyway or Change kind, or Cancel); nothing
+    else is re-kinded or chosen in its place;
   - Add column sits beside the scrolling columns (never past their visible
     edge) at every width and takes a name and a kind;
   - an empty column is drawn as a strip and opens as the drop target while
     a card is dragged over it; a drop there lands whether the pointer is
     held or released at once (columns accept dragenter as well as
     dragover, and a dragleave whose pointer is still inside the column is
-    a move within it).
+    a move within it);
+  - a strip being renamed, or showing its delete or change-kind panel,
+    opens in place the same way (the page's spare width), so its field
+    and panels fit it, never over the next column;
+  - once a dropped card is in its column, that column's page is scrolled
+    into view if the column is out of it (a filled column can fall to the
+    next page at a narrow width).
 - **The global board** keeps the built-in columns. A ticket shows in its own
   id when that is a built-in column of the same kind, else in the built-in
   column of its kind. A drop there moves the ticket to that id when its
@@ -458,6 +468,85 @@ with a `task` subject, not Action Board tables. Deleting a task that has
 comment threads is refused with the thread count unless
 `projects.action_item_delete` is called with `delete_threads: true`, which
 deletes those threads with the task in one transaction.
+
+## Updates on tasks
+
+A ticket's progress log lives in `action_item_updates` (apart from Discussion),
+additively created by `ensure_action_board_schema` with indexes
+`idx_action_item_updates_item_created (item_id, created_at DESC)` and partial
+unique index `idx_action_item_updates_bus_message_id (bus_message_id) WHERE
+bus_message_id IS NOT NULL`.
+
+- **Columns**: `id`, `item_id`, `kind`, `body`, `findings_json`, `author`,
+  `source`, `auto`, `created_at` (REAL seconds, served as epoch ms),
+  `bus_message_id`.
+- **Kinds**: manual allowlist `started | sent_to_review | held | passed |
+  shipped | blocked | note`; automatic allowlist `status_change |
+  assignee_change`.
+- **Bounds**: `body` is a trimmed single line of 1..500 chars with no control
+  characters. `findings` is accepted only when `kind == "held"`, at most 10
+  trimmed single-line entries of 1..200 chars each. `source` is
+  `ui | cli | bus | auto`. At most 500 updates per ticket
+  (`MAX_UPDATES_PER_ITEM = 500`; manual/bus inserts fail closed at the cap,
+  while automatic status/assignee transitions still commit without appending
+  past the cap). `projects.action_item_updates_list` is explicitly bounded by
+  `LIMIT` to at most 200 newest rows (`MAX_LIST_UPDATES = 200`).
+- **Atomic auto-entries**: inside `projects.action_item_update`'s `BEGIN
+  IMMEDIATE` transaction, whenever the served `status` changes or
+  `assignee.id` changes, the store inserts an automatic update (`auto=1`,
+  `source="auto"`, `kind="status_change"` or `"assignee_change"`). No-op
+  updates (unchanged status/assignee) write no auto-entry; rolled-back updates
+  commit nothing. Deleting a ticket deletes its `action_item_updates` rows in
+  the same transaction.
+- **Batch projection (zero N+1)**: `projects.action_items_list` and
+  `projects.action_item_update` project `latestUpdate` (`{id, kind, body,
+  author, auto, createdAt} | null`) and `updateCount` (`number`) onto each
+  `ActionItem` in one read snapshot. Neither field is stored in `item_json`.
+- **Wire commands**:
+  - `projects.action_item_updates_list {item_id}` -> `{updates}` newest first
+    (`ORDER BY created_at DESC, rowid DESC`).
+  - `projects.action_item_update_add {item_id, body, kind?, findings?, author?,
+    source?, bus_message_id?}` -> `ActionItemUpdate`, emitting
+    `action_items_changed`.
+- **Local agent CLI**: `src-tauri/src-python/lens/domains/projects/lens_update.py`
+  (`python3 -I lens_update.py [--home DIR] [--who NAME] update T-n "text"
+  [--kind ...] [--finding ...]...` and `list T-n`).
+- **Nexus bus receiver (`ticket-update` envelope)**:
+  ```json
+  {"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"sent_to_review","body":"...","findings":["..."]}
+  ```
+  - **Dedicated quiet channel (`ticket-updates`)**: ticket updates MUST be
+    posted to the dedicated Nexus channel/thread `ticket-updates`
+    (`sys.message.thread.ticket-updates`), NEVER via operator DMs. Lens's Nexus
+    plugin subscribes to `sys.message.thread.ticket-updates` automatically via
+    `_BUS_TOPICS` when the fleet reader starts (replaying the gateway ring via
+    `afterSeq: 0`), and fetches the newest bounded page (50 entries) on
+    lightweight push notifications. Inbound `ticket-update` envelopes arriving
+    via DMs or any other channel/thread are rejected/ignored at both the Nexus
+    plugin and `file_ticket_update` (`channel == "ticket-updates"` required).
+  - **Quiet suppression (no unread marks, notifications, or inbox items)**:
+    live `ticket-updates` bus events are consumed internally and never emitted
+    on `nexus:fleet` (`FLEET_EVENT`); `nexus.rail_unread` always reports
+    `state: "read"` for `ticket-updates` without fetching history;
+    `NexusStore.applyBusEvent` ignores `ticket-updates`; and `laneInbox`
+    suppresses `ticket-updates` deliveries from entering any agent's lane inbox.
+  - **Proved-identity attribution**: `author` is stamped STRICTLY from the
+    sending agent's proved bus identity (`from`/`sender` from bus metadata),
+    NEVER from any `author`/`who` field inside the JSON body.
+  - **Project-link authorization**: the target ticket MUST belong to a project
+    (`project_id` non-empty) AND the proved sender MUST have a current
+    `project_runtime_links` row for that `project_id` matching `kind`,
+    `source`, `target_id` (proved sender), and `(provider_id, integration_id)`
+    (or legacy NULL pair), mirroring `file_thread_reply`. Unprojected tickets,
+    unlinked senders, cross-project senders, and provider/integration
+    mismatches fail closed with no row inserted.
+  - **Idempotency**: deduplicated by `bus_message_id` (unique partial index) so
+    re-deliveries or history re-syncs never create duplicates.
+  - **Fail closed**: malformed JSON, wrong `type`/`source`/`v`, invalid or auto
+    `kind`, `findings` on non-`held`, unknown or unprojected `ticket`,
+    unauthorized sender, wrong channel/DM, per-ticket cap reached, or missing
+    proved identity are ignored and logged without crashing the bus listener.
+  - Requires no Nexus daemon changes.
 
 ## Display aliases
 
@@ -689,6 +778,67 @@ The fourth view (`view=projects`, a restorable route value like `list`,
   project id) with its fences and read status. Choosing Projects clears the
   route's project; a project left in a restored route does not scope it.
 
+## Ticket associations (documents and related tickets)
+
+Tickets may link to local files/URLs and to other tickets in two additive
+tables in `ui-cache.sqlite3` (`project_resource_relations` is untouched;
+pre-production DDL only, no backfills):
+
+- `action_item_documents {id, item_id, kind, target, label, created_at,
+  created_by}`:
+  - `kind` is `'file'` or `'url'`.
+  - File targets must be absolute paths (no control characters); URL targets
+    must use `http://` or `https://` with a host (`javascript:`, `file://`,
+    `data:`, etc. are refused).
+  - Unique on `(item_id, target)`.
+  - Read projections include `file_name`, short parent `location`, `exists`
+    (live regular-file check on disk for files; `true` for URLs), and
+    `is_image` (extension allowlist `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`,
+    `.avif`, `.apng`, `.svg`).
+- `action_item_links {id, source_item_id, target_item_id, kind, created_at,
+  created_by}`:
+  - Stored ONCE per ticket pair. Canonical `kind` is one of `relates_to`,
+    `blocks`, `duplicates`, `causes`.
+  - Self-links (`source_item_id == target_item_id`) and duplicate links between
+    the same pair of tickets in either direction are refused (code check inside
+    `BEGIN IMMEDIATE` plus expression unique index on the unordered pair).
+  - Symmetric `relates_to` is canonicalized with `source_item_id <
+    target_item_id`. Adding or updating with an inverse kind (`blocked_by`,
+    `duplicated_by`, `caused_by`) flips direction and stores the single
+    canonical row.
+  - Querying for any `item_id` returns both outgoing and incoming links with
+    the exact inverse wording (`blocks` <-> `blocked_by`, `duplicates` <->
+    `duplicated_by`, `causes` <-> `caused_by`, `relates_to` <-> `relates_to`)
+    plus the other ticket's `id`, `ref`, `title`, served `status`,
+    `status_kind`, `assignee`, and `project_id`.
+- **Derived `blocked` (never a status):** an item is `blocked: true` iff it has
+  at least one `blocked_by` relation to a ticket whose column kind is not
+  terminal (`not in ('done', 'dropped')`). It clears automatically when the
+  blocker reaches a `done`/`dropped` column or when the link is removed or
+  re-kinded. `action_items_list` batch-computes `blocked`, `blockedByCount`,
+  `blockedByRefs`, `documentCount`, and `linkCount` in the same snapshot with
+  zero N+1 queries; these are output-only and never written to `item_json`.
+- **Delete cleanup:** deleting an action item removes its
+  `action_item_documents` and `action_item_links` rows in the same transaction.
+- **Safe image thumbnail reading:** the renderer NEVER loads raw `file://` URLs
+  or passes arbitrary filesystem paths. `projects.action_item_document_read_image`
+  accepts only `document_id`, looks up the linked row in
+  `action_item_documents`, verifies its ticket exists, enforces the image
+  extension allowlist, refuses dotfiles and non-regular files, enforces a
+  10 MiB ceiling, and returns a `data:<mime>;base64,...` payload.
+- **Agent CLI:** `src-tauri/src-python/lens/domains/projects/lens_links.py`
+  (`python3 -I lens_links.py [--home PATH] [--who NAME] <list|add-doc|remove-doc|add-link|update-link|remove-link> ...`).
+
+| Wire | Arguments | Result |
+|---|---|---|
+| `projects.action_item_associations_list` | `{item_id}` | `ActionItemAssociationsResult` |
+| `projects.action_item_document_add` | `{item_id, kind, target, label?, created_by?}` | `ActionItemDocument` |
+| `projects.action_item_document_remove` | `{id}` | `boolean` |
+| `projects.action_item_document_read_image` | `{document_id}` | `ActionItemDocumentImageResult` |
+| `projects.action_item_link_add` | `{source_item_id, target_item_id, kind, created_by?}` | `ActionItemLink` |
+| `projects.action_item_link_update` | `{id, kind, item_id?}` | `ActionItemLink` |
+| `projects.action_item_link_remove` | `{id}` | `boolean` |
+
 ## Change events
 
 Track writes emit `action_items_changed` after commit with
@@ -696,7 +846,9 @@ Track writes emit `action_items_changed` after commit with
 projectId, trackId?, trackIds?, clearedTaskCount?}`. Action item writes keep
 their existing `{id, created | updated | deleted}` payloads; a create with a
 track adds `trackId`, and an update that changes the track adds
-`{trackChanged: true, trackId, previousTrackId}`. Decision writes (C43) emit
+`{trackChanged: true, trackId, previousTrackId}`. Association writes emit
+`{kind: "association", change: "document_added" | "document_removed" |
+"link_added" | "link_updated" | "link_removed", itemId, ...}`. Decision writes (C43) emit
 `{kind: "decision", change: "created" | "answered" | "reopened" |
 "withdrawn", decisionId, projectId, revision}` on the same channel after
 commit. Failed writes, refused track deletes and decision conflicts emit

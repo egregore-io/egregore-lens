@@ -49,8 +49,13 @@ describe("core comments boundary", () => {
       .filter(Boolean);
     expect(names).toEqual([
       "CommentThreads",
+      "DecisionDiscussion",
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
+      "useDecisionNoteSender",
+      // The Action Board list's talk column and Needs you (Owner 2026-11-25): read-only summaries and seen state.
+      "useTaskDiscussionSummaryMap",
+      "useTaskDiscussionUnread",
       "type CommentRange",
       "type CommentSubjectInput",
       "type CommentThreadsProps",

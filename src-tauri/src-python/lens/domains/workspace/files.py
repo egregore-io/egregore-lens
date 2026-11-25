@@ -41,10 +41,11 @@ def read_workspace_file(
         base = Path(cwd or default_cwd or os.getcwd()).expanduser()
         raw = base / raw
     resolved = raw.resolve(strict=False)
+    # The Files pane shows these messages as they are.
     if not resolved.exists():
-        raise FileNotFoundError(str(resolved))
+        raise FileNotFoundError(f"No file at {resolved}")
     if not resolved.is_file():
-        raise IsADirectoryError(str(resolved))
+        raise IsADirectoryError(f"{resolved} is a folder, not a file")
 
     size_bytes = resolved.stat().st_size
     limit = max_bytes or _WORKSPACE_FILE_PREVIEW_MAX_BYTES

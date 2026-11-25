@@ -1,11 +1,64 @@
-import { type ComponentProps } from "react";
-import { Streamdown } from "streamdown";
+import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
+import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
+import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
+import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
+import {
+  isHomePath,
+  OPEN_CODE_MARK,
+  referenceMark,
+  referenceFromHref,
+  referenceKindsRevision,
+  remarkReferences,
+  subscribeReferenceKinds,
+} from "@/ui/features/references/references";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
   linkifyBareLocalFilePaths,
   MarkdownPathLink,
 } from "./MarkdownPathLink";
+
+type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
+
+/**
+ * A link: one the references plugin made counts in its row's budget (live
+ * while granted, else its plain text); an author's own link is as before.
+ */
+function ReferenceAwareLink(props: AnchorProps) {
+  if (referenceMark(props.title)) return <BudgetedReference {...props} />;
+  return <MarkdownPathLink {...props} />;
+}
+
+// A caller's own link renderer (the concierge, the wiki) gets the author's
+// links only: a generated reference is handled BEFORE it, in the budget.
+const withGenerated = new WeakMap<object, ComponentType<AnchorProps>>();
+
+function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<AnchorProps> {
+  let wrapped = withGenerated.get(caller);
+  if (!wrapped) {
+    wrapped = function CallerLinkAfterReferences(props: AnchorProps) {
+      if (referenceMark(props.title)) return <BudgetedReference {...props} />;
+      return createElement(caller, props);
+    };
+    withGenerated.set(caller, wrapped);
+  }
+  return wrapped;
+}
+
+function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorProps) {
+  const [live, place] = useReferenceSlot<HTMLSpanElement>();
+  void _mark;
+  if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
+  const reference = referenceFromHref(href);
+  let link;
+  // An absolute path or a web link keeps the anchor it was parsed as; every
+  // other reference (a `~/` path, a local address, an id) is drawn by its kind.
+  if (reference && (reference.kind !== "path" || isHomePath(reference))) {
+    link = <ReferenceAnchor reference={reference}>{children}</ReferenceAnchor>;
+  } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
+  return <span ref={place} className="lens-ref-slot">{link}</span>;
+}
+
 
 export type AssistantMarkdownComponents =
   ComponentProps<typeof Streamdown>["components"];
@@ -19,10 +72,51 @@ export type StreamdownMarkdownProps = {
   parseIncompleteMarkdown?: boolean;
   /** Wraps each rendered section (the Files reader maps them to source lines). */
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
+  /** Kept for callers; a code span that is exactly a path links everywhere now. */
+  referencePathsInCode?: boolean;
+  /** Raw HTML in the source is shown as its text, never parsed (task descriptions). */
+  htmlAsText?: boolean;
 };
 
+type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
+type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+
+// Without the raw-HTML pass, an HTML node in the source is drawn as its text;
+// links and images are still hardened.
+const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
+
+// References are found on the parsed tree, after GFM: prose text and inline
+// code spans only, so the source bytes of URLs, links and code never change.
+// A stable list, so Streamdown's per-block memo holds. The cap is not here:
+// it is the row's budget, at the output (ReferenceBudget).
+const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
+
+// While a message streams, the repair step closes an open inline code span,
+// so a half-written `T-242 r4` is drawn as the code span `T-24`. Around its
+// inline-code handler (priority 50) these mark such a span for the references plugin, so
+// nothing in it links until the author closes it: just before, a mark goes at
+// the end (whitespace to the repair's tests, so its decisions do not change);
+// just after, it stays only where a closing backtick was added after it.
+// Text that already ends in a backtick has no open span to mark.
+const OPEN_CODE_CLOSED = `${OPEN_CODE_MARK}\``;
+const REMEND_OPTIONS = {
+  handlers: [
+    {
+      name: "lens-open-code-mark",
+      priority: 49,
+      handle: (text: string) => (text.endsWith("`") ? text : `${text}${OPEN_CODE_MARK}`),
+    },
+    {
+      name: "lens-open-code-settle",
+      priority: 51,
+      handle: (text: string) =>
+        text.endsWith(OPEN_CODE_CLOSED) || !text.endsWith(OPEN_CODE_MARK) ? text : text.slice(0, -OPEN_CODE_MARK.length),
+    },
+  ],
+} satisfies ComponentProps<typeof Streamdown>["remend"];
+
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
-  a: MarkdownPathLink,
+  a: ReferenceAwareLink,
   code: ChatCodeBlock,
   table: ChatMarkdownTable,
   inlineCode({ children, className, node, ...props }) {
@@ -50,18 +144,37 @@ export default function StreamdownMarkdown({
   plugins,
   parseIncompleteMarkdown,
   BlockComponent,
+  htmlAsText,
 }: StreamdownMarkdownProps) {
   const markdownContent = linkifyBareLocalFilePaths(content);
+  const merged = useMemo(() => {
+    const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
+    return {
+      ...DEFAULT_MD_COMPONENTS,
+      ...components,
+      a: caller && typeof caller !== "string" ? generatedFirst(caller) : ReferenceAwareLink,
+    } as AssistantMarkdownComponents;
+  }, [components]);
+  // Streamdown's memo does not compare plugins: a change of registered kinds
+  // (rare: a plugin activating) renders the text afresh.
+  const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
+  // Inside a chat row this opens nothing (the row's budget holds); alone, it is this text's budget.
   return (
-    <Streamdown
-      components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
-      controls={false}
-      plugins={plugins}
-      {...(mode === undefined ? {} : { mode })}
-      {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
-      {...(BlockComponent ? { BlockComponent } : {})}
-    >
-      {markdownContent}
-    </Streamdown>
+    <ReferenceBudget>
+      <Streamdown
+        key={kindsRevision}
+        components={merged}
+        controls={false}
+        plugins={plugins}
+        remarkPlugins={REMARK_PLUGINS}
+        remend={REMEND_OPTIONS}
+        {...(htmlAsText ? { rehypePlugins: HTML_AS_TEXT_REHYPE } : {})}
+        {...(mode === undefined ? {} : { mode })}
+        {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
+        {...(BlockComponent ? { BlockComponent } : {})}
+      >
+        {markdownContent}
+      </Streamdown>
+    </ReferenceBudget>
   );
 }

@@ -1,0 +1,2876 @@
+{
+ "binding": {
+  "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+  "gateway": "http://127.0.0.1:4100",
+  "sessionId": "s_01234567000362983e6b3eff47989095"
+ },
+ "transcript": {
+  "events": [
+   {
+    "id": "nexus-hook:v1:e0aac17d166aa07a9261ee75bb0023f7285155ff0e8a7e28b66af8d0c6696819",
+    "occurrenceId": "nexus-hook:v1:e0aac17d166aa07a9261ee75bb0023f7285155ff0e8a7e28b66af8d0c6696819",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #1: 163 chars]\", \"id\": \"toolu_fb09eee00b7b364485ef6e64\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"672f69d6-78e9-45ca-8dd7-f6513d712840\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #1: 163 chars]",
+           "id": "toolu_fb09eee00b7b364485ef6e64",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "672f69d6-78e9-45ca-8dd7-f6513d712840",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_9da83671d4f0542c7cec7ed10428a63b430294e2f40ebccc608278c719fef4ea",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13174,
+      "transaction_id": "tx_main_13174"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:332cdc90153f41ffd6c3e405bd5aa1eb3aeaa903d0b7f91dd9d1b25b54b2deeb",
+    "occurrenceId": "nexus-hook:v1:332cdc90153f41ffd6c3e405bd5aa1eb3aeaa903d0b7f91dd9d1b25b54b2deeb",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #2: 34 chars]\", \"id\": \"toolu_9fd2e8fa5ad96be30a96b0df\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"4d262e6c-9f2a-4552-82ac-92e76cb8f646\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #2: 34 chars]",
+           "id": "toolu_9fd2e8fa5ad96be30a96b0df",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "4d262e6c-9f2a-4552-82ac-92e76cb8f646",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_715749ff2123532cd6555a96107d1240d765de886c0d4423b8b6f54707c72e7c",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13175,
+      "transaction_id": "tx_main_13175"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:e225a164c6cd5b1684bd157869ec751402ec80e41a4c84a190efc5901d32f5f0",
+    "occurrenceId": "nexus-hook:v1:e225a164c6cd5b1684bd157869ec751402ec80e41a4c84a190efc5901d32f5f0",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · text · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"text\": \"[text text #3: 11 chars]\"}, \"kind\": \"text\"}, \"invocationId\": \"f9f6abcd-2944-44a2-81ea-e3eb4c9af861\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "text": "[text text #3: 11 chars]"
+          },
+          "kind": "text"
+         },
+         "invocationId": "f9f6abcd-2944-44a2-81ea-e3eb4c9af861",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_fb5d1be59a31f1f816331506c433abcc57e4c03516038148e65609800dd96911",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13176,
+      "transaction_id": "tx_main_13176"
+     },
+     "kind": "text",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:4b4c2f21e406d93b2600df812be7a07ee6ac278a6360dc82bc23c62ffa45bbe8",
+    "occurrenceId": "nexus-hook:v1:4b4c2f21e406d93b2600df812be7a07ee6ac278a6360dc82bc23c62ffa45bbe8",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · turn_end · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"reason\": null}, \"kind\": \"turn_end\"}, \"invocationId\": \"e1144221-31a0-4914-8147-5e84dcefad61\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "reason": null
+          },
+          "kind": "turn_end"
+         },
+         "invocationId": "e1144221-31a0-4914-8147-5e84dcefad61",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_8dfb2673e80ce485167696b57f304c4aa5aaf91c893eed71d4b2853b1695b5f6",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13177,
+      "transaction_id": "tx_main_13177"
+     },
+     "kind": "turn_end",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:3c31faaf615ed51cad641113211bf569d0f6849e2619c6e1a049f204b19db7af",
+    "occurrenceId": "nexus-hook:v1:3c31faaf615ed51cad641113211bf569d0f6849e2619c6e1a049f204b19db7af",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · user_input · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"clientMessageId\": \"bus:m_01234567002607ffba0767a5cd96923a\", \"counts\": {\"dms\": 0, \"thread\": 1, \"total\": 1}, \"messageIds\": [\"m_01234567002607ffba0767a5cd96923a\"], \"source\": \"bus\", \"sourceLane\": \"message.created\", \"text\": \"[user_input text #4: 388 chars]\"}, \"kind\": \"user_input\"}, \"invocationId\": \"6c010a68-d0b3-4be7-83fe-96d5d774ef8b\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "clientMessageId": "bus:m_01234567002607ffba0767a5cd96923a",
+           "counts": {
+            "dms": 0,
+            "thread": 1,
+            "total": 1
+           },
+           "messageIds": [
+            "m_01234567002607ffba0767a5cd96923a"
+           ],
+           "source": "bus",
+           "sourceLane": "message.created",
+           "text": "[user_input text #4: 388 chars]"
+          },
+          "kind": "user_input"
+         },
+         "invocationId": "6c010a68-d0b3-4be7-83fe-96d5d774ef8b",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_52aaaf40bd241de31dd90311905af476c0ad62813a5a4066bd2ebaf3842bd1b4",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13178,
+      "transaction_id": "tx_main_13178"
+     },
+     "kind": "user_input",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:8ff0e6012a081e91b09e1a3df313ff2b64e693ebea54b88b2fceb9c41642523e",
+    "occurrenceId": "nexus-hook:v1:8ff0e6012a081e91b09e1a3df313ff2b64e693ebea54b88b2fceb9c41642523e",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_dad24ab47c4435d64bb74ec9\", \"input\": \"[tool_call input #5]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #6: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"df497db4-d93c-4fe1-8959-655ecf622495\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_dad24ab47c4435d64bb74ec9",
+           "input": "[tool_call input #5]",
+           "status": "in_progress",
+           "title": "[tool_call title #6: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "df497db4-d93c-4fe1-8959-655ecf622495",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_7eb0f1697e789826b4dcb46cab280b0aa66944cb1eaf372af93af4767e46334c",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13179,
+      "transaction_id": "tx_main_13179"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:6554a8d4703de3e2cf49ac2f827bf12e9952d449eac43f41438e12cd616baf4e",
+    "occurrenceId": "nexus-hook:v1:6554a8d4703de3e2cf49ac2f827bf12e9952d449eac43f41438e12cd616baf4e",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #7: 656 chars]\", \"id\": \"toolu_dad24ab47c4435d64bb74ec9\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"155ad96a-e0f4-4e5b-8bac-99159a93b525\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #7: 656 chars]",
+           "id": "toolu_dad24ab47c4435d64bb74ec9",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "155ad96a-e0f4-4e5b-8bac-99159a93b525",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_8d46c107434ad7b496d5017b4c8b3e2c19c136c1a9415c7233b307c632fcb648",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13180,
+      "transaction_id": "tx_main_13180"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:3431338b348288b9115f42bf8380a6f7cbbac672fa8ced941d9a2de14ea08bbf",
+    "occurrenceId": "nexus-hook:v1:3431338b348288b9115f42bf8380a6f7cbbac672fa8ced941d9a2de14ea08bbf",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_a1c3769776716dc991387951\", \"input\": \"[tool_call input #8]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #9: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"14a90ff6-48f3-4292-894d-4b9c4d367d10\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_a1c3769776716dc991387951",
+           "input": "[tool_call input #8]",
+           "status": "in_progress",
+           "title": "[tool_call title #9: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "14a90ff6-48f3-4292-894d-4b9c4d367d10",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_4c3f995b07b64712f6ede0ce722284bde5eec2b8a1fefbc08b29329ee3de8856",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13181,
+      "transaction_id": "tx_main_13181"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:64b1dd28a395cca2b4600cb8f609028484b633796dc287d54e2976fd69ea8965",
+    "occurrenceId": "nexus-hook:v1:64b1dd28a395cca2b4600cb8f609028484b633796dc287d54e2976fd69ea8965",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #10: 499 chars]\", \"id\": \"toolu_a1c3769776716dc991387951\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"8b1ded28-a32d-4350-8651-c5d80d6ce555\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #10: 499 chars]",
+           "id": "toolu_a1c3769776716dc991387951",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "8b1ded28-a32d-4350-8651-c5d80d6ce555",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_d76ea4f7222e5ea2b78b38247def316fa1f4da0359689e58e3aeec99c743c3de",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13182,
+      "transaction_id": "tx_main_13182"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:e8bdfad12c780a8406c866d51d1d795aabd068da157a8174d68fb835d81484d9",
+    "occurrenceId": "nexus-hook:v1:e8bdfad12c780a8406c866d51d1d795aabd068da157a8174d68fb835d81484d9",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_d83946743b9d8c6e9da3b050\", \"input\": \"[tool_call input #11]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #12: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"7bd70815-b4bc-4520-85a1-e0b2b87fc6cf\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_d83946743b9d8c6e9da3b050",
+           "input": "[tool_call input #11]",
+           "status": "in_progress",
+           "title": "[tool_call title #12: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "7bd70815-b4bc-4520-85a1-e0b2b87fc6cf",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_ae5f9ec93db23c4fac8fc2304e361a698e6f5bf71af79450cbbfd2e235e3f681",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13183,
+      "transaction_id": "tx_main_13183"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:dd9d2886882e801222d32c81ebb97c48dfe3fd69125e4984dc68701ca2c0f513",
+    "occurrenceId": "nexus-hook:v1:dd9d2886882e801222d32c81ebb97c48dfe3fd69125e4984dc68701ca2c0f513",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #13: 69 chars]\", \"id\": \"toolu_d83946743b9d8c6e9da3b050\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"b9d5511a-e0a4-4d4e-80d4-93e9e0bc55e3\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #13: 69 chars]",
+           "id": "toolu_d83946743b9d8c6e9da3b050",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "b9d5511a-e0a4-4d4e-80d4-93e9e0bc55e3",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_acc30a8c388d69691a55ad650db5ea28b3de0ea9e4a7f278f08743ddcfa0bfa4",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13184,
+      "transaction_id": "tx_main_13184"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:5d53dabe2328484faba4f85e7f472636019d54f694d0fa49ab8eed0a11bbb7c8",
+    "occurrenceId": "nexus-hook:v1:5d53dabe2328484faba4f85e7f472636019d54f694d0fa49ab8eed0a11bbb7c8",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_83b7a22511724a20e6b60c16\", \"input\": \"[tool_call input #14]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #15: 11 chars]\", \"tool\": \"SendMessage\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"42022528-29e6-4bbe-8f94-c96b9e5838ca\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_83b7a22511724a20e6b60c16",
+           "input": "[tool_call input #14]",
+           "status": "in_progress",
+           "title": "[tool_call title #15: 11 chars]",
+           "tool": "SendMessage"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "42022528-29e6-4bbe-8f94-c96b9e5838ca",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_7f557a024716fe73ef6a62c87f3e1d5e4073edb6c9e2d39f6c6f7945b0abf62e",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13185,
+      "transaction_id": "tx_main_13185"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:e728f55399f40656a46d3f19363f3b71af5e280de800db0b085b9ca782cc1568",
+    "occurrenceId": "nexus-hook:v1:e728f55399f40656a46d3f19363f3b71af5e280de800db0b085b9ca782cc1568",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #16: 163 chars]\", \"id\": \"toolu_83b7a22511724a20e6b60c16\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"44e009d3-35d5-4574-853d-042dd8b788f4\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #16: 163 chars]",
+           "id": "toolu_83b7a22511724a20e6b60c16",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "44e009d3-35d5-4574-853d-042dd8b788f4",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_fed839e4f4ad5667f0f83571c48d4c6a8b5d6dc9a1d125ef4c1e3fe77d921e94",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13186,
+      "transaction_id": "tx_main_13186"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:9845d178f17f566bc641c129b5bc119ddf1af1936a9118fd582c08f10b35c7f9",
+    "occurrenceId": "nexus-hook:v1:9845d178f17f566bc641c129b5bc119ddf1af1936a9118fd582c08f10b35c7f9",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_d83946743b9d8c6e9da3b050\", \"input\": \"[tool_call input #17]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #18: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"f2cea028-6f48-4962-8201-a185f4946333\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_d83946743b9d8c6e9da3b050",
+           "input": "[tool_call input #17]",
+           "status": "in_progress",
+           "title": "[tool_call title #18: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "f2cea028-6f48-4962-8201-a185f4946333",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_2ef4011e554be3b7a8d2269c363ec1f3a7c542b118aab1f30431720f21efc5b2",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13187,
+      "transaction_id": "tx_main_13187"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:f1edf32cabe2cfe00346e59437aefe9b8c190ab9448824248a94958358b4689c",
+    "occurrenceId": "nexus-hook:v1:f1edf32cabe2cfe00346e59437aefe9b8c190ab9448824248a94958358b4689c",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_83b7a22511724a20e6b60c16\", \"input\": \"[tool_call input #19]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #20: 11 chars]\", \"tool\": \"SendMessage\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"366e6929-96ca-4c3e-8f7f-3b16dfe15890\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_83b7a22511724a20e6b60c16",
+           "input": "[tool_call input #19]",
+           "status": "in_progress",
+           "title": "[tool_call title #20: 11 chars]",
+           "tool": "SendMessage"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "366e6929-96ca-4c3e-8f7f-3b16dfe15890",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_4b1135ec5ae039ebdb46df6671c70b1a2b1a4237834a3906cf84970f8bb2b28b",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13188,
+      "transaction_id": "tx_main_13188"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:14273dcd4af1875f6b3e1ecc32d36c42909cc191140e346b3d1166363caec4f0",
+    "occurrenceId": "nexus-hook:v1:14273dcd4af1875f6b3e1ecc32d36c42909cc191140e346b3d1166363caec4f0",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #21: 69 chars]\", \"id\": \"toolu_d83946743b9d8c6e9da3b050\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"b5570df5-ee92-40fd-8222-73c537218b7a\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #21: 69 chars]",
+           "id": "toolu_d83946743b9d8c6e9da3b050",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "b5570df5-ee92-40fd-8222-73c537218b7a",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_66e78c023fb64bbf3359c6d9b38ae899d2c17cecb112456843ab75e1a327d308",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13189,
+      "transaction_id": "tx_main_13189"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:38f8fc82ecf1cc07d518c9ca6498e1c90b497bd958765fa5baa48d1721a2c62f",
+    "occurrenceId": "nexus-hook:v1:38f8fc82ecf1cc07d518c9ca6498e1c90b497bd958765fa5baa48d1721a2c62f",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #22: 163 chars]\", \"id\": \"toolu_83b7a22511724a20e6b60c16\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"09343811-3d48-46c1-8d4a-499036b999ea\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #22: 163 chars]",
+           "id": "toolu_83b7a22511724a20e6b60c16",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "09343811-3d48-46c1-8d4a-499036b999ea",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_d2cf8cb97ca254eaa0b98f72a09aea1aaf19f569638c7a6d0558ed0d1df62aa0",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13190,
+      "transaction_id": "tx_main_13190"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:02313cb828952a4a862aef63be9641663657df8c0009f8cefd97d57888ed2abe",
+    "occurrenceId": "nexus-hook:v1:02313cb828952a4a862aef63be9641663657df8c0009f8cefd97d57888ed2abe",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · thinking · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"phase\": \"pre\", \"status\": \"compaction\", \"summary\": null, \"text\": \"[thinking text #23: 0 chars]\", \"trigger\": \"auto\"}, \"kind\": \"thinking\"}, \"invocationId\": \"972dbeee-0f95-4095-802e-d3dc361aeace\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "phase": "pre",
+           "status": "compaction",
+           "summary": null,
+           "text": "[thinking text #23: 0 chars]",
+           "trigger": "auto"
+          },
+          "kind": "thinking"
+         },
+         "invocationId": "972dbeee-0f95-4095-802e-d3dc361aeace",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_9db976f103fcc6f7ebaf3b259ddffd00be336030d5dd4b948ec6a4418ef6a76d",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13191,
+      "transaction_id": "tx_main_13191"
+     },
+     "kind": "thinking",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:a8c1228a41bf429c9d1dfe614685037f190c7dd43daece075fdfa8e15afa0cd5",
+    "occurrenceId": "nexus-hook:v1:a8c1228a41bf429c9d1dfe614685037f190c7dd43daece075fdfa8e15afa0cd5",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_eb6c3e130bdbd22ada3ddab0\", \"input\": \"[tool_call input #24]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #25: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"1e2c9233-f47e-4c97-8744-f89d1cb129f0\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_eb6c3e130bdbd22ada3ddab0",
+           "input": "[tool_call input #24]",
+           "status": "in_progress",
+           "title": "[tool_call title #25: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "1e2c9233-f47e-4c97-8744-f89d1cb129f0",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_d87f23728123ee0cafd21904c212b356743b9831577c0479d3043c97aac3f321",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13192,
+      "transaction_id": "tx_main_13192"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:6c23ea1f51994e49364876c77bf65daad64541189fdf7fc8dfd397e3137d057e",
+    "occurrenceId": "nexus-hook:v1:6c23ea1f51994e49364876c77bf65daad64541189fdf7fc8dfd397e3137d057e",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #26: 2768 chars]\", \"id\": \"toolu_eb6c3e130bdbd22ada3ddab0\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"7284ad16-d847-4285-8402-4f5f6cd0c5c2\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #26: 2768 chars]",
+           "id": "toolu_eb6c3e130bdbd22ada3ddab0",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "7284ad16-d847-4285-8402-4f5f6cd0c5c2",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_ada089e388ae400870214e43fce83c770d4aef997818d1a7c70049c1dd0ad8f4",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13193,
+      "transaction_id": "tx_main_13193"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:3c4109cb00b31b916f79929350dc7437b32b8af31d432bb9d67a82aaffb28b1b",
+    "occurrenceId": "nexus-hook:v1:3c4109cb00b31b916f79929350dc7437b32b8af31d432bb9d67a82aaffb28b1b",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_e3c7a7ab0f86d7c087ce7584\", \"input\": \"[tool_call input #27]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #28: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"9e062c58-8c48-40f3-8c11-ddeff454f1c9\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_e3c7a7ab0f86d7c087ce7584",
+           "input": "[tool_call input #27]",
+           "status": "in_progress",
+           "title": "[tool_call title #28: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "9e062c58-8c48-40f3-8c11-ddeff454f1c9",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_aa0bf54046de8e3380dd8eb2d7a05ef3771ec07bb003a91118317ac59a8cee06",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13194,
+      "transaction_id": "tx_main_13194"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:19f2cedc8bab79e19c2fda6414bebb2bdd0e36127ee9df40dc44fc9886c710e1",
+    "occurrenceId": "nexus-hook:v1:19f2cedc8bab79e19c2fda6414bebb2bdd0e36127ee9df40dc44fc9886c710e1",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #29: 2940 chars]\", \"id\": \"toolu_e3c7a7ab0f86d7c087ce7584\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"eaec658f-ee61-4736-8f88-1d797ce585e1\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #29: 2940 chars]",
+           "id": "toolu_e3c7a7ab0f86d7c087ce7584",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "eaec658f-ee61-4736-8f88-1d797ce585e1",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_9a03eb28782aff3ac36950516209b2ed9c78294818db6c8fd2860fcf2c67f907",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13195,
+      "transaction_id": "tx_main_13195"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:086717ebe577f9e44637cb93cfbb40b2079d8dd15f262907a0b8346fc3cb99f6",
+    "occurrenceId": "nexus-hook:v1:086717ebe577f9e44637cb93cfbb40b2079d8dd15f262907a0b8346fc3cb99f6",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · user_input · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"promptId\": \"83bd4d85-9ce5-4555-8ce7-44bb5e01856b\", \"text\": \"[user_input text #30: 1731 chars]\"}, \"kind\": \"user_input\"}, \"invocationId\": \"861555a6-e4a5-45f2-836f-fe3b0e2590fb\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "promptId": "83bd4d85-9ce5-4555-8ce7-44bb5e01856b",
+           "text": "[user_input text #30: 1731 chars]"
+          },
+          "kind": "user_input"
+         },
+         "invocationId": "861555a6-e4a5-45f2-836f-fe3b0e2590fb",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_9620394aade9e412fc470de1efb76ab8ccf205e20e519fff415cd423070b39f1",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13196,
+      "transaction_id": "tx_main_13196"
+     },
+     "kind": "user_input",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:baf3ff50a8d2a9f6d0a702f538e06d144df1120d347f32ec4b303c8001595686",
+    "occurrenceId": "nexus-hook:v1:baf3ff50a8d2a9f6d0a702f538e06d144df1120d347f32ec4b303c8001595686",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_85f8f06bfc7bdde183824c99\", \"input\": \"[tool_call input #31]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #32: 5 chars]\", \"tool\": \"Agent\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"02a13289-72f3-448a-8844-ddc35adc5973\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_85f8f06bfc7bdde183824c99",
+           "input": "[tool_call input #31]",
+           "status": "in_progress",
+           "title": "[tool_call title #32: 5 chars]",
+           "tool": "Agent"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "02a13289-72f3-448a-8844-ddc35adc5973",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_5a3954b48a0632f23cc814e88ca9432a2883aea345d82a4a7622e9fd7379c1b1",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13197,
+      "transaction_id": "tx_main_13197"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:d4b3a9af2a796255202293c08e9d5944cd47163540f953d67cf84e1c1dcfb035",
+    "occurrenceId": "nexus-hook:v1:d4b3a9af2a796255202293c08e9d5944cd47163540f953d67cf84e1c1dcfb035",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #33: 1139 chars]\", \"id\": \"toolu_85f8f06bfc7bdde183824c99\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"2a5e4ce3-971f-4e8f-8e2a-e85f1921157a\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #33: 1139 chars]",
+           "id": "toolu_85f8f06bfc7bdde183824c99",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "2a5e4ce3-971f-4e8f-8e2a-e85f1921157a",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_1dd4d5b43474b1ab7aed661522ea0a98d70078d9b99d42a95189621918bf217b",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13198,
+      "transaction_id": "tx_main_13198"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:2dc945488c803bc545e153ac5beb54bc13ae479897778e3448f8a8c2db2edb7a",
+    "occurrenceId": "nexus-hook:v1:2dc945488c803bc545e153ac5beb54bc13ae479897778e3448f8a8c2db2edb7a",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_ec9f70f98f874fcc1ff230ff\", \"input\": \"[tool_call input #34]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #35: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"f43594d7-1151-47b3-8554-49ec24029748\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_ec9f70f98f874fcc1ff230ff",
+           "input": "[tool_call input #34]",
+           "status": "in_progress",
+           "title": "[tool_call title #35: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "f43594d7-1151-47b3-8554-49ec24029748",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_3a3b8ef130ee1782b272943a273651f4a1b3aa12c1d93c5ea67d78de2e361424",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13199,
+      "transaction_id": "tx_main_13199"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:ee757d10faf8213f4b084434cc6559dbd4887b4075d31edd604092d995d2ba6b",
+    "occurrenceId": "nexus-hook:v1:ee757d10faf8213f4b084434cc6559dbd4887b4075d31edd604092d995d2ba6b",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #36: 34 chars]\", \"id\": \"toolu_ec9f70f98f874fcc1ff230ff\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"303e585c-5701-4c74-8187-7f0d22d7213a\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #36: 34 chars]",
+           "id": "toolu_ec9f70f98f874fcc1ff230ff",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "303e585c-5701-4c74-8187-7f0d22d7213a",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_65c466914b0c19ee959f4a395614da101fe60e2c7e04853ac416632bc382609d",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13200,
+      "transaction_id": "tx_main_13200"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:c6ac4ddfee29905e00b2da3072489dba9fd9b1e21343d9317d7c69d5d718ca28",
+    "occurrenceId": "nexus-hook:v1:c6ac4ddfee29905e00b2da3072489dba9fd9b1e21343d9317d7c69d5d718ca28",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · text · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"text\": \"[text text #37: 11 chars]\"}, \"kind\": \"text\"}, \"invocationId\": \"20158bac-76b4-43f3-8794-f5ee15576493\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "text": "[text text #37: 11 chars]"
+          },
+          "kind": "text"
+         },
+         "invocationId": "20158bac-76b4-43f3-8794-f5ee15576493",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_530a0d115b33dda0a5110f6b5cb80d5d0f4dd0dc4aefd7d726d1f00bad3f81c8",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13201,
+      "transaction_id": "tx_main_13201"
+     },
+     "kind": "text",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:0d5eeec8bc68885daeb4645e97dce81ae357441b94e14fb41a338baed54b0fe6",
+    "occurrenceId": "nexus-hook:v1:0d5eeec8bc68885daeb4645e97dce81ae357441b94e14fb41a338baed54b0fe6",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · turn_end · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"reason\": null}, \"kind\": \"turn_end\"}, \"invocationId\": \"979f50a2-7ac5-4cf0-84bb-f9619d2fc64e\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "reason": null
+          },
+          "kind": "turn_end"
+         },
+         "invocationId": "979f50a2-7ac5-4cf0-84bb-f9619d2fc64e",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_61369bc6e06e680c34bff9f193e62d1d665d4e04d50e7320f98738c27f00ae1e",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13202,
+      "transaction_id": "tx_main_13202"
+     },
+     "kind": "turn_end",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:a7d57c9a497cc86e17165fd7cd8bec838b733c24686f4998fa12893b0d223e8b",
+    "occurrenceId": "nexus-hook:v1:a7d57c9a497cc86e17165fd7cd8bec838b733c24686f4998fa12893b0d223e8b",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · user_input · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"clientMessageId\": \"bus:m_01234567006157710b524bd90988eb8f\", \"counts\": {\"dms\": 0, \"thread\": 1, \"total\": 1}, \"messageIds\": [\"m_01234567006157710b524bd90988eb8f\"], \"source\": \"bus\", \"sourceLane\": \"message.created\", \"text\": \"[user_input text #38: 538 chars]\"}, \"kind\": \"user_input\"}, \"invocationId\": \"4f7d4d98-70fc-42bb-86fa-ab677efdc2e6\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "clientMessageId": "bus:m_01234567006157710b524bd90988eb8f",
+           "counts": {
+            "dms": 0,
+            "thread": 1,
+            "total": 1
+           },
+           "messageIds": [
+            "m_01234567006157710b524bd90988eb8f"
+           ],
+           "source": "bus",
+           "sourceLane": "message.created",
+           "text": "[user_input text #38: 538 chars]"
+          },
+          "kind": "user_input"
+         },
+         "invocationId": "4f7d4d98-70fc-42bb-86fa-ab677efdc2e6",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_e79330df06c37828400b6a71895dd7cdf8800e846aba3743b781dce9aac2ea23",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13203,
+      "transaction_id": "tx_main_13203"
+     },
+     "kind": "user_input",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:5f9a65fa0539af0b543399b5452c77f56fe9fb64494af007ee2ed6104ae5ccfa",
+    "occurrenceId": "nexus-hook:v1:5f9a65fa0539af0b543399b5452c77f56fe9fb64494af007ee2ed6104ae5ccfa",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_9a03d47c2998a0be06128964\", \"input\": \"[tool_call input #39]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #40: 4 chars]\", \"tool\": \"Read\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"59958982-3fd4-41e0-8774-66851d72c955\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_9a03d47c2998a0be06128964",
+           "input": "[tool_call input #39]",
+           "status": "in_progress",
+           "title": "[tool_call title #40: 4 chars]",
+           "tool": "Read"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "59958982-3fd4-41e0-8774-66851d72c955",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_2c95ede4ec890d8a813bb6147fb4609537c3bda884b13ee7d44924add4168827",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13204,
+      "transaction_id": "tx_main_13204"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:6e9bee5fc2fc594773a5022890ab27da70cefa75e7f36c054bffba39163692bf",
+    "occurrenceId": "nexus-hook:v1:6e9bee5fc2fc594773a5022890ab27da70cefa75e7f36c054bffba39163692bf",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #41: 9 chars]\", \"id\": \"toolu_9a03d47c2998a0be06128964\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"0080e38e-fb90-4be0-8423-9e4c1b0b5a0e\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #41: 9 chars]",
+           "id": "toolu_9a03d47c2998a0be06128964",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "0080e38e-fb90-4be0-8423-9e4c1b0b5a0e",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_099bb5f3065f13a0220796c46a6f9c8ed54f4ff68bd8340e2799fd042b5d9f5a",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13205,
+      "transaction_id": "tx_main_13205"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:bbbbb0b9d38cac382a6ba5f004b27971c5cce6a105a0a62e2c4dbecaf3ea9b6a",
+    "occurrenceId": "nexus-hook:v1:bbbbb0b9d38cac382a6ba5f004b27971c5cce6a105a0a62e2c4dbecaf3ea9b6a",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_e7d7279deb1732498f0b35e5\", \"input\": \"[tool_call input #42]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #43: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"da3d1521-ba58-4e91-87c0-4900fd140548\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_e7d7279deb1732498f0b35e5",
+           "input": "[tool_call input #42]",
+           "status": "in_progress",
+           "title": "[tool_call title #43: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "da3d1521-ba58-4e91-87c0-4900fd140548",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_60a2e7b174bac1629f10fda5901c2a0cdc8a63a0c62b66883fa535bbb1ca4898",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13206,
+      "transaction_id": "tx_main_13206"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:3992f2dd337cd0fe3a64ca483f91abcf5e40d548aa7a740a0f683032cf3784d4",
+    "occurrenceId": "nexus-hook:v1:3992f2dd337cd0fe3a64ca483f91abcf5e40d548aa7a740a0f683032cf3784d4",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #44: 1348 chars]\", \"id\": \"toolu_e7d7279deb1732498f0b35e5\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"5b82af89-9f83-4f0a-86da-6742bc90449e\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #44: 1348 chars]",
+           "id": "toolu_e7d7279deb1732498f0b35e5",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "5b82af89-9f83-4f0a-86da-6742bc90449e",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_938d7358f6dd00dd1b495bbdba5783f69ec0a069b59510aa934f1bb530d5a17e",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13207,
+      "transaction_id": "tx_main_13207"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:0d12e047b7670b8aa286b55c6d01b3936b6c898355f63e134ca31b706a940028",
+    "occurrenceId": "nexus-hook:v1:0d12e047b7670b8aa286b55c6d01b3936b6c898355f63e134ca31b706a940028",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_101f3f1c5ce7a034d96b3c54\", \"input\": \"[tool_call input #45]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #46: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"1adfcec9-c8fa-44fd-819b-3ec92a37dcc2\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_101f3f1c5ce7a034d96b3c54",
+           "input": "[tool_call input #45]",
+           "status": "in_progress",
+           "title": "[tool_call title #46: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "1adfcec9-c8fa-44fd-819b-3ec92a37dcc2",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_1ac49acf403bb7bf96cd2473a407b1c0b6f8e94604939063e7b0482e3ce665e3",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13208,
+      "transaction_id": "tx_main_13208"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:fc55070765a7f18ae6d7dac539db0a563eb4a93c62195c628d41bcfff83f43db",
+    "occurrenceId": "nexus-hook:v1:fc55070765a7f18ae6d7dac539db0a563eb4a93c62195c628d41bcfff83f43db",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #47: 180 chars]\", \"id\": \"toolu_101f3f1c5ce7a034d96b3c54\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"4597d256-7b56-4445-8ff6-ee7c1a389c74\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #47: 180 chars]",
+           "id": "toolu_101f3f1c5ce7a034d96b3c54",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "4597d256-7b56-4445-8ff6-ee7c1a389c74",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_a1b8ff50793fe67f51a743ecb1112f13eaed42dc83af2a672bd1a9d324c6ed07",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13209,
+      "transaction_id": "tx_main_13209"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:1f43438854240e025356d983e600ef6b9d06a327e1246961a6e933bba1456061",
+    "occurrenceId": "nexus-hook:v1:1f43438854240e025356d983e600ef6b9d06a327e1246961a6e933bba1456061",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"id\": \"toolu_bb9aae9ea5dc1f6a969c9cb7\", \"input\": \"[tool_call input #48]\", \"status\": \"in_progress\", \"title\": \"[tool_call title #49: 4 chars]\", \"tool\": \"Bash\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"dfcc807a-d77e-4802-8b12-348e9b6ad39d\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "id": "toolu_bb9aae9ea5dc1f6a969c9cb7",
+           "input": "[tool_call input #48]",
+           "status": "in_progress",
+           "title": "[tool_call title #49: 4 chars]",
+           "tool": "Bash"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "dfcc807a-d77e-4802-8b12-348e9b6ad39d",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_b4dc27496cecff214bdf48d960ce26ac9e2cf8810129a9de3993046d4a0cfab2",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13210,
+      "transaction_id": "tx_main_13210"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:e6f9ab4539fc5fc97ea0acb829e01ed874f67d95934bce3e353e539cc287e0da",
+    "occurrenceId": "nexus-hook:v1:e6f9ab4539fc5fc97ea0acb829e01ed874f67d95934bce3e353e539cc287e0da",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · tool_call · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"content\": \"[tool_call content #50: 34 chars]\", \"id\": \"toolu_bb9aae9ea5dc1f6a969c9cb7\", \"status\": \"completed\"}, \"kind\": \"tool_call\"}, \"invocationId\": \"e5d1d0a7-6259-4d83-8078-6adf06342ea2\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "content": "[tool_call content #50: 34 chars]",
+           "id": "toolu_bb9aae9ea5dc1f6a969c9cb7",
+           "status": "completed"
+          },
+          "kind": "tool_call"
+         },
+         "invocationId": "e5d1d0a7-6259-4d83-8078-6adf06342ea2",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_3b65cd45856e66656720e98d4a9cfcedce8df6d6973a03387c014526bc81f299",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13211,
+      "transaction_id": "tx_main_13211"
+     },
+     "kind": "tool_call",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:c52155049a8b917cf5110956ab319f466faf8c3addc16829445881f7e35d854c",
+    "occurrenceId": "nexus-hook:v1:c52155049a8b917cf5110956ab319f466faf8c3addc16829445881f7e35d854c",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · text · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"text\": \"[text text #51: 11 chars]\"}, \"kind\": \"text\"}, \"invocationId\": \"b79b6c03-8e73-4252-8b4e-c8ab9df88835\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "text": "[text text #51: 11 chars]"
+          },
+          "kind": "text"
+         },
+         "invocationId": "b79b6c03-8e73-4252-8b4e-c8ab9df88835",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_314247c4b50411378516eff8cfe688ee01f797edf490020111f62cd45dc4b5cb",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13212,
+      "transaction_id": "tx_main_13212"
+     },
+     "kind": "text",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   },
+   {
+    "id": "nexus-hook:v1:1658382a4cf8affe582816c3b2f9e4e3827734866632bffaed6ad45df8b23a6c",
+    "occurrenceId": "nexus-hook:v1:1658382a4cf8affe582816c3b2f9e4e3827734866632bffaed6ad45df8b23a6c",
+    "messageId": null,
+    "role": "evidence",
+    "when": 0,
+    "tool": null,
+    "text": "Saved evidence · turn_end · agent hook observation; Core storage and outcome not inferred\n{\"binding\": {\"agentId\": \"a_s_2222222200025865b5f9a91c2944b4f4\", \"runtimeId\": \"s_01234567000362983e6b3eff47989095\", \"sessionId\": \"s_01234567000362983e6b3eff47989095\"}, \"document\": {\"data\": {\"reason\": null}, \"kind\": \"turn_end\"}, \"invocationId\": \"196981b9-0ef9-4ec3-8a6f-57bf49fcbb7b\", \"protocol\": \"nexus.agent-hook/v1\"}",
+    "evidence": {
+     "binding": {
+      "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+      "gateway": "http://127.0.0.1:4100",
+      "sessionId": "s_01234567000362983e6b3eff47989095"
+     },
+     "recordingId": "nexus_hook_8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00",
+     "nativeVersion": {
+      "branchId": "main",
+      "fileIdentity": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+      "revision": 13213
+     },
+     "entry": {
+      "branch_id": "main",
+      "ordinal": 0,
+      "record": {
+       "content_refs": [],
+       "external_refs": [],
+       "index_keys": [
+        "nexus-hook:8c891a3de45e09ac4a1baea8fa190753c7dbee3343de7a09a4e86f6c73a50d00"
+       ],
+       "kind": "nexus.recording.hook.v1",
+       "payload": {
+        "binding": {
+         "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+         "gateway": "http://127.0.0.1:4100",
+         "sessionId": "s_01234567000362983e6b3eff47989095"
+        },
+        "event": {
+         "binding": {
+          "agentId": "a_s_2222222200025865b5f9a91c2944b4f4",
+          "runtimeId": "s_01234567000362983e6b3eff47989095",
+          "sessionId": "s_01234567000362983e6b3eff47989095"
+         },
+         "document": {
+          "data": {
+           "reason": null
+          },
+          "kind": "turn_end"
+         },
+         "invocationId": "196981b9-0ef9-4ec3-8a6f-57bf49fcbb7b",
+         "protocol": "nexus.agent-hook/v1"
+        },
+        "generation": "nexus-pact-hook-v1",
+        "version": 1
+       },
+       "record_id": "hook_e76c280d3e6cfe5f0514f8bcbec85f1ba733ed8ba323b6b94f22cd149a4b68b7",
+       "schema": "nexus.recording.hook.v1"
+      },
+      "revision": 13213,
+      "transaction_id": "tx_main_13213"
+     },
+     "kind": "turn_end",
+     "label": "agent hook observation; Core storage and outcome not inferred"
+    }
+   }
+  ],
+  "has_before": true,
+  "has_after": false,
+  "cursors": {
+   "before": {
+    "row_id": "eyJjdXJzb3IiOnsib3JkaW5hbCI6MCwicmVjb3JkX2lkIjoiaG9va185ZGE4MzY3MWQ0ZjA1NDJjN2NlYzdlZDEwNDI4YTYzYjQzMDI5NGUyZjQwZWJjY2M2MDgyNzhjNzE5ZmVmNGVhIiwicmV2aXNpb24iOjEzMTc0fSwiaWRlbnRpdHkiOiIyYTFmMDgwM2U2ZmNjMjdmNDVlODAxYmI4NmUxNGIxYmI3NTAwNzg5NDc5MjZlYWMwZWFkZGZjMzljZjFiYzhjIiwic25hcHNob3QiOjEzMjEzLCJzb3VyY2UiOiJuZXh1cy1ob29rOjhjODkxYTNkZTQ1ZTA5YWM0YTFiYWVhOGZhMTkwNzUzYzdkYmVlMzM0M2RlN2EwOWE0ZTg2ZjZjNzNhNTBkMDAiLCJ2ZXJzaW9uIjoxfQo"
+   },
+   "after": {
+    "row_id": "eyJjdXJzb3IiOnsib3JkaW5hbCI6MCwicmVjb3JkX2lkIjoiaG9va19lNzZjMjgwZDNlNmNmZTVmMDUxNGY4YmNiZWM4NWYxYmE3MzNlZDhiYTMyM2I2Yjk0ZjIyY2QxNDlhNGI2OGI3IiwicmV2aXNpb24iOjEzMjEzfSwiaWRlbnRpdHkiOiIyYTFmMDgwM2U2ZmNjMjdmNDVlODAxYmI4NmUxNGIxYmI3NTAwNzg5NDc5MjZlYWMwZWFkZGZjMzljZjFiYzhjIiwic25hcHNob3QiOjEzMjEzLCJzb3VyY2UiOiJuZXh1cy1ob29rOjhjODkxYTNkZTQ1ZTA5YWM0YTFiYWVhOGZhMTkwNzUzYzdkYmVlMzM0M2RlN2EwOWE0ZTg2ZjZjNzNhNTBkMDAiLCJ2ZXJzaW9uIjoxfQo"
+   }
+  },
+  "head": {
+   "root_id": "2a1f0803e6fcc27f45e801bb86e14b1bb750078947926eac0eaddfc39cf1bc8c",
+   "revision": 13213
+  },
+  "recording_mode": "gateway",
+  "recording_warning": null
+ },
+ "stuckTail": {
+  "events": [
+   {
+    "id": "nexus-occurrence:v1:14dcdb7028d83a2deafe4115a28570e28cc29847c3ac026ee5b978ca1bc9d441",
+    "messageId": "nexus-occurrence:v1:14dcdb7028d83a2deafe4115a28570e28cc29847c3ac026ee5b978ca1bc9d441",
+    "streamEventId": "1997",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574726,
+    "text": "[live operator #0: 521 chars]",
+    "mid": "nexus-occurrence:v1:14dcdb7028d83a2deafe4115a28570e28cc29847c3ac026ee5b978ca1bc9d441",
+    "sid": "1997",
+    "sourceSeq": "1997",
+    "occurrenceId": "nexus-occurrence:v1:14dcdb7028d83a2deafe4115a28570e28cc29847c3ac026ee5b978ca1bc9d441",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:a33834436470325d625995d8076b9610235836caaf350ed7b8dc0e856b2f4c3f",
+    "messageId": "nexus-occurrence:v1:a33834436470325d625995d8076b9610235836caaf350ed7b8dc0e856b2f4c3f",
+    "streamEventId": "1998",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574726,
+    "text": "[live operator #1: 728 chars]",
+    "mid": "nexus-occurrence:v1:a33834436470325d625995d8076b9610235836caaf350ed7b8dc0e856b2f4c3f",
+    "sid": "1998",
+    "sourceSeq": "1998",
+    "occurrenceId": "nexus-occurrence:v1:a33834436470325d625995d8076b9610235836caaf350ed7b8dc0e856b2f4c3f",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:83227865fc53316653cb5a7b0fb05be2ec16a173dc42a242170f0540c138ac55",
+    "messageId": "nexus-occurrence:v1:83227865fc53316653cb5a7b0fb05be2ec16a173dc42a242170f0540c138ac55",
+    "streamEventId": "1999",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574726,
+    "text": "[live operator #2: 910 chars]",
+    "mid": "nexus-occurrence:v1:83227865fc53316653cb5a7b0fb05be2ec16a173dc42a242170f0540c138ac55",
+    "sid": "1999",
+    "sourceSeq": "1999",
+    "occurrenceId": "nexus-occurrence:v1:83227865fc53316653cb5a7b0fb05be2ec16a173dc42a242170f0540c138ac55",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:03773b99a198d70fa212eb2f82692757f340779ddb9f963095483a1429860ac5",
+    "messageId": "nexus-occurrence:v1:03773b99a198d70fa212eb2f82692757f340779ddb9f963095483a1429860ac5",
+    "streamEventId": "2000",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #3: 675 chars]",
+    "mid": "nexus-occurrence:v1:03773b99a198d70fa212eb2f82692757f340779ddb9f963095483a1429860ac5",
+    "sid": "2000",
+    "sourceSeq": "2000",
+    "occurrenceId": "nexus-occurrence:v1:03773b99a198d70fa212eb2f82692757f340779ddb9f963095483a1429860ac5",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:83654cf43e0e1ba043896bc9812747bc9c813a0d0da0fc5afb3258d91acdb81b",
+    "messageId": "nexus-occurrence:v1:83654cf43e0e1ba043896bc9812747bc9c813a0d0da0fc5afb3258d91acdb81b",
+    "streamEventId": "2001",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #4: 495 chars]",
+    "mid": "nexus-occurrence:v1:83654cf43e0e1ba043896bc9812747bc9c813a0d0da0fc5afb3258d91acdb81b",
+    "sid": "2001",
+    "sourceSeq": "2001",
+    "occurrenceId": "nexus-occurrence:v1:83654cf43e0e1ba043896bc9812747bc9c813a0d0da0fc5afb3258d91acdb81b",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:7604389abe9502d0361010f3f91c5ec1fefa422b1236d8df38b06724a9e66e0f",
+    "messageId": "nexus-occurrence:v1:7604389abe9502d0361010f3f91c5ec1fefa422b1236d8df38b06724a9e66e0f",
+    "streamEventId": "2002",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #5: 132 chars]",
+    "mid": "nexus-occurrence:v1:7604389abe9502d0361010f3f91c5ec1fefa422b1236d8df38b06724a9e66e0f",
+    "sid": "2002",
+    "sourceSeq": "2002",
+    "occurrenceId": "nexus-occurrence:v1:7604389abe9502d0361010f3f91c5ec1fefa422b1236d8df38b06724a9e66e0f",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:a0db891afcd257381b6b0f39e7b0ea470d40d64866177b36dd5fd00e04f65770",
+    "messageId": "nexus-occurrence:v1:a0db891afcd257381b6b0f39e7b0ea470d40d64866177b36dd5fd00e04f65770",
+    "streamEventId": "2003",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #6: 59 chars]",
+    "mid": "nexus-occurrence:v1:a0db891afcd257381b6b0f39e7b0ea470d40d64866177b36dd5fd00e04f65770",
+    "sid": "2003",
+    "sourceSeq": "2003",
+    "occurrenceId": "nexus-occurrence:v1:a0db891afcd257381b6b0f39e7b0ea470d40d64866177b36dd5fd00e04f65770",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:c1403d4748b38204895cbcf7094b1121b3e09f0e43333202e3c45be6015ae100",
+    "messageId": "nexus-occurrence:v1:c1403d4748b38204895cbcf7094b1121b3e09f0e43333202e3c45be6015ae100",
+    "streamEventId": "2004",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #7: 3135 chars]",
+    "mid": "nexus-occurrence:v1:c1403d4748b38204895cbcf7094b1121b3e09f0e43333202e3c45be6015ae100",
+    "sid": "2004",
+    "sourceSeq": "2004",
+    "occurrenceId": "nexus-occurrence:v1:c1403d4748b38204895cbcf7094b1121b3e09f0e43333202e3c45be6015ae100",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:13188fe977c34745aaf9ec3fa824f2af0c465f80e3dceb9e1402c3a958c8fc54",
+    "messageId": "nexus-occurrence:v1:13188fe977c34745aaf9ec3fa824f2af0c465f80e3dceb9e1402c3a958c8fc54",
+    "streamEventId": "2005",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #8: 45 chars]",
+    "mid": "nexus-occurrence:v1:13188fe977c34745aaf9ec3fa824f2af0c465f80e3dceb9e1402c3a958c8fc54",
+    "sid": "2005",
+    "sourceSeq": "2005",
+    "occurrenceId": "nexus-occurrence:v1:13188fe977c34745aaf9ec3fa824f2af0c465f80e3dceb9e1402c3a958c8fc54",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:7675a5aa6dc49c6b063177a5a333c9a588a5c6a8f6e3affcc24c2aa847a1a5e1",
+    "messageId": "nexus-occurrence:v1:7675a5aa6dc49c6b063177a5a333c9a588a5c6a8f6e3affcc24c2aa847a1a5e1",
+    "streamEventId": "2006",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #9: 5 chars]",
+    "mid": "nexus-occurrence:v1:7675a5aa6dc49c6b063177a5a333c9a588a5c6a8f6e3affcc24c2aa847a1a5e1",
+    "sid": "2006",
+    "sourceSeq": "2006",
+    "occurrenceId": "nexus-occurrence:v1:7675a5aa6dc49c6b063177a5a333c9a588a5c6a8f6e3affcc24c2aa847a1a5e1",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:1d44d04d5388446a62c41ec913fc9e81396fa893fbd5b31d3ce5ff15833e5afd",
+    "messageId": "nexus-occurrence:v1:1d44d04d5388446a62c41ec913fc9e81396fa893fbd5b31d3ce5ff15833e5afd",
+    "streamEventId": "2007",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #10: 726 chars]",
+    "mid": "nexus-occurrence:v1:1d44d04d5388446a62c41ec913fc9e81396fa893fbd5b31d3ce5ff15833e5afd",
+    "sid": "2007",
+    "sourceSeq": "2007",
+    "occurrenceId": "nexus-occurrence:v1:1d44d04d5388446a62c41ec913fc9e81396fa893fbd5b31d3ce5ff15833e5afd",
+    "settled": true
+   },
+   {
+    "id": "nexus-occurrence:v1:1f1d0a9216889017f7be7cf36122bcc56bbfdc5ad4ddddd6feb3068f80f4bc4b",
+    "messageId": "nexus-occurrence:v1:1f1d0a9216889017f7be7cf36122bcc56bbfdc5ad4ddddd6feb3068f80f4bc4b",
+    "streamEventId": "2008",
+    "role": "operator",
+    "from": null,
+    "when": 1795574574727,
+    "text": "[live operator #11: 677 chars]",
+    "mid": "nexus-occurrence:v1:1f1d0a9216889017f7be7cf36122bcc56bbfdc5ad4ddddd6feb3068f80f4bc4b",
+    "sid": "2008",
+    "sourceSeq": "2008",
+    "occurrenceId": "nexus-occurrence:v1:1f1d0a9216889017f7be7cf36122bcc56bbfdc5ad4ddddd6feb3068f80f4bc4b",
+    "settled": true
+   }
+  ],
+  "live": false,
+  "turnActive": true
+ }
+}

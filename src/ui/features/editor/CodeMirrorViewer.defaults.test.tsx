@@ -12,24 +12,34 @@ beforeAll(() => {
 });
 afterEach(() => cleanup());
 
-describe("CodeMirrorViewer product defaults: the menu is on, Find is off", () => {
-  it("a right-click opens Lens's editor menu, without a Find item", () => {
+describe("CodeMirrorViewer product defaults: the menu and Find are on", () => {
+  it("a right-click opens Lens's editor menu, including Find", () => {
     const { container } = render(<CodeMirrorViewer contents="cat dog" editable onChange={() => {}} path="/w/a.md" />);
     act(() => {
       fireEvent.contextMenu(container.querySelector(".cm-content")!, { clientX: 5, clientY: 5, button: 2 });
     });
     expect(screen.getByRole("menuitem", { name: "Copy" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Select all" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "Find" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Find" })).toBeTruthy();
   });
 
-  it("Find's keys are not intercepted: Ctrl+F opens nothing and is not prevented", () => {
-    const { container } = render(<CodeMirrorViewer contents="cat dog" editable onChange={() => {}} path="/w/a.md" />);
-    let notPrevented = false;
+  it("Ctrl+F opens the Find panel with replace controls when editable and without them when read-only", () => {
+    const { container, rerender } = render(
+      <CodeMirrorViewer contents="cat dog" editable onChange={() => {}} path="/w/a.md" />,
+    );
     act(() => {
-      notPrevented = fireEvent.keyDown(container.querySelector(".cm-content")!, { key: "f", code: "KeyF", ctrlKey: true });
+      fireEvent.keyDown(container.querySelector(".cm-content")!, { key: "f", code: "KeyF", ctrlKey: true });
     });
-    expect(notPrevented).toBe(true);
+    expect(container.querySelector(".cm-search")).not.toBeNull();
+    expect(container.querySelector('.cm-search input[name="replace"]')).not.toBeNull();
+
+    rerender(<CodeMirrorViewer contents="cat dog" path="/w/a.md" />);
+    expect(container.querySelector(".cm-search")).not.toBeNull();
+    expect(container.querySelector('.cm-search input[name="replace"]')).toBeNull();
+
+    act(() => {
+      fireEvent.keyDown(container.querySelector('.cm-search input[name="search"]')!, { key: "Escape" });
+    });
     expect(container.querySelector(".cm-search")).toBeNull();
     expect(EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)).toBeTruthy();
   });

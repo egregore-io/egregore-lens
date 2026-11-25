@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import type { ReferenceScope } from "@/ui/features/references/references";
 import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Users } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives/controls";
 import { IconButton } from "@/ui/design/primitives/controls/IconButton";
@@ -29,6 +31,7 @@ import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHead
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { Identicon } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
+import type { RailConversation, RailUnreadMark, RailUnreadTracker } from "./railUnread";
 
 export { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem } from "./projectNexusLinkWrite";
 
@@ -84,6 +87,8 @@ export type ProjectNexusUi = {
     idempotencyKey: string;
     gatewayUrl: string;
   }): Promise<unknown>;
+  /** Unread marks for the linked rows; absent: the rows draw no mark. */
+  unread?: Pick<RailUnreadTracker, "track" | "mark" | "subscribe" | "getVersion">;
 };
 
 export type NexusLinkResolution =
@@ -98,6 +103,9 @@ export type ProjectNexusLinkEntry = {
 };
 
 const UNRESOLVED_COPY = "Unresolved source — relink required";
+
+/** The connected Gateway, so a row's hover peek reads its agent or channel there (Owner: every chip peeks). */
+const RowPeekScope = createContext<ReferenceScope | null>(null);
 
 function isNexusLinkKind(kind: string): boolean {
   return kind === NEXUS_AGENT_LINK_KIND || kind === NEXUS_THREAD_LINK_KIND;
@@ -155,6 +163,32 @@ export function projectNexusLinks(
     threads: entries.filter((entry) => entry.link.kind === NEXUS_THREAD_LINK_KIND),
   };
 }
+
+/** The conversation an exactly resolved link names, on its Gateway: a
+ * channel by its exact name, an agent's chat by its exact agent and session. */
+function railConversationOf(
+  resolution: NexusLinkResolution,
+): { gatewayUrl: string; conversation: RailConversation } | null {
+  if (resolution.state !== "resolved") return null;
+  if (resolution.kind === NEXUS_THREAD_LINK_KIND) {
+    return { gatewayUrl: resolution.gatewayUrl, conversation: { kind: "thread", name: resolution.thread.name } };
+  }
+  const { agentId, sessionId } = resolution.member;
+  return agentId ? { gatewayUrl: resolution.gatewayUrl, conversation: { kind: "agent", agentId, sessionId } } : null;
+}
+
+/** The conversations the rail's resolved links name, on their Gateway. */
+export function projectNexusRailConversations(
+  entries: readonly ProjectNexusLinkEntry[],
+): { gatewayUrl: string; conversation: RailConversation }[] {
+  return entries.flatMap(({ resolution }) => {
+    const named = railConversationOf(resolution);
+    return named ? [named] : [];
+  });
+}
+
+const noSubscription = () => () => undefined;
+const noVersion = () => 0;
 
 export function dedupeProjectThreadMessages<T extends { key: string }>(
   rows: readonly T[],
@@ -242,7 +276,13 @@ export function projectNexusFleetRows(
         : null;
       const detail = harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {};
       if (isLivePresence(member.presence)) {
-        return { linkId: link.id, label: member.name, state: "online", ...detail };
+        return {
+          linkId: link.id,
+          label: member.name,
+          state: "online",
+          ...(member.presence === "busy" ? { activity: "working" as const } : {}),
+          ...detail,
+        };
       }
       if (member.presence === "offline") {
         return { linkId: link.id, label: member.name, state: "offline", ...detail };
@@ -434,6 +474,24 @@ export function ProjectNexusIntegrationView({
   const [pending, setPending] = useState(false);
   const { HeaderAction, projectManager } = useProjectWidgetSlots();
   const source = snapshot.status?.gatewayUrl;
+  const peekGateway = snapshot.status?.connected === true ? source ?? null : null;
+  const peekScope = useMemo<ReferenceScope | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
+  const unread = ui.unread;
+  // Re-render on mark changes; the marks themselves are read per row below.
+  useSyncExternalStore(unread?.subscribe ?? noSubscription, unread?.getVersion ?? noVersion, unread?.getVersion ?? noVersion);
+  const railConversations = projectNexusRailConversations([...threads, ...agents]);
+  const railGateway = railConversations[0]?.gatewayUrl ?? null;
+  const railKey = JSON.stringify(railConversations);
+  useEffect(() => {
+    if (!unread || railGateway === null) return;
+    return unread.track(railGateway, railConversations.map(({ conversation }) => conversation));
+    // railKey carries the conversations' identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unread, railGateway, railKey]);
+  const unreadFor = (resolution: NexusLinkResolution): RailUnreadMark | null => {
+    const named = unread ? railConversationOf(resolution) : null;
+    return named && unread ? unread.mark(named.gatewayUrl, named.conversation) : null;
+  };
 
   useEffect(() => {
     if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
@@ -459,6 +517,7 @@ export function ProjectNexusIntegrationView({
   const rowProps = ({ link, resolution }: ProjectNexusLinkEntry) => ({
     link,
     resolution,
+    unread: unreadFor(resolution),
     selected: selectedId === link.id,
     onSelect,
     pending,
@@ -467,22 +526,116 @@ export function ProjectNexusIntegrationView({
       : undefined,
   });
 
+  const picker = runtimeLinkActions ? (
+    <ProjectNexusLinkPicker
+      actions={runtimeLinkActions}
+      linkedAgentIds={agents.filter(({ link }) => link.source === source).map(({ link }) => link.target_id)}
+      linkedThreadNames={threads.filter(({ link }) => link.source === source).map(({ link }) => link.target_id)}
+      pending={pending}
+      setPending={setPending}
+      setNotice={setNotice}
+      snapshot={snapshot}
+      ui={ui}
+    />
+  ) : null;
+
+  if (mode === "expanded") {
+    const connected = Boolean(snapshot.status?.connected);
+    const gatewayState = !snapshot.status ? "unavailable" : connected ? "online" : "offline";
+    const gatewayLabel = !snapshot.status ? "Checking" : connected ? "Connected" : "Offline";
+    const onlineAgents = agents.filter(
+      ({ resolution }) =>
+        resolution.state === "resolved" &&
+        resolution.kind === NEXUS_AGENT_LINK_KIND &&
+        isLivePresence(resolution.member.presence),
+    ).length;
+
+    return (
+      <RowPeekScope.Provider value={peekScope}>
+      <div className="nx-project nx-project-hub" data-mode={mode} data-testid="nexus-project-hub">
+        <header className="nx-project-hub-bar">
+          <div className="nx-project-hub-stats">
+            <span
+              className="nx-project-hub-status"
+              title={source ?? gatewayLabel}
+            >
+              <span className="nx-project-presence" data-state={gatewayState} aria-hidden="true" />
+              <span>{gatewayLabel}</span>
+            </span>
+            <span className="nx-project-hub-stat">
+              <strong>{threads.length}</strong>{" "}
+              <span>{threads.length === 1 ? "channel" : "channels"}</span>
+            </span>
+            <span className="nx-project-hub-stat">
+              <strong>{onlineAgents}/{agents.length}</strong>{" "}
+              <span>online</span>
+            </span>
+          </div>
+          {picker ? <div className="nx-project-hub-actions">{picker}</div> : null}
+        </header>
+
+        <div className="nx-project-hub-grid">
+          <section className="nx-project-hub-card" aria-label="Linked channels">
+            <header className="nx-project-hub-card-head">
+              <h3 className="nx-project-section-title">Channels</h3>
+              <span className="nx-project-hub-count">{threads.length}</span>
+            </header>
+            {threads.length > 0 ? (
+              <ul className="nx-project-link-list">
+                {threads.map((entry) => (
+                  <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} expanded />
+                ))}
+              </ul>
+            ) : (
+              <div className="nx-project-empty">No channels linked</div>
+            )}
+          </section>
+
+          <section className="nx-project-hub-card" aria-label="Linked agents">
+            <header className="nx-project-hub-card-head">
+              <h3 className="nx-project-section-title">Agents</h3>
+              <span className="nx-project-hub-count">{agents.length}</span>
+            </header>
+            {agents.length > 0 ? (
+              <ul className="nx-project-link-list">
+                {agents.map((entry) => (
+                  <LinkedAgentRow
+                    key={entry.link.id}
+                    {...rowProps(entry)}
+                    expanded
+                    isManager={projectManager?.linkId === entry.link.id}
+                    menuItem={projectManager?.menuItems.get(entry.link.id)}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <div className="nx-project-empty">No agents linked</div>
+            )}
+            {projectManager?.status}
+          </section>
+        </div>
+
+        {notice && (
+          <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>
+        )}
+      </div>
+      </RowPeekScope.Provider>
+    );
+  }
+
   return (
+    <RowPeekScope.Provider value={peekScope}>
     <div className="nx-project" data-mode={mode}>
-      {runtimeLinkActions && (
-        <HeaderAction>
-          <ProjectNexusLinkPicker
-            actions={runtimeLinkActions}
-            linkedAgentIds={agents.filter(({ link }) => link.source === source).map(({ link }) => link.target_id)}
-            linkedThreadNames={threads.filter(({ link }) => link.source === source).map(({ link }) => link.target_id)}
-            pending={pending}
-            setPending={setPending}
-            setNotice={setNotice}
-            snapshot={snapshot}
-            ui={ui}
-          />
-        </HeaderAction>
-      )}
+      {picker && <HeaderAction>{picker}</HeaderAction>}
+      {/* Channels first, then the agents (chats), as a chat app lists them. */}
+      <section className="nx-project-section" aria-label="Linked channels">
+        {threads.length > 0 ? <>
+          <h3 className="nx-project-section-title">Channels</h3>
+          <ul className="nx-project-link-list">
+            {threads.map(entry => <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} />)}
+          </ul>
+        </> : <div className="nx-project-empty">No channels linked</div>}
+      </section>
       <section className="nx-project-section" aria-label="Linked agents">
         {agents.length > 0 ? <>
           <h3 className="nx-project-section-title">Agents</h3>
@@ -499,18 +652,11 @@ export function ProjectNexusIntegrationView({
         </> : <div className="nx-project-empty">No agents linked</div>}
         {projectManager?.status}
       </section>
-      <section className="nx-project-section" aria-label="Linked channels">
-        {threads.length > 0 ? <>
-          <h3 className="nx-project-section-title">Channels</h3>
-          <ul className="nx-project-link-list">
-            {threads.map(entry => <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} />)}
-          </ul>
-        </> : <div className="nx-project-empty">No channels linked</div>}
-      </section>
       {notice && (
         <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>
       )}
     </div>
+    </RowPeekScope.Provider>
   );
 }
 function resolutionText(resolution: NexusLinkResolution): string {
@@ -538,58 +684,127 @@ function storedLabel(link: ProjectIntegrationRuntimeLink): string {
 }
 
 type LinkRowProps = ProjectNexusLinkEntry & {
+  unread: RailUnreadMark | null;
   selected: boolean;
   onSelect(id: string): void;
   pending: boolean;
   onRemove?: (label: string) => void;
 };
 
-function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
+function LinkedAgentRow({ isManager, menuItem, expanded, ...props }: LinkRowProps & {
   isManager: boolean;
   menuItem?: ReactNode;
+  expanded?: boolean;
 }) {
   const { link, resolution } = props;
   const member = resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
     ? resolution.member : null;
   const label = member?.name ?? storedLabel(link);
   const presence = member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
+  const harness = expanded && member?.agent?.trim() ? harnessKind(member.agent) : null;
+  const work = expanded ? member?.currentWork?.trim() || null : null;
   return (
     <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager}>
       <Identicon name={label} className="nx-project-avatar" />
-      <span className="nx-project-link-name">{label}</span>
-      {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
-      <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
-    </LinkRow>
-  );
-}
-
-function LinkedThreadRow(props: LinkRowProps) {
-  const { link, resolution } = props;
-  const thread = resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
-    ? resolution.thread : null;
-  const stored = link.metadata?.label;
-  const label = `#${thread?.name ?? (typeof stored === "string" && stored.trim() ? stored : link.target_id)}`;
-  return (
-    <LinkRow {...props} label={label}>
-      <span className="nx-project-link-name">{label}</span>
-      {thread && (
-        <span className="nx-project-member-count" aria-hidden="true">
-          <Users className="nx-project-glyph" />
-          {thread.members.length}
+      {expanded ? (
+        <span className="nx-project-hub-row-body">
+          <span className="nx-project-hub-row-top">
+            <span className="nx-project-link-name">{label}</span>
+            {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+            {harness && <span className="nx-project-harness">{harness}</span>}
+            <UnreadMark mark={props.unread} />
+            <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
+          </span>
+          {work && <span className="nx-project-hub-work" title={work}>{work}</span>}
         </span>
+      ) : (
+        <>
+          <span className="nx-project-link-name">{label}</span>
+          {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+          <UnreadMark mark={props.unread} />
+          <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
+        </>
       )}
     </LinkRow>
   );
 }
 
-function LinkRow({ link, resolution, label, selected, onSelect, children, menuItem, isManager, pending, onRemove }:
+function LinkedThreadRow({ expanded, ...props }: LinkRowProps & { expanded?: boolean }) {
+  const { link, resolution } = props;
+  const thread = resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
+    ? resolution.thread : null;
+  const stored = link.metadata?.label;
+  const label = `#${thread?.name ?? (typeof stored === "string" && stored.trim() ? stored : link.target_id)}`;
+  const membersPreview = expanded && thread && thread.members.length > 0
+    ? thread.members.slice(0, 4).join(" · ") + (thread.members.length > 4 ? ` +${thread.members.length - 4}` : "")
+    : null;
+  return (
+    <LinkRow {...props} label={label}>
+      {expanded ? (
+        <span className="nx-project-hub-row-body">
+          <span className="nx-project-hub-row-top">
+            <span className="nx-project-link-name">{label}</span>
+            <UnreadMark mark={props.unread} />
+            {thread && (
+              <span className="nx-project-member-count" aria-hidden="true">
+                <Users className="nx-project-glyph" />
+                {thread.members.length}
+              </span>
+            )}
+          </span>
+          {membersPreview && <span className="nx-project-hub-work">{membersPreview}</span>}
+        </span>
+      ) : (
+        <>
+          <span className="nx-project-link-name">{label}</span>
+          <UnreadMark mark={props.unread} />
+          {thread && (
+            <span className="nx-project-member-count" aria-hidden="true">
+              <Users className="nx-project-glyph" />
+              {thread.members.length}
+            </span>
+          )}
+        </>
+      )}
+    </LinkRow>
+  );
+}
+
+/** The row's unread mark: the words a screen reader hears, and the hover detail. */
+function unreadWords(mark: RailUnreadMark | null): { name: string; detail: string } | null {
+  if (!mark) return null;
+  if (mark.kind === "count") {
+    return { name: `${mark.count} unread`, detail: `${mark.count} unread ${mark.count === 1 ? "message" : "messages"} since you last looked` };
+  }
+  return {
+    name: "unread",
+    detail: mark.atLeast ? `At least ${mark.atLeast} unread messages since you last looked` : "New messages since you last looked",
+  };
+}
+
+/** A small count pill or a dot; the row's accessible name carries the words. */
+function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
+  const words = unreadWords(mark);
+  if (!mark || !words) return null;
+  return (
+    <span className="nx-project-unread" data-kind={mark.kind} aria-hidden="true" title={words.detail}>
+      {mark.kind === "count" ? mark.count : null}
+    </span>
+  );
+}
+
+function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, isManager, pending, onRemove }:
   LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; isManager?: boolean }
 ) {
   const stateText = resolutionText(resolution);
+  const peekScope = useContext(RowPeekScope);
   const external = link.source !== null && link.provider_id === null;
-  const description = [stateText, isManager && "Project manager", external && "Linked outside this panel"]
+  const unreadText = unreadWords(unread);
+  const description = [unreadText?.name, stateText, isManager && "Project manager", external && "Linked outside this panel"]
     .filter(Boolean).join(", ");
-  const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${description}` : description;
+  const hover = [unreadText?.detail, stateText, isManager && "Project manager", external && "Linked outside this panel"]
+    .filter(Boolean).join(", ");
+  const title = link.kind === NEXUS_THREAD_LINK_KIND ? `${label}, ${hover}` : hover;
   const content = <>
     {children}
     <span className="nx-project-sr">{stateText}</span>
@@ -598,12 +813,17 @@ function LinkRow({ link, resolution, label, selected, onSelect, children, menuIt
   return (
     <li className="nx-project-link-row">
       {resolution.state === "resolved" ? (
-        <button
-          type="button" className="nx-project-link-main" aria-pressed={selected}
-          aria-label={`${label}, ${description}`} title={title} onClick={() => onSelect(link.id)}
+        <PeekFor
+          scope={peekScope}
+          {...(resolution.kind === NEXUS_THREAD_LINK_KIND ? { channel: resolution.thread.name } : { person: { name: resolution.member.name } })}
         >
-          {content}
-        </button>
+          <button
+            type="button" className="nx-project-link-main" aria-pressed={selected}
+            aria-label={`${label}, ${description}`} title={title} onClick={() => onSelect(link.id)}
+          >
+            {content}
+          </button>
+        </PeekFor>
       ) : (
         <div className="nx-project-link-main nx-project-link-unavailable" title={title}>{content}</div>
       )}
@@ -687,6 +907,27 @@ function pickerChoices({ snapshot, linkedAgentIds, linkedThreadNames }: PickerPr
 
 const triggerLabel = "Link an agent or channel";
 
+/** The chooser keeps this gap from the window's edges (Radix collision padding). */
+const PICKER_EDGE = 8;
+/**
+ * Its top edge also stays below the window's 32 px title bar, so even a
+ * window too short to hold it beside the + never puts it over the title bar.
+ */
+const PICKER_PADDING = { top: 32 + PICKER_EDGE, right: PICKER_EDGE, bottom: PICKER_EDGE, left: PICKER_EDGE };
+/** Below this much room under the +, the chooser keeps its height and moves up instead. */
+const PICKER_MIN_ROOM = 240;
+
+/**
+ * The room from the +'s top to the window's bottom padding, for the chooser
+ * opened beside it (top aligned): its list scrolls within it. Null when that
+ * is too little to use: Radix then moves the chooser up, still inside the window.
+ */
+function pickerRoom(trigger: HTMLElement | null): number | null {
+  if (!trigger || typeof window === "undefined") return null;
+  const room = Math.floor(window.innerHeight - trigger.getBoundingClientRect().top - PICKER_EDGE);
+  return room >= PICKER_MIN_ROOM ? room : null;
+}
+
 function ProjectNexusLinkPicker(props: PickerProps) {
   const { actions, pending, setPending, setNotice, snapshot, ui } = props;
   const [openedSource, setOpenedSource] = useState<string | null>(null);
@@ -699,6 +940,9 @@ function ProjectNexusLinkPicker(props: PickerProps) {
     : null;
   const open = openedSource !== null && openedSource === source && !reason;
   const reasonId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  // Measured when the + is pressed: the room below it at that moment.
+  const [room, setRoom] = useState<number | null>(null);
 
   useEffect(() => {
     if (!open) setOpenedSource(null);
@@ -745,10 +989,13 @@ function ProjectNexusLinkPicker(props: PickerProps) {
   }
 
   return (
-    <Popover open={open} onOpenChange={next => setOpenedSource(next && !reason && !pending ? source ?? null : null)}>
+    <Popover open={open} onOpenChange={next => {
+      if (next) setRoom(pickerRoom(trigger.current));
+      setOpenedSource(next && !reason && !pending ? source ?? null : null);
+    }}>
       <span title={reason ?? triggerLabel}>
         <PopoverTrigger asChild>
-          <Button size="icon-xs" variant="ghost"
+          <Button ref={trigger} size="icon-xs" variant="ghost"
             aria-label={triggerLabel} aria-describedby={reason ? reasonId : undefined}
             disabled={Boolean(reason)} aria-disabled={Boolean(reason) || pending} title={reason ?? triggerLabel}>
             <Plus className="nx-project-glyph" aria-hidden="true" />
@@ -757,7 +1004,12 @@ function ProjectNexusLinkPicker(props: PickerProps) {
         {reason && <span id={reasonId} className="nx-project-sr">{reason}</span>}
       </span>
       {open && (
-        <PopoverContent side="right" align="end" collisionPadding={8} className="nx-project-picker" aria-label={triggerLabel}>
+        // Beside the +, its top level with the button's (T-201): "end" put
+        // its bottom there, and a chooser taller than the room above was then
+        // pushed to the window's top padding, far from the button.
+        <PopoverContent side="right" align="start" collisionPadding={PICKER_PADDING} className="nx-project-picker"
+          aria-label={triggerLabel}
+          style={room === null ? undefined : ({ "--nx-picker-room": `${room}px` } as CSSProperties)}>
           <PickerList choices={pickerChoices(props)} onChoose={choice => void link(choice)} />
         </PopoverContent>
       )}

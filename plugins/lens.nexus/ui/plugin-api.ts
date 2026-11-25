@@ -15,6 +15,7 @@ import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
 import type { TerminalPlaneContract } from "@/plugin/terminal-plane";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { ScopedReferenceProvider } from "@/ui/features/references/references";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 import type { PersistedActionItem } from "@/runtime/types/projects";
@@ -216,10 +217,13 @@ export type PresentationMark = Readonly<{
   emphasis?: "normal" | "muted";
 }>;
 
+export type ProjectFleetLinkActivity = "working" | "waiting" | "idle";
+
 export type ProjectFleetLinkRow = Readonly<{
   linkId: string;
   label: string;
   state: ProjectFleetLinkState;
+  activity?: ProjectFleetLinkActivity;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
   detailMark?: PresentationMark;
@@ -308,6 +312,10 @@ export interface PluginContext {
   commands: { bind(id: string, run: CommandRun): void };
   projectIntegrations: {
     bind(id: string, contribution: ProjectIntegrationBinding): void;
+  };
+  /** Owners of the declared reference kinds (host-provided; absent on older hosts). */
+  references?: {
+    bind(id: string, owner: ScopedReferenceProvider): void;
   };
   nav: {
     openSurface(

@@ -44,6 +44,18 @@ export function globalDropTarget(item: ActionItem, status: ActionStatus): Action
   return firstColumnOfKind(scope, kind)?.id ?? null;
 }
 
+/** What a board column means: its own column's kind, the built-in's kind on the global board, none for Unplaced. */
+export function columnKind(column: Column): ActionColumnKind | null {
+  if (column.column) return column.column.kind;
+  return column.status === UNPLACED ? null : BUILT_IN_KIND.get(column.status) ?? null;
+}
+
+/** Finished work (a done or dropped column): reference, not the board to work from. */
+export function isTerminalColumn(column: Column): boolean {
+  const kind = columnKind(column);
+  return kind === "done" || kind === "dropped";
+}
+
 /**
  * A board's columns with their tickets. A project board (`scope` a project
  * id, "" for tickets with no project) shows that scope's own columns; the
@@ -70,14 +82,15 @@ export function statusColumns(rows: readonly ActionItem[], scope: string | null 
   return unplaced.length ? [...placed, { status: UNPLACED, items: unplaced, label: "Unplaced" }] : placed;
 }
 
-// Each snap position starts a page of complete columns. Only the occupied
-// columns split the space left after its empty strips. Keep DOM keys stable
-// across a resize so a focused control or an open editor stays mounted.
-function columnPages<C extends Column>(columns: C[], widthRem: number) {
+// Each snap position starts a page of complete columns. Only the open
+// occupied columns split the space left after its strips (empty or folded).
+// Keep DOM keys stable across a resize so a focused control or an open
+// editor stays mounted.
+function columnPages<C extends Column>(columns: C[], widthRem: number, shut: (column: C) => boolean) {
   const pages: C[][] = [];
   let used = 0;
   for (const column of columns) {
-    const cost = column.items.length ? CARD_MIN_REM : STRIP_REM;
+    const cost = shut(column) ? STRIP_REM : CARD_MIN_REM;
     if (!pages.length || used + cost > widthRem) {
       pages.push([]);
       used = 0;
@@ -88,8 +101,10 @@ function columnPages<C extends Column>(columns: C[], widthRem: number) {
   return pages;
 }
 
-export function BoardColumnsViewport<C extends Column>({ columns, columnProps, openId, expandedId, landed, className, columnClassName, trailing, children }: {
+export function BoardColumnsViewport<C extends Column>({ columns, folded, columnProps, openId, expandedId, landed, className, columnClassName, trailing, children }: {
   columns: C[];
+  /** Columns folded with their cards: drawn as the empty column's strip (name, count), opened the same ways. */
+  folded?: ReadonlySet<string>;
   columnProps: ReturnType<typeof useActionCardDrag>["columnProps"];
   openId?: string | null;
   /** An empty column shown open in place (its title is being renamed), never as a strip. */
@@ -104,7 +119,9 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [widthRem, setWidthRem] = useState(Infinity);
-  const pages = columnPages(columns, widthRem);
+  // An empty or folded column is a strip unless something opens it.
+  const shut = (column: C) => !column.items.length || folded?.has(column.status) === true;
+  const pages = columnPages(columns, widthRem, shut);
   const overflow = pages.length > 1;
   const shown = useRef<number | null>(null);
 
@@ -184,12 +201,12 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
           {pages.flatMap(page => {
             const entries = page.map(column => {
               const drop = columnProps(column.status);
-              // An empty column opens for a drag over it, or while it is renamed.
-              const collapsed = !column.items.length && !drop["data-drag-over"] && column.status !== expandedId;
+              // An empty or folded column opens for a drag over it, or while it is renamed.
+              const collapsed = shut(column) && !drop["data-drag-over"] && column.status !== expandedId;
               return { column, drop, collapsed };
             });
             const strips = entries.filter(entry => entry.collapsed).length;
-            const occupied = page.filter(column => column.items.length > 0).length;
+            const occupied = page.filter(column => !shut(column)).length;
             const openEmpty = page.length - occupied - strips;
             // Keep an opened empty column (the drop target under the pointer,
             // a title being renamed) on the same page. Grow into spare width
@@ -198,7 +215,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, columnProps, o
             const targetWidth = openEmpty ? Math.min(CARD_MIN_REM, Math.max(4, spare / openEmpty)) : 0;
             const reserved = strips * STRIP_REM + targetWidth * openEmpty;
             return entries.map(({ column, drop, collapsed }, index) => {
-              const basis = column.items.length
+              const basis = !shut(column)
                 ? `calc((100% - ${reserved}rem) / ${occupied})`
                 : `${collapsed ? STRIP_REM : targetWidth}rem`;
               const style = { "--board-column-basis": basis } as CSSProperties;

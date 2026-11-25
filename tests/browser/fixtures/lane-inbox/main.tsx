@@ -18,6 +18,7 @@ import { inboxItemsFromRows, type InboxReads } from "../../../../plugins/lens.ne
 import { LaneInbox, useLaneInboxState } from "../../../../plugins/lens.nexus/ui/LaneInbox";
 import { InboxTraceTurn, LaneInboxContext, NEXUS_INBOX_TRACE_KIND } from "../../../../plugins/lens.nexus/ui/laneInboxTrace";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "../../../../plugins/lens.nexus/ui/harnessNotice";
+import { QUEUED_AGENT_MESSAGE_TURN } from "../../../../plugins/lens.nexus/ui/pastedContentFixtures";
 
 registerChatRowRenderer(NEXUS_INBOX_TRACE_KIND, InboxTraceTurn);
 registerChatRowRenderer(NEXUS_HARNESS_NOTICE_KIND, HarnessNoticeTurn);
@@ -57,6 +58,8 @@ const rows: NexusConversationRow[] = [
   input(at(51), batch(dm("Bob", "m_bob", "Early install-scope finding: the existing s1d install.sh explicitly restarts nexus-gateway.service for install and rollback"), dm("neon", "m_neon3", "Never received the review request for fix/session-lane-pasted-wrapper-20261125"), dm("paul", "m_paul", LONG))),
   input(at(58), bus({ from: "pr-watch", kind: "notification", scope: "dm", id: "m_pr" }, "PR #32 Approvals: verify passed. 14 checks green on a1c")),
   input(at(59), bus({ from: "stale-check-reminder", kind: "notification", scope: "dm", id: "m_rem" }, "Hourly reminder (set by Earl 2026-11-22): have a subagent check for stale branches and worktrees")),
+  // A builder's (subagent's) report: a quiet folded row, never the user's.
+  input(at(59.5), QUEUED_AGENT_MESSAGE_TURN),
   said(at(60), PARAGRAPH),
   said(at(61), "quill needs you: its hand check hit a 60s command-approval timeout on the `systemd-run` command that starts lens-lane-review."),
 ];

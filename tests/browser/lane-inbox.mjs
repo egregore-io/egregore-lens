@@ -93,11 +93,24 @@ function measure() {
     panel: box(panel), panelPast: overflowing(panel), panelMode: panel?.dataset.mode ?? null,
     composerClickable: !!composerHit && !!composer && composer.contains(composerHit),
     sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
-    tiles: shell.querySelectorAll(".nx-signal-tile[data-tone]").length,
+    // Bus message tiles only (a harness notice shares the tile shell).
+    tiles: [...shell.querySelectorAll(".nx-signal-tile")].filter((node) => /^Nexus (message|comment) from/.test(node.querySelector("[aria-label]")?.getAttribute("aria-label") ?? "")).length,
     deliveryText: (shell.querySelector(".lens-chat-shell-history")?.textContent ?? "").includes("Official c41b7476"),
     traces: shell.querySelectorAll("[data-testid='nexus-inbox-trace']").length,
     transcriptWidth: scroller ? scroller.clientWidth : null,
     focusIsTab: document.activeElement === tab,
+    alertDot: !!tab?.querySelector(".nx-inbox-alert"),
+    report: (() => {
+      const tile = [...shell.querySelectorAll(".nx-signal-tile[data-tone='dm']")].find((node) => /subagent/.test(node.querySelector(".nx-signal-head")?.textContent ?? ""));
+      if (!tile) return null;
+      return {
+        head: tile.querySelector(".nx-signal-head").textContent,
+        folded: !tile.querySelector(".nx-signal-body"),
+        text: tile.textContent.includes("Interim finding on trisha"),
+        asUser: !!tile.closest(".lens-chat-user-text, .lens-chat-user-bubble, [data-role='user'] .lens-chat-user-text"),
+        userTextHolds: [...shell.querySelectorAll(".lens-chat-user-text")].some((node) => node.textContent.includes("Interim finding")),
+      };
+    })(),
     selectedText: shell.querySelector("[data-testid='nexus-inbox-detail']")?.textContent ?? "",
   };
 }
@@ -185,6 +198,37 @@ try {
       const without = (await page.evaluate(measure)).transcriptWidth;
       await page.evaluate(() => { document.querySelector(".nx-inbox").style.display = ""; });
       check(`${at}: the tab takes no width from the conversation (${withTab} vs ${without})`, () => assert.equal(withTab, without));
+
+      check(`${at}: a failed delivery keeps a red dot on the tab`, () => assert.ok(seen.alertDot));
+      check(`${at}: a builder's report is a quiet folded row, not the user's ${JSON.stringify(seen.report)}`, () => {
+        assert.ok(seen.report, "no report row");
+        assert.match(seen.report.head, /subagent/);
+        assert.match(seen.report.head, /reported/);
+        assert.equal(seen.report.folded, true);
+        assert.equal(seen.report.text, false);
+        assert.equal(seen.report.asUser, false);
+        assert.equal(seen.report.userTextHolds, false);
+      });
+      {
+        const toggle = page.getByRole("button", { name: /Agent message, reported sender/ }).first();
+        let opened = true;
+        try {
+          await toggle.scrollIntoViewIfNeeded();
+          await toggle.click({ timeout: 3_000 });
+          await page.waitForTimeout(300);
+        } catch {
+          opened = false;
+        }
+        const after = await page.evaluate(measure);
+        check(`${at}: the report's text is one click away`, () => {
+          assert.ok(opened);
+          assert.equal(after.report?.folded, false);
+          assert.equal(after.report?.text, true);
+        });
+        if (opened) await toggle.click({ timeout: 3_000 });
+        await page.waitForTimeout(200);
+        await snap("report-open");
+      }
 
       // Peek.
       await page.locator(".nx-inbox-tab").hover();

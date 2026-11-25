@@ -153,6 +153,32 @@ def test_a_matching_gateway_sends_once_through_the_captured_source(monkeypatch, 
     assert json.loads(requests[0].content) == {"to": {"verb": "dm", "name": "trisha"}, "body": "> quoted\n\nanswer"}
 
 
+def _assert_anonymous(request):
+    # A view-as read carries no identity at all: no bearer, no cookie and no
+    # CSRF token (the token alone names the signed-in human's session).
+    for header in ("authorization", "cookie", "x-nexus-csrf"):
+        assert header not in request.headers, header
+
+
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+def test_an_agent_viewpoint_read_sends_no_identity_header(monkeypatch, tmp_path, auth_kind):
+    backend, _state, requests, _readers = _fenced_backend(monkeypatch, tmp_path, auth_kind)
+    _run(backend.dm_history(_history(me="hugo"), object()))
+    assert len(requests) == 1
+    assert requests[0].url.params["me"] == "hugo"
+    _assert_anonymous(requests[0])
+
+
+@pytest.mark.parametrize("auth_kind", ["bearer", "cookie"])
+def test_a_fenced_agent_viewpoint_read_succeeds_with_no_identity_header(monkeypatch, tmp_path, auth_kind):
+    backend, _state, requests, _readers = _fenced_backend(monkeypatch, tmp_path, auth_kind)
+    result = _run(backend.dm_history(_history(me="hugo", expectedGatewayUrl=_A), object()))
+    assert result.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_dm"
+    assert len(requests) == 1
+    assert str(requests[0].url).startswith(_A + "/api/v1/dms/trisha/history")
+    _assert_anonymous(requests[0])
+
+
 def test_without_a_selector_both_routes_are_unchanged(monkeypatch, tmp_path):
     backend, _state, requests, _readers = _fenced_backend(monkeypatch, tmp_path)
     _run(backend.dm_history(_history(), object()))

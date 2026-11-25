@@ -649,6 +649,29 @@ describe("answering an agent's list item by item", () => {
     });
   });
 
+  it("a DM pane opened cold, before anything primed the store, offers its replies once the roster arrives", async () => {
+    const { Surface, invoke } = await harness({
+      readMembers: async () => GATEWAY_ROSTER,
+      dms: { trisha: [entry("m_dm", "trisha", AT, LIST)] },
+    });
+    // No channel pane or rail ran first: the DM pane itself must load the store.
+    render(<Surface params={{ mode: "dm", target: "trisha" }} active updateParams={() => {}} />);
+    expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
+    expect(invoke.mock.calls.some(([verb]) => verb === "status")).toBe(true);
+  });
+
+  it("proves a sender by the bound roster alone: a failed ambient roster read does not turn a valid reply away", async () => {
+    const { Surface } = await harness({
+      // The ambient members read fails; the roster bound to the channel's Gateway is served.
+      readMembers: async (args) => {
+        if (args?.expectedGatewayUrl === undefined) throw new Error("ambient roster unavailable");
+        return GATEWAY_ROSTER;
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
+  });
+
   it("offers a reply per item in a direct chat with an agent: the DM is read, and its answers sent, only on the Gateway it came from; ordinary DM chat is unchanged", async () => {
     const { Surface, invoke } = await harness({
       readMembers: async () => GATEWAY_ROSTER,

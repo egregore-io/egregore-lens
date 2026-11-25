@@ -155,6 +155,7 @@ class BackendHost:
     async def receive_project_message(
         self, integration_id: str, *, kind: str, source: str, sender_id: str,
         message_id: str, body: str, app_handle: Any,
+        channel: str | None = None,
     ) -> bool:
         """Inbound half of the C35 project integration's comment delivery port.
 
@@ -165,6 +166,14 @@ class BackendHost:
         if not any(item.id == integration_id and item.fleet and kind in item.fleet.kinds
                    for item in integrations):
             return False
+        from lens.domains.projects.action_item_updates import file_ticket_update, parse_ticket_update_envelope
+
+        if parse_ticket_update_envelope(body) is not None:
+            return await file_ticket_update(
+                provider_id=self.plugin_id, integration_id=integration_id, kind=kind, source=source,
+                sender_id=sender_id, message_id=message_id, body=body, app_handle=app_handle,
+                channel=channel,
+            )
         from lens.domains.comments.delivery import file_thread_reply
 
         return await file_thread_reply(

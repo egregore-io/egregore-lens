@@ -146,6 +146,7 @@ export class NexusStore {
     data?: { presence?: string };
   }): void {
     if (event.kind === "message") {
+      if (event.thread === "ticket-updates") return;
       const key = event.thread
         ? `thread:${event.thread}`
         : event.dm

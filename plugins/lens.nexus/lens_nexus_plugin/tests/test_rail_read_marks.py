@@ -419,6 +419,26 @@ def test_an_opened_channel_shows_a_true_count_of_what_arrived_since(monkeypatch,
         "kind": "thread", "name": "Nexus", "state": "unread", "count": 3}
 
 
+def test_ticket_updates_channel_is_always_quiet_and_never_raises_rail_unread(monkeypatch, tmp_path):
+    backend, _state, requests = _backend(
+        monkeypatch,
+        tmp_path,
+        threads=[
+            {"name": "Nexus", "members": [], "lastAt": 1_007},
+            {"name": "ticket-updates", "members": [], "lastAt": 1_009},
+        ],
+        histories={
+            "Nexus": [_message(index) for index in range(1, 8)],
+            "ticket-updates": [_message(index) for index in range(1, 10)],
+        },
+    )
+    assert _seen_thread(backend, "ticket-updates", 1).recorded is True
+    requests.clear()
+    [mark] = _marks(backend, threads=("ticket-updates",))
+    assert mark == {"kind": "thread", "name": "ticket-updates", "state": "read"}
+    assert requests == []
+
+
 def test_read_state_survives_a_restart(monkeypatch, tmp_path):
     first, _state, _requests = _backend(monkeypatch, tmp_path)
     _seen_thread(first, "Nexus", 7)

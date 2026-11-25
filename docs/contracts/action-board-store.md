@@ -469,6 +469,85 @@ comment threads is refused with the thread count unless
 `projects.action_item_delete` is called with `delete_threads: true`, which
 deletes those threads with the task in one transaction.
 
+## Updates on tasks
+
+A ticket's progress log lives in `action_item_updates` (apart from Discussion),
+additively created by `ensure_action_board_schema` with indexes
+`idx_action_item_updates_item_created (item_id, created_at DESC)` and partial
+unique index `idx_action_item_updates_bus_message_id (bus_message_id) WHERE
+bus_message_id IS NOT NULL`.
+
+- **Columns**: `id`, `item_id`, `kind`, `body`, `findings_json`, `author`,
+  `source`, `auto`, `created_at` (REAL seconds, served as epoch ms),
+  `bus_message_id`.
+- **Kinds**: manual allowlist `started | sent_to_review | held | passed |
+  shipped | blocked | note`; automatic allowlist `status_change |
+  assignee_change`.
+- **Bounds**: `body` is a trimmed single line of 1..500 chars with no control
+  characters. `findings` is accepted only when `kind == "held"`, at most 10
+  trimmed single-line entries of 1..200 chars each. `source` is
+  `ui | cli | bus | auto`. At most 500 updates per ticket
+  (`MAX_UPDATES_PER_ITEM = 500`; manual/bus inserts fail closed at the cap,
+  while automatic status/assignee transitions still commit without appending
+  past the cap). `projects.action_item_updates_list` is explicitly bounded by
+  `LIMIT` to at most 200 newest rows (`MAX_LIST_UPDATES = 200`).
+- **Atomic auto-entries**: inside `projects.action_item_update`'s `BEGIN
+  IMMEDIATE` transaction, whenever the served `status` changes or
+  `assignee.id` changes, the store inserts an automatic update (`auto=1`,
+  `source="auto"`, `kind="status_change"` or `"assignee_change"`). No-op
+  updates (unchanged status/assignee) write no auto-entry; rolled-back updates
+  commit nothing. Deleting a ticket deletes its `action_item_updates` rows in
+  the same transaction.
+- **Batch projection (zero N+1)**: `projects.action_items_list` and
+  `projects.action_item_update` project `latestUpdate` (`{id, kind, body,
+  author, auto, createdAt} | null`) and `updateCount` (`number`) onto each
+  `ActionItem` in one read snapshot. Neither field is stored in `item_json`.
+- **Wire commands**:
+  - `projects.action_item_updates_list {item_id}` -> `{updates}` newest first
+    (`ORDER BY created_at DESC, rowid DESC`).
+  - `projects.action_item_update_add {item_id, body, kind?, findings?, author?,
+    source?, bus_message_id?}` -> `ActionItemUpdate`, emitting
+    `action_items_changed`.
+- **Local agent CLI**: `src-tauri/src-python/lens/domains/projects/lens_update.py`
+  (`python3 -I lens_update.py [--home DIR] [--who NAME] update T-n "text"
+  [--kind ...] [--finding ...]...` and `list T-n`).
+- **Nexus bus receiver (`ticket-update` envelope)**:
+  ```json
+  {"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"sent_to_review","body":"...","findings":["..."]}
+  ```
+  - **Dedicated quiet channel (`ticket-updates`)**: ticket updates MUST be
+    posted to the dedicated Nexus channel/thread `ticket-updates`
+    (`sys.message.thread.ticket-updates`), NEVER via operator DMs. Lens's Nexus
+    plugin subscribes to `sys.message.thread.ticket-updates` automatically via
+    `_BUS_TOPICS` when the fleet reader starts (replaying the gateway ring via
+    `afterSeq: 0`), and fetches the newest bounded page (50 entries) on
+    lightweight push notifications. Inbound `ticket-update` envelopes arriving
+    via DMs or any other channel/thread are rejected/ignored at both the Nexus
+    plugin and `file_ticket_update` (`channel == "ticket-updates"` required).
+  - **Quiet suppression (no unread marks, notifications, or inbox items)**:
+    live `ticket-updates` bus events are consumed internally and never emitted
+    on `nexus:fleet` (`FLEET_EVENT`); `nexus.rail_unread` always reports
+    `state: "read"` for `ticket-updates` without fetching history;
+    `NexusStore.applyBusEvent` ignores `ticket-updates`; and `laneInbox`
+    suppresses `ticket-updates` deliveries from entering any agent's lane inbox.
+  - **Proved-identity attribution**: `author` is stamped STRICTLY from the
+    sending agent's proved bus identity (`from`/`sender` from bus metadata),
+    NEVER from any `author`/`who` field inside the JSON body.
+  - **Project-link authorization**: the target ticket MUST belong to a project
+    (`project_id` non-empty) AND the proved sender MUST have a current
+    `project_runtime_links` row for that `project_id` matching `kind`,
+    `source`, `target_id` (proved sender), and `(provider_id, integration_id)`
+    (or legacy NULL pair), mirroring `file_thread_reply`. Unprojected tickets,
+    unlinked senders, cross-project senders, and provider/integration
+    mismatches fail closed with no row inserted.
+  - **Idempotency**: deduplicated by `bus_message_id` (unique partial index) so
+    re-deliveries or history re-syncs never create duplicates.
+  - **Fail closed**: malformed JSON, wrong `type`/`source`/`v`, invalid or auto
+    `kind`, `findings` on non-`held`, unknown or unprojected `ticket`,
+    unauthorized sender, wrong channel/DM, per-ticket cap reached, or missing
+    proved identity are ignored and logged without crashing the bus listener.
+  - Requires no Nexus daemon changes.
+
 ## Display aliases
 
 Every record keeps its immutable opaque primary `id`. Tasks and tracks also

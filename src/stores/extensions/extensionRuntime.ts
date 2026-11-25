@@ -164,6 +164,16 @@ export const updateActionItemLink: ActionItemsRuntime["updateLink"] = (...args) 
   getLensRuntime().actionItems.updateLink(...args);
 export const removeActionItemLink: ActionItemsRuntime["removeLink"] = (...args) =>
   getLensRuntime().actionItems.removeLink(...args);
+export const listActionItemUpdates = (itemId: string) => {
+  const fn = getLensRuntime().actionItems.listUpdates;
+  if (!fn) return Promise.resolve({ updates: [] });
+  return fn(itemId);
+};
+export const addActionItemUpdate = (input: Parameters<NonNullable<ActionItemsRuntime["addUpdate"]>>[0]) => {
+  const fn = getLensRuntime().actionItems.addUpdate;
+  if (!fn) return Promise.reject(new Error("Action item updates are not available in this window."));
+  return fn(input);
+};
 export const readWorkspaceFile: WorkspaceRuntime["readFile"] = (...args) =>
   getLensRuntime().workspace.readFile(...args);
 export const readWorkspaceTree: WorkspaceRuntime["readTree"] = (...args) =>
@@ -191,6 +201,14 @@ export type {
   ActionItemDocumentKind,
   ActionItemLink,
   ActionItemLinkKind,
+  ActionItemAutoUpdateKind,
+  ActionItemLatestUpdate,
+  ActionItemManualUpdateKind,
+  ActionItemUpdate,
+  ActionItemUpdateAddInput,
+  ActionItemUpdateKind,
+  ActionItemUpdateSource,
+  ActionItemUpdatesListResult,
   PersistedActionItem,
   ProjectDoc,
   ProjectDocIndexResult,

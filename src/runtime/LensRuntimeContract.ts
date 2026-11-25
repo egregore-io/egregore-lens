@@ -179,6 +179,8 @@ export interface LensActionItemsRuntime {
   addLink: typeof Domain.addActionItemLink;
   updateLink: typeof Domain.updateActionItemLink;
   removeLink: typeof Domain.removeActionItemLink;
+  listUpdates?: typeof Domain.listActionItemUpdates;
+  addUpdate?: typeof Domain.addActionItemUpdate;
   listTracks: typeof Domain.listActionTracks;
   createTrack: typeof Domain.createActionTrack;
   updateTrack: typeof Domain.updateActionTrack;

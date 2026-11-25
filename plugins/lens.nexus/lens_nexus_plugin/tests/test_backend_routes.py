@@ -445,7 +445,7 @@ def test_conversation_topics_subscribe_on_lane_mount_and_accumulate(monkeypatch)
     assert subscriptions[-1] == (
         "http://localhost:19999",
         (
-            "sys.fleet.status",
+            *backend_module._BUS_TOPICS,
             "sys.message.thread.core-leads",
             "sys.dm.Earl Tan",
         ),
@@ -3828,9 +3828,9 @@ def test_thread_reads_refuse_a_foreign_gateway_with_zero_requests_and_no_topic(m
     assert error.value.kind == "user"
     assert requests == []
     assert readers == []
-    assert backend._bus_topics == ("sys.fleet.status",)
-    assert backend._topics_for(_THREAD_A) == ("sys.fleet.status",)
-    assert backend._topics_for(_THREAD_B) == ("sys.fleet.status",)
+    assert backend._bus_topics == backend_module._BUS_TOPICS
+    assert backend._topics_for(_THREAD_A) == backend_module._BUS_TOPICS
+    assert backend._topics_for(_THREAD_B) == backend_module._BUS_TOPICS
 
 
 @pytest.mark.parametrize("route", ["thread_history", "thread_metadata", "threads"])
@@ -3893,7 +3893,7 @@ def test_thread_reads_without_a_selector_keep_the_legacy_ambient_path(monkeypatc
     # (thread_history also resolves for its legacy, unbound topic).
     assert state["resolutions"] == (3 if route == "thread_history" else 2)
     if route == "thread_history":
-        assert backend._bus_topics == ("sys.fleet.status", "sys.message.thread.core-leads")
+        assert backend._bus_topics == (*backend_module._BUS_TOPICS, "sys.message.thread.core-leads")
 
 
 class _RecordingTopicReader:
@@ -3922,10 +3922,10 @@ def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refre
     _run(backend.thread_history(_thread_args("thread_history", expectedGatewayUrl=_THREAD_A), object()))
     first = _RecordingTopicReader.started[-1]
     assert first.base_url == _THREAD_A
-    assert first.topics == ("sys.fleet.status", thread_topic)
+    assert first.topics == (*backend_module._BUS_TOPICS, thread_topic)
     assert first.headers == {"Authorization": "Bearer test-only"}
     # The captured topic never joins the process-wide ambient list.
-    assert backend._bus_topics == ("sys.fleet.status",)
+    assert backend._bus_topics == backend_module._BUS_TOPICS
 
     # The ambient Gateway moves to B: a members refresh starts B's reader
     # without A's thread topic.
@@ -3934,12 +3934,12 @@ def test_captured_thread_topic_stays_on_its_gateway_across_ambient_members_refre
     on_b = _RecordingTopicReader.started[-1]
     assert first.stopped is True
     assert on_b.base_url == _THREAD_B
-    assert on_b.topics == ("sys.fleet.status",)
+    assert on_b.topics == backend_module._BUS_TOPICS
 
     # Back on A, the still-mounted captured topic resubscribes on A only.
     state["gateway"] = _THREAD_A
     backend._ensure_fleet_reader(_THREAD_A, object())
-    assert _RecordingTopicReader.started[-1].topics == ("sys.fleet.status", thread_topic)
+    assert _RecordingTopicReader.started[-1].topics == (*backend_module._BUS_TOPICS, thread_topic)
 
 
 def test_fleet_reader_reuse_accounts_for_authority_not_url_and_topics_alone(monkeypatch, tmp_path):

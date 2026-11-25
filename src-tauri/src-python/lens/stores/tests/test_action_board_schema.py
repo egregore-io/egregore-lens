@@ -41,13 +41,19 @@ _DECISION_TRIGGERS = (
     "trg_action_decision_events_no_delete",
 )
 _COLUMN_TABLES = ("action_columns", "action_column_scopes")
-_NEW_TABLES = ("action_tracks", "ref_counters", *_COLUMN_TABLES, *_DECISION_TABLES)
+_UPDATE_TABLES = ("action_item_updates",)
+_UPDATE_INDEXES = (
+    "idx_action_item_updates_item_created",
+    "idx_action_item_updates_bus_message_id",
+)
+_NEW_TABLES = ("action_tracks", "ref_counters", *_COLUMN_TABLES, *_DECISION_TABLES, *_UPDATE_TABLES)
 _NEW_INDEXES = (
     "idx_action_tracks_project_position",
     "idx_action_items_track",
     "idx_action_items_ref_number",
     "idx_action_tracks_ref_number",
     *_DECISION_INDEXES,
+    *_UPDATE_INDEXES,
 )
 _NEW_TRIGGERS = _DECISION_TRIGGERS
 _PREVIOUS_ACTION_ITEM_COLUMNS = [

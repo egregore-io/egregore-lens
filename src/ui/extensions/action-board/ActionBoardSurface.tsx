@@ -104,6 +104,7 @@ import {
   CalendarProjection,
   EmptyActionBoard,
   KanbanBoard,
+  TickTickActionList,
 } from "./ActionBoardViews";
 import { ActionBoardList, listGrouping, type ListGrouping } from "./ActionBoardList";
 export { listGrouping };
@@ -673,6 +674,18 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onCreate={() => createAction(captureShown)}
                     onCreateLinear={() => createAction(captureShown, "linear")}
                   />
+                ) : view === "list" && !lockedProject ? (
+                  // The global board keeps its list (the redesign is the project's tab, Earl 2026-11-25).
+                  <TickTickActionList
+                    items={filteredItems}
+                    projects={projects}
+                    selectedId={selectedId}
+                    onSelect={openActionDetail}
+                    onMove={moveAction}
+                    scope={boardScope}
+                    allItems={items}
+                    onCreateSubtask={createSubtask}
+                  />
                 ) : view === "list" ? (
                   <ActionBoardList
                     items={filteredItems}
@@ -688,7 +701,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                   <KanbanBoard
                     items={filteredItems}
                     selectedId={selectedId}
-                    onOpenTicket={(id, target, from) => void openTicket(id, target, from)}
+                    onOpenTicket={lockedProject ? (id, target, from) => void openTicket(id, target, from) : undefined}
                     onOpenDetail={toggleDetail}
                     onSelect={selectAction}
                     onMove={moveAction}
@@ -890,7 +903,7 @@ function ActionBoardControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      {view === "list" ? (
+      {view === "list" && lockedProject ? (
         <div className="lens-board-group-seg u-row" role="group" aria-label="Group by">
           <span className="lens-board-group-seg-label">Group</span>
           {GROUPINGS.map(({ id, Icon, label }) => (

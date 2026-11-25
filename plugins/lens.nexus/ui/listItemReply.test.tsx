@@ -669,7 +669,13 @@ describe("answering an agent's list item by item", () => {
       },
     });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
-    expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
+    // The row first paints unproved, then redraws once its sender is proved:
+    // wait for the buttons themselves, then check whose row holds them.
+    const buttons = await screen.findAllByRole("button", { name: /^Reply to item / });
+    expect(buttons).toHaveLength(3);
+    for (const button of buttons) {
+      expect(button.closest("[data-chat-row-id]")?.textContent).toContain("Three options for the build:");
+    }
   });
 
   it("offers a reply per item in a direct chat with an agent: the DM is read, and its answers sent, only on the Gateway it came from; ordinary DM chat is unchanged", async () => {

@@ -237,8 +237,9 @@ export function makeConversation(
       gateway: string;
       visit: number;
       /** Senders that map to exactly one member, an agent, in the roster read
-       * bound to the same Gateway in the same epoch as the history. */
-      agents: ReadonlySet<string>;
+       * bound to the same Gateway in the same epoch as the history, with that
+       * member's harness as the same roster reports it. */
+      agents: ReadonlyMap<string, string | null>;
     } | null>(null);
     const [loadError, setLoadError] = useState<{
       laneKey: string;
@@ -443,8 +444,10 @@ export function makeConversation(
       ui,
     ]);
 
+    // A channel or DM pane opened (or restored) cold loads the store itself:
+    // its bound read needs the published Gateway and its roster.
     useEffect(() => {
-      if (active && mode === "thread" && !snapshot.status) {
+      if (active && (mode === "thread" || mode === "dm") && !snapshot.status) {
         void ui.store.refresh();
       }
     }, [active, mode, snapshot.status, ui.store]);
@@ -495,7 +498,7 @@ export function makeConversation(
             : null;
         let nextRows: readonly NexusConversationRow[];
         let readBoundTo: string | null = null;
-        let boundRoster: readonly { name: string; kind?: string | null }[] | null = null;
+        let boundRoster: readonly BoundRosterMember[] | null = null;
         if (boundTo !== null) {
           const [history, roster] = await Promise.allSettled([
             ui.conversationRows(mode, target, viewAs, boundTo),
@@ -736,8 +739,12 @@ export function makeConversation(
         );
       }
       if (!rowsSource || rowsSource.agents.size === 0) return transcriptRows;
+      // The proved sender's harness comes from the same bound roster, never
+      // the ambient one, which may be missing or another Gateway's.
       return transcriptRows.map((row) =>
-        !row.mine && rowsSource.agents.has(row.author) ? { ...row, boundAgent: true } : row,
+        !row.mine && rowsSource.agents.has(row.author)
+          ? { ...row, boundAgent: true, authorKind: rowsSource.agents.get(row.author) ?? row.authorKind }
+          : row,
       );
     }, [mode, rowsSource, sourceKey, transcriptRows]);
     // The same key from the store's epoch NOW: a tray, a click and a send
@@ -1607,22 +1614,27 @@ export function makeThreadBriefSurface(ui: NexusUi) {
   };
 }
 
+/** One member as the Gateway-bound roster serves it (`agent`: its harness). */
+type BoundRosterMember = { name: string; kind?: string | null; agent?: string | null };
+
 /**
- * The senders a Gateway-bound roster proves to be agents: a name that maps to
- * exactly one member, whose kind the Gateway reports as an agent's. A name held
- * by two members, a member without a kind, or any other kind proves nothing.
- * (A claim about this roster on this Gateway now, not about who wrote a
- * message in the past.)
+ * The senders a Gateway-bound roster proves to be agents, each with its
+ * harness as that roster reports it: a name that maps to exactly one member,
+ * whose kind the Gateway reports as an agent's. A name held by two members, a
+ * member without a kind, or any other kind proves nothing. (A claim about
+ * this roster on this Gateway now, not about who wrote a message in the past.)
  */
-function provedAgents(roster: readonly { name: string; kind?: string | null }[]): ReadonlySet<string> {
-  const byName = new Map<string, { name: string; kind?: string | null }[]>();
+function provedAgents(roster: readonly BoundRosterMember[]): ReadonlyMap<string, string | null> {
+  const byName = new Map<string, BoundRosterMember[]>();
   for (const member of roster) {
     if (typeof member?.name !== "string" || !member.name) continue;
     byName.set(member.name, [...(byName.get(member.name) ?? []), member]);
   }
-  const agents = new Set<string>();
+  const agents = new Map<string, string | null>();
   for (const [name, members] of byName) {
-    if (members.length === 1 && isAgentKind(members[0]!.kind)) agents.add(name);
+    const member = members[0]!;
+    if (members.length !== 1 || !isAgentKind(member.kind)) continue;
+    agents.set(name, typeof member.agent === "string" && member.agent ? member.agent : null);
   }
   return agents;
 }

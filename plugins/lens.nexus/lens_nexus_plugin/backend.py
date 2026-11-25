@@ -1110,9 +1110,12 @@ class NexusBackend:
         client, url = await self._client()
         if anonymous:
             # ?me= override is only honored for UNAUTHED callers (the authed
-            # caller name silently wins — #78): strip identity for view-as reads.
+            # caller name silently wins — #78): strip identity for view-as reads,
+            # the CSRF token too (it names the signed-in human's session, and a
+            # fenced read expects exactly the anonymous headers: none).
             client.headers.pop("Authorization", None)
             client.headers.pop("Cookie", None)
+            client.headers.pop("x-nexus-csrf", None)
         # ACTUAL auth of the outgoing request — recorded truthfully in lab
         # provenance so anonymous/view-as reads can never masquerade as
         # canonical evidence (Paul m_9e074404 point 3).

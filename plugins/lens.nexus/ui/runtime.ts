@@ -2802,9 +2802,9 @@ export class NexusUi {
    */
   async channelRoster(
     gatewayUrl: string,
-  ): Promise<readonly { name: string; kind?: string | null }[]> {
+  ): Promise<readonly { name: string; kind?: string | null; agent?: string | null }[]> {
     const result = await this.ctx.backend.invoke<{
-      members?: readonly { name: string; kind?: string | null }[];
+      members?: readonly { name: string; kind?: string | null; agent?: string | null }[];
     }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
     return Array.isArray(result?.members) ? result.members : [];
   }

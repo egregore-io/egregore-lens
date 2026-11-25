@@ -313,7 +313,6 @@ export class NexusStore {
     name: string,
     limit?: number,
     expectedGatewayUrl?: string,
-    opts?: { after?: number; before?: number },
   ): Promise<
     readonly {
       messageId?: string | null;
@@ -353,58 +352,8 @@ export class NexusStore {
       name,
       ...(limit === undefined ? {} : { limit }),
       ...(expectedGatewayUrl === undefined ? {} : { expectedGatewayUrl }),
-      ...(opts?.after === undefined ? {} : { after: opts.after }),
-      ...(opts?.before === undefined ? {} : { before: opts.before }),
     });
     return result.entries;
-  }
-
-  /** Read-only lookup of Lens's persisted channel history copy (T-200). */
-  async threadHistoryCached(
-    name: string,
-    limit?: number,
-    expectedGatewayUrl?: string,
-  ): Promise<
-    readonly {
-      messageId?: string | null;
-      from: string;
-      when: number;
-      summary: string | null;
-      body: string;
-      replies?: unknown;
-      replyCount?: unknown;
-      reply_count?: unknown;
-      replyAuthors?: unknown;
-      reply_authors?: unknown;
-      repliers?: unknown;
-      lastReplyAt?: unknown;
-      last_reply_at?: unknown;
-      lastAt?: unknown;
-    }[]
-  > {
-    const result = await this.ctx.backend.invoke<{
-      entries: {
-        messageId?: string | null;
-        from: string;
-        when: number;
-        summary: string | null;
-        body: string;
-        replies?: unknown;
-        replyCount?: unknown;
-        reply_count?: unknown;
-        replyAuthors?: unknown;
-        reply_authors?: unknown;
-        repliers?: unknown;
-        lastReplyAt?: unknown;
-        last_reply_at?: unknown;
-        lastAt?: unknown;
-      }[];
-    }>("thread_history_cached", {
-      name,
-      ...(limit === undefined ? {} : { limit }),
-      ...(expectedGatewayUrl === undefined ? {} : { expectedGatewayUrl }),
-    });
-    return result.entries ?? [];
   }
 
   private async read<T>(

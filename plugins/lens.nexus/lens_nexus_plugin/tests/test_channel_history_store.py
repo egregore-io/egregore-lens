@@ -218,10 +218,11 @@ def _gateway(entries_by_call):
 
 
 def _sync(backend, gateway: str, **kwargs):
-    from lens_nexus_plugin.bridge_models import NexusThreadHistorySyncArgs
+    from lens_nexus_plugin.bridge_models import NexusThreadHistoryArgs
 
-    return asyncio.run(backend.thread_history_sync(
-        NexusThreadHistorySyncArgs.model_validate({"name": "Nexus", "expectedGatewayUrl": gateway, **kwargs}),
+    return asyncio.run(backend.thread_history(
+        NexusThreadHistoryArgs.model_validate(
+            {"name": "Nexus", "expectedGatewayUrl": gateway, "keep": True, **kwargs}),
         SimpleNamespace(),
     ))
 
@@ -350,6 +351,22 @@ def test_copy_is_isolated_by_gateway_and_operator(tmp_path: Path, monkeypatch):
     assert [e.message_id for e in _cached(backend_a, a).entries] == ["m_a"]
 
 
+def test_plain_thread_history_keeps_no_copy(tmp_path: Path, monkeypatch):
+    from lens_nexus_plugin.bridge_models import NexusThreadHistoryArgs
+
+    gateway = "http://127.0.0.1:7777"
+    backend = _proved_backend(tmp_path, monkeypatch, gateway)
+    monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
+    calls, get = _gateway([[_msg("m_1", 1000, "one")]])
+    monkeypatch.setattr(backend, "_get", get)
+    result = asyncio.run(backend.thread_history(
+        NexusThreadHistoryArgs.model_validate({"name": "Nexus", "limit": 200, "expectedGatewayUrl": gateway}),
+        SimpleNamespace(),
+    ))
+    assert result.mode is None
+    assert _cached(backend, gateway).entries == []
+
+
 def test_sync_keeps_no_copy_for_an_unproved_operator(tmp_path: Path, monkeypatch):
     from lens_nexus_plugin.backend import NexusBackend
 
@@ -372,7 +389,7 @@ def test_sync_keeps_no_copy_for_an_unproved_operator(tmp_path: Path, monkeypatch
 
 
 def test_before_reads_one_older_page_by_cursor(tmp_path: Path, monkeypatch):
-    from lens_nexus_plugin.bridge_models import NexusThreadHistoryBeforeArgs
+    from lens_nexus_plugin.bridge_models import NexusThreadHistoryArgs
     from lens_nexus_plugin.channel_history import encode_cursor
 
     gateway = "http://127.0.0.1:7777"
@@ -380,10 +397,10 @@ def test_before_reads_one_older_page_by_cursor(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(backend, "_nexus", _portable(backend, gateway))
     calls, get = _gateway([[_msg("m_0", 500, "zero"), _msg("m_1", 900, "one")]])
     monkeypatch.setattr(backend, "_get", get)
-    result = asyncio.run(backend.thread_history_before(
-        NexusThreadHistoryBeforeArgs.model_validate({
+    result = asyncio.run(backend.thread_history(
+        NexusThreadHistoryArgs.model_validate({
             "name": "Nexus", "limit": 2, "expectedGatewayUrl": gateway,
-            "anchor": {"messageId": "m_2", "when": 1000},
+            "beforeAnchor": {"messageId": "m_2", "when": 1000},
         }),
         SimpleNamespace(),
     ))

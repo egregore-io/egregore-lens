@@ -46,7 +46,6 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
-import { channelRowsEqual } from "../channelHistoryCache";
 import { NewChannelModal } from "./NewChannelModal";
 import { Identicon } from "../identicon";
 import { UserPlus, Users } from "lucide-react";
@@ -316,14 +315,9 @@ export function makeConversation(
       readRecordingWarning,
       readRecordingWarning,
     );
-    const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
-      () =>
-        mode === "thread" && target
-          ? (ui.peekChannelRows?.(target, linkedGatewayUrl ?? snapshot.status?.gatewayUrl ?? null) ?? null)
-          : null,
-    );
-    const rowsRef = useRef<readonly NexusConversationRow[] | null>(rows);
-    rowsRef.current = rows;
+    // DM rows, and channel rows read with no Gateway to keep them under. A
+    // channel on a known Gateway shows its lane instead (T-200, below).
+    const [fetchedRows, setRows] = useState<readonly NexusConversationRow[] | null>(null);
     // The Gateway the shown channel or DM rows were read from (null: unknown).
     // Their message ids are linkable only under that Gateway.
     const [rowsGateway, setRowsGateway] = useState<string | null>(null);
@@ -411,6 +405,26 @@ export function makeConversation(
     const currentVisit = visitOf(snapshot);
     // The store's epoch NOW (not as last painted), for reads, clicks and sends.
     const liveVisit = () => visitOf(ui.store.getSnapshot());
+    // T-200: a channel shows what Lens holds for it on its Gateway (the
+    // linked one, else the connected one) at once, kept across switches and
+    // restarts; reads only append newer messages to it, and rows already
+    // shown keep their objects (no redraw or remount).
+    const laneGateway =
+      mode === "thread" && target && !linkedSourceBlocked ? (linkedGatewayUrl ?? currentVisit.gateway) : null;
+    const readLane = useCallback(
+      () => ui.channelLanes.peek(laneGateway, target),
+      [laneGateway, target, ui],
+    );
+    const laneSnapshot = useSyncExternalStore(ui.channelLanes.subscribe, readLane, readLane);
+    const laneRows = useMemo(
+      () => (laneSnapshot && laneSnapshot.state !== "empty" ? ui.channelRows(laneSnapshot.entries) : null),
+      // Members carry each sender's presence; only changed rows are rebuilt.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [laneSnapshot, snapshot.members, operator, ui],
+    );
+    const rows = laneRows ?? fetchedRows;
+    // The stamp the shown rows carry, for an incremental read to keep.
+    const stampRef = useRef<{ gateway: string; visit: number } | null>(null);
     const thread =
       mode === "thread"
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
@@ -598,32 +612,30 @@ export function makeConversation(
           historyBindable && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
             ? visit.gateway
             : null;
-        // T-200: on a cold channel open (after restart), paint Lens's persisted
-        // SQLite copy immediately while the Gateway sync runs in parallel.
-        let liveSettled = false;
-        if (mode === "thread" && !incremental && rowsRef.current === null && ui.cachedChannelRows) {
-          void ui.cachedChannelRows(target, boundTo ?? (linkedThreadGateway ?? undefined)).then(
-            (cached) => {
-              if (!liveSettled && isCurrent() && cached.length > 0 && rowsRef.current === null) {
-                setRows(cached);
-              }
-            },
-            () => undefined,
-          );
-        }
-        const afterCursor =
-          mode === "thread" && incremental && rowsRef.current && rowsRef.current.length > 0
-            ? rowsRef.current.reduce((max, r) => (r.when > max ? r.when : max), 0)
-            : undefined;
-        const historyOpts = afterCursor !== undefined && afterCursor > 0 ? { after: afterCursor } : undefined;
-        let nextRows: readonly NexusConversationRow[];
+        // T-200: a channel on a known Gateway reads through its lane (Lens's
+        // copy shown first, then only newer messages asked for); its rows come
+        // from the lane, not from this read. An incremental read (a pushed
+        // message) keeps the stamp already proved in this visit and reads no
+        // roster again.
+        const readHistory = (gateway: string | undefined): Promise<readonly NexusConversationRow[] | null> =>
+          mode === "thread" && gateway !== undefined
+            ? ui.syncChannel(target, gateway).then(() => null)
+            : ui.conversationRows(mode, target, viewAs, gateway);
+        // This read is the bound read for this (visit, Gateway) pair: the
+        // re-read below does not ask again for the same pair.
+        if (laneGateway !== null && boundTo !== null) reReadFor.current = JSON.stringify([visit.visit, boundTo]);
+        const stampHeld = stampRef.current;
+        const keepStamp =
+          incremental && mode === "thread" && boundTo !== null &&
+          stampHeld !== null && stampHeld.visit === visit.visit && stampHeld.gateway === boundTo;
+        let nextRows: readonly NexusConversationRow[] | null;
         let readBoundTo: string | null = null;
         let readFrom: string | null = null;
         let boundRoster: readonly BoundRosterMember[] | null = null;
         if (boundTo !== null) {
           const [history, roster] = await Promise.allSettled([
-            ui.conversationRows(mode, target, viewAs, boundTo, historyOpts),
-            ui.channelRoster(boundTo),
+            readHistory(boundTo),
+            keepStamp ? Promise.resolve(null) : ui.channelRoster(boundTo),
           ]);
           if (history.status === "fulfilled") {
             nextRows = history.value;
@@ -633,13 +645,17 @@ export function makeConversation(
           } else {
             if (!isCurrent()) return;
             if (linkedThreadGateway !== null) throw history.reason;
-            nextRows = await ui.conversationRows(mode, target, viewAs, undefined, historyOpts);
+            // A channel whose lane already shows rows keeps them: a failed
+            // sync never falls back to reading the whole window again.
+            if (mode === "thread" && (ui.channelLanes.peek(boundTo, target)?.state ?? "empty") !== "empty") {
+              throw history.reason;
+            }
+            nextRows = await ui.conversationRows(mode, target, viewAs, undefined);
           }
         } else {
-          nextRows = await ui.conversationRows(mode, target, viewAs, linkedThreadGateway ?? undefined, historyOpts);
+          nextRows = await readHistory(linkedThreadGateway ?? undefined);
           readFrom = linkedThreadGateway;
         }
-        liveSettled = true;
         if (!isCurrent()) return;
         // Reads started under an authority the store has since retired never
         // stamp the shown rows.
@@ -648,8 +664,11 @@ export function makeConversation(
           readBoundTo !== null && boundRoster !== null && after.visit === visit.visit && after.gateway === readBoundTo
             ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
             : null;
-        setRows((prev) => (prev && channelRowsEqual(prev, nextRows) ? prev : nextRows));
-        setRowsSource(stamped);
+        if (nextRows !== null) setRows(nextRows);
+        if (!keepStamp) {
+          setRowsSource(stamped);
+          stampRef.current = stamped ? { gateway: stamped.gateway, visit: stamped.visit } : null;
+        }
         // The Gateway these rows were read from: the bound or linked one, else
         // the connected one if it did not change during the read; else none.
         setRowsGateway(
@@ -675,12 +694,14 @@ export function makeConversation(
         if (mode !== "session") {
           setRows([]);
           setRowsSource(null);
+          stampRef.current = null;
           setRowsGateway(null);
           setRailRowsGateway(null);
         }
       }
     }, [
       historyBindable,
+      laneGateway,
       linkedGatewayUrl,
       linkedSourceBlocked,
       mode,
@@ -701,24 +722,19 @@ export function makeConversation(
       );
     }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, target, ui]);
 
-    // Identity changes switch to the retained channel copy immediately (0 ms,
-    // no blanking) when one exists for this Gateway; other modes reset to null.
-    // A mere focus change does not invalidate local history.
+    // Identity changes invalidate local history. A mere focus change does not:
+    // opening a right-rail side chat makes the still-visible main thread
+    // inactive, and clearing here blanked that main transcript. (A channel's
+    // lane is not cleared: switching back shows it at once, T-200.)
     useEffect(() => {
-      const retained =
-        mode === "thread" && target
-          ? (ui.peekChannelRows?.(
-              target,
-              linkedGatewayUrl ?? ui.store.getSnapshot().status?.gatewayUrl ?? null,
-            ) ?? null)
-          : null;
-      setRows(retained);
+      setRows(null);
+      stampRef.current = null;
       setRowsSource(null);
       setRowsGateway(null);
       setRailRowsGateway(null);
       setLoadError(null);
       setReplyTarget(null);
-    }, [linkedGatewayUrl, mode, sessionLaneKey, target, ui]);
+    }, [mode, sessionLaneKey, target, ui]);
 
     // The project rail's unread mark (C35 rail rows): while this conversation
     // is on screen in an attended window it shows no mark, and its newest
@@ -780,7 +796,9 @@ export function makeConversation(
     // snapshot still names the retired Gateway, and an attempt against that
     // Gateway must not use up the first read once the new one is published.
     // Unstamped rows stay readable.
-    const rowsLoaded = rows !== null;
+    // A channel with a lane re-reads for a new visit even before it shows
+    // rows: switching Gateway shows the new Gateway's lane, never the old rows.
+    const rowsLoaded = rows !== null || laneGateway !== null;
     const stampedVisit = rowsSource?.visit ?? null;
     const stampedGateway = rowsSource?.gateway ?? null;
     const visitNumber = currentVisit.visit;
@@ -1023,7 +1041,18 @@ export function makeConversation(
                     ui.loadEarlierSessionPage(target, sessionAuthority),
                 },
               }
-            : {}),
+            : mode === "thread" && laneGateway && laneSnapshot && laneSnapshot.state !== "empty"
+              ? {
+                  // Older channel pages, read on scroll and held in memory.
+                  pagination: {
+                    hasBefore: laneSnapshot.hasBefore,
+                    loadingBefore: laneSnapshot.loadingBefore,
+                    loadBefore: () =>
+                      ui.channelLanes.lane(laneGateway, target).loadBefore()
+                        .catch((error) => ui.ctx.fail(`nexus.history_before(${target})`, error)),
+                  },
+                }
+              : {}),
           ...(mode === "session" && queueProjection
             ? {
                 redirectMode: queueProjection.redirectMode,
@@ -1259,6 +1288,10 @@ export function makeConversation(
         ui,
         requireSendReady,
         linkedGatewayUrl,
+        laneGateway,
+        laneSnapshot?.hasBefore,
+        laneSnapshot?.loadingBefore,
+        laneSnapshot?.state,
       ],
     );
 

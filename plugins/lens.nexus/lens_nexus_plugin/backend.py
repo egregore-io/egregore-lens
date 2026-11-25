@@ -140,10 +140,6 @@ from lens_nexus_plugin.bridge_models import (
     NexusThreadMetadataResult,
     NexusThreadHistoryArgs,
     NexusThreadHistoryCachedArgs,
-    NexusThreadHistorySyncArgs,
-    NexusThreadHistorySyncResult,
-    NexusThreadHistoryBeforeArgs,
-    NexusThreadHistoryBeforeResult,
     NexusThreadsArgs,
     NexusChannelRosterArgs,
     NexusThreadsResult,
@@ -1441,9 +1437,9 @@ class NexusBackend:
             logger.exception("thread push subscription failed for %s", name)
         return client, gateway, auth
 
-    async def thread_history_sync(
-        self, body: NexusThreadHistorySyncArgs, app_handle: "AppHandle"
-    ) -> NexusThreadHistorySyncResult:
+    async def _thread_history_sync(
+        self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
         """Bring Lens's copy of a channel up to date (T-200).
 
         With an ``anchor`` (the newest message the renderer holds) only what
@@ -1456,6 +1452,7 @@ class NexusBackend:
         and removals), the newest window is read and reconciled. For the
         proved operator the result is also kept in ``channel-history.sqlite3``
         keyed by Gateway and operator."""
+        assert body.expected_gateway_url is not None
         client, gateway, auth = await self._captured_thread(
             body.name, body.expected_gateway_url, app_handle)
         generation = self._session_source_generation
@@ -1493,25 +1490,27 @@ class NexusBackend:
                 )
             except Exception:  # noqa: BLE001 — keeping a copy never fails the read
                 logger.exception("channel history copy write failed for %s", body.name)
-        return NexusThreadHistorySyncResult.model_validate({
+        return NexusHistoryResult.model_validate({
             "gatewayUrl": gateway, "mode": mode, "entries": entries, "stored": stored,
         })
 
-    async def thread_history_before(
-        self, body: NexusThreadHistoryBeforeArgs, app_handle: "AppHandle"
-    ) -> NexusThreadHistoryBeforeResult:
+    async def _thread_history_before(
+        self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
         """One older page of a channel, before the oldest message shown
         (scrolling back). Not kept: the copy is bounded to the newest window."""
+        assert body.expected_gateway_url is not None and body.before_anchor is not None
+        anchor = body.before_anchor
         client, gateway, _auth = await self._captured_thread(
             body.name, body.expected_gateway_url, app_handle)
         limit = max(1, min(int(body.limit or 50), CHANNEL_HISTORY_LIMIT))
         page = await client.threads.history(
-            body.name, limit=limit, before=encode_cursor(body.anchor.when, body.anchor.message_id))
+            body.name, limit=limit, before=encode_cursor(anchor.when, anchor.message_id))
         entries = [entry.model_dump(by_alias=True) for entry in page.entries]
         older = [entry for entry in entries
-                 if not is_after(entry, body.anchor.when, body.anchor.message_id)
-                 and entry.get("messageId") != body.anchor.message_id]
-        return NexusThreadHistoryBeforeResult.model_validate({
+                 if not is_after(entry, anchor.when, anchor.message_id)
+                 and entry.get("messageId") != anchor.message_id]
+        return NexusHistoryResult.model_validate({
             "gatewayUrl": gateway, "entries": older, "hasBefore": len(entries) >= limit,
         })
 
@@ -1522,7 +1521,15 @@ class NexusBackend:
         the selector is checked BEFORE the push topic is touched; the topic is
         then recorded for that Gateway only and the reader uses the captured
         URL and auth, and the read itself is fenced (`_source_client`).
-        Without it: the legacy ambient path, unchanged."""
+        Without it: the legacy ambient path, unchanged.
+
+        Lens's kept channel (T-200), on a captured Gateway only: ``keep``
+        brings the copy up to date (`_thread_history_sync`: only what is newer
+        than ``anchor``), ``beforeAnchor`` reads one older page."""
+        if body.expected_gateway_url is not None and body.before_anchor is not None:
+            return await self._thread_history_before(body, app_handle)
+        if body.expected_gateway_url is not None and body.keep:
+            return await self._thread_history_sync(body, app_handle)
         topic = f"sys.message.thread.{body.name}"
         if body.expected_gateway_url is None:
             try:
@@ -3368,8 +3375,6 @@ def register(host: BackendHost) -> None:
     host.command(backend.threads)
     host.command(backend.thread_history)
     host.command(backend.thread_history_cached)
-    host.command(backend.thread_history_sync)
-    host.command(backend.thread_history_before)
     host.command(backend.members)
     host.command(backend.channel_roster)
     host.command(backend.agent_show)

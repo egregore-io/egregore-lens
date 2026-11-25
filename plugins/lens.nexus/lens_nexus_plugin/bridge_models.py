@@ -143,6 +143,13 @@ class NexusHistoryEntry(_Camel):
 
 class NexusHistoryResult(_Camel):
     entries: list[NexusHistoryEntry]
+    #: Kept channel reads only (T-200): the Gateway read, and whether entries
+    #: are only messages newer than the anchor (``append``) or the channel's
+    #: whole newest window (``replace``).
+    gateway_url: str | None = Field(default=None, alias="gatewayUrl")
+    mode: Literal["append", "replace"] | None = None
+    stored: bool | None = None
+    has_before: bool | None = Field(default=None, alias="hasBefore")
 
 
 class NexusMember(_Camel):
@@ -400,20 +407,6 @@ class NexusRailSeenResult(_Camel):
     reason: StrictStr | None = None
 
 
-class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
-    """Thread history. DM history has its own args, NexusDmHistoryArgs; the
-    shared NexusHistoryArgs carries no selector, so a selector is never
-    silently ignored by a route that does not honour it."""
-
-
-
-class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
-    """Lens's kept copy of a channel (T-200): never contacts the Gateway.
-    Only for a captured Gateway: the copy is keyed by it."""
-
-    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
-
-
 class NexusChannelAnchor(_Camel):
     """One message the renderer holds: the newest (sync) or oldest (scroll
     back). The Gateway's forward/backward cursor is made from it."""
@@ -422,37 +415,26 @@ class NexusChannelAnchor(_Camel):
     when: int
 
 
-class NexusThreadHistorySyncArgs(_GatewaySelectorArgs):
-    """Bring the kept channel copy up to date: only what is newer than
-    ``anchor``; the newest window when there is no anchor or on ``verify``."""
+class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    """Thread history. DM history has its own args, NexusDmHistoryArgs; the
+    shared NexusHistoryArgs carries no selector, so a selector is never
+    silently ignored by a route that does not honour it."""
 
-    name: str
-    limit: int | None = None
+    #: Lens's kept channel (T-200), with ``expectedGatewayUrl`` only: bring
+    #: the copy up to date. With ``anchor`` only newer messages are asked for.
+    keep: bool = False
     anchor: NexusChannelAnchor | None = None
+    #: Read the newest window whole once, to reconcile edits and removals.
     verify: bool = False
+    #: One older page before this message (scrolling back).
+    before_anchor: NexusChannelAnchor | None = Field(default=None, alias="beforeAnchor")
+
+
+class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    """Lens's kept copy of a channel (T-200): never contacts the Gateway.
+    Only for a captured Gateway: the copy is keyed by it."""
+
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
-
-
-class NexusThreadHistorySyncResult(_Camel):
-    gateway_url: str = Field(alias="gatewayUrl")
-    #: ``append``: entries are only messages newer than the anchor.
-    #: ``replace``: entries are the channel's whole newest window.
-    mode: Literal["append", "replace"]
-    entries: list[NexusHistoryEntry]
-    stored: bool = False
-
-
-class NexusThreadHistoryBeforeArgs(_GatewaySelectorArgs):
-    name: str
-    limit: int | None = None
-    anchor: NexusChannelAnchor
-    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
-
-
-class NexusThreadHistoryBeforeResult(_Camel):
-    gateway_url: str = Field(alias="gatewayUrl")
-    entries: list[NexusHistoryEntry]
-    has_before: bool = Field(alias="hasBefore")
 
 
 class NexusPostArgs(_GatewaySelectorArgs):

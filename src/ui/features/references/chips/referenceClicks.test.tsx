@@ -176,7 +176,8 @@ describe("a click never opens a split", () => {
     await waitFor(() => expect(dialog.querySelectorAll("li")).toHaveLength(3));
     expect(dialog.querySelector('li[data-focus="true"]')?.textContent).toContain("Official c41b7476 HELD");
     fireEvent.click(screen.getByRole("button", { name: "Go to conversation" }));
-    expect(scopedOpened).toEqual([{ target: "ab".repeat(16) }]);
+    // Go to source moves once the overlay has closed (a frame and a task).
+    await waitFor(() => expect(scopedOpened).toEqual([{ target: "ab".repeat(16) }]));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -240,13 +241,17 @@ describe("the right-click menu, the same for every kind", () => {
     expect(calls.to.at(-1)).toEqual(expect.objectContaining({ params: expect.objectContaining({ tab: "decisions" }) }));
     expect(await menuOf(chip("channel"))).toEqual(["Go to source", "Copy link", "Copy id"]);
     pick("Go to source");
+    await settle();
     expect(await menuOf(chip("agent"))).toEqual(["Go to source", "Copy link", "Copy id"]);
     pick("Go to source");
+    await settle();
     expect(await menuOf(chip("link"))).toEqual(["Go to source", "Open in overlay", "Copy link", "Copy id"]);
     pick("Go to source");
+    await settle();
     expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }, { target: "ab".repeat(16) }]);
     expect(await menuOf(chip("file"))).toEqual(["Go to source", "Copy link", "Copy path"]);
     pick("Go to source");
+    await settle();
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(noSplit()).toBe(true);
   });

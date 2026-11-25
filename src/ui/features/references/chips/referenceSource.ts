@@ -33,6 +33,23 @@ export type SourceContext = Readonly<{ layout?: LayoutPort; navigation?: Navigat
 
 let landing = 0;
 
+/**
+ * The menu or peek that asked is still closing: it hands focus back to the
+ * chip, inside the surface it was clicked in (an agent's lane in the centre),
+ * and that pane takes the centre back. Navigating before that settles moved
+ * only the left sidebar on the first try (hand check 2026-11-25). Wait one
+ * frame and a task, then go.
+ */
+function afterClosing(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== "function") {
+      setTimeout(resolve, 0);
+      return;
+    }
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
+
 /** Files, at that file. */
 export function openFileInApp(path: string): void {
   requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
@@ -49,6 +66,7 @@ async function ticketOf(alias: string): Promise<AliasTarget | null> {
 }
 
 export async function goToSource(target: SourceTarget, context: SourceContext): Promise<boolean> {
+  await afterClosing();
   if (target.kind === "file") {
     openFileInApp(target.path);
     return true;

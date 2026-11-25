@@ -1,0 +1,205 @@
+// @vitest-environment jsdom
+// The project page's Threads tab replies in place (Earl 2026-11-25): a row
+// expands to its task's (or decision's) discussion, the shared CommentThreads
+// panel, through the real comments port, runtime bindings and the fake
+// backend; the task reference stays a separate link to the task. The host's
+// project delivery is a test double.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import {
+  addCommentRecipient,
+  appendComment,
+  openCommentThread,
+  type PersistedActionItem,
+} from "@/runtime/implementations/tauriDomains";
+import {
+  createFakeActionItemsBackend,
+  domainActionItemsRuntime,
+  domainCommentsRuntime,
+} from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import { ProjectCommentThreads, type CommentThreadRow, type ProjectDecisionThreads } from "./ProjectCommentThreads";
+
+const host = vi.hoisted(() => ({ delivery: null as unknown, calls: [] as unknown[] }));
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/ui/extensions/host")>(),
+  useProjectCommentDelivery: (args: unknown) => {
+    host.calls.push(args);
+    return host.delivery;
+  },
+}));
+
+const backend = createFakeActionItemsBackend();
+
+const TRISHA: CommentDeliveryTarget = {
+  linkId: "link-t",
+  label: "trisha",
+  recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_trisha" },
+  state: "online",
+};
+
+function task(id: string, ref: string, title: string): PersistedActionItem {
+  return {
+    id, ref, title, egregoreProjectId: "p1", assignee: { id: "a_trisha" }, createdAt: 1, updatedAt: 1, metadata: {},
+  } as unknown as PersistedActionItem;
+}
+
+const RELEASE = task("a1", "T-2", "Release notes");
+const SHIP = task("a2", "T-113", "Ship it");
+
+async function threadOn(item: PersistedActionItem, body: string, activityAt: number): Promise<CommentThreadRow> {
+  const thread = await openCommentThread({ kind: "task", v: 1, taskId: item.id });
+  const entry = await appendComment(thread.id, { kind: "note", body });
+  return {
+    taskId: item.id, threadId: thread.id, state: "open", count: 1, createdAt: thread.created_at,
+    latest: { id: entry.id, preview: body, createdAt: entry.created_at, author: { kind: "user", label: "User" } },
+    task: item, activityAt,
+  };
+}
+
+function noDecisions(fields: Partial<ProjectDecisionThreads> = {}): ProjectDecisionThreads {
+  return { rows: [], more: false, failed: false, retry: vi.fn(), ...fields };
+}
+
+function wire(command: string) {
+  return backend.state.calls.filter((call) => call.command === command).map((call) => call.args);
+}
+
+function toggle(name: string) {
+  return screen.getByRole("button", { name });
+}
+
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  backend.reset();
+  backend.install();
+  installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+  backend.table.set(RELEASE.id, RELEASE);
+  backend.table.set(SHIP.id, SHIP);
+  host.delivery = null;
+  host.calls = [];
+});
+
+afterEach(async () => {
+  backend.comments.reset();
+  cleanup();
+  await act(async () => undefined);
+  delete window.lensElectron;
+  vi.restoreAllMocks();
+});
+
+describe("Threads tab: reply in place", () => {
+  it("expands a task row in place to its discussion, one row at a time, and collapses it again", async () => {
+    const release = await threadOn(RELEASE, "Please check", 1);
+    const ship = await threadOn(SHIP, "Ready to ship?", 2);
+    const onOpen = vi.fn();
+    render(<ProjectCommentThreads projectId="p1" rows={[ship, release]} unavailable={false} decisions={noDecisions()} onOpen={onOpen} />);
+    expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "T-113 Ship it" })).toBeNull();
+
+    fireEvent.click(toggle("T-113 Ship it"));
+    expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("true");
+    const panel = screen.getByRole("region", { name: "T-113 Ship it" });
+    expect(toggle("T-113 Ship it").getAttribute("aria-controls")).toBe(panel.id);
+    const article = await within(panel).findByRole("article", { name: "Comment thread TH-2" });
+    await waitFor(() => expect(article.querySelector("details")?.open).toBe(true));
+    expect(within(panel).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
+
+    fireEvent.click(toggle("T-2 Release notes"));
+    expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "T-113 Ship it" })).toBeNull();
+    expect(await within(screen.getByRole("region", { name: "T-2 Release notes" }))
+      .findByRole("article", { name: "Comment thread TH-1" })).toBeTruthy();
+
+    fireEvent.click(toggle("T-2 Release notes"));
+    expect(toggle("T-2 Release notes").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "T-2 Release notes" })).toBeNull();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("keeps the task reference a separate link that opens the task", async () => {
+    const ship = await threadOn(SHIP, "Ready to ship?", 2);
+    const onOpen = vi.fn();
+    render(<ProjectCommentThreads projectId="p1" rows={[ship]} unavailable={false} decisions={noDecisions()} onOpen={onOpen} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open T-113 Ship it" }));
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("a2", ship.threadId);
+    expect(screen.queryByRole("region", { name: "T-113 Ship it" })).toBeNull();
+  });
+
+  it("replies in place and sends to the agent through the project's delivery", async () => {
+    const release = await threadOn(RELEASE, "Please check", 1);
+    await addCommentRecipient(release.threadId, {
+      project_id: "p1", kind: TRISHA.recipient.kind, source: TRISHA.recipient.source, target_id: TRISHA.recipient.targetId,
+    });
+    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" }));
+    host.delivery = {
+      targets: [TRISHA], projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null, send,
+    } satisfies CommentDelivery;
+    render(<ProjectCommentThreads projectId="p1" rows={[release]} unavailable={false} decisions={noDecisions()} onOpen={vi.fn()} />);
+    fireEvent.click(toggle("T-2 Release notes"));
+    const panel = screen.getByRole("region", { name: "T-2 Release notes" });
+    fireEvent.change(await within(panel).findByRole("textbox", { name: "Comment on TH-1" }), { target: { value: "Done?" } });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Send to trisha" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(wire("comments.entry_append").map((args) => args.body)).toEqual(["Please check", "Done?"]);
+    // The task's own stored project and assignee, as the task card's Discuss.
+    expect(host.calls).toContainEqual({ projectId: "p1", assigneeId: "a_trisha" });
+  });
+
+  it("lists decisions with threads as rows of the same kind that expand to the decision's discussion", async () => {
+    const decision = backend.seedDecision({ project_id: "p1", title: "Pick a database" });
+    const thread = await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
+    const entry = await appendComment(thread.id, { kind: "note", body: "Postgres?" });
+    const decisions = noDecisions({
+      rows: [{
+        decisionId: decision.id, decisionRef: decision.ref, title: "Pick a database", count: 1, openThreads: 1, state: "open",
+        latest: { id: entry.id, preview: "Postgres?", createdAt: entry.created_at, author: { kind: "user", label: "User" } },
+      }],
+    });
+    render(<ProjectCommentThreads projectId="p1" rows={[]} unavailable={false} decisions={decisions} onOpen={vi.fn()} />);
+    const row = screen.getByRole("listitem");
+    expect(row.textContent).toContain(decision.ref);
+    expect(row.textContent).toContain("Postgres?");
+    fireEvent.click(toggle(`${decision.ref} Pick a database`));
+    const panel = screen.getByRole("region", { name: `${decision.ref} Pick a database` });
+    expect(await within(panel).findByRole("article", { name: `Comment thread ${thread.ref}` })).toBeTruthy();
+    expect(within(panel).getByRole("textbox", { name: `Comment on ${thread.ref}` })).toBeTruthy();
+    expect(host.calls).toContainEqual({ projectId: "p1" });
+    // Its open threads count as open; closed-only decisions are under Closed.
+    fireEvent.click(screen.getByRole("button", { name: "Closed" }));
+    expect(screen.queryByRole("listitem")).toBeNull();
+  });
+
+  it("offers a retry for a failed read and never says there are no threads", async () => {
+    const onRetry = vi.fn();
+    const decisions = noDecisions({ rows: null, failed: true });
+    const view = render(<ProjectCommentThreads projectId="p1" rows={null} unavailable onRetry={onRetry} decisions={decisions} onOpen={vi.fn()} />);
+    expect(screen.getByText("Comment threads could not be read.")).toBeTruthy();
+    expect(screen.getByText("Decision threads could not be read.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry comment threads" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry decision threads" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+    expect(decisions.retry).toHaveBeenCalledOnce();
+    expect(view.container.textContent).not.toMatch(/No (open |closed )?comment threads/);
+  });
+
+  it("never says there are no threads while decision threads are still being read", async () => {
+    const view = render(<ProjectCommentThreads projectId="p1" rows={[]} unavailable={false} decisions={noDecisions({ rows: null })} onOpen={vi.fn()} />);
+    expect(screen.getByText("Reading decision threads…")).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/No (open |closed )?comment threads/);
+  });
+
+  it("keeps the row opened at the click by its id when the list reorders", async () => {
+    const release = await threadOn(RELEASE, "Please check", 1);
+    const ship = await threadOn(SHIP, "Ready to ship?", 2);
+    const props = { projectId: "p1", unavailable: false, decisions: noDecisions(), onOpen: vi.fn() };
+    const view = render(<ProjectCommentThreads {...props} rows={[ship, release]} />);
+    fireEvent.click(toggle("T-113 Ship it"));
+    view.rerender(<ProjectCommentThreads {...props} rows={[{ ...release, activityAt: 9 }, ship]} />);
+    expect(toggle("T-113 Ship it").getAttribute("aria-expanded")).toBe("true");
+    expect(toggle("T-2 Release notes").getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("region", { name: "T-113 Ship it" })).toBeTruthy();
+  });
+});

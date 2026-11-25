@@ -818,9 +818,26 @@ this window.", "No agent is linked to this project yet."
   speaker’s avatar, message count and age. A reply from an agent on an
   open comment thread carries the waiting-on-you mark.
   The badge and list share one subscription through
-  `TaskDiscussionSummaries.useProject`. Selecting a row opens that task
-  in the project’s Action Board tab with
-  the chosen comment thread expanded, including older paged history.
+  `TaskDiscussionSummaries.useProject`. A row is a button
+  (`aria-expanded`) that expands IN PLACE to its discussion, a region
+  labelled by the row, and a second click collapses it; one row is open at a
+  time, kept by the task and thread (or decision) id taken at the click. The
+  panel is the task card's Discuss: `CommentThreads` (`discussion`) for the
+  stored task, opened at the row's thread, sending through
+  `useProjectCommentDelivery({projectId: the task's project, assigneeId})`
+  with the same recipient rules (Earl 2026-11-25: reply without leaving the
+  tab). The task reference on the row stays a separate link that opens the
+  task in the project's Action Board tab at that thread. The project's
+  decisions that have threads are rows of the same kind (`D-<n>`, question,
+  message count and last speaker, latest line), read with
+  `comments.decision_summaries {project_id}` through
+  `TaskDiscussionSummaries.useProjectDecisions` (reread on decision thread
+  changes; at most 200, said when more exist), expanding to the decision's
+  discussion with the project's delivery; a decision with open threads is
+  Open, one with only closed threads Closed. The badge adds the decisions'
+  open threads and is unknown while either read is. A failed read says
+  "Comment threads could not be read." or "Decision threads could not be
+  read." with a Retry; a read still pending is never "No comment threads".
 - First host: the Action Board task detail (`ActionBoardDetail.tsx`), subject
   `{kind: "task", taskId, alias: T-<n>, title}` taken from the stored task
   (not the unsaved draft), panel label "Task comments". Selecting another

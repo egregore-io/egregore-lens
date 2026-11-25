@@ -252,6 +252,9 @@ export type TaskDiscussionSummary = {
 /** A decision's discussions, as a task card reads its own, plus its open threads. */
 export type DecisionDiscussionSummary = {
   decisionId: string;
+  /** The decision's `D-<n>` and question as the store names them; null once it is gone. */
+  decisionRef: string | null;
+  title: string | null;
   /** Every comment on every thread of the decision. */
   count: number;
   /** How many of its comment threads are open. */
@@ -414,6 +417,11 @@ export interface CommentsPort {
    * successful answer has none. A failed read rejects; it is never an empty list.
    */
   listDecisionSummaries?(decisionIds: readonly string[]): Promise<DecisionDiscussionSummary[]>;
+  /**
+   * A project's decisions that have a comment thread, the latest activity
+   * first; `more`: the read is bounded and more exist. A failed read rejects.
+   */
+  listProjectDecisionSummaries?(projectId: string): Promise<{ rows: DecisionDiscussionSummary[]; more: boolean }>;
   /** The key the backend files a subject's threads under (for matching changes). */
   subjectKey(subject: CommentSubjectInput): string;
   listThreads(

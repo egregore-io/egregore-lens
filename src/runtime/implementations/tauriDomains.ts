@@ -1094,6 +1094,9 @@ export interface CommentTaskSummariesResult {
 /** One decision with at least one comment thread (`comments.decision_summaries`). */
 export interface CommentDecisionSummary {
   decision_id: string;
+  /** The decision's `D-<n>` and question; null once the decision is gone. */
+  ref?: string | null;
+  title?: string | null;
   /** Every comment on every thread of the decision. */
   count: number;
   /** How many of its threads are open. */
@@ -1106,6 +1109,8 @@ export interface CommentDecisionSummary {
 
 export interface CommentDecisionSummariesResult {
   summaries: CommentDecisionSummary[];
+  /** By project only: more discussed decisions than this read returns. */
+  has_more?: boolean;
 }
 
 export interface CommentEntriesListResult {
@@ -1948,6 +1953,11 @@ export function listCommentDecisionSummaries(
   decision_ids: readonly string[],
 ): Promise<CommentDecisionSummariesResult> {
   return invokeBackend<CommentDecisionSummariesResult>("comments.decision_summaries", { decision_ids });
+}
+
+/** A project's decisions that have a comment thread, latest activity first (bounded; `has_more`). */
+export function listProjectCommentDecisionSummaries(project_id: string): Promise<CommentDecisionSummariesResult> {
+  return invokeBackend<CommentDecisionSummariesResult>("comments.decision_summaries", { project_id });
 }
 
 export function getCommentReplyStatus(): Promise<{ available: boolean; reason: string }> {

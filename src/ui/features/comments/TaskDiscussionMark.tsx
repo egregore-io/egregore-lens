@@ -6,7 +6,7 @@ import { CircleCheck, MessageCircle } from "lucide-react";
 import type { TaskDiscussionSummary } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { CommentAuthorAvatar } from "./CommentThreadParts";
-import { useProjectCommentThreads, useTaskDiscussionRows } from "./useTaskDiscussionRows";
+import { useProjectCommentThreads, useProjectDecisionDiscussions, useTaskDiscussionRows } from "./useTaskDiscussionRows";
 import { hasSeenTaskEntry, subscribeTaskSeen } from "./taskDiscussionSeen";
 import { replyDoorAuthorText, UNKNOWN_AUTHOR_NAME } from "./commentFormat";
 import "./comment-threads.css";
@@ -39,6 +39,8 @@ export function TaskDiscussionSummaries({ tasks, children, initialCommentThread 
 }
 
 TaskDiscussionSummaries.useProject = useProjectCommentThreads;
+// The project's decisions that have a comment thread (the Threads tab), through the same door.
+TaskDiscussionSummaries.useProjectDecisions = useProjectDecisionDiscussions;
 
 export function TaskDiscussionMark({ taskId, summary }: { taskId: string; summary?: TaskDiscussionSummary }) {
   const taskSummary = useContext(Summaries).get(taskId);

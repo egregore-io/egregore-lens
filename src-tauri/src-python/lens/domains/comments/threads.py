@@ -652,15 +652,54 @@ def comment_task_summaries(body: CommentTaskSummariesArgs) -> TaskDiscussionSumm
     ])
 
 
+#: At most this many discussed decisions in one project read.
+_PROJECT_DECISIONS_MAX = 200
+
+
 def comment_decision_summaries(body: CommentDecisionSummariesArgs) -> DecisionDiscussionSummaries:
-    """A decision's discussions as a task card reads its own, plus its open threads."""
-    ids = [entity_id(decision_id, "decision id") for decision_id in body.decision_ids]
-    return DecisionDiscussionSummaries(summaries=[
+    """A decision's discussions as a task card reads its own, plus its open
+    threads, its ``D-<n>`` and its question. By ``project_id``: the project's
+    decisions that have a thread, the latest activity first (bounded)."""
+    has_more = False
+    if body.project_id is not None:
+        project_id = _validate_project_id(body.project_id)
+        with _comment_read() as conn:
+            keys = [str(row[0]) for row in conn.execute(
+                """
+                SELECT t.subject_key, MAX(COALESCE(e.created_at, t.created_at)) AS active_at
+                FROM comment_threads t LEFT JOIN comment_entries e ON e.thread_id = t.id
+                WHERE t.subject_kind = 'decision' AND t.project_id = ?
+                GROUP BY t.subject_key
+                ORDER BY active_at DESC, t.subject_key
+                LIMIT ?
+                """,
+                (project_id, _PROJECT_DECISIONS_MAX + 1),
+            ).fetchall()]
+        has_more = len(keys) > _PROJECT_DECISIONS_MAX
+        ids = keys[:_PROJECT_DECISIONS_MAX]
+    else:
+        ids = [entity_id(decision_id, "decision id") for decision_id in body.decision_ids or []]
+    rows = _subject_summaries("decision", ids) if ids else []
+    names: dict[str, tuple[Any, Any]] = {}
+    if rows:
+        marks = ", ".join("?" for _ in rows)
+        with _read_connection() as conn:
+            for decision_id, ref_number, title in conn.execute(
+                f"SELECT id, ref_number, title FROM action_decisions WHERE id IN ({marks})",
+                [row["key"] for row in rows],
+            ).fetchall():
+                names[str(decision_id)] = (ref_number, title)
+    order = {key: index for index, key in enumerate(ids)}
+    rows.sort(key=lambda row: order.get(row["key"], len(order)))
+    return DecisionDiscussionSummaries(has_more=has_more, summaries=[
         DecisionDiscussionSummary(
-            decision_id=row["key"], count=row["count"], open_threads=row["open_threads"],
+            decision_id=row["key"],
+            ref=None if row["key"] not in names else f"D-{int(names[row['key']][0])}",
+            title=None if row["key"] not in names else str(names[row["key"]][1]),
+            count=row["count"], open_threads=row["open_threads"],
             state=row["state"], only_thread=row["only_thread"], latest=row["latest"],
         )
-        for row in _subject_summaries("decision", ids)
+        for row in rows
     ])
 
 

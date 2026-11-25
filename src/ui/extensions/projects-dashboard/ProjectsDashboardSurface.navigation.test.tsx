@@ -551,7 +551,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(tab.querySelector(".lens-projects-tab-count")).toBeTruthy();
     fireEvent.click(tab);
     const list = () => within(screen.getByRole("list", { name: "Project comment threads" }));
-    const rows = () => list().getAllByRole("button");
+    const rows = () => list().getAllByRole("listitem");
     expect(rows().map(row => row.querySelector(".lens-projects-comment-title")?.textContent)).toEqual(["Ship it", "Release notes"]);
     expect(list().queryByText("Moved task")).toBeNull();
     expect(rows()[0].textContent).toContain("T-113");
@@ -569,7 +569,15 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(rows()).toHaveLength(3);
     expect(tab.textContent).toBe("Threads2");
-    fireEvent.click(rows()[1]);
+    // A row expands in place, on the Threads tab, at its own thread (Earl 2026-11-25).
+    fireEvent.click(within(rows()[1]).getByRole("button", { name: "T-113 Ship it" }));
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    const panel = screen.getByRole("region", { name: "T-113 Ship it" });
+    const inPlace = await within(panel).findByRole("article", { name: "Comment thread TH-2" });
+    await waitFor(() => expect(inPlace.querySelector("details")?.open).toBe(true));
+    expect(within(panel).getByRole("article", { name: "Comment thread TH-1" }).querySelector("details")?.open).toBe(false);
+    // The task reference still opens the task on its board, at that thread.
+    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Open T-113 Ship it" }));
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     const detail = await screen.findByRole("region", { name: "Ship it" });
     const target = await within(detail).findByRole("article", { name: "Comment thread TH-2" });

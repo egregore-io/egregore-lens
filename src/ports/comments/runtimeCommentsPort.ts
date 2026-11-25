@@ -155,9 +155,21 @@ function decisionSummaryView(row: CommentDecisionSummary): DecisionDiscussionSum
     throw new Error("Invalid decision discussion summary.");
   }
   return {
-    decisionId: row.decision_id, count, openThreads, state: row.state,
+    decisionId: row.decision_id,
+    decisionRef: typeof row.ref === "string" && /^D-[1-9]\d*$/.test(row.ref) ? row.ref : null,
+    title: typeof row.title === "string" && row.title ? row.title : null,
+    count, openThreads, state: row.state,
     latest: row.latest ? entryPreview(row.latest, row.latest.preview) : null,
   };
+}
+
+async function readProjectDecisionSummaries(
+  runtime: CommentsRuntime,
+  projectId: string,
+): Promise<{ rows: DecisionDiscussionSummary[]; more: boolean }> {
+  const result = await runtime.listProjectDecisionSummaries(projectId);
+  if (!Array.isArray(result?.summaries)) throw new Error("Invalid decision discussion summaries.");
+  return { rows: result.summaries.map(decisionSummaryView), more: result.has_more === true };
 }
 
 async function readDecisionSummaries(
@@ -183,13 +195,15 @@ function expectedProject(subject: CommentSubjectInput): { expect_project_id?: st
 
 export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringCommentsPort &
   Required<Pick<CommentsPort,
-    "listTaskSummaries" | "listTaskCommentThreads" | "listDecisionSummaries" | "observeFile" | "listFileChanges"
+    "listTaskSummaries" | "listTaskCommentThreads" | "listDecisionSummaries" | "listProjectDecisionSummaries"
+    | "observeFile" | "listFileChanges"
   >> {
   return {
     subjectKey,
     listTaskSummaries: (taskIds) => call(() => readTaskMarks(runtime, taskIds)),
     listTaskCommentThreads: (taskIds) => call(() => readTaskCommentThreads(runtime, taskIds)),
     listDecisionSummaries: (decisionIds) => call(() => readDecisionSummaries(runtime, decisionIds)),
+    listProjectDecisionSummaries: (projectId) => call(() => readProjectDecisionSummaries(runtime, projectId)),
     listThreads: (subject, options = {}) =>
       call(async () => {
         const result = await runtime.listThreads(

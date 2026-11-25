@@ -78,7 +78,7 @@ import { projectRefreshConcerns } from "./useProjectLinkedFleet";
 import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
-import { ProjectCommentThreads, projectCommentThreadRows } from "./ProjectCommentThreads";
+import { ProjectCommentThreads, openDecisionThreadCount, projectCommentThreadRows } from "./ProjectCommentThreads";
 import { ProjectOverview } from "./ProjectOverview";
 import {
   PROJECT_DASHBOARD_TABS,
@@ -407,6 +407,13 @@ export function ProjectsDashboardSurface({
     if (!discussions.threads || commentsUnavailable || loadedActionSource !== actionItemsSource) return null;
     return projectCommentThreadRows(discussions.threads, scopedActions);
   }, [discussions.threads, commentsUnavailable, loadedActionSource, actionItemsSource, scopedActions]);
+  // The project's decisions that have comment threads: rows of the same Threads tab.
+  const decisionThreads = TaskDiscussionSummaries.useProjectDecisions(projectId || null);
+  const openDecisionThreads = openDecisionThreadCount(decisionThreads);
+  // Unknown on either side is not a count.
+  const openCommentCount = commentRows && openDecisionThreads !== null
+    ? commentRows.filter(row => row.state === "open").length + openDecisionThreads
+    : null;
   const openSession = useCallback(
     (nextSessionId: string) => {
       navigation.to({ kind: "session", sessionId: nextSessionId });
@@ -617,7 +624,7 @@ export function ProjectsDashboardSurface({
             <ProjectDashboardTabs
               active={dashboardTab}
               decisions={openDecisions}
-              openCommentCount={commentRows?.filter(row => row.state === "open").length ?? null}
+              openCommentCount={openCommentCount}
               onChange={chooseDashboardTab}
             />
             {dashboardTab === "overview" ? (
@@ -682,7 +689,15 @@ export function ProjectsDashboardSurface({
                 projectName={selectedProject?.name ?? "Project"}
               />
             ) : dashboardTab === "threads" ? (
-              <ProjectCommentThreads key={scope.projectId} rows={commentRows} unavailable={commentsUnavailable} onOpen={openActionBoardTab} />
+              <ProjectCommentThreads
+                key={scope.projectId}
+                projectId={scope.projectId}
+                rows={commentRows}
+                unavailable={commentsUnavailable}
+                onRetry={discussions.unavailable ? discussions.retry : undefined}
+                decisions={decisionThreads}
+                onOpen={openActionBoardTab}
+              />
             ) : dashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
                 <ProjectNeedsYouPanel

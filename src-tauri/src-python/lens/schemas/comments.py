@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CommentLatestEntry(BaseModel):
@@ -235,9 +235,19 @@ class CommentTaskSummariesArgs(BaseModel):
 
 
 class CommentDecisionSummariesArgs(BaseModel):
+    """Exactly one of: ``decision_ids`` (1-200 stable decision ids), or
+    ``project_id``: that project's decisions that have a comment thread."""
+
     model_config = ConfigDict(extra="forbid")
 
-    decision_ids: list[str] = Field(min_length=1, max_length=200)
+    decision_ids: list[str] | None = Field(default=None, min_length=1, max_length=200)
+    project_id: str | None = None
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> "CommentDecisionSummariesArgs":
+        if (self.decision_ids is None) == (self.project_id is None):
+            raise ValueError("decision summaries take decision_ids or project_id, not both")
+        return self
 
 
 class CommentEntryPreview(BaseModel):

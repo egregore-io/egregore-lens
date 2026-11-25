@@ -241,6 +241,44 @@ def test_decision_summaries_take_one_to_two_hundred_ids() -> None:
             CommentDecisionSummariesArgs(decision_ids=ids)
     with pytest.raises(pydantic.ValidationError):
         CommentDecisionSummariesArgs(decision_ids=["d"], task_ids=["t"])
+    # Exactly one of the ids or a project.
+    for args in ({}, {"decision_ids": ["d"], "project_id": "p1"}):
+        with pytest.raises(pydantic.ValidationError):
+            CommentDecisionSummariesArgs(**args)
+
+
+def test_decision_summaries_name_each_decision_and_list_a_projects_discussed_decisions(store) -> None:
+    proj, other = project("Nexus"), project("Lens")
+    quiet = decision(proj.id, title="No thread yet")
+    older = decision(proj.id, title="Pick a database")
+    newer = decision(proj.id, title="Pick a queue")
+    elsewhere = decision(other.id, title="Elsewhere")
+    first = open_decision_thread(older.id)
+    append(first.id, "Postgres?")
+    close(open_decision_thread(newer.id).id)
+    late = append(open_decision_thread(newer.id).id, "Kafka or NATS?")
+    open_decision_thread(elsewhere.id)
+    work = task(proj.id)
+    from lens.domains.comments.tests.test_comment_admission import open_thread
+
+    open_thread(work.id)
+    by_id = summaries(older.id, quiet.id)
+    assert (by_id[older.id].ref, by_id[older.id].title) == (older.ref, "Pick a database")
+    assert set(by_id) == {older.id}
+
+    from lens.domains.comments.service import CommentsService
+    from lens.schemas import CommentDecisionSummariesArgs
+
+    page = run(CommentsService().decision_summaries(CommentDecisionSummariesArgs(project_id=proj.id), _FakeHandle()))
+    # Only this project's decisions that have a thread, the latest activity first.
+    assert [(row.decision_id, row.ref, row.title) for row in page.summaries] == [
+        (newer.id, newer.ref, "Pick a queue"), (older.id, older.ref, "Pick a database"),
+    ]
+    assert page.has_more is False
+    row = page.summaries[0]
+    assert (row.count, row.open_threads, row.state, row.latest.id) == (1, 1, "open", late.id)
+    with pytest.raises(RuntimeError, match="invalid project id"):
+        run(CommentsService().decision_summaries(CommentDecisionSummariesArgs(project_id="../x"), _FakeHandle()))
 
 
 # ---------------------------------------------------------------------------

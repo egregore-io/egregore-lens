@@ -100,6 +100,15 @@ _ACTION_BOARD_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
     ("backfill", "action_items.ref_number", "task"),
     ("backfill", "action_tracks.ref_number", "track"),
+    # When the task last changed column (its "time in status"). Mirrors
+    # ``statusChangedAt`` in ``item_json``; NULL on rows written before it
+    # existed, which read it from their best stored time until their next
+    # write stores it (``action_items._normalize_action_item_dict``).
+    (
+        "column",
+        "action_items.status_changed_at",
+        "ALTER TABLE action_items ADD COLUMN status_changed_at REAL",
+    ),
 )
 
 # Decisions (contract C43): a question with frozen options and an

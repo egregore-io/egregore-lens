@@ -446,6 +446,10 @@ class ActionItem(BaseModel):
     createdAt: int
     updatedAt: int
     completedAt: int | None = None
+    # When the ticket last changed column (epoch ms): its time in status.
+    # Owned by the store (stamped on create and on every column change);
+    # ignored when sent.
+    statusChangedAt: int | None = None
     metadata: dict[str, Any] = {}
 
 

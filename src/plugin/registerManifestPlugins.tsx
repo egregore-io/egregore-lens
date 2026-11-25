@@ -121,6 +121,12 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import {
+  registerScopedReferenceKind,
+  type ReferenceGrammar,
+  type ScopedReferenceProvider,
+} from "@/ui/features/references/references";
+import type { PluginReferenceKindContribution } from "./schema/generated";
+import {
   getPluginActivationSnapshot,
   publishPluginActivation,
   resetPluginActivationSnapshots,
@@ -194,7 +200,77 @@ type Binds = {
   rail: Map<string, RailRender>;
   commands: Map<string, CommandRun>;
   projectIntegrations: Map<string, ProjectIntegrationBinding>;
+  referenceKinds: Map<string, ScopedReferenceProvider>;
 };
+
+// A declared reference kind is registered while its activation is current;
+// this is its unbinding (deactivation, a replacing activation, a reset).
+const referenceKindBindings = new Map<string, () => void>();
+
+function unbindReferenceKinds(pluginId: string): void {
+  const unbind = referenceKindBindings.get(pluginId);
+  referenceKindBindings.delete(pluginId);
+  unbind?.();
+}
+
+// Only plain values open a surface: never a function, an object or a reference to one.
+function plainParams(value: unknown): Record<string, string | number | boolean | null> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (item === null || typeof item === "string" || typeof item === "boolean") out[key] = item;
+    else if (typeof item === "number" && Number.isFinite(item)) out[key] = item;
+    else return null;
+  }
+  return out;
+}
+
+function grammarOf(kind: PluginReferenceKindContribution): ReferenceGrammar {
+  if (kind.grammar === "at-name") return { type: "sigil-name", sigil: "@" };
+  if (kind.grammar === "hash-name") return { type: "sigil-name", sigil: "#" };
+  return { type: "prefixed-hex", prefix: kind.prefix ?? "" };
+}
+
+/**
+ * Register a ready activation's reference kinds: each resolves and opens only
+ * while that activation is current and its plugin enabled, and opens only its
+ * declared surface with the plain params its owner confirms.
+ */
+function bindReferenceKinds(
+  manifest: PluginManifest,
+  owners: ReadonlyMap<string, ScopedReferenceProvider>,
+  isCurrent: () => boolean,
+): void {
+  unbindReferenceKinds(manifest.id);
+  const live = () => isCurrent() && !registeredExtensionIsDisabled(manifest.id);
+  const unbinds: Array<() => void> = [];
+  for (const kind of manifest.contributes?.referenceKinds ?? []) {
+    const owner = owners.get(kind.id);
+    if (!owner) continue;
+    try {
+      unbinds.push(registerScopedReferenceKind({
+        id: `${manifest.id}/${kind.id}`,
+        grammar: grammarOf(kind),
+        provider: {
+          index: (scope) => (live() ? owner.index(scope) : null),
+          confirm: (token, entry, scope) => (live() ? owner.confirm(token, entry, scope) : null),
+          ...(owner.subscribe ? { subscribe: owner.subscribe } : {}),
+        },
+        open: (params) => {
+          const plain = live() ? plainParams(params) : null;
+          if (!plain || !getExtensionSurface(manifest.id, kind.surface)) return false;
+          return dispatchPluginNavOpenSurface({ extensionId: manifest.id, surfaceId: kind.surface, params: plain });
+        },
+      }));
+    } catch (error) {
+      // Another plugin owns this grammar: this kind stays plain text.
+      console.error(`[plugin-gate] ${manifest.id}: reference kind "${kind.id}" not bound`, error);
+    }
+  }
+  referenceKindBindings.set(manifest.id, () => {
+    for (const unbind of unbinds) unbind();
+  });
+}
 
 type Activation =
   | { status: "idle" | "loading" }
@@ -624,6 +700,9 @@ function buildCtx(
       (integration) => integration.id,
     ),
   );
+  const declaredReferenceKinds = new Set(
+    (manifest.contributes?.referenceKinds ?? []).map((kind) => kind.id),
+  );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
     if (!declared.has(id)) {
@@ -695,6 +774,40 @@ function buildCtx(
           id,
         );
         binds.projectIntegrations.set(id, contribution);
+      },
+    },
+    references: {
+      bind: (id, rawOwner) => {
+        if (!declaredReferenceKinds.has(id)) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: references.bind(${JSON.stringify(id)})` +
+              ` binds an id not declared in the manifest.` +
+              ` Declare it under contributes.referenceKinds.`,
+          );
+          return;
+        }
+        // Read once into a plain owner; the plugin's object is not read again.
+        let owner: ScopedReferenceProvider | null = null;
+        try {
+          const { index, confirm, subscribe } = rawOwner;
+          if (typeof index === "function" && typeof confirm === "function" && (subscribe === undefined || typeof subscribe === "function")) {
+            owner = {
+              index: (scope) => index.call(rawOwner, scope),
+              confirm: (token, entry, scope) => confirm.call(rawOwner, token, entry, scope),
+              ...(subscribe ? { subscribe: (listener: () => void) => subscribe.call(rawOwner, listener) } : {}),
+            };
+          }
+        } catch {
+          owner = null;
+        }
+        if (!owner) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: references.bind(${JSON.stringify(id)})` +
+              ` needs an owner with index(scope) and confirm(token, entry, scope).`,
+          );
+          return;
+        }
+        binds.referenceKinds.set(id, owner);
       },
     },
     nav: {
@@ -808,6 +921,8 @@ async function ensureActivated(
   const generation = {};
   activationGenerations.set(manifest.id, generation);
   const isCurrent = () => activationGenerations.get(manifest.id) === generation;
+  // A replaced activation's reference kinds are plain text from now.
+  unbindReferenceKinds(manifest.id);
   // A replaced activation (a retry never runs its cleanup) stops serving and
   // admitting resolvers now; this activation gets its own lifetime.
   revokeResolverLifetime(manifest.id);
@@ -844,6 +959,7 @@ async function ensureActivated(
     rail: new Map(),
     commands: new Map(),
     projectIntegrations: new Map(),
+    referenceKinds: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -936,6 +1052,15 @@ async function ensureActivated(
         );
       }
     }
+    for (const kind of manifest.contributes?.referenceKinds ?? []) {
+      if (!binds.referenceKinds.has(kind.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: reference kind "${kind.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.references.bind(${JSON.stringify(kind.id)}, owner).`,
+        );
+      }
+    }
     if (errors.length > 0) throw new Error(errors.join("\n"));
     // Local declaration gates apply even when no interop host is needed.
     interop.validateBindings();
@@ -947,6 +1072,8 @@ async function ensureActivated(
     // Registration was admitted while activating; backing is served from here.
     resolverLifetime.markReady();
     setActivation(manifest.id, { status: "ready", binds, plugin: activePlugin });
+    // Its reference kinds resolve from here, for this activation only.
+    if (isCurrent()) bindReferenceKinds(manifest, binds.referenceKinds, isCurrent);
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
     retireResolvers();
@@ -966,6 +1093,7 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   activationGenerations.delete(pluginId);
   // Synchronously, before the plugin's (possibly held) cleanup is awaited.
   revokeResolverLifetime(pluginId);
+  unbindReferenceKinds(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -2299,6 +2427,7 @@ export function registerManifestPlugins(options?: {
 export function __resetPluginActivations(): void {
   for (const lifetime of resolverLifetimes.values()) lifetime.revoke();
   resolverLifetimes.clear();
+  for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();
   activationCleanups.clear();

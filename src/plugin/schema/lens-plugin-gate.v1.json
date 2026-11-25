@@ -131,6 +131,33 @@
     "panePickerSurfaceUnknown": {
       "fix": "Reference a surface declared under contributes.surfaces"
     },
+    "referenceKindObject": {
+      "violation": "reference kind must be an object",
+      "fix": "Declare { id, title, grammar, surface }"
+    },
+    "referenceKindIdInvalid": {
+      "violation": "reference kind id must be a lowercase letter, then letters, digits or dashes (at most 32)",
+      "fix": "Use an id such as \"agent\""
+    },
+    "referenceKindDuplicate": {
+      "violation": "two reference kinds share an id or a grammar",
+      "fix": "Give each reference kind its own id and its own grammar"
+    },
+    "referenceKindTitleMissing": {
+      "violation": "missing title",
+      "fix": "Add a reference kind title"
+    },
+    "referenceKindGrammarInvalid": {
+      "violation": "grammar must be one of at-name, hash-name, prefixed-hex",
+      "fix": "Use a host grammar; a plugin declares no pattern of its own"
+    },
+    "referenceKindPrefixInvalid": {
+      "violation": "a prefixed-hex kind needs a prefix of 1 to 8 lowercase letters and an underscore; other grammars take none",
+      "fix": "Give prefixed-hex a prefix such as \"m_\", and no other grammar a prefix"
+    },
+    "referenceKindSurfaceUnknown": {
+      "fix": "Reference a surface declared under contributes.surfaces"
+    },
     "panePickerRegionInvalid": {
       "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
       "fix": "Use \"main\", \"right\", or \"floating\""

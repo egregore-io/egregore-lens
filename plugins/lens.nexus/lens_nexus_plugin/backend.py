@@ -1409,6 +1409,24 @@ class NexusBackend:
             return self._channel_history_viewer(gateway) == viewer
         return current
 
+    def _kept_newest_page(
+        self, gateway: str, name: str, last_at: int | None, limit: int
+    ) -> list[dict[str, Any]] | None:
+        """The newest ``limit`` messages of Lens's kept copy of a channel, only
+        when the copy already holds the channel list's latest message (an
+        open channel's copy is kept up to date as messages arrive); else None
+        and the caller reads the Gateway (T-200)."""
+        viewer = self._channel_history_viewer(gateway)
+        if viewer is None or not isinstance(last_at, int):
+            return None
+        try:
+            rows = ChannelHistoryStore(self._host.storage_dir).read(viewer, name, limit=limit)
+        except Exception:  # noqa: BLE001 — an unreadable copy is no copy
+            return None
+        if not rows or max(int(row.get("when", 0)) for row in rows) < last_at:
+            return None
+        return rows
+
     async def thread_history_cached(
         self, body: NexusThreadHistoryCachedArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
@@ -2583,8 +2601,11 @@ class NexusBackend:
                 mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
                 if mark is None:
                     try:
-                        page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
-                        entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+                        entries = self._kept_newest_page(gateway, name, listed[name],
+                                                         rail_marks.THREAD_PAGE_LIMIT)
+                        if entries is None:
+                            page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
+                            entries = [entry.model_dump(by_alias=True) for entry in page.entries]
                         if anchor is None:
                             anchor = first_sight("thread", key, rail_marks.thread_baseline(entries, since))
                         mark = rail_marks.thread_unread(entries, anchor, operator,

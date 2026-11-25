@@ -957,8 +957,8 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const { task, loaded } = useActionBoardTask(taskRef);
   const taskId = task?.id ?? null;
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
-  // The tab is the ticket's number; its title is in the panel (v3: "the tab is the ring and the number").
-  const title = task?.ref ?? null;
+  // The ticket's own rail tab: its number and a short title (the hand check of 2026-11-25).
+  const title = task ? railTabTitle(task) : null;
   const { updateParams, close } = contract.actions;
   useEffect(() => {
     if (title && title !== contract.title) updateParams({}, { title });
@@ -1017,6 +1017,13 @@ export function ActionBoardDetailPanel({ selection, onClose, placement }: Detail
       placement={placement} selected={selected} selectedId={selectedId} selection={selection} onClose={onClose}
     />
   );
+}
+
+/** A ticket's rail tab title: "T-7 · Short title", the title cut at a word near 40 characters. */
+export function railTabTitle(task: Pick<ActionItem, "ref" | "title" | "description" | "linearKey" | "linkedFile" | "repo">): string {
+  const full = actionDisplayTitle(task);
+  const short = full.length <= 40 ? full : `${full.slice(0, 40).replace(/\s+\S*$/, "")}…`;
+  return task.ref ? `${task.ref} · ${short}` : short;
 }
 
 /**

@@ -420,6 +420,18 @@
   white-space: nowrap;
   cursor: pointer;
 }
+/* Three tabs in a narrow lane: tighter, and they may shrink. */
+.nx-inbox[data-narrow="true"] .nx-inbox-tabs {
+  flex: 1 1 auto;
+}
+.nx-inbox[data-narrow="true"] .nx-inbox-ptab {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: var(--lens-space-1);
+  padding-inline: var(--lens-space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .nx-inbox-ptab[aria-selected="true"] {
   border-bottom-color: var(--lens-text-primary);
   color: var(--lens-text-primary);

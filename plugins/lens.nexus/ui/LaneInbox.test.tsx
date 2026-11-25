@@ -17,8 +17,9 @@ const minute = 60_000;
 
 function message(id: string, from: string, at: number, extra: Partial<InboxItem> = {}): InboxItem {
   return {
-    id, rowKey: `r_${id}`, from, kind: "agent", scope: "dm", thread: null, category: "message",
+    id, rowKey: `r_${id}`, from, kind: "agent", scope: "dm", thread: null, category: "dm",
     body: `${from} says ${id}`, when: T0 + at * minute, delivery: "delivered", ...extra,
+    ...(extra.thread ? { category: "channel" as const } : {}),
   };
 }
 
@@ -122,10 +123,10 @@ afterEach(() => {
 const tab = () => screen.getByRole("button", { name: /^Inbox/ });
 
 describe("the tab", () => {
-  it("shows new messages and new notifications apart, and a red dot for a failed delivery", () => {
+  it("shows new DMs, channel posts and notifications apart, and a red dot for a failed delivery", () => {
     render(<Harness />);
-    expect(tab().getAttribute("aria-label")).toBe("Inbox, 3 new messages, 3 notifications, 1 failed delivery");
-    expect(tab().querySelector("[data-kind='messages'] b")!.textContent).toBe("3");
+    expect(tab().getAttribute("aria-label")).toBe("Inbox, 3 new DMs, 3 notifications, 1 failed delivery");
+    expect(tab().querySelector("[data-kind='dms'] b")!.textContent).toBe("3");
     expect(tab().querySelector("[data-kind='notifications']")!.textContent).toBe("3");
     expect(tab().querySelector("[data-kind='notifications'] .nx-inbox-alert")).not.toBeNull();
     expect(tab().getAttribute("aria-keyshortcuts")).toBe("Alt+I");
@@ -173,13 +174,13 @@ describe("before the read state is known", () => {
 });
 
 describe("the peek", () => {
-  it("hovering shows the newest three messages and a line for notifications, and marks nothing", () => {
+  it("hovering shows the newest three across the kinds and a line for notifications, and marks nothing", () => {
     const onRead = vi.fn();
     render(<Harness handlers={{ onRead }} />);
     fireEvent.mouseEnter(tab());
     const peek = screen.getByTestId("nexus-inbox-peek");
     const rows = [...peek.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
-    expect(rows).toEqual(["m_paul", "m_neon", "m_bob2"]);
+    expect(rows).toEqual(["m_rem", "m_pr", "m_paul"]);
     expect(peek.textContent).toContain("3 notifications");
     expect(peek.textContent).toContain("1 not delivered");
     expect(onRead).not.toHaveBeenCalled();
@@ -201,8 +202,8 @@ describe("the peek", () => {
   it("clicking a peeked message opens the inbox on it", () => {
     render(<Harness />);
     fireEvent.mouseEnter(tab());
-    fireEvent.click(screen.getByTestId("nexus-inbox-peek").querySelector("[data-item-id='m_neon']")!);
-    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");
+    fireEvent.click(screen.getByTestId("nexus-inbox-peek").querySelector("[data-item-id='m_paul']")!);
+    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Official c41b7476");
   });
 });
 
@@ -270,11 +271,13 @@ describe("the panel", () => {
     }
   });
 
-  it("Messages holds only what came from a channel or a DM; Notifications everything else", () => {
+  it("DMs holds the direct messages, Channels the channel posts, Notifications everything else", () => {
     render(<Harness />);
     fireEvent.click(tab());
     const ids = () => [...screen.getByRole("list").querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
-    expect(ids()).toEqual(["m_paul", "m_neon", "m_bob2", "m_bob1", "m_earl"]);
+    expect(ids()).toEqual(["m_paul", "m_neon", "m_bob2", "m_bob1"]);
+    fireEvent.click(screen.getByRole("tab", { name: /Channels/ }));
+    expect(ids()).toEqual(["m_earl"]);
     fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
     expect(ids()).toEqual(["m_fail", "m_rem", "m_pr"]);
     // The failed delivery is pinned under "Needs you".
@@ -295,9 +298,12 @@ describe("the panel", () => {
     expect(detail().textContent).toContain("Never received the review request");
     expect(onRead).toHaveBeenLastCalledWith(["m_neon"]);
     fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: /Channels/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "trisha's inbox" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: /Notifications/ }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(screen.getByRole("dialog", { name: "trisha's inbox" }), { key: "ArrowLeft" });
-    expect(screen.getByRole("tab", { name: /Messages/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "trisha's inbox" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: /DMs/ }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("Reply and Open act on the selected message, by button or by R and O", () => {
@@ -309,6 +315,7 @@ describe("the panel", () => {
     expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_paul" }));
     fireEvent.click(screen.getByRole("button", { name: "Open DM with paul" }));
     expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_paul" }));
+    fireEvent.click(screen.getByRole("tab", { name: /Channels/ }));
     fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_earl']")!);
     expect(screen.getByRole("button", { name: "Open #Nexus" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement!, { key: "r" });
@@ -324,6 +331,7 @@ describe("the panel", () => {
     const row = (id: string) => screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}']`)!;
     expect(row("m_neon").dataset.new).toBe("true");
     expect(row("m_bob1").dataset.new).toBeUndefined();
+    fireEvent.click(screen.getByRole("tab", { name: /Channels/ }));
     expect(row("m_held").dataset.delivery).toBe("held");
     expect(row("m_held").querySelector(".nx-inbox-when")!.textContent).toBe("1m");
     expect(row("m_held").querySelector(".nx-inbox-av-wait")).not.toBeNull();
@@ -411,7 +419,7 @@ describe("the quiet mark beside the conversation", () => {
   it("sits in the gutter right of the row it arrived at, adds no row, and shows a tiny count for more than one", () => {
     render(<Harness landings={landings}><Row /></Harness>);
     const mark = screen.getByTestId("nexus-inbox-mark");
-    expect(mark.getAttribute("aria-label")).toBe("trisha received 2 messages here. Open in the inbox.");
+    expect(mark.getAttribute("aria-label")).toBe("trisha received 2 DMs here. Open in the inbox.");
     expect(parseFloat(mark.style.left)).toBeGreaterThanOrEqual(600);
     expect(parseFloat(mark.style.left)).toBeLessThan(900 - 12);
     expect(parseFloat(mark.style.top)).toBeGreaterThanOrEqual(300);

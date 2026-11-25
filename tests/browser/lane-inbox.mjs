@@ -296,6 +296,25 @@ try {
         clear(seen, "panel", `${at} item`);
         await page.getByRole("button", { name: "Back to the list" }).click();
       }
+      // Earl: channels are not DMs. Three tabs; a channel post sits under Channels.
+      {
+        const tabs = await page.getByRole("tab").allTextContents();
+        check(`${at}: DMs, Channels and Notifications tabs (${JSON.stringify(tabs)})`, () =>
+          assert.deepEqual(tabs.map((text) => text.replace(/\d+$/, "")), ["DMs", "Channels", "Notifications"]));
+        await page.getByRole("tab", { name: /Channels/ }).click();
+        await page.waitForTimeout(100);
+        const places = await page.locator(".nx-inbox-list .nx-inbox-row .nx-inbox-place").allTextContents();
+        check(`${at}: the channel post is under Channels, marked #Nexus (${JSON.stringify(places)})`, () => {
+          assert.ok(places.length >= 1);
+          assert.ok(places.every((place) => place.startsWith("#")));
+        });
+        const dmTabPlaces = await (async () => {
+          await page.getByRole("tab", { name: /DMs/ }).click();
+          await page.waitForTimeout(100);
+          return page.locator(".nx-inbox-list .nx-inbox-row .nx-inbox-place").allTextContents();
+        })();
+        check(`${at}: no channel post under DMs (${JSON.stringify(dmTabPlaces)})`, () => assert.ok(dmTabPlaces.every((place) => place === "DM")));
+      }
       await page.getByRole("tab", { name: /Notifications/ }).click();
       await page.waitForTimeout(100);
       if (narrow) await page.locator(".nx-inbox-list .nx-inbox-row").first().click();

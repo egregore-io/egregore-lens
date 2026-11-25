@@ -171,7 +171,11 @@ export function useListContext(scope: string | null): ListContext {
 export function ActionBoardList({
   items, allItems, scope = null, grouping = "status", tracks = [], openId, onOpen, onMove, variant = "tab", rowCap,
 }: ActionBoardListProps) {
-  const whole = allItems ?? items;
+  // The board's own tickets: a project board counts and offers only its project's (the store holds every project's).
+  const whole = useMemo(() => {
+    const all = allItems ?? items;
+    return scope === null ? all : all.filter((item) => (item.egregoreProjectId || "") === scope);
+  }, [allItems, items, scope]);
   useActionColumnScopes(scope === null ? whole.map((item) => item.egregoreProjectId || "") : [scope]);
   const columnsRevision = useActionColumnsRevision();
   const ctx = useListContext(scope);

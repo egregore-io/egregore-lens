@@ -147,6 +147,18 @@ describe("the summary strip and groups", () => {
     expect(screen.getByText("Stuck")).toBeTruthy();
   });
 
+  it("counts only its own project's tickets, whatever else the store holds", () => {
+    const mine = [ticket("in_review", { title: "Ours" })];
+    const theirs = [ticket("in_review", { title: "Theirs", egregoreProjectId: "p2" }), ticket("blocked", { egregoreProjectId: "p2" })];
+    function Scoped() {
+      return <ActionBoardList items={mine} allItems={[...mine, ...theirs]} scope="p1" openId={null} onOpen={() => undefined} />;
+    }
+    render(<Scoped />);
+    const strip = screen.getByRole("toolbar", { name: "Summary and filters" });
+    expect(within(strip).getByRole("button", { name: /in review/ }).textContent).toContain("1");
+    expect(within(strip).getByRole("button", { name: /blocked/ }).textContent).toContain("0");
+  });
+
   it("regroups by assignee: the person first, each owner's load", () => {
     const items = [ticket("in_progress", { assignee: { type: "user", id: "peeta" } }), ticket("todo", { assignee: { type: "user", id: "earl" } })];
     render(<Tab items={items} grouping="assignee" />);

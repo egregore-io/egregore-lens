@@ -190,6 +190,12 @@ try {
       });
       check(`${width}: groups by attention, with counts`, () => assert.deepEqual(m.groups, expected.groups));
       check(`${width}: Needs you holds the person's open tickets`, () => assert.deepEqual([...m.you].sort(), [...expected.needsYou].sort()));
+      const chips = await page.evaluate(() => {
+        const cells = [...document.querySelectorAll(".lens-abl-row > .lens-abl-now")].filter((cell) => getComputedStyle(cell).display !== "none");
+        const withChip = cells.filter((cell) => cell.querySelector(".lens-refchip"));
+        return { cells: cells.length, withChip: withChip.length, raw: cells.filter((cell) => /(^|\s)!T-\d/.test([...cell.childNodes].map((n) => n.textContent).join("").replace(/\S*refchip\S*/g, ""))).length };
+      });
+      if (width >= 1400) check(`${width}: references in the update column are chips ${JSON.stringify(chips)}`, () => assert.ok(chips.withChip > 0));
       check(`${width}: one line per ticket (two only in Needs you)`, () => {
         const one = width > 480 ? 34 : 40;
         const outside = await_heights(m.heights, one, width);

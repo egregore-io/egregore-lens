@@ -61,7 +61,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
     id: `t${ref}`,
     ref: `T-${ref}`,
     title,
-    description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "peeta"} with paul; waits for the daemon build\n\n**Left:**\n- review` : "",
+    description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "peeta"} with paul; waits for !T-12 and @neon, then the daemon build\n\n**Left:**\n- review` : "",
     status,
     priority: pick(PRIORITIES),
     labels: label ? [label] : [],

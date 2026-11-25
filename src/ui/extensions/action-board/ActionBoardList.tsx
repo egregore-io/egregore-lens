@@ -14,7 +14,7 @@ import {
 import { Identicon } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import type { ActionTrack } from "@/runtime/types/projects";
-import { useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
+import { ReferenceText, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL,
   actionDisplayTitle,
@@ -550,7 +550,8 @@ const ListRow = memo(function ListRow({
         {parentRef ? <span className="lens-abl-crumb" title={`Subtask of ${parentRef}`}>{parentRef}<ChevronRight aria-hidden="true" /></span> : null}
         <span className="lens-abl-tt">{title}</span>
       </span>
-      <span className="lens-abl-now" title={update ?? undefined}>{update ? <span className="lens-abl-nt">{update}</span> : null}</span>
+      {/* References in it are chips, compact, on the one line (hand check 2026-11-25: raw "!T-25"). */}
+      <span className="lens-abl-now" title={update ?? undefined}>{update ? <span className="lens-abl-nt"><ReferenceText text={update} /></span> : null}</span>
       <span className="lens-abl-state">
         {reason ? <span className="lens-abl-you" title={reason === "question" ? `Waiting on you: ${discussion?.from ?? "an agent"} asked` : "Waiting on you"}>YOU</span>
           : blocked ? <span className="lens-abl-mk" data-mark="blocked" title={item.metadata.waiting_on ? `Blocked: waiting on ${String(item.metadata.waiting_on)}` : "Blocked"}><Ban aria-hidden="true" /></span>
@@ -579,7 +580,7 @@ const ListRow = memo(function ListRow({
         {second.icon === "talk" ? <MessageCircle aria-hidden="true" className="lens-abl-i" />
           : second.icon === "review" ? <Eye aria-hidden="true" className="lens-abl-i lens-abl-km" data-kind="review" />
           : second.icon === "active" ? <Play aria-hidden="true" className="lens-abl-i lens-abl-km" data-kind="active" /> : null}
-        <span className="lens-abl-nt">{second.text}</span>
+        <span className="lens-abl-nt"><ReferenceText text={second.text} /></span>
       </div>
     </div>
   );

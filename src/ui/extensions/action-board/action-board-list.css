@@ -289,4 +289,7 @@
   .lens-board-detail-header-row:has(> .lens-board-detail-title-edit) { flex-wrap: wrap; row-gap: 6px; }
   .lens-board-detail-title-edit { flex: 1 1 12rem; }
   .lens-board-detail-title-edit .lens-task-title-field { inline-size: 100%; min-inline-size: 0; }
+
+  /* Reference chips on a one-line update: compact, never wrapping the line. */
+  .lens-abl-nt .lens-refchip, .lens-abc-now .lens-refchip { margin-block: 0; vertical-align: -0.18em; }
 }

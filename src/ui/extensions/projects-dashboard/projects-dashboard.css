@@ -876,6 +876,30 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* A Threads row: the title over its latest line, then the discussion in place. */
+  .lens-projects-comment-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .lens-projects-comment-text > span {
+    display: block;
+  }
+
+  .lens-projects-comment-ref {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-projects-comment-panel {
+    padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-3);
+  }
+
   .lens-projects-tab-count {
     margin-left: var(--lens-space-1);
   }

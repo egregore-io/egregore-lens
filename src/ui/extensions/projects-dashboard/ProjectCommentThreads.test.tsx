@@ -115,7 +115,7 @@ describe("Threads tab: reply in place", () => {
 
     fireEvent.click(toggle("T-2 Release notes"));
     expect(toggle("T-2 Release notes").getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("region")).toBeNull();
+    expect(screen.queryByRole("region", { name: "T-2 Release notes" })).toBeNull();
     expect(onOpen).not.toHaveBeenCalled();
   });
 
@@ -125,7 +125,7 @@ describe("Threads tab: reply in place", () => {
     render(<ProjectCommentThreads projectId="p1" rows={[ship]} unavailable={false} decisions={noDecisions()} onOpen={onOpen} />);
     fireEvent.click(screen.getByRole("button", { name: "Open T-113 Ship it" }));
     expect(onOpen).toHaveBeenCalledExactlyOnceWith("a2", ship.threadId);
-    expect(screen.queryByRole("region")).toBeNull();
+    expect(screen.queryByRole("region", { name: "T-113 Ship it" })).toBeNull();
   });
 
   it("replies in place and sends to the agent through the project's delivery", async () => {

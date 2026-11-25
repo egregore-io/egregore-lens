@@ -29,6 +29,8 @@ declare global {
       pickFolderPath(): Promise<string | null>;
       pickImageFilePath(): Promise<string | null>;
       getUserHomePath(): Promise<string | null>;
+      /** Commit this window's localStorage to disk now (it is otherwise written seconds later). */
+      flushStorage?(): Promise<boolean>;
       getPathForFile(file: File): string;
       writeImageAttachment(input: {
         bytes: ArrayBuffer;

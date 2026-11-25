@@ -15,6 +15,7 @@ const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
+const { installStorageFlush } = require("./storageFlush.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -286,6 +287,7 @@ ipcMain.handle("lens:window-command", (event, command) => {
 });
 
 ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
+installStorageFlush({ ipcMain, app, session });
 
 ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
   return readImageDataUrl(filePath, {

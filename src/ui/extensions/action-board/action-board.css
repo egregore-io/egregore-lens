@@ -1951,6 +1951,7 @@
   .lens-board-tracks {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     gap: var(--lens-space-2);
     padding: var(--lens-space-2) var(--lens-space-4) 0;
     border-bottom: 1px solid var(--lens-border-subtle);
@@ -1961,10 +1962,37 @@
     overflow-x: auto;
     white-space: nowrap;
     gap: var(--lens-space-1);
+    min-width: 0;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+
+  .lens-board-track-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* More tabs beyond an edge: that edge fades (hand check 2026-11-25: "All tasks" cut with no sign). */
+  .lens-board-track-tabs[data-more="end"] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+  }
+
+  .lens-board-track-tabs[data-more="start"] {
+    mask-image: linear-gradient(to left, #000 calc(100% - 2.5rem), transparent);
+  }
+
+  .lens-board-track-tabs[data-more="both"] {
+    mask-image: linear-gradient(to right, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
   }
 
   .lens-board-track-tabs > * {
     flex-shrink: 0;
+  }
+
+  /* A long track name stops at a readable width; the tab's title holds the rest. */
+  .lens-board-track-tabs [role="tab"] {
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .lens-board-track-form {

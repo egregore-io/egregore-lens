@@ -141,7 +141,8 @@ describe("a story's subtasks", () => {
 describe("the summary strip and groups", () => {
   it("counts from the data, filters on a chip, and pins Needs you with its second line", () => {
     const items = [
-      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install r9d: passed paul" }),
+      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install r9d: passed paul",
+        latestUpdate: { id: "u1", kind: "progress", body: "2026-11-25 18:22 PHT — **Install r9d**: passed paul", author: "paul", auto: false, createdAt: NOW } } as never),
       ticket("in_review", { title: "Paul's", assignee: { type: "user", id: "paul" } }),
       ticket("blocked", { title: "Stuck" }),
       ticket("in_progress", { title: "Old", statusChangedAt: NOW - 3 * 86_400_000 }),
@@ -186,9 +187,10 @@ describe("the summary strip and groups", () => {
 });
 
 describe("references in the latest update", () => {
-  it("are chips, not raw text, in the update column and the Needs you line", async () => {
+  it("are chips in the update column; the Needs you line is the latest update as plain text", async () => {
     const items = [
-      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install !T-25 after review" }),
+      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install !T-25 after review",
+        latestUpdate: { id: "u1", kind: "progress", body: "## Install !T-25 after review", author: "paul", auto: false, createdAt: NOW } } as never),
       ticket("in_progress", { title: "Other", description: "**Now:** Round 3 waits for !T-25" }),
     ];
     render(<Tab items={items} />);
@@ -203,8 +205,8 @@ describe("references in the latest update", () => {
     expect(now.querySelector(".lens-refchip--ticket")).not.toBeNull();
     expect(plain(now)).toBe("Round 3 waits for ");
     const second = document.querySelector('.lens-abl-group[data-kind="you"] .lens-abl-l2')!;
-    expect(second.querySelector(".lens-refchip--ticket")).not.toBeNull();
-    expect(plain(second)).not.toContain("T-25");
+    expect(second.querySelector(".lens-refchip")).toBeNull();
+    expect(second.textContent).toBe("Install !T-25 after review");
   });
 });
 

@@ -24,7 +24,8 @@ import { OverviewActionablesBlock, useOverviewActionables } from "@/ui/extension
 import type { ProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
 import "@/ui/extensions/projects-dashboard/projects-dashboard.css";
 import type { ProjectIntegrationRenderProps } from "@/ui/extensions/host";
-import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { ActionBoardProjectView, ActionBoardTicketDetail } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { useEffect, useState } from "react";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
 
@@ -139,6 +140,7 @@ async function seedThreads() {
 if (query.get("view") === "board") projectTabBoardScope(PROJECT).writeParams({ view: "kanban" });
 
 function Page() {
+  if (surface === "tab" && query.get("rail") === "1") return <WithRail />;
   if (surface === "tab") {
     return (
       <main className="lens-projects-dashboard" style={{ padding: 0 }}>
@@ -147,6 +149,31 @@ function Page() {
     );
   }
   return <Widget />;
+}
+
+// `?rail=1`: the board beside a right region that draws the opened ticket with the real detail
+// component (the workbench's rail tab does the same), for the click measurements
+// (tests/browser/action-board-click.mjs).
+function WithRail() {
+  const [ref, setRef] = useState<string | null>(null);
+  useEffect(() => {
+    const on = (event: Event) => setRef((event as CustomEvent<string>).detail);
+    window.addEventListener("fixture-rail", on);
+    return () => window.removeEventListener("fixture-rail", on);
+  }, []);
+  const task = ref ? items.find((item) => item.ref === ref) ?? null : null;
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: ref ? "minmax(0, 1fr) 420px" : "minmax(0, 1fr)", height: "100vh" }}>
+      <main className="lens-projects-dashboard" style={{ padding: 0, overflow: "auto", minWidth: 0 }}>
+        <ActionBoardProjectView projectId={PROJECT} projectName="Lane review" />
+      </main>
+      {ref ? (
+        <aside data-region="right" style={{ overflow: "auto", borderInlineStart: "1px solid var(--lens-border-default)" }}>
+          {task ? <ActionBoardTicketDetail taskId={task.id} onClose={() => setRef(null)} /> : null}
+        </aside>
+      ) : null}
+    </div>
+  );
 }
 
 // The Overview's open decisions, as the dashboard's owner gives them (`?empty=1`: none, and no

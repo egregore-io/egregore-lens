@@ -921,6 +921,7 @@
   }
 
   .lens-comments-card-label {
+    white-space: nowrap;
     color: var(--lens-text-muted);
     font-size: var(--lens-text-micro);
     font-weight: 600;
@@ -929,6 +930,7 @@
   }
 
   .lens-comments-card-count {
+    white-space: nowrap;
     color: var(--lens-text-muted);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-micro);

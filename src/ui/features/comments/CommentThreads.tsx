@@ -953,14 +953,7 @@ function CommentThreadsPanel({
             title="Close comment thread" onClick={() => void threads.closeThread(thread.id)}>
             <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" />
           </Button>
-        ) : reopenBlocked(thread) ? (
-          <span className="lens-comments-blocked" title={reopenBlocked(thread) ?? undefined}>
-            <Button variant="ghost" size="xs" disabled
-              aria-label={`Reopen comment thread ${thread.alias}: ${reopenBlocked(thread)}`}>
-              Reopen
-            </Button>
-          </span>
-        ) : (
+        ) : reopenBlocked(thread) ? null : (
           <Button variant="ghost" size="xs" disabled={entry.busy !== null} aria-label="Reopen comment thread"
             title="Reopen comment thread" onClick={() => {
               void threads.reopenThread(thread.id).then((ok) => {
@@ -999,7 +992,7 @@ function CommentThreadsPanel({
               <span className="lens-comments-card-count" title={commentCountLabel(thread.entryCount)}>{thread.entryCount}</span>
               {open ? null : (
                 <span className="lens-comments-card-count" data-state="closed"
-                  title={thread.closedReason ? `Closed (${thread.closedReason})` : undefined}>Closed</span>
+                  title={reopenBlocked(thread) ?? undefined}>Closed</span>
               )}
               <span className="lens-comments-card-actions">
                 {threadAction}

@@ -111,14 +111,15 @@ describe("a ticket moved to Done", () => {
     await move("done");
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Comment on TH-1" })).toBeNull());
     const card = screen.getByRole("article", { name: "Comment thread TH-1" });
-    expect(within(card).getByText("Closed").getAttribute("title")).toBe("Closed (ticket done)");
+    // A narrow card leaves the unusable Reopen out; the Closed mark says why.
+    expect(within(card).queryByRole("button", { name: /Reopen/ })).toBeNull();
+    expect(within(card).getByText("Closed").getAttribute("title")).toBe(DONE);
 
     await move("todo");
     await waitFor(() => expect(screen.getByRole("button", { name: "New comment thread" })).toBeTruthy());
     expect(screen.queryByRole("textbox", { name: "Comment on TH-1" })).toBeNull();
-    const reopen = within(card).getByRole("button", { name: /^Reopen comment thread TH-1: / }) as HTMLButtonElement;
-    expect(reopen.disabled).toBe(true);
-    expect(reopen.parentElement?.getAttribute("title")).toBe("Closed (ticket done): start a new discussion");
+    expect(within(card).queryByRole("button", { name: /Reopen/ })).toBeNull();
+    expect(within(card).getByText("Closed").getAttribute("title")).toBe("Closed (ticket done): start a new discussion");
   });
 });
 

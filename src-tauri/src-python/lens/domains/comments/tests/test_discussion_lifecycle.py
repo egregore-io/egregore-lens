@@ -279,3 +279,15 @@ def test_file_comments_have_no_terminal_state(store) -> None:
 
     with closing(sqlite3.connect(store["db"])) as conn:
         assert subject_terminal(conn, "file", "/tmp/a.md") == (None, None)
+
+
+def test_deleting_a_task_with_its_discussions_removes_their_closure_records(store) -> None:
+    from lens.domains.projects.action_items import action_item_delete_impl
+    from lens.schemas import ActionItemDeleteArgs
+
+    work = task()
+    open_thread(work.id)
+    move(work.id, "done")
+    assert len(closures(store["db"])) == 1
+    run(action_item_delete_impl(ActionItemDeleteArgs(id=work.id, delete_threads=True), _FakeHandle()))
+    assert closures(store["db"]) == {}

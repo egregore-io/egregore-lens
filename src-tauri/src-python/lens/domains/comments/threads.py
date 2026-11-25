@@ -1473,5 +1473,6 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     conn.execute(f"DELETE FROM comment_entry_recipients WHERE entry_id IN ({entries})", (kind, key))
     conn.execute(f"DELETE FROM comment_entries WHERE thread_id IN ({threads})", (kind, key))
     conn.execute(f"DELETE FROM comment_thread_recipients WHERE thread_id IN ({threads})", (kind, key))
+    conn.execute(f"DELETE FROM comment_thread_closures WHERE thread_id IN ({threads})", (kind, key))
     conn.execute("DELETE FROM comment_threads WHERE subject_kind = ? AND subject_key = ?", (kind, key))
     return count

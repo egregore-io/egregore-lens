@@ -47,9 +47,11 @@ tool chip, instead we put it in something like an inbox". This supersedes
 - The inbox floats over the conversation as an OVERLAY (the chat panel's
   `overlays` slot), never lane chrome and never a composer add-on, so I2
   stands: `addOns.custom` stays empty. It takes no width, never covers the
-  composer or the scroll bar, and splits what Nexus delivered into MESSAGES
-  (from a channel or a DM) and NOTIFICATIONS (everything else;
-  `kind="notification"` decides before `scope`).
+  composer or the scroll bar, and splits what Nexus delivered into DIRECT
+  MESSAGES (DMs to the agent), CHANNELS (posts in channels it received,
+  each marked with its channel) and NOTIFICATIONS (everything else;
+  `kind="notification"` decides before `scope`), each with its own count
+  and tab (Earl, 2026-11-25: channel posts are not DMs).
 - The agent program's own events (a task notification, a subagent's
   report) are not Nexus deliveries: they stay in the conversation as
   harness notice rows. A subagent's report is folded by default (D-45):

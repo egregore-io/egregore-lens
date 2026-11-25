@@ -59,11 +59,11 @@ const FAILED = bus({ from: "nexus", kind: "notification", scope: "dm", id: "m_fa
   "Delivery to neon (s_6e6d256d53534e7c84828bb227833b22) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.");
 
 describe("classification: message, notification, or neither", () => {
-  it("a channel post and a DM are messages, whoever wrote them", () => {
-    expect(classifyBusBlock({ kind: "agent", scope: "thread", thread: "Nexus" })).toBe("message");
-    expect(classifyBusBlock({ kind: "agent", scope: "dm", thread: null })).toBe("message");
-    expect(classifyBusBlock({ kind: "human", scope: "dm", thread: null })).toBe("message");
-    expect(classifyBusBlock({ kind: "agent", scope: "", thread: "Lens Team" })).toBe("message");
+  it("a channel post is a channel post and a DM a DM, whoever wrote them (Earl: channels are not DMs)", () => {
+    expect(classifyBusBlock({ kind: "agent", scope: "thread", thread: "Nexus" })).toBe("channel");
+    expect(classifyBusBlock({ kind: "agent", scope: "dm", thread: null })).toBe("dm");
+    expect(classifyBusBlock({ kind: "human", scope: "dm", thread: null })).toBe("dm");
+    expect(classifyBusBlock({ kind: "agent", scope: "", thread: "Lens Team" })).toBe("channel");
   });
 
   it("kind=notification decides before scope: a notification marked scope=dm is still a notification", () => {
@@ -79,13 +79,13 @@ describe("classification: message, notification, or neither", () => {
   it("reads every block of a delivered turn, each in its kind", () => {
     const items = rowInboxItems(row(batch(THREAD, DM, REMINDER, PR, FAILED)));
     expect(items.map((item) => [item.id, item.category])).toEqual([
-      ["m_thread1", "message"], ["m_dm1", "message"], ["m_rem1", "notification"], ["m_pr1", "notification"], ["m_fail1", "notification"],
+      ["m_thread1", "channel"], ["m_dm1", "dm"], ["m_rem1", "notification"], ["m_pr1", "notification"], ["m_fail1", "notification"],
     ]);
     expect(items[0]).toMatchObject({ from: "Earl Tan", thread: "Nexus", body: "any way can I restart", rowKey: "r1", when: 1_000 });
   });
 
   it("reads real paste-wrapped turns once unwrapped", () => {
-    expect(rowInboxItems(row(unwrapPastedContent(PASTED_THREAD_TURN))).map((item) => item.category)).toEqual(["message"]);
+    expect(rowInboxItems(row(unwrapPastedContent(PASTED_THREAD_TURN))).map((item) => item.category)).toEqual(["channel"]);
     expect(rowInboxItems(row(unwrapPastedContent(PASTED_DM_PAIR_TURN))).map((item) => item.from)).toEqual(["paul", "paul"]);
   });
 
@@ -165,7 +165,7 @@ describe("only the daemon's envelope is a delivery", () => {
   it("a whole batch, bare elements, and a pasted batch are deliveries", () => {
     expect(rowInboxItems(row(batch(DM, THREAD))).map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
     expect(rowInboxItems(row(`${DM}\n${THREAD}`)).map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
-    expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["message"]);
+    expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["channel"]);
   });
 
   // Re-review L3b (6bf68973): only the first batch was taken.
@@ -238,24 +238,24 @@ function items(): InboxItem[] {
 }
 
 describe("counts and read state", () => {
-  it("counts new messages and new notifications apart; a failed delivery separately", () => {
-    expect(inboxCounts(items(), READS())).toEqual({ messages: 2, notifications: 3, held: 0, failed: 1 });
+  it("counts new DMs, channel posts and notifications apart; a failed delivery separately", () => {
+    expect(inboxCounts(items(), READS())).toEqual({ dms: 1, channels: 1, notifications: 3, held: 0, failed: 1 });
   });
 
   it("an opened item is no longer new", () => {
     const counts = inboxCounts(items(), READS(["m_dm1", "m_pr1"]));
-    expect(counts).toEqual({ messages: 1, notifications: 2, held: 0, failed: 1 });
+    expect(counts).toEqual({ dms: 0, channels: 1, notifications: 2, held: 0, failed: 1 });
   });
 
   it("what arrived before the viewer's first sight of this agent is not new", () => {
-    expect(inboxCounts(items(), READS([], 1_500))).toEqual({ messages: 0, notifications: 3, held: 0, failed: 1 });
-    expect(inboxCounts(items(), READS([], 5_000))).toEqual({ messages: 0, notifications: 0, held: 0, failed: 1 });
+    expect(inboxCounts(items(), READS([], 1_500))).toEqual({ dms: 0, channels: 0, notifications: 3, held: 0, failed: 1 });
+    expect(inboxCounts(items(), READS([], 5_000))).toEqual({ dms: 0, channels: 0, notifications: 0, held: 0, failed: 1 });
   });
 
   it("nothing is new before the read state is known", () => {
     const list = items();
     expect(freshIds(list, null).size).toBe(0);
-    expect(inboxCounts(list, null).messages).toBe(0);
+    expect(inboxCounts(list, null).dms).toBe(0);
   });
 
   it("new is what arrived after the anchor, in order, whatever the arrival times (a restart replays a live lane)", () => {
@@ -267,7 +267,7 @@ describe("counts and read state", () => {
     const reads = (anchor: string | null, read: string[] = []): InboxReads => ({ since: 5_000, anchor, read: new Set(read), dismissed: new Set() });
     expect([...freshIds(list, reads("m_thread1"))]).toEqual(["m_rem1", "m_pr1", "m_fail1"]);
     expect([...freshIds(list, reads("m_thread1", ["m_pr1"]))]).toEqual(["m_rem1", "m_fail1"]);
-    expect(inboxCounts(list, reads("m_fail1"))).toMatchObject({ messages: 0, notifications: 0 });
+    expect(inboxCounts(list, reads("m_fail1"))).toMatchObject({ dms: 0, channels: 0, notifications: 0 });
     // Not placed yet: nothing is new.
     expect(freshIds(list, reads(null)).size).toBe(0);
     // An anchor not (yet) among the loaded items: arrival times prove
@@ -285,7 +285,7 @@ describe("counts and read state", () => {
     ]).map((item) => ({ ...item, created: item.id === "m_rem1" ? 6_000 : item.id === "m_dm1" ? 4_000 : undefined }));
     const reads: InboxReads = { since: 5_000, anchor: "m_not_loaded_yet", read: new Set(), dismissed: new Set() };
     expect([...freshIds(list, reads)]).toEqual(["m_rem1"]);
-    expect(inboxCounts(list, reads)).toMatchObject({ messages: 0, notifications: 1 });
+    expect(inboxCounts(list, reads)).toMatchObject({ dms: 0, channels: 0, notifications: 1 });
   });
 
   it("the count is not known while the anchor is not among the items and some are not yet dated", () => {
@@ -314,21 +314,21 @@ describe("counts and read state", () => {
     const counts = inboxCounts(items(), READS([], 5_000));
     expect(inboxQuiet(counts)).toBe(true);
     expect(inboxTabLabel(counts)).toBe("Inbox, nothing new, 1 failed delivery");
-    expect(inboxTabLabel(inboxCounts(items(), READS()))).toBe("Inbox, 2 new messages, 3 notifications, 1 failed delivery");
+    expect(inboxTabLabel(inboxCounts(items(), READS()))).toBe("Inbox, 1 new DM, 1 new channel post, 3 notifications, 1 failed delivery");
   });
 });
 
 describe("held messages", () => {
   const held: InboxItem = {
     id: "m_held1", rowKey: null, from: "Earl Tan", kind: "agent", scope: "thread", thread: "Nexus",
-    category: "message", body: "any way can I restart", when: 3_000, delivery: "held", heldSince: 3_000,
+    category: "channel", body: "any way can I restart", when: 3_000, delivery: "held", heldSince: 3_000,
   };
 
   it("are counted as held, never as new", () => {
     const all = mergeHeld(items(), [held]);
-    expect(inboxCounts(all, READS())).toEqual({ messages: 2, notifications: 3, held: 1, failed: 1 });
-    expect(inboxQuiet({ messages: 0, notifications: 0, held: 1, failed: 0 })).toBe(false);
-    expect(inboxTabLabel({ messages: 2, notifications: 3, held: 2, failed: 0 })).toBe("Inbox, 2 new messages, 2 held, 3 notifications");
+    expect(inboxCounts(all, READS())).toEqual({ dms: 1, channels: 1, notifications: 3, held: 1, failed: 1 });
+    expect(inboxQuiet({ dms: 0, channels: 0, notifications: 0, held: 1, failed: 0 })).toBe(false);
+    expect(inboxTabLabel({ dms: 2, channels: 0, notifications: 3, held: 2, failed: 0 })).toBe("Inbox, 2 new DMs, 2 held, 3 notifications");
   });
 
   it("a held message that has since arrived is delivered, not both", () => {
@@ -336,11 +336,11 @@ describe("held messages", () => {
     expect(all.filter((item) => item.id === "m_dm1").map((item) => item.delivery)).toEqual(["delivered"]);
   });
 
-  it("sit in their own amber group at the top of Messages", () => {
-    const groups = groupItems(mergeHeld(items(), [held]), "message", READS(), "trisha");
+  it("sit in their own amber group at the top of their kind", () => {
+    const groups = groupItems(mergeHeld(items(), [held]), "channel", READS(), "trisha");
     expect(groups.map((group) => [group.label, group.tone, group.items.map((item) => item.id)])).toEqual([
       ["Held, trisha is busy", "wait", ["m_held1"]],
-      ["Delivered", "plain", ["m_thread1", "m_dm1"]],
+      ["Delivered", "plain", ["m_thread1"]],
     ]);
   });
 
@@ -393,17 +393,18 @@ describe("groups, peek and trace", () => {
   });
 
   it("puts items opened from a trace first, in their own outlined group", () => {
-    const groups = groupItems(items(), "message", READS(), "trisha", { ids: new Set(["m_thread1"]), when: Date.UTC(2026, 10, 25, 6, 39) });
+    const more = [...items(), ...inboxItemsFromRows([row(bus({ from: "neon", kind: "agent", scope: "thread", id: "m_thread2", thread: "Nexus" }, "x"), { key: "c", when: 500 })])];
+    const groups = groupItems(more, "channel", READS(), "trisha", { ids: new Set(["m_thread1"]), when: Date.UTC(2026, 10, 25, 6, 39) });
     expect(groups[0]).toMatchObject({ key: "trace", tone: "highlight" });
     expect(groups[0]!.label).toMatch(/^trisha received these at /);
     expect(groups[0]!.items.map((item) => item.id)).toEqual(["m_thread1"]);
-    expect(groups[1]!.items.map((item) => item.id)).toEqual(["m_dm1"]);
+    expect(groups[1]!.items.map((item) => item.id)).toEqual(["m_thread2"]);
   });
 
-  it("the peek shows the newest three messages, never notifications", () => {
+  it("the peek shows the newest three across the kinds", () => {
     const many = inboxItemsFromRows([1, 2, 3, 4].map((n) =>
       row(bus({ from: `a${n}`, kind: "agent", scope: "dm", id: `m_${n}` }, `hi ${n}`), { key: `k${n}`, when: n * 1_000 })));
-    expect(peekItems([...many, ...items()]).map((item) => item.id)).toEqual(["m_4", "m_3", "m_2"]);
+    expect(peekItems([...many, ...items()]).map((item) => item.id)).toEqual(["m_4", "m_3", "m_fail1"]);
   });
 
   it("newest first even when times are equal or unknown: the later arrival first", () => {
@@ -414,8 +415,8 @@ describe("groups, peek and trace", () => {
 
   it("the trace says who and how many", () => {
     const list = items();
-    expect(traceLabel("trisha", list.slice(0, 2))).toBe("trisha received 2 messages here");
-    expect(traceLabel("trisha", list)).toBe("trisha received 2 messages and 3 notifications here");
+    expect(traceLabel("trisha", list.slice(0, 2))).toBe("trisha received 1 DM and 1 channel post here");
+    expect(traceLabel("trisha", list)).toBe("trisha received 1 DM, 1 channel post and 3 notifications here");
     expect(traceSenders([{ from: "neon" }, { from: "quill" }, { from: "neon" }])).toEqual([
       { from: "neon", count: 2 }, { from: "quill", count: 1 },
     ]);

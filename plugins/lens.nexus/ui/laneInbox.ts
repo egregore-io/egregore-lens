@@ -19,7 +19,19 @@ import { unwrapPastedContent } from "./pastedContent";
 import { parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 
-export type InboxCategory = "message" | "notification";
+/** A direct message to the agent, a post in a channel it received, or a
+ * notification (everything else Nexus delivers). Earl (2026-11-25): "things
+ * sent through channels count as dms, that is wrong". */
+export type InboxCategory = "dm" | "channel" | "notification";
+
+/** The kinds in the order the inbox shows them. */
+export const INBOX_CATEGORIES: readonly InboxCategory[] = ["dm", "channel", "notification"];
+
+/** A message someone wrote to the agent (a DM or a channel post), as opposed
+ * to a notification. */
+export function isPersonMessage(item: Pick<InboxItem, "category">): boolean {
+  return item.category !== "notification";
+}
 
 /** How a message reached the agent: in its session, waiting because the
  * agent is busy, or (a delivery report) not delivered at all. */
@@ -75,12 +87,14 @@ export type InboxReads = {
 
 export const INBOX_PEEK_COUNT = 3;
 
-/** Message or notification, from the block's own marks. */
+/** DM, channel post or notification, from the block's own marks: `kind`
+ * decides first (notifications arrive marked scope="dm" too), then a channel
+ * (a thread name, or scope="thread"), then a DM. */
 export function classifyBusBlock(block: Pick<NexusBlock, "kind" | "scope" | "thread">): InboxCategory {
   if (block.kind.trim().toLowerCase() === "notification") return "notification";
-  if (block.thread) return "message";
   const scope = block.scope.trim().toLowerCase();
-  if (scope === "thread" || scope === "dm") return "message";
+  if (block.thread || scope === "thread") return "channel";
+  if (scope === "dm") return "dm";
   return "notification";
 }
 
@@ -312,8 +326,10 @@ export function needsYou(item: InboxItem, reads: InboxReads | null): boolean {
 }
 
 export type InboxCounts = {
-  /** New messages (the tab's first number, the only one that pulses). */
-  messages: number;
+  /** New direct messages (the tab's first number). */
+  dms: number;
+  /** New channel posts. */
+  channels: number;
   /** New notifications (the tab's quieter number). */
   notifications: number;
   /** Messages waiting while the agent is busy. */
@@ -323,11 +339,11 @@ export type InboxCounts = {
 };
 
 export function inboxCounts(items: readonly InboxItem[], reads: InboxReads | null): InboxCounts {
-  const counts: InboxCounts = { messages: 0, notifications: 0, held: 0, failed: 0 };
+  const counts: InboxCounts = { dms: 0, channels: 0, notifications: 0, held: 0, failed: 0 };
   const fresh = freshIds(items, reads);
   for (const item of items) {
     if (item.delivery === "held") counts.held += 1;
-    else if (fresh.has(item.id)) counts[item.category === "message" ? "messages" : "notifications"] += 1;
+    else if (fresh.has(item.id)) counts[item.category === "dm" ? "dms" : item.category === "channel" ? "channels" : "notifications"] += 1;
     if (needsYou(item, reads)) counts.failed += 1;
   }
   return counts;
@@ -336,7 +352,17 @@ export function inboxCounts(items: readonly InboxItem[], reads: InboxReads | nul
 /** Nothing new and nothing held: the tab is a dim icon (a failed delivery
  * still keeps its red dot). */
 export function inboxQuiet(counts: InboxCounts): boolean {
-  return counts.messages === 0 && counts.notifications === 0 && counts.held === 0;
+  return counts.dms === 0 && counts.channels === 0 && counts.notifications === 0 && counts.held === 0;
+}
+
+/** New messages someone wrote (DMs and channel posts): only these pulse. */
+export function newPersonMessages(counts: InboxCounts): number {
+  return counts.dms + counts.channels;
+}
+
+/** A kind's new count. */
+export function countOf(counts: InboxCounts, category: InboxCategory): number {
+  return category === "dm" ? counts.dms : category === "channel" ? counts.channels : counts.notifications;
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -345,7 +371,8 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 export function inboxTabLabel(counts: InboxCounts): string {
   const parts = ["Inbox"];
   if (inboxQuiet(counts)) parts.push("nothing new");
-  if (counts.messages) parts.push(plural(counts.messages, "new message", "new messages"));
+  if (counts.dms) parts.push(plural(counts.dms, "new DM", "new DMs"));
+  if (counts.channels) parts.push(plural(counts.channels, "new channel post", "new channel posts"));
   if (counts.held) parts.push(`${counts.held} held`);
   if (counts.notifications) parts.push(plural(counts.notifications, "notification", "notifications"));
   if (counts.failed) parts.push(plural(counts.failed, "failed delivery", "failed deliveries"));
@@ -362,9 +389,14 @@ export function itemsOf(items: readonly InboxItem[], category: InboxCategory): I
     .map(({ item }) => item);
 }
 
-/** The peek: the newest few messages (held and delivered). Marks nothing. */
+/** The peek: the newest few items across the kinds (each drawn with its
+ * kind's mark). Marks nothing read. */
 export function peekItems(items: readonly InboxItem[]): InboxItem[] {
-  return itemsOf(items, "message").slice(0, INBOX_PEEK_COUNT);
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => (b.item.when - a.item.when) || (b.index - a.index))
+    .map(({ item }) => item)
+    .slice(0, INBOX_PEEK_COUNT);
 }
 
 export type InboxGroup = {
@@ -398,7 +430,7 @@ export function groupItems(
       rest = rest.filter((item) => !highlight.ids.has(item.id));
     }
   }
-  if (category === "message") {
+  if (category !== "notification") {
     const held = rest.filter((item) => item.delivery === "held");
     if (held.length) {
       groups.push({ key: "held", label: `Held, ${owner} is busy`, tone: "wait", items: held });
@@ -474,7 +506,7 @@ export function heldFor(since: number, now: number): string {
 /** Where an item came from, as a mark: "#Nexus", "DM", or the source name. */
 export function inboxPlace(item: InboxItem): { kind: "channel" | "dm" | "source"; label: string } {
   if (item.category === "notification") return { kind: "source", label: item.from };
-  if (item.thread) return { kind: "channel", label: `#${item.thread}` };
+  if (item.category === "channel") return { kind: "channel", label: item.thread ? `#${item.thread}` : "#channel" };
   return { kind: "dm", label: "DM" };
 }
 
@@ -491,15 +523,18 @@ export function firstLine(text: string, max = 160): string {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
-/** A trace's spoken summary: "trisha received 3 messages here". */
+/** A mark's spoken summary: "trisha received 2 DMs and 1 channel post here". */
 export function traceLabel(owner: string, items: readonly Pick<InboxItem, "category">[]): string {
-  const messages = items.filter((item) => item.category === "message").length;
-  const notifications = items.length - messages;
+  const dms = items.filter((item) => item.category === "dm").length;
+  const channels = items.filter((item) => item.category === "channel").length;
+  const notifications = items.length - dms - channels;
   const parts = [
-    messages ? plural(messages, "message", "messages") : null,
+    dms ? plural(dms, "DM", "DMs") : null,
+    channels ? plural(channels, "channel post", "channel posts") : null,
     notifications ? plural(notifications, "notification", "notifications") : null,
-  ].filter(Boolean);
-  return `${owner || "The agent"} received ${parts.join(" and ")} here`;
+  ].filter((part): part is string => part !== null);
+  const said = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0] ?? "nothing";
+  return `${owner || "The agent"} received ${said} here`;
 }
 
 /** Senders of a trace with how many each sent, in first-seen order. */

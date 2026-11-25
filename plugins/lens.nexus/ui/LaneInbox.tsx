@@ -28,6 +28,7 @@ import {
   Clock,
   ExternalLink,
   GitPullRequest,
+  Hash,
   Inbox,
   MapPin,
   MessageSquare,
@@ -51,6 +52,10 @@ import {
   itemTime,
   displayTime,
   freshIds,
+  countOf,
+  INBOX_CATEGORIES,
+  isPersonMessage,
+  newPersonMessages,
   inboxCountsKnown,
   itemsOf,
   needsYou,
@@ -61,6 +66,10 @@ import {
   type InboxReads,
 } from "./laneInbox";
 import "./laneInbox.css";
+
+/** The panel's tab per kind, and how an empty one reads. */
+const CATEGORY_TITLE: Record<InboxCategory, string> = { dm: "DMs", channel: "Channels", notification: "Notifications" };
+const CATEGORY_EMPTY: Record<InboxCategory, string> = { dm: "direct messages", channel: "channel posts", notification: "notifications" };
 
 /** Below this lane width the inbox takes its narrow form. */
 export const LANE_INBOX_NARROW_PX = 560;
@@ -77,7 +86,7 @@ export type LaneInboxState = {
   showingItem: boolean;
 };
 
-const CLOSED: LaneInboxState = { open: false, tab: "message", selectedId: null, traced: null, showingItem: false };
+const CLOSED: LaneInboxState = { open: false, tab: "dm", selectedId: null, traced: null, showingItem: false };
 
 /** The lane's inbox state (open, tab, selection). */
 export function useLaneInboxState() {
@@ -120,7 +129,7 @@ function SourceIcon({ item }: { item: InboxItem }) {
 function Avatar({ item, large = false }: { item: InboxItem; large?: boolean }) {
   return (
     <span className="nx-inbox-av" data-size={large ? "large" : undefined}>
-      {item.category === "message" ? (
+      {isPersonMessage(item) ? (
         <Identicon name={item.from} className="nx-inbox-identicon" />
       ) : (
         <span className="nx-inbox-src" data-danger={item.failure ? "true" : undefined}>
@@ -186,7 +195,7 @@ function Row({
       <Avatar item={item} />
       <span className="nx-inbox-main">
         <span className="nx-inbox-line">
-          <span className="nx-inbox-who">{item.category === "message" ? item.from : inboxTitle(item)}</span>
+          <span className="nx-inbox-who">{isPersonMessage(item) ? item.from : inboxTitle(item)}</span>
           <PlaceMark item={item} />
           {item.failure ? (
             <span className="nx-inbox-pill" data-tone={failed ? "danger" : undefined}>not delivered</span>
@@ -235,7 +244,7 @@ function Detail({
         <span className="nx-inbox-dmeta">
           <span className="nx-inbox-dwho">{inboxTitle(item)}</span>
           <span className="nx-inbox-dsub">
-            {item.category === "message"
+            {isPersonMessage(item)
               ? <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
               : <span className="nx-inbox-srcname">{item.from}</span>}
             {itemTime(item) !== null ? (
@@ -246,7 +255,7 @@ function Detail({
                 </time>
               </>
             ) : null}
-            {item.category === "message" ? (
+            {isPersonMessage(item) ? (
               <>
                 <span className="nx-inbox-sep" aria-hidden="true">·</span>
                 {item.delivery === "held" ? (
@@ -297,7 +306,7 @@ function Detail({
               <ExternalLink aria-hidden="true" />{narrow ? "Open" : `Open ${item.failure.to}'s lane`}
             </button>
           </>
-        ) : item.category === "message" ? (
+        ) : isPersonMessage(item) ? (
           <>
             <button type="button" className="nx-inbox-act" data-main="true" onClick={onReply}>
               <Reply aria-hidden="true" />Reply
@@ -316,7 +325,7 @@ function Detail({
         <span className="nx-inbox-fill" />
         {narrow ? null : (
           <span className="nx-inbox-keys" aria-hidden="true">
-            <kbd>↑</kbd><kbd>↓</kbd>{item.category === "message" ? <><kbd>R</kbd><kbd>O</kbd></> : null}<kbd>Esc</kbd>
+            <kbd>↑</kbd><kbd>↓</kbd>{isPersonMessage(item) ? <><kbd>R</kbd><kbd>O</kbd></> : null}<kbd>Esc</kbd>
           </span>
         )}
       </footer>
@@ -516,9 +525,11 @@ export function LaneInbox({
   const lastMessages = useRef<number | null>(null);
   useEffect(() => {
     if (!inboxCountsKnown(items, reads)) return;
-    if (lastMessages.current !== null && counts.messages > lastMessages.current) setPulse((value) => value + 1);
-    lastMessages.current = counts.messages;
-  }, [counts.messages, items, reads]);
+    // Only a new message someone wrote (a DM or a channel post) pulses.
+    const messages = newPersonMessages(counts);
+    if (lastMessages.current !== null && messages > lastMessages.current) setPulse((value) => value + 1);
+    lastMessages.current = messages;
+  }, [counts, items, reads]);
 
   const { open, tab, selectedId, traced, showingItem } = state;
   const list = useMemo(() => groupItems(items, tab, reads, owner, traced), [items, tab, reads, owner, traced]);
@@ -538,7 +549,7 @@ export function LaneInbox({
     if (peekTimer.current !== null) window.clearTimeout(peekTimer.current);
   }, []);
 
-  const openPanel = useCallback((tabName: InboxCategory = "message", id: string | null = null) => {
+  const openPanel = useCallback((tabName: InboxCategory = "dm", id: string | null = null) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPeek(false);
     setState(() => ({ open: true, tab: tabName, selectedId: id, traced: null, showingItem: false }));
@@ -672,18 +683,23 @@ export function LaneInbox({
       window.requestAnimationFrame(() => rowRefs.current.get(flat[next]!.id)?.focus());
     } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
       event.preventDefault();
-      switchTab(event.key === "ArrowRight" ? "notification" : "message");
-    } else if ((event.key === "r" || event.key === "R") && selected?.category === "message") {
+      const at = INBOX_CATEGORIES.indexOf(tab);
+      switchTab(INBOX_CATEGORIES[Math.max(0, Math.min(INBOX_CATEGORIES.length - 1, at + (event.key === "ArrowRight" ? 1 : -1)))]!);
+    } else if ((event.key === "r" || event.key === "R") && selected && isPersonMessage(selected)) {
       event.preventDefault();
       onReply(selected);
-    } else if ((event.key === "o" || event.key === "O") && selected?.category === "message") {
+    } else if ((event.key === "o" || event.key === "O") && selected && isPersonMessage(selected)) {
       event.preventDefault();
       onOpen(selected);
     }
   };
 
   const peekList = peekItems(items);
-  const messagesTotal = itemsOf(items, "message").length;
+  const totals: Record<InboxCategory, number> = {
+    dm: itemsOf(items, "dm").length,
+    channel: itemsOf(items, "channel").length,
+    notification: itemsOf(items, "notification").length,
+  };
   const notificationsTotal = itemsOf(items, "notification").length;
   // Until the viewer's read state is known no count is shown at all: every
   // item would otherwise read as new.
@@ -701,10 +717,16 @@ export function LaneInbox({
     </>
   ) : (
     <>
-      <span className="nx-inbox-seg" data-kind="messages">
+      <span className="nx-inbox-seg" data-kind="dms" title="Direct messages">
         <Inbox aria-hidden="true" />
-        {counts.messages ? <b>{counts.messages}</b> : null}
+        {counts.dms ? <b>{counts.dms}</b> : null}
       </span>
+      {counts.channels && !narrow ? (
+        <span className="nx-inbox-seg" data-kind="channels" title="Channel posts">
+          <Hash aria-hidden="true" />
+          <b>{counts.channels}</b>
+        </span>
+      ) : null}
       {counts.held ? (
         <span className="nx-inbox-seg" data-kind="held">
           <Clock aria-hidden="true" />
@@ -781,7 +803,7 @@ export function LaneInbox({
           if (event.currentTarget.matches(":focus-visible")) peekOn();
         }}
         onBlur={peekOff}
-        onClick={() => openPanel(counts.messages || !counts.notifications ? "message" : "notification")}
+        onClick={() => openPanel(INBOX_CATEGORIES.find((category) => countOf(counts, category) > 0) ?? "dm")}
       >
         {tabContent}
         {pulse ? <span key={pulse} className="nx-inbox-pulse" aria-hidden="true" /> : null}
@@ -791,14 +813,14 @@ export function LaneInbox({
           className="nx-inbox-peek"
           data-testid="nexus-inbox-peek"
           role="region"
-          aria-label="Newest messages"
+          aria-label="Newest in the inbox"
           onMouseEnter={peekOn}
           onMouseLeave={peekOff}
         >
           {peekList.length ? peekList.map((item) => (
             <Row key={item.id} item={item} reads={reads} fresh={fresh.has(item.id)} selected={false} narrow={false} now={now}
-              onSelect={() => openPanel("message", item.id)} />
-          )) : <p className="nx-inbox-empty">No messages yet.</p>}
+              onSelect={() => openPanel(item.category, item.id)} />
+          )) : <p className="nx-inbox-empty">Nothing yet.</p>}
           <div className="nx-inbox-peek-foot">
             <span className="nx-inbox-peek-n">
               <Bell aria-hidden="true" />
@@ -824,8 +846,8 @@ export function LaneInbox({
         >
           <div className="nx-inbox-head">
             <div className="nx-inbox-tabs" role="tablist" aria-label="Inbox">
-              {(["message", "notification"] as const).map((name) => {
-                const count = name === "message" ? counts.messages : counts.notifications;
+              {INBOX_CATEGORIES.map((name) => {
+                const count = countOf(counts, name);
                 return (
                   <button
                     key={name}
@@ -836,7 +858,7 @@ export function LaneInbox({
                     tabIndex={tab === name ? 0 : -1}
                     onClick={() => switchTab(name)}
                   >
-                    {name === "message" ? "Messages" : "Notifications"}
+                    {CATEGORY_TITLE[name]}
                     {count ? <span className="nx-inbox-count" data-quiet={name === "notification" ? "true" : undefined}>{count}</span> : null}
                     {name === "notification" && counts.failed ? <span className="nx-inbox-alert" aria-label={`${counts.failed} failed`} /> : null}
                   </button>
@@ -849,7 +871,7 @@ export function LaneInbox({
             </button>
           </div>
           {narrow && showingItem && selected ? null : (
-            <div className="nx-inbox-list" role="list" aria-label={tab === "message" ? "Messages" : "Notifications"}>
+            <div className="nx-inbox-list" role="list" aria-label={CATEGORY_TITLE[tab]}>
               {list.length ? list.map((group) => {
                 const rows = group.items.map((item) => (
                   <div role="listitem" key={item.id}>
@@ -883,9 +905,7 @@ export function LaneInbox({
                 );
               }) : (
                 <p className="nx-inbox-empty">
-                  {tab === "message"
-                    ? messagesTotal ? "" : `No messages for ${owner} in this lane yet.`
-                    : notificationsTotal ? "" : `No notifications for ${owner} in this lane yet.`}
+                  {totals[tab] ? "" : `No ${CATEGORY_EMPTY[tab]} for ${owner} in this lane yet.`}
                 </p>
               )}
             </div>

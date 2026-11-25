@@ -392,11 +392,13 @@ export class NexusUi {
         if (this.sessionSourceGeneration !== null) {
           this.historySourceEpoch = {};
           this.scheduleGatewayHistoryPoll();
+          // Another source generation: nothing a lane holds belongs to it.
+          // (The first generation learned is not a change.)
+          this.channelLanes.clear();
         }
         this.sessionStream.invalidateCallerCorrelations();
         this.sessionModels.invalidateCallerCorrelations();
         this.sessionSourceEpoch = {};
-        this.channelLanes.clear();
         this.pendingSessionMutations = [];
       }
       this.sessionSourceGeneration = source;

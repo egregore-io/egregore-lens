@@ -163,7 +163,7 @@ export {
   TicketChip,
 } from "@/ui/features/references/chips/kindChips";
 // Open a ticket from anywhere the way the board does (registered by the Action Board).
-export { openTicketAnywhere, type TicketOpenTarget } from "@/plugin/ticketOpenDoor";
+export { openTicketAnywhere, registerTicketOpener, type TicketOpenTarget } from "@/plugin/ticketOpenDoor";
 // Open a task (T-24) in a right-panel tab of its own.
 export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 // Actionables: everything waiting on the person for a project, one source for

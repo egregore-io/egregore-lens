@@ -23,7 +23,7 @@ import { EditorContextMenu } from "./features/menu";
 import { setLineComments, type LineComments, type LineRange } from "./features/lineComments";
 import { VimMode, type VimRecovery } from "./features/vimMode";
 import { compositionKeysStayWithTheIme } from "./features/composition";
-import { effectivePreview, effectiveVim } from "./vimSettings";
+import { effectiveVim } from "./vimSettings";
 import { EDITOR_SCOPE_ATTRIBUTE } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import {
   readExperimentalSettings,
@@ -31,7 +31,6 @@ import {
 } from "@/stores/workbench/appChrome/experimentalSettings";
 
 const readVimWanted = () => effectiveVim(readExperimentalSettings());
-const readPreviewOn = () => effectivePreview(readExperimentalSettings());
 
 // What the editor says after a failed vim load (editing always keeps working).
 const VIM_RECOVERY: Record<VimRecovery, string> = {
@@ -43,7 +42,9 @@ const VIM_RECOVERY: Record<VimRecovery, string> = {
 export default function CodeMirrorViewer({
   contents,
   editable = false,
+  dirty,
   onChange,
+  onClose,
   onCursorChange,
   onSave,
   path,
@@ -52,9 +53,11 @@ export default function CodeMirrorViewer({
 }: {
   contents: string;
   editable?: boolean;
+  dirty?: boolean;
   onChange?: (contents: string) => void;
+  onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
-  onSave?: (contents: string) => void;
+  onSave?: (contents: string) => void | Promise<void>;
   path: string;
   /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
   lineComments?: LineComments;
@@ -64,33 +67,47 @@ export default function CodeMirrorViewer({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const docRef = useRef(contents);
+  const dirtyPropRef = useRef(dirty);
+  dirtyPropRef.current = dirty;
+  const localDirtyRef = useRef(false);
   const onChangeRef = useRef(onChange);
+  const onCloseRef = useRef(onClose);
   const onCursorChangeRef = useRef(onCursorChange);
   const onSaveRef = useRef(onSave);
   const onLineRangeCommentRef = useRef(onLineRangeComment);
   onLineRangeCommentRef.current = onLineRangeComment;
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
-  // With the editor preview on, composition keys stay with the input method.
-  const previewCompartment = useMemo(() => new Compartment(), []);
   const appearanceCompartment = useMemo(() => new Compartment(), []);
   // The file's own line break. The editor always holds canonical lines;
   // this separator is applied only when text leaves it (onChange, save).
   const fileLineBreakRef = useRef("\n");
   const language = useMemo(() => languageSupport(languageForPath(path)), [path]);
-  // Vim: preview builds only, opt-in, loaded lazily; :w uses this editor's save.
-  const vimMode = useMemo(() => new VimMode(() => onSaveRef.current?.(docRef.current)), []);
+  // Vim: opt-in, loaded lazily; :w/:q/:q!/:wq/:x use this editor's own paths.
+  const vimMode = useMemo(
+    () =>
+      new VimMode({
+        save: () => {
+          localDirtyRef.current = false;
+          return onSaveRef.current?.(docRef.current);
+        },
+        close: (force?: boolean) => {
+          onCloseRef.current?.(force);
+        },
+        isDirty: () => dirtyPropRef.current ?? localDirtyRef.current,
+      }),
+    [],
+  );
   const vimWanted = useSyncExternalStore(subscribeExperimentalSettings, readVimWanted, readVimWanted);
   const vimStatus = useSyncExternalStore(vimMode.subscribe, vimMode.getStatus, vimMode.getStatus);
-  // With the preview on, the editor marks its scope so window-wide listeners
-  // let it handle its keys first (afterEditorKeyHandled).
-  const previewOn = useSyncExternalStore(subscribeExperimentalSettings, readPreviewOn, readPreviewOn);
-  const previewOnRef = useRef(previewOn);
-  previewOnRef.current = previewOn;
 
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     onCursorChangeRef.current = onCursorChange;
@@ -103,6 +120,7 @@ export default function CodeMirrorViewer({
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    localDirtyRef.current = false;
     // A new file starts with its own separator; only same-file refreshes inherit it.
     fileLineBreakRef.current = fileLineBreakFor(contents, "\n");
     const extensions: Extension[] = [
@@ -113,7 +131,7 @@ export default function CodeMirrorViewer({
           "aria-label": editable ? `Edit ${path}` : `View ${path}`,
         }),
       ]),
-      previewCompartment.of(previewOnRef.current ? compositionKeysStayWithTheIme : []),
+      compositionKeysStayWithTheIme,
       appearanceCompartment.of(
         EditorView.darkTheme.of(document.documentElement.dataset.theme !== "light"),
       ),
@@ -142,6 +160,7 @@ export default function CodeMirrorViewer({
         if (update.docChanged && !applyingExternalContentRef.current) {
           const next = serialize(update.state, fileLineBreakRef.current);
           docRef.current = next;
+          localDirtyRef.current = true;
           onChangeRef.current?.(next);
         }
         if (update.selectionSet || update.docChanged) {
@@ -155,6 +174,7 @@ export default function CodeMirrorViewer({
       if (!save || event.key.toLowerCase() !== "s") return;
       if (!event.metaKey && !event.ctrlKey) return;
       event.preventDefault();
+      localDirtyRef.current = false;
       save(docRef.current);
     };
     host.addEventListener("keydown", handleKeyDown);
@@ -178,12 +198,6 @@ export default function CodeMirrorViewer({
       view.destroy();
     };
   }, [appearanceCompartment, editableCompartment, language, path, vimMode]);
-
-  useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: previewCompartment.reconfigure(previewOn ? compositionKeysStayWithTheIme : []),
-    });
-  }, [previewCompartment, previewOn]);
 
   useEffect(() => {
     vimMode.setEditable(editable);
@@ -286,7 +300,7 @@ export default function CodeMirrorViewer({
         <div
           className="code-editor-viewer"
           ref={hostRef}
-          {...(previewOn ? { [EDITOR_SCOPE_ATTRIBUTE]: "" } : {})}
+          {...{ [EDITOR_SCOPE_ATTRIBUTE]: "" }}
         />
       </EditorContextMenu>
       {vimStatus.kind === "failed" ? (

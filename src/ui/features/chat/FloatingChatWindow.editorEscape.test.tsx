@@ -196,18 +196,20 @@ describe("composition keys never reach the host actions (preview on, vim off or 
   });
 });
 
-describe("preview off: the existing behaviour", () => {
-  it("the chat's capture listener still pre-empts the editor and closes the chat", async () => {
+describe("preview off: editor scope is always on", () => {
+  it("the editor still sees Escape first to collapse its selection before closing the chat", async () => {
     prefs(false, false);
     const { view, content } = await mount();
-    expect(content.closest("[data-lens-editor-scope]")).toBeNull();
-    const editorSaw = vi.fn();
-    content.addEventListener("keydown", editorSaw);
+    expect(content.closest("[data-lens-editor-scope]")).not.toBeNull();
     act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }));
     expect(escape(content)).toBe(false);
+    expect(view.state.selection.main.empty).toBe(true);
+    expect(closes).toBe(0);
+    expect(floatOpen()).toBe(true);
+    expect(takeover.exits).toBe(0);
+
+    escape(content);
     expect(closes).toBe(1);
-    expect(editorSaw).not.toHaveBeenCalled();
-    expect(view.state.selection.main.empty).toBe(false);
     expect(takeover.exits).toBe(0);
   });
 });

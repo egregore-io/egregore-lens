@@ -78,11 +78,13 @@ describe("task list Escape and a Lens editor", () => {
     expect(dialogOpen()).toBe(false);
   });
 
-  it("preview off: unchanged, a consumed Escape still closes the dialog", async () => {
+  it("preview off: editor scope is always on, so a consumed Escape does not close the dialog", async () => {
     const view = await mount(false, false);
+    expect(view.contentDOM.closest("[data-lens-editor-scope]")).not.toBeNull();
     act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }));
     escape(view.contentDOM);
-    expect(dialogOpen()).toBe(false);
+    expect(view.state.selection.main.empty).toBe(true);
+    expect(dialogOpen()).toBe(true);
   });
 
   it("a non-editor target: unchanged, even consumed", async () => {

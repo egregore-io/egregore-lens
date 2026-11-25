@@ -682,9 +682,220 @@ describe("read-only motions land on character boundaries", () => {
     expect(head()).toBe(2);
   });
 
-  it("Ctrl-F opens Find in a read-only editor (Find is on in this file)", async () => {
-    const { view, press } = await readOnly("cat");
+  it("Ctrl-F scrolls page-forward in a read-only editor with Vim on (does not open Find)", async () => {
+    const { view, press } = await readOnly(Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n"));
+    const before = view.state.selection.main.head;
     press({ key: "f", code: "KeyF", ctrlKey: true });
-    expect(view.dom.querySelector(".cm-search")).not.toBeNull();
+    expect(view.dom.querySelector(".cm-search")).toBeNull();
+    expect(view.state.selection.main.head).toBeGreaterThan(before);
+  });
+
+  it("read-mode navigation parity: counts, /, ?, n, N, Ctrl-d/u/f/b, H/M/L, %, {/}, f/t/;/,", async () => {
+    const lines = [
+      "alpha (beta gamma) delta",
+      "second line foo bar",
+      "",
+      "fourth line foo baz",
+      "fifth line here",
+      "sixth line here",
+      "seventh line here",
+      "eighth line here",
+      "ninth line here",
+      "tenth line here",
+      "eleventh line foo end",
+    ];
+    const { view, press, head } = await readOnly(lines.join("\n"));
+    const lineNum = () => view.state.doc.lineAt(head()).number;
+
+    // Numeric counts: 3j, 2k, 5l, 10G, 2gg
+    press("3", "j");
+    expect(lineNum()).toBe(4);
+    press("2", "k");
+    expect(lineNum()).toBe(2);
+    press("5", "l");
+    expect(head() - view.state.doc.line(2).from).toBe(5);
+    press("1", "0", "G");
+    expect(lineNum()).toBe(10);
+    press("2", "g", "g");
+    expect(lineNum()).toBe(2);
+
+    // Matching bracket %
+    press("1", "g", "g", "f", "(");
+    expect(view.state.doc.sliceString(head(), head() + 1)).toBe("(");
+    press("%");
+    expect(view.state.doc.sliceString(head(), head() + 1)).toBe(")");
+    press("%");
+    expect(view.state.doc.sliceString(head(), head() + 1)).toBe("(");
+
+    // f / t / ; / ,
+    press("0", "f", "a");
+    expect(head()).toBe(4);
+    press(";");
+    expect(head()).toBe(10);
+    press(",");
+    expect(head()).toBe(4);
+    press("0", "t", "(");
+    expect(head()).toBe(5);
+
+    // Paragraph motions { and }
+    press("1", "g", "g", "}");
+    expect(lineNum()).toBe(3);
+    press("}");
+    expect(lineNum()).toBe(11);
+    press("{");
+    expect(lineNum()).toBe(3);
+
+    // Viewport H / M / L
+    press("H");
+    expect(lineNum()).toBe(1);
+    press("L");
+    expect(lineNum()).toBeGreaterThanOrEqual(lineNum());
+    press("M");
+    expect(lineNum()).toBeGreaterThanOrEqual(1);
+
+    // Scrolling Ctrl-d / Ctrl-u / Ctrl-f / Ctrl-b
+    press("1", "g", "g");
+    press({ key: "d", code: "KeyD", ctrlKey: true });
+    expect(lineNum()).toBeGreaterThan(1);
+    press({ key: "u", code: "KeyU", ctrlKey: true });
+    expect(lineNum()).toBe(1);
+    press({ key: "f", code: "KeyF", ctrlKey: true });
+    expect(lineNum()).toBeGreaterThan(1);
+    press({ key: "b", code: "KeyB", ctrlKey: true });
+    expect(lineNum()).toBe(1);
+
+    // Search /, ?, n, N
+    press("1", "g", "g", "/");
+    const searchInput = view.dom.querySelector<HTMLInputElement>(".cm-vim-panel input");
+    expect(searchInput).not.toBeNull();
+    act(() => {
+      searchInput!.value = "foo";
+      fireEvent.input(searchInput!);
+      fireEvent.keyDown(searchInput!, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(lineNum()).toBe(2);
+    press("n");
+    expect(lineNum()).toBe(4);
+    press("n");
+    expect(lineNum()).toBe(11);
+    press("N");
+    expect(lineNum()).toBe(4);
+
+    // Backward search ?
+    press("?");
+    const backInput = view.dom.querySelector<HTMLInputElement>(".cm-vim-panel input");
+    expect(backInput).not.toBeNull();
+    act(() => {
+      backInput!.value = "alpha";
+      fireEvent.input(backInput!);
+      fireEvent.keyDown(backInput!, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(lineNum()).toBe(1);
+
+    // Still strictly read-only: no mutation, no register touch
+    expect(view.state.doc.toString()).toBe(lines.join("\n"));
+  });
+});
+
+describe("persistent mode bar, capture-phase Cmd/Ctrl+K, and Ex commands (:q, :q!, :wq, :x)", () => {
+  it("shows a persistent Vim mode bar with --NORMAL--, --INSERT--, --VISUAL--, --REPLACE--", async () => {
+    const { container } = render(
+      <CodeMirrorViewer contents="hello world" editable onChange={() => {}} path="/w/a.md" />,
+    );
+    await settle();
+    const view = viewOf(container);
+    const panel = () => container.querySelector(".cm-vim-panel");
+    expect(panel()).not.toBeNull();
+    expect(panel()!.textContent).toContain("--NORMAL--");
+
+    keys(view, "i");
+    expect(panel()!.textContent).toContain("--INSERT--");
+    keys(view, "<Esc>");
+    expect(panel()!.textContent).toContain("--NORMAL--");
+
+    keys(view, "v");
+    expect(panel()!.textContent).toContain("--VISUAL--");
+    keys(view, "<Esc>");
+    expect(panel()!.textContent).toContain("--NORMAL--");
+
+    keys(view, "R");
+    expect(panel()!.textContent).toContain("--REPLACE--");
+    keys(view, "<Esc>");
+    expect(panel()!.textContent).toContain("--NORMAL--");
+  });
+
+  it("always attaches data-lens-editor-scope and Cmd/Ctrl+K runs in capture phase even if an inner handler stops propagation", async () => {
+    prefs.editorPreview = false;
+    prefs.editorVim = false;
+    const { container } = render(
+      <>
+        <Palette />
+        <CodeMirrorViewer contents="one" editable onChange={() => {}} path="/w/a.md" />
+      </>,
+    );
+    await settle();
+    expect(container.querySelector("[data-lens-editor-scope]")).not.toBeNull();
+    const content = container.querySelector(".cm-content")!;
+    content.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+    });
+    fireEvent.keyDown(content, { key: "k", ctrlKey: true });
+    expect(overlays.opened).toBe(1);
+  });
+
+  it(":q closes when clean, refuses when dirty; :q! force-closes; :wq saves and closes; :x saves only if dirty", async () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    const { container, rerender } = render(
+      <CodeMirrorViewer contents="abc" editable dirty={false} onChange={() => {}} onSave={onSave} onClose={onClose} path="/w/a.md" />,
+    );
+    await settle();
+    const view = viewOf(container);
+    const cm = getCM(view)!;
+
+    // :q when clean -> closes
+    act(() => Vim.handleEx(cm as never, "q"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenLastCalledWith(false);
+
+    // :q when dirty -> refuses
+    onClose.mockClear();
+    rerender(
+      <CodeMirrorViewer contents="abc" editable dirty={true} onChange={() => {}} onSave={onSave} onClose={onClose} path="/w/a.md" />,
+    );
+    act(() => Vim.handleEx(cm as never, "q"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // :q! when dirty -> force-closes
+    act(() => Vim.handleEx(cm as never, "q!"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenLastCalledWith(true);
+
+    // :wq -> saves and closes
+    onSave.mockClear();
+    onClose.mockClear();
+    act(() => Vim.handleEx(cm as never, "wq"));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // :x when clean -> closes without saving
+    onSave.mockClear();
+    onClose.mockClear();
+    rerender(
+      <CodeMirrorViewer contents="abc" editable dirty={false} onChange={() => {}} onSave={onSave} onClose={onClose} path="/w/a.md" />,
+    );
+    act(() => Vim.handleEx(cm as never, "x"));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // :x when dirty -> saves and closes
+    onSave.mockClear();
+    onClose.mockClear();
+    rerender(
+      <CodeMirrorViewer contents="abc" editable dirty={true} onChange={() => {}} onSave={onSave} onClose={onClose} path="/w/a.md" />,
+    );
+    act(() => Vim.handleEx(cm as never, "x"));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

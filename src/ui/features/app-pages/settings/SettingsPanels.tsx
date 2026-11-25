@@ -18,6 +18,15 @@ export function ExperimentalPage() {
           }
         />
       </SettingsGroup>
+      <SettingsGroup title="Editor">
+        <ToggleRow
+          label="Vim keys in the editor"
+          hint='Modal Vim keybindings in the editor. The system clipboard registers ("+ and "*) are not available.'
+          checked={experimental.editorVim}
+          testid="editor-vim-switch"
+          onChange={(editorVim) => updateExperimental({ editorVim })}
+        />
+      </SettingsGroup>
       {PREVIEW_BUILD ? (
         <SettingsGroup title="Editor preview">
           <ToggleRow
@@ -26,14 +35,6 @@ export function ExperimentalPage() {
             checked={experimental.editorPreview}
             testid="editor-preview-switch"
             onChange={(editorPreview) => updateExperimental({ editorPreview })}
-          />
-          <ToggleRow
-            label="Vim keys in the editor"
-            hint='Needs editor preview features. The system clipboard registers ("+ and "*) are not available.'
-            checked={experimental.editorVim}
-            disabled={!experimental.editorPreview}
-            testid="editor-vim-switch"
-            onChange={(editorVim) => updateExperimental({ editorVim })}
           />
         </SettingsGroup>
       ) : null}

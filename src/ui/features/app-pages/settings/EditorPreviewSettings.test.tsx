@@ -40,24 +40,26 @@ afterEach(() => {
 
 const page = () => render(<ExperimentalPage />);
 
-describe("editor preview settings", () => {
-  it("a preview build offers both switches, named and off, and Vim needs editor preview first", () => {
+describe("editor settings", () => {
+  it("a preview build offers Vim keys enabled independently of editor preview", () => {
     page();
     const preview = screen.getByRole("switch", { name: "Editor preview features" });
     const vim = screen.getByRole("switch", { name: "Vim keys in the editor" });
     expect(preview.getAttribute("aria-checked")).toBe("false");
     expect(vim.getAttribute("aria-checked")).toBe("false");
-    expect((vim as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(preview);
-    expect(screen.getByRole("switch", { name: "Editor preview features" }).getAttribute("aria-checked")).toBe("true");
-    expect((screen.getByRole("switch", { name: "Vim keys in the editor" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((vim as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(vim);
+    expect(screen.getByRole("switch", { name: "Vim keys in the editor" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("a release build shows no editor preview switches", () => {
+  it("a release build hides editor preview but keeps Vim keys in the editor available and enabled", () => {
     flavor.preview = false;
     page();
     expect(screen.queryByRole("switch", { name: "Editor preview features" })).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Vim keys in the editor" })).toBeNull();
-    expect(screen.queryByText("Vim keys in the editor")).toBeNull();
+    const vim = screen.getByRole("switch", { name: "Vim keys in the editor" });
+    expect(vim.getAttribute("aria-checked")).toBe("false");
+    expect((vim as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(vim);
+    expect(screen.getByRole("switch", { name: "Vim keys in the editor" }).getAttribute("aria-checked")).toBe("true");
   });
 });

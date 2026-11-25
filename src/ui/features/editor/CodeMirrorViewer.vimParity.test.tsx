@@ -3,7 +3,7 @@
 // the real vim library, for every item jsdom can run. Items that need layout
 // (H M L, scrolling), a desktop (IME), or a host change are recorded as open
 // in .superpowers/sdd/2026-11-21-editor-step1-plan/a3-wiring-evidence-2.md.
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, type SelectionRange } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -238,19 +238,23 @@ describe("text objects", () => {
   }
 });
 
-describe("known gaps (the library differs from vim; each is for the kernel reviewer to accept or fix in vim.ts)", () => {
-  // Vim's a" takes the white space after the closing quote; the library
-  // leaves it ("last  end"). Marked to fail: it turns red once fixed.
-  it.fails('da" also removes the space after the quote', async () => {
+describe("quote text objects (around-quote whitespace parity)", () => {
+  it('da" also removes the space after the quote', async () => {
     const { view, cm } = await editor('last "quoted text" end', 0, 7);
     press(cm, 'da"');
     expect(text(view)).toBe("last end");
   });
 
-  it('control: what da" actually leaves (a named preview limitation, not parity)', async () => {
-    const { view, cm } = await editor('last "quoted text" end', 0, 7);
+  it('da" removes leading space when there is no trailing space', async () => {
+    const { view, cm } = await editor('last "quoted text"', 0, 7);
     press(cm, 'da"');
-    expect(text(view)).toBe("last  end");
+    expect(text(view)).toBe("last");
+  });
+
+  it("da' also removes trailing space after single quotes", async () => {
+    const { view, cm } = await editor("last 'quoted text' end", 0, 7);
+    press(cm, "da'");
+    expect(text(view)).toBe("last end");
   });
 });
 
@@ -411,5 +415,55 @@ describe("vim with the Find panel open", () => {
     press(cm, "x");
     expect(text(view)).toBe("bc");
     expect(searchPanelOpen(view.state)).toBe(true);
+  });
+
+  it("Escape ordering: Insert -> Normal first while Find stays open, then Escape closes Find", async () => {
+    const { view, cm } = await editor("alpha beta");
+    act(() => {
+      openSearchPanel(view);
+    });
+    expect(searchPanelOpen(view.state)).toBe(true);
+    press(cm, "i");
+    expect(mode(cm).insertMode).toBe(true);
+    // First Escape in the editor exits Insert mode; Find stays open.
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Escape", code: "Escape" });
+    });
+    expect(mode(cm).insertMode).toBe(false);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    // Next Escape in Normal mode closes Find.
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Escape", code: "Escape" });
+    });
+    expect(searchPanelOpen(view.state)).toBe(false);
+  });
+});
+
+describe("Visual mode with EditorContextMenu", () => {
+  it("right-clicking a Visual-mode selection enables Copy/Cut and acts on the selected text", async () => {
+    let copied = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async (t: string) => { copied = t; }),
+        readText: vi.fn(async () => copied),
+      },
+    });
+    const { view, cm } = await editor("hello world");
+    // Visual select "hello" (indices 0..5)
+    press(cm, "vllll");
+    expect(mode(cm).visualMode).toBe(true);
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("hello");
+
+    vi.spyOn(view, "posAtCoords").mockImplementation(() => view.state.selection.main.from);
+    act(() => {
+      fireEvent.contextMenu(view.contentDOM, { clientX: 5, clientY: 5, button: 2 });
+    });
+    const copyItem = screen.getByRole("menuitem", { name: "Copy" });
+    expect(copyItem.hasAttribute("data-disabled")).toBe(false);
+    await act(async () => {
+      fireEvent.click(copyItem);
+    });
+    expect(copied).toBe("hello");
   });
 });

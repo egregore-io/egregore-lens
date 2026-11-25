@@ -93,12 +93,13 @@ describe("rail Ctrl-B and a Lens editor", () => {
     expect(rail.steps).toEqual(["spine"]);
   });
 
-  it("preview off: unchanged, even for a consumed Ctrl-B", async () => {
+  it("preview off: editor scope is always on, so an editor-consumed Ctrl-B does not step the rail", async () => {
     prefs(false, false);
     const view = await mount();
+    expect(view.contentDOM.closest("[data-lens-editor-scope]")).not.toBeNull();
     consumeCtrlB(view.contentDOM);
-    ctrlB(view.contentDOM);
-    expect(rail.steps).toEqual(["spine"]);
+    expect(ctrlB(view.contentDOM)).toBe(false);
+    expect(rail.steps).toEqual([]);
   });
 
   it("a non-editor target: unchanged, even consumed", async () => {

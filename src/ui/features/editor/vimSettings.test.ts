@@ -7,7 +7,7 @@ import {
 } from "@/stores/workbench/appChrome/experimentalSettings";
 import { effectiveVim } from "./vimSettings";
 
-describe("vim is preview-only and opt-in", () => {
+describe("vim is a graduated, opt-in editor preference", () => {
   it("both preferences are off by default", () => {
     expect(DEFAULT_EXPERIMENTAL_SETTINGS.editorPreview).toBe(false);
     expect(DEFAULT_EXPERIMENTAL_SETTINGS.editorVim).toBe(false);
@@ -15,17 +15,17 @@ describe("vim is preview-only and opt-in", () => {
     expect(normalizeExperimentalSettings({ editorVim: "yes" }).editorVim).toBe(false);
   });
 
-  it("vim is on only in a preview build with both preferences on", () => {
-    const on = { ...DEFAULT_EXPERIMENTAL_SETTINGS, editorPreview: true, editorVim: true };
-    expect(effectiveVim(on, true)).toBe(true);
-    expect(effectiveVim({ ...on, editorPreview: false }, true)).toBe(false);
-    expect(effectiveVim({ ...on, editorVim: false }, true)).toBe(false);
+  it("vim is controlled solely by editorVim, independent of editorPreview and build flavor", () => {
+    expect(effectiveVim({ ...DEFAULT_EXPERIMENTAL_SETTINGS, editorPreview: false, editorVim: true })).toBe(true);
+    expect(effectiveVim({ ...DEFAULT_EXPERIMENTAL_SETTINGS, editorPreview: true, editorVim: true })).toBe(true);
+    expect(effectiveVim({ ...DEFAULT_EXPERIMENTAL_SETTINGS, editorPreview: true, editorVim: false })).toBe(false);
+    expect(effectiveVim({ ...DEFAULT_EXPERIMENTAL_SETTINGS, editorPreview: false, editorVim: false })).toBe(false);
   });
 
-  it("a release build ignores even stored true values", () => {
-    const stored = normalizeExperimentalSettings({ editorPreview: true, editorVim: true });
-    expect(stored.editorPreview && stored.editorVim).toBe(true);
-    expect(effectiveVim(stored, false)).toBe(false);
+  it("persisted editorVim=true stays active in release builds without editorPreview", () => {
+    const stored = normalizeExperimentalSettings({ editorPreview: false, editorVim: true });
+    expect(stored.editorVim).toBe(true);
+    expect(effectiveVim(stored)).toBe(true);
   });
 });
 

@@ -49,6 +49,20 @@ describe("CodeMirrorViewer theme contract", () => {
       );
     });
   });
+
+  it("themes Vim panel, input, fat cursor, and status banner with Lens CSS tokens", () => {
+    render(<CodeMirrorViewer contents="const x = 1;" path="/repo/theme.ts" />);
+    const allRules = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .map((rule) => rule.cssText ?? "");
+    const findRule = (needle: string) => allRules.find((r) => r.includes(needle)) ?? "";
+
+    expect(findRule(".cm-vim-panel")).toContain("var(--lens-");
+    expect(findRule(".cm-vim-panel input")).toContain("var(--lens-");
+    expect(findRule(".cm-fat-cursor")).toContain("var(--lens-");
+    expect(findRule(".cm-fat-cursor")).not.toContain("#ff9696");
+    expect(findRule(".code-editor-vim-status")).toContain("var(--lens-");
+  });
 });
 
 function ruleForText(container: HTMLElement, text: string): string {

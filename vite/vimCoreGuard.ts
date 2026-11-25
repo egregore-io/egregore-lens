@@ -35,13 +35,13 @@ type Resolver = {
 //    requested (the user opted in, or a direct request), the install and the
 //    adapter -> core path Vite serves are verified first; if they fail, the
 //    request gets a refusal module. A tree without vim still serves the editor.
-//  - Preview production build (it emits the lazy vim chunk even with both
-//    preferences off): strict. The install and the adapter -> core path are
-//    verified before bundling, and the bundle must keep vim out of the initial
-//    graph with the approved core in its lazy chunk.
-//  - Release build: no vim module may be in the bundle at all.
-export function vimCoreGuard(options: { root: string; previewBuild: boolean }): Plugin {
-  const { root, previewBuild } = options;
+//  - Production build (default previewBuild = true): strict. The install and
+//    the adapter -> core path are verified before bundling, and the bundle must
+//    keep vim out of the initial graph with the approved core in its lazy chunk.
+//  - Explicitly opted-out build (previewBuild = false): no vim module may be in
+//    the bundle at all.
+export function vimCoreGuard(options: { root: string; previewBuild?: boolean }): Plugin {
+  const { root, previewBuild = true } = options;
   let command: "serve" | "build" = "build";
   let adapterDir = "";
   let coreDir = "";

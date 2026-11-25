@@ -893,8 +893,14 @@ export function ProjectCodingSurface({
                   key={activeEditorPath}
                   contents={activeEditorContents}
                   editable={!activeEditorLocked}
+                  dirty={dirty}
                   path={activeEditorPath}
                   onChange={updateActiveDraft}
+                  onClose={
+                    activeTabKind === "file" && activeFilePath
+                      ? () => closeFileTab(activeFilePath)
+                      : undefined
+                  }
                   onCursorChange={setCursorPosition}
                   onSave={save}
                 />

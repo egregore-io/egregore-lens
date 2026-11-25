@@ -9,7 +9,7 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useSyncExternalStore, type RefObject } from "react";
-import { ArrowRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
@@ -80,6 +80,11 @@ function Foot({ actions, pinned, pinRef, onPin }: Omit<CardProps, "target">) {
         {actions.open ? (
           <button type="button" className="lens-peek-btn" onClick={actions.open}>
             <ArrowRight aria-hidden="true" strokeWidth={1.75} />Open
+          </button>
+        ) : null}
+        {actions.source ? (
+          <button type="button" className="lens-peek-btn" onClick={actions.source}>
+            <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to source
           </button>
         ) : null}
         {actions.copy ? (
@@ -233,6 +238,20 @@ function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
 }
 
 function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDecision }) {
+  return (
+    <>
+      <DecisionRows decision={decision} />
+      <Foot {...props} />
+    </>
+  );
+}
+
+/** A decision's recorded state in the reference overlay: the peek's rows, no foot. */
+export function DecisionSummary({ decision }: { decision: ActionDecision }) {
+  return <div className="lens-refoverlay-summary"><DecisionRows decision={decision} /></div>;
+}
+
+function DecisionRows({ decision }: { decision: ActionDecision }) {
   const { state, answer } = decision;
   const stateLabel =
     state === "decided" ? <span className="lens-peek-state lens-peek-st-done">Decided</span>
@@ -294,7 +313,6 @@ function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDeci
         </div>
       </div>
       {body}
-      <Foot {...props} />
     </>
   );
 }

@@ -265,6 +265,7 @@ function bindReferenceKinds(
           confirm: (token, entry, scope) => (live() ? owner.confirm(token, entry, ownScope(scope)) : null),
           ...(owner.subscribe ? { subscribe: owner.subscribe } : {}),
           ...(owner.peek ? { peek: (token, entry, scope, signal) => (live() ? owner.peek!(token, entry, ownScope(scope), signal) : null) } : {}),
+          ...(owner.context ? { context: (token, entry, scope, signal) => (live() ? owner.context!(token, entry, ownScope(scope), signal) : null) } : {}),
         },
         open: (params, entry) => {
           const plain = live() ? plainParams(params) : null;
@@ -812,12 +813,13 @@ function buildCtx(
         // Read once into a plain owner; the plugin's object is not read again.
         let owner: ScopedReferenceProvider | null = null;
         try {
-          const { index, confirm, subscribe, peek } = rawOwner;
+          const { index, confirm, subscribe, peek, context } = rawOwner;
           if (
             typeof index === "function" &&
             typeof confirm === "function" &&
             (subscribe === undefined || typeof subscribe === "function") &&
-            (peek === undefined || typeof peek === "function")
+            (peek === undefined || typeof peek === "function") &&
+            (context === undefined || typeof context === "function")
           ) {
             owner = {
               index: (scope) => index.call(rawOwner, scope),
@@ -825,6 +827,8 @@ function buildCtx(
               ...(subscribe ? { subscribe: (listener: () => void) => subscribe.call(rawOwner, listener) } : {}),
               // The hover peek (read-only, plain data the host cleans and draws as text).
               ...(peek ? { peek: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => peek.call(rawOwner, token, entry, scope, signal) } : {}),
+              // A message's overlay context (read-only, plain data the host cleans).
+              ...(context ? { context: (token: string, entry: ScopedReferenceEntry, scope: ReferenceScope, signal: AbortSignal) => context.call(rawOwner, token, entry, scope, signal) } : {}),
             };
           }
         } catch {

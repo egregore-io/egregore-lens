@@ -886,3 +886,145 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-peek-st-done { color: var(--lens-good); }
 .lens-peek-st-cancel { color: var(--lens-text-faint); }
 .lens-peek-st-wait { color: var(--lens-warning); }
+
+/* A chip in text carries its peek and its right-click menu on an inline
+   wrapper (no box of its own: the line is laid out as before). */
+.lens-peek-anchor[data-anchor="text"] {
+  display: inline;
+}
+
+.lens-peek-anchor[data-state="open"] > .lens-refchip {
+  filter: brightness(1.35);
+}
+
+:root[data-theme="light"] .lens-peek-anchor[data-state="open"] > .lens-refchip {
+  filter: brightness(0.94);
+}
+
+/* ---- the reference overlay (the ticket pop-up's shape, shared by decisions
+   and messages) ---- */
+.lens-refoverlay-layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--lens-z-popover);
+  display: grid;
+  place-items: start center;
+  padding: 8vh 16px 16px;
+  background: color-mix(in srgb, var(--lens-bg-primary) 62%, transparent);
+}
+
+.lens-refoverlay {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100%);
+  max-height: 80vh;
+  overflow: hidden;
+  border: 1px solid var(--lens-border-strong);
+  border-radius: var(--lens-radius-xl);
+  background: var(--lens-bg-secondary);
+  box-shadow: var(--lens-shadow-popover);
+  color: var(--lens-text-secondary);
+  outline: none;
+}
+
+.lens-refoverlay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 8px 8px 14px;
+  border-bottom: 1px solid var(--lens-border-default);
+}
+
+.lens-refoverlay-mark {
+  display: inline-flex;
+  flex: none;
+  color: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
+}
+
+.lens-refoverlay-mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.lens-refoverlay-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lens-text-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-refoverlay-glyph {
+  width: 15px;
+  height: 15px;
+}
+
+.lens-refoverlay-body {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 14px;
+}
+
+.lens-refoverlay-note {
+  margin: 4px 0;
+  color: var(--lens-text-muted);
+}
+
+.lens-refoverlay-messages {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lens-refoverlay-message {
+  display: flex;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--lens-radius-control);
+}
+
+.lens-refoverlay-message[data-focus="true"] {
+  background: var(--lens-accent-faint);
+  box-shadow: inset 2px 0 0 var(--lens-accent);
+}
+
+.lens-refoverlay-avatar svg {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--lens-radius-md);
+}
+
+.lens-refoverlay-message-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lens-refoverlay-message-head {
+  display: flex;
+  gap: 8px;
+  color: var(--lens-text-primary);
+}
+
+.lens-refoverlay-when {
+  margin-left: auto;
+  color: var(--lens-text-muted);
+  font-family: var(--lens-font-mono);
+  font-size: 12px;
+}
+
+.lens-refoverlay-message-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.lens-refoverlay-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}

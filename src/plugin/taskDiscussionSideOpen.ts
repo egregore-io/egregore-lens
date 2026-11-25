@@ -40,7 +40,10 @@ export function useOpenTaskTabOptional(): ((taskRef: string) => void) | null {
 
 /** The same door without a hook (a reference opened from any surface that has the layout). */
 export function openTaskTab(layout: LayoutPort, taskRef: string): void {
-  openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef });
+  // A ticket opens as a tab of the right rail, never a bottom or side split of
+  // the surface it was clicked in (Earl 2026-11-25, T-129 opened under the
+  // dashboard from a channel in the rail).
+  openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef }, { rail: true });
 }
 
 export function openTaskDiscussionSide(
@@ -48,6 +51,7 @@ export function openTaskDiscussionSide(
   extensionId: string,
   surfaceId: string,
   params: Readonly<Record<string, unknown>>,
+  options: Readonly<{ rail?: boolean }> = {},
 ) {
   const refs = taskDiscussionRefs(params);
   if (!refs) throw new Error("Invalid task discussion address");
@@ -73,7 +77,9 @@ export function openTaskDiscussionSide(
   const originSurface = state.surfaces[origin];
   const originRegion = originSurface?.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID
     ? findSurfaceRegion(state, origin) : null;
-  const destination = originRegion === "right" ? "bottom" : "right";
+  // A comment discussion opened from the rail goes below it (its draft stays
+  // mounted); a ticket always goes to the rail itself.
+  const destination = options.rail || originRegion !== "right" ? "right" : "bottom";
   const existing = state.surfaces[id];
   const region = existing && state.regions[existing.regionAffinity];
   if (region && region.mode !== "open" && region.id !== "main" && region.id !== "left") {
@@ -88,7 +94,10 @@ export function openTaskDiscussionSide(
   }
   if (region) {
     const originLeaf = originRegion === region.id ? findLeaf(region.tree, origin) : null;
-    if (region.id === "main" || (originLeaf && originLeaf === findLeaf(region.tree, id))) {
+    if (options.rail) {
+      // Already somewhere else (the main region, below the rail): back to the rail.
+      if (region.id !== "right") layout.moveSurface(id, "right");
+    } else if (region.id === "main" || (originLeaf && originLeaf === findLeaf(region.tree, id))) {
       // Only one tab in a leaf stays mounted. Rehome the existing task so
       // refocusing it can keep the initiating side chat and its draft alive.
       layout.moveSurface(id, destination);

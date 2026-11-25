@@ -27,7 +27,7 @@ type StoreView = {
     name: string,
     limit?: number,
     expectedGatewayUrl?: string,
-  ): Promise<readonly { from: string; when: number; summary: string | null; body: string }[]>;
+  ): Promise<readonly { messageId?: string | null; from: string; when: number; summary: string | null; body: string }[]>;
 };
 
 /** A loaded message; `from`, `when` and `text` feed its hover peek (sender, when, first lines). */
@@ -441,6 +441,39 @@ export function createNexusReferenceOwners(deps: {
       return { mode: row.mode, target: row.target, focusMessage: row.messageId, focusLanding: landing };
     },
     subscribe: subscribeAll,
+    // The overlay: the message with up to three before and after it, in its
+    // channel (the existing thread_history read); a DM, or one not in the
+    // channel's recent history, shows the message alone.
+    async context(token, entry, scope, signal) {
+      const built = loaded(scope);
+      if (!built || built.entries.get(token)?.id !== entry.id) return null;
+      const row = messages.forGateway(built.gateway).get(entry.id);
+      const read = row ? null : readMessageOf(built.gateway, entry.id);
+      const thread = row ? (row.mode === "thread" ? row.target : null) : read?.thread || null;
+      const where = thread ? `&${thread}` : `DM with ${row?.target ?? read?.from ?? "someone"}`;
+      const alone = row?.from && row.text
+        ? [{ from: row.from, when: row.when ?? null, text: row.text, focus: true }]
+        : read?.body ? [{ from: read.from || "someone", when: read.createdAt ?? null, text: read.body.slice(0, PEEK_TEXT), focus: true }] : [];
+      if (!thread || !store.threadHistory) return alone.length ? { where, messages: alone } : null;
+      let history: readonly { messageId?: string | null; from: string; when: number; summary: string | null; body: string }[] = [];
+      try {
+        history = await store.threadHistory(thread, 60, built.gateway);
+      } catch {
+        history = [];
+      }
+      if (signal.aborted) return null;
+      const at = history.findIndex((item) => item.messageId === entry.id);
+      if (at < 0) return alone.length ? { where, messages: alone } : null;
+      return {
+        where,
+        messages: history.slice(Math.max(0, at - 3), at + 4).map((item, index, shown) => ({
+          from: item.from,
+          when: item.when,
+          text: (item.body || item.summary || "").slice(0, PEEK_TEXT),
+          focus: shown[index] === history[at],
+        })),
+      };
+    },
     // The hover peek: who sent it, where, and its first lines, as the conversation loaded it.
     peek(token, entry, scope): ReferencePeekData | null {
       const built = loaded(scope);

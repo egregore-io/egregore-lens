@@ -5,10 +5,12 @@
 import type { MouseEvent, ReactElement } from "react";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
-import { requestPaneActivation } from "@/ui/workbench/routing";
 import { openExternalEditor } from "@/runtime/implementations/tauriCommands";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { goToSource, openFileInApp, type SourceTarget } from "./referenceSource";
+import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
+import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
+import { toast } from "@/stores/toasts";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import {
   openReference,
@@ -50,6 +52,43 @@ function clickOnly(open: () => void) {
   };
 }
 
+/**
+ * The right-click menu every reference has (Earl: "rightclicking it then go
+ * to source should go to it"): Go to source, Open in overlay where the kind
+ * has one, Open in right rail for a ticket, Copy link and Copy id or path.
+ * The menu key and Shift+F10 open it from the keyboard (the platform's
+ * context-menu event on the focused chip).
+ */
+function ReferenceMenu({ source, overlay, rail, link, id, idLabel = "Copy id", children }: {
+  source: SourceTarget | null;
+  overlay?: OverlayTarget;
+  rail?: string;
+  link: string;
+  id: string;
+  idLabel?: string;
+  children: ReactElement;
+}) {
+  const context = useOpenContext();
+  const inside = useInsidePeek();
+  if (inside) return children;
+  const copy = (text: string) => {
+    void navigator.clipboard?.writeText(text).catch((error: unknown) => toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` }));
+  };
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent>
+        {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>Go to source</ContextMenuItem> : null}
+        {overlay ? <ContextMenuItem onSelect={() => void openReferenceOverlay(overlay)}>Open in overlay</ContextMenuItem> : null}
+        {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>
+        <ContextMenuItem onSelect={() => copy(id)}>{idLabel}</ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}
+
 // ---- ticket ----------------------------------------------------------------
 
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
@@ -63,15 +102,20 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         : stage === "cancelled" ? "cancelled"
           : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "ticket", text: written, value: alias, alias };
+  // A click opens the ticket over the window (Earl: "Modal overlay"); where no
+  // overlay is mounted, the right rail. Never a split.
   const open = () => {
-    openReference(reference, context);
+    if (!openReferenceOverlay({ kind: "ticket", alias })) openReference(reference, context);
   };
+  const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
       target={{ kind: "ticket", alias }}
-      actions={{ place: task?.project ? `${task.project} · Action Board` : "Action Board", open, copy: written }}
+      actions={{ place: "Overlay", open, copy: written, source: () => void goToSource(source, context) }}
       label={`${alias} preview`}
+      anchor="text"
     >
+      <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
       <ReferenceChip
         kind="ticket"
         written={written}
@@ -83,6 +127,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         className="lens-ref-link"
         onClick={clickOnly(open)}
       />
+      </ReferenceMenu>
     </ReferencePeek>
   );
 }
@@ -98,11 +143,14 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
       : decision?.state === "withdrawn" ? "withdrawn"
         : state?.status === "loading" ? "loading" : null;
   const reference: Reference = { kind: "decision", text: written, value: alias, alias };
+  // A click opens its card over the window (answerable there); else its Decisions tab.
   const open = () => {
-    openReference(reference, context);
+    if (!openReferenceOverlay({ kind: "decision", alias })) openReference(reference, context);
   };
+  const source: SourceTarget = { kind: "decision", alias };
   return (
-    <ReferencePeek target={{ kind: "decision", alias }} actions={{ place: "Decisions", open, copy: written }} label={`${alias} preview`}>
+    <ReferencePeek target={{ kind: "decision", alias }} actions={{ place: "Overlay", open, copy: written, source: () => void goToSource(source, context) }} label={`${alias} preview`} anchor="text">
+      <ReferenceMenu source={source} overlay={{ kind: "decision", alias }} link={written} id={alias}>
       <ReferenceChip
         kind="decision"
         written={written}
@@ -114,6 +162,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
         className="lens-ref-link"
         onClick={clickOnly(open)}
       />
+      </ReferenceMenu>
     </ReferencePeek>
   );
 }
@@ -127,10 +176,7 @@ export function openFileExternally(path: string): void {
   });
 }
 
-export function openFileInApp(path: string): void {
-  requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
-  requestExplorerFileOpen(path);
-}
+export { openFileInApp } from "./referenceSource";
 
 /**
  * A local file: its name (and telling folder), a type mark, `:line` when one
@@ -170,7 +216,9 @@ export function FileChip({
         : { place: line ? `Files, line ${line}` : "Files", open, copy: written, extra: { label: "External", run: () => openFileExternally(path) } }}
       label={`${path} preview`}
       pinnable={!missing}
+      anchor="text"
     >
+      <ReferenceMenu source={missing ? null : { kind: "file", path, ...(line ? { line } : {}) }} link={written} id={path} idLabel="Copy path">
       <ReferenceChip
         as="a"
         kind="file"
@@ -196,6 +244,7 @@ export function FileChip({
           open();
         }}
       />
+      </ReferenceMenu>
     </ReferencePeek>
   );
 }
@@ -212,7 +261,13 @@ export function ScopedChip({
   scope: ReferenceScope | null;
 }) {
   const style = scopedReferenceStyle(reference.kind) ?? "link";
+  const context = useOpenContext();
+  const overlay: OverlayTarget | undefined = style === "link" ? { kind: "message", reference, entry, scope } : undefined;
+  const source: SourceTarget = { kind: "scoped", reference, entry, scope };
+  // A channel opens the channel, an agent its lane; a message opens over the
+  // window with the messages around it (else where it was said).
   const open = () => {
+    if (overlay && openReferenceOverlay(overlay)) return;
     openScopedReference(reference, entry, scope);
   };
   const name = reference.value;
@@ -222,7 +277,8 @@ export function ScopedChip({
       : style === "channel" ? `&${name}`
         : `${entry.label.replace(/^#\s*/, "&").replace(/^✉\s*/, "DM with ")}, at the message`;
   return (
-    <ReferencePeek target={{ kind: "scoped", style, reference, entry, scope }} actions={{ place, open, copy: reference.text }} label={`${reference.text} preview`}>
+    <ReferencePeek target={{ kind: "scoped", style, reference, entry, scope }} actions={{ place: overlay ? "Overlay" : place, open, copy: reference.text, source: () => void goToSource(source, context) }} label={`${reference.text} preview`} anchor="text">
+      <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
       <ReferenceChip
         kind={style === "agent" ? "agent" : style === "channel" ? "channel" : "link"}
         written={reference.text}
@@ -232,6 +288,7 @@ export function ScopedChip({
         className="lens-ref-link"
         onClick={clickOnly(open)}
       />
+      </ReferenceMenu>
     </ReferencePeek>
   );
 }
@@ -287,7 +344,9 @@ export function PeekFor({
   if (ticket) {
     const reference: Reference = { kind: "ticket", text: ticket, value: ticket, alias: ticket };
     return (
-      <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }} actions={{ place: "Action Board", open: () => void openReference(reference, context), copy: ticket }} label={`${ticket} preview`}>
+      <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
+        actions={{ place: "Overlay", open: () => { if (!openReferenceOverlay({ kind: "ticket", alias: ticket })) openReference(reference, context); }, copy: ticket, source: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
+        label={`${ticket} preview`}>
         {children}
       </ReferencePeek>
     );
@@ -295,7 +354,9 @@ export function PeekFor({
   if (decision) {
     const reference: Reference = { kind: "decision", text: decision, value: decision, alias: decision };
     return (
-      <ReferencePeek anchor={anchor} target={{ kind: "decision", alias: decision }} actions={{ place: "Decisions", open: () => void openReference(reference, context), copy: decision }} label={`${decision} preview`}>
+      <ReferencePeek anchor={anchor} target={{ kind: "decision", alias: decision }}
+        actions={{ place: "Overlay", open: () => { if (!openReferenceOverlay({ kind: "decision", alias: decision })) openReference(reference, context); }, copy: decision, source: () => void goToSource({ kind: "decision", alias: decision }, context) }}
+        label={`${decision} preview`}>
         {children}
       </ReferencePeek>
     );

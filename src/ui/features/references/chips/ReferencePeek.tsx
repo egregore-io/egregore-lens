@@ -62,6 +62,8 @@ export type PeekActions = {
   copy?: string;
   /** One more pinned action of this kind (a file's "External": its external editor). */
   extra?: { label: string; run: () => void };
+  /** Where the thing lives (the same "Go to source" as its right-click menu). */
+  source?: () => void;
 };
 
 /**
@@ -87,7 +89,7 @@ export function ReferencePeek({
    * button): the peek anchors on a wrapper around it, inline (a chip or
    * button) or as a full-width row, so both popups place correctly.
    */
-  anchor?: "inline" | "row";
+  anchor?: "inline" | "row" | "text";
   /** False for something unavailable: its peek offers nothing, so it cannot be pinned either. */
   pinnable?: boolean;
 }) {

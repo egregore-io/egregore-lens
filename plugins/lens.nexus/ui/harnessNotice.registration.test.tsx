@@ -10,6 +10,9 @@ import {
 } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import plugin from "./index";
+import { rowInboxItems } from "./laneInbox";
+import { NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
+import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
 import type { PluginContext } from "./plugin-api";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -98,7 +101,6 @@ describe("Action Board discussion messages", () => {
     ["dm", envelope, true], ["dm", "\u00a0" + envelope + "\u00a0", true], ["thread", envelope, false], ["session", envelope, false],
     ["dm", JSON.stringify(instructed), true],
     ["dm", header + "\nCan you **check**?", false],
-    ["session", '<nexus from="Gateway Operator" kind="dm">' + JSON.stringify(instructed) + '</nexus>', true],
   ] as const)("projects a task tile and its text in %s", async (mode, body, mine) => {
     const ctx = fakeCtx();
     plugin.activate(ctx);
@@ -140,17 +142,25 @@ describe("Action Board discussion messages", () => {
     expect(container.textContent).not.toMatch(/message-thread|python3|lens_thread/);
   });
 
-  it("keeps quoted Nexus tags inside the comment and commands out of the surrounding turn", async () => {
+  it("a comment Nexus delivered into a session lane goes to the lane inbox whole; the text after it stays in the conversation (T-248)", async () => {
     plugin.activate(fakeCtx());
     const json = JSON.stringify({
       ...instructed, payload: { ...instructed.payload, content: 'Try the `</nexus>` tag.' },
     });
-    const row = transcriptRow("session", `<nexus from="Pat" kind="dm">${json}</nexus>\nAfter the comment`, true);
-    const Renderer = getSpecialChatRowRenderer(row)!;
-    const { container } = render(<Renderer {...row} />);
+    const body = `<nexus from="Pat" kind="dm" id="m_c1">${json}</nexus>\nAfter the comment`;
+    const [item] = rowInboxItems({ key: "r1", body, mine: true, sessionId: "s_pat", author: "User", authorKind: "human", when: 1 });
+    expect(item).toMatchObject({ id: "m_c1", from: "Pat", body: "Try the `</nexus>` tag.", discussion: { taskRef: "T-63", threadRef: "TH-1" } });
+    const chat = buildNexusChatContract({
+      mode: "session", target: "pat", chatPlane: createChatPlaneContract(), operatorName: "User",
+      rows: [{ key: "r1", body, mine: true, sessionId: "s_pat", author: "User", authorKind: "human", when: 1 }],
+      inFlight: false, onSubmit: async () => {},
+    });
+    const rows = chat.core.transcript.rows.filter((candidate) => candidate.kind === "message");
+    expect(rows.map((candidate) => candidate.renderKind ?? null)).toEqual([NEXUS_INBOX_TRACE_KIND, null]);
+    const typed = rows[1]!;
+    const { container } = render(<ChatTurn role={typed.role} content={typed.content} metadata={typed.metadata} timestamp={1} onEdit={async () => {}} />);
     expect(await screen.findByText("After the comment")).toBeTruthy();
-    expect(await screen.findByText("</nexus>", { selector: "code" })).toBeTruthy();
-    expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread/);
+    expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|<\/nexus>/);
   });
 
   it.each([

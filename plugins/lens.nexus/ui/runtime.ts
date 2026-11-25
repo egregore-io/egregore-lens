@@ -7,6 +7,7 @@ import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
+import { LaneInboxReads } from "./laneInboxReads";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -278,6 +279,8 @@ export class NexusUi {
   readonly store: NexusStore;
   /** Unread marks for the project rail's linked conversations (C35). */
   readonly unread: RailUnreadTracker;
+  /** Read state of the lane inbox in agents' session lanes (T-248). */
+  readonly inbox: LaneInboxReads;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -452,6 +455,10 @@ export class NexusUi {
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
     this.unread = new RailUnreadTracker({
+      invoke: (command, args) => this.ctx.backend.invoke(command, args),
+      store: this.store,
+    });
+    this.inbox = new LaneInboxReads({
       invoke: (command, args) => this.ctx.backend.invoke(command, args),
       store: this.store,
     });

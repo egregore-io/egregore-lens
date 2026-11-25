@@ -1,0 +1,756 @@
+// The floating inbox of an agent's session lane (card T-248; approved
+// mock-ups in Downloads/temp/lane-inbox-mockups). Earl: "hovering like an
+// inbox thing on the side, then I can expand it"; "separate nexus
+// notifications and messages".
+//
+// - A small tab floats at the top right of the lane, over the conversation,
+//   clear of the composer and the scroll bar, taking no width: new messages
+//   (bold), new notifications (quieter), held messages (amber) and a steady
+//   red dot for a failed delivery. Only a new message pulses (twice). Nothing
+//   new: a dim icon, still a door to look back.
+// - Hover (or focus) peeks at the newest messages; looking marks nothing.
+// - Click or Alt+I opens a panel over the dimmed conversation that stops
+//   above the composer (the viewer can still type to the agent). Two tabs,
+//   Messages and Notifications; the selected item whole below the list with
+//   Reply and Open. Esc or a click outside closes; focus returns.
+// - A narrow lane: the tab drops its second count, the panel takes the
+//   whole lane and an item replaces the list (with a back arrow).
+//
+// Rendered inside the chat panel's overlay slot; positions itself from the
+// panel's own top occlusion and docked composer, measured, never assumed.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import {
+  AlarmClock,
+  Bell,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  GitPullRequest,
+  Inbox,
+  MessageSquare,
+  Reply,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import { Identicon } from "./identicon";
+import {
+  firstLine,
+  groupItems,
+  heldFor,
+  inboxCounts,
+  inboxPlace,
+  inboxQuiet,
+  inboxTabLabel,
+  exactTime,
+  inboxTitle,
+  itemTime,
+  relativeTime,
+  freshIds,
+  itemsOf,
+  needsYou,
+  peekItems,
+  type InboxCategory,
+  type InboxItem,
+  type InboxReads,
+} from "./laneInbox";
+import type { LaneInboxController } from "./laneInboxTrace";
+import "./laneInbox.css";
+
+/** Below this lane width the inbox takes its narrow form. */
+export const LANE_INBOX_NARROW_PX = 560;
+
+const PEEK_CLOSE_MS = 180;
+
+export type LaneInboxState = {
+  open: boolean;
+  tab: InboxCategory;
+  selectedId: string | null;
+  /** Items the inbox was opened on from a trace, and when they arrived. */
+  traced: { ids: ReadonlySet<string>; when: number | null } | null;
+  /** Narrow lane only: an item replaces the list. */
+  showingItem: boolean;
+};
+
+const CLOSED: LaneInboxState = { open: false, tab: "message", selectedId: null, traced: null, showingItem: false };
+
+/** The lane's inbox state, shared by the overlay and by trace rows drawn in
+ * the conversation (through LaneInboxContext). */
+export function useLaneInboxState(items: readonly InboxItem[]) {
+  const [state, setState] = useState<LaneInboxState>(CLOSED);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const openOn = useCallback((ids: readonly string[], when: number | null) => {
+    const wanted = new Set(ids);
+    const first = itemsRef.current.filter((item) => wanted.has(item.id)).sort((a, b) => b.when - a.when)[0];
+    setState({
+      open: true,
+      tab: first?.category ?? "message",
+      selectedId: first?.id ?? null,
+      traced: { ids: wanted, when },
+      showingItem: false,
+    });
+  }, []);
+  const timeOf = useCallback((id: string) => {
+    const item = items.find((candidate) => candidate.id === id);
+    return item ? itemTime(item) : null;
+  }, [items]);
+  const controller = useMemo<LaneInboxController>(
+    () => ({ openOn, tracedIds: state.open ? state.traced?.ids ?? null : null, timeOf }),
+    [openOn, state.open, state.traced, timeOf],
+  );
+  return { state, setState, controller };
+}
+
+export type LaneInboxProps = {
+  owner: string;
+  items: readonly InboxItem[];
+  reads: InboxReads | null;
+  state: LaneInboxState;
+  setState: (update: (previous: LaneInboxState) => LaneInboxState) => void;
+  onRead(ids: string[]): void;
+  onDismiss(id: string): void;
+  /** Write to the sender (a DM) or in the channel the message came from. */
+  onReply(item: InboxItem): void;
+  /** Open the conversation an item lives in. */
+  onOpen(item: InboxItem): void;
+  /** Open an agent's lane (a failed delivery's recipient). */
+  onOpenLane(name: string): void;
+  now?: () => number;
+};
+
+function SourceIcon({ item }: { item: InboxItem }) {
+  const source = item.from.toLowerCase();
+  const Icon = item.failure ? TriangleAlert
+    : /\bpr\b|pull|github/.test(source) ? GitPullRequest
+      : /remind|alarm|timer|schedule/.test(source) ? AlarmClock
+        : /comment/.test(source) ? MessageSquare
+          : Bell;
+  return <Icon aria-hidden="true" />;
+}
+
+function Avatar({ item, large = false }: { item: InboxItem; large?: boolean }) {
+  return (
+    <span className="nx-inbox-av" data-size={large ? "large" : undefined}>
+      {item.category === "message" ? (
+        <Identicon name={item.from} className="nx-inbox-identicon" />
+      ) : (
+        <span className="nx-inbox-src" data-danger={item.failure ? "true" : undefined}>
+          <SourceIcon item={item} />
+        </span>
+      )}
+      {item.delivery === "held" ? (
+        <span className="nx-inbox-av-wait" aria-hidden="true"><Clock /></span>
+      ) : null}
+    </span>
+  );
+}
+
+function PlaceMark({ item }: { item: InboxItem }) {
+  const place = inboxPlace(item);
+  if (place.kind === "source") return null;
+  return <span className="nx-inbox-place" data-kind={place.kind}>{place.label}</span>;
+}
+
+function When({ item, now }: { item: InboxItem; now: number }) {
+  if (item.delivery === "held") {
+    return (
+      <span className="nx-inbox-when" data-held="true">
+        <Clock aria-hidden="true" />
+        {heldFor(item.heldSince ?? item.when, now)}
+      </span>
+    );
+  }
+  const time = itemTime(item);
+  if (time === null) return null;
+  return <span className="nx-inbox-when" title={exactTime(time)}>{relativeTime(time, now)}</span>;
+}
+
+function Row({
+  item, reads, fresh, selected, traced, narrow, now, onSelect, rowRef,
+}: {
+  item: InboxItem;
+  reads: InboxReads | null;
+  fresh: boolean;
+  selected: boolean;
+  traced?: boolean;
+  narrow: boolean;
+  now: number;
+  onSelect(): void;
+  rowRef?: (node: HTMLButtonElement | null) => void;
+}) {
+  const failed = item.failure && needsYou(item, reads);
+  return (
+    <button
+      ref={rowRef}
+      type="button"
+      className="nx-inbox-row"
+      data-item-id={item.id}
+      data-new={fresh ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+      data-traced={traced ? "true" : undefined}
+      data-delivery={item.delivery}
+      aria-current={selected ? "true" : undefined}
+      tabIndex={selected ? 0 : -1}
+      onClick={onSelect}
+    >
+      <span className="nx-inbox-dot" aria-label={fresh ? "new" : undefined} />
+      <Avatar item={item} />
+      <span className="nx-inbox-main">
+        <span className="nx-inbox-line">
+          <span className="nx-inbox-who">{item.category === "message" ? item.from : inboxTitle(item)}</span>
+          <PlaceMark item={item} />
+          {item.failure ? (
+            <span className="nx-inbox-pill" data-tone={failed ? "danger" : undefined}>not delivered</span>
+          ) : null}
+          <span className="nx-inbox-fill" />
+          <When item={item} now={now} />
+        </span>
+        <span className="nx-inbox-snip">
+          {item.category === "notification" ? <span className="nx-inbox-srcname">{item.from}</span> : null}
+          {firstLine(item.body)}
+        </span>
+      </span>
+      {narrow ? <ChevronRight aria-hidden="true" className="nx-inbox-drill" /> : null}
+    </button>
+  );
+}
+
+function Detail({
+  item, owner, narrow, now, onBack, onReply, onOpen, onOpenLane, onDismiss, reads,
+}: {
+  item: InboxItem;
+  owner: string;
+  narrow: boolean;
+  now: number;
+  reads: InboxReads | null;
+  onBack?: () => void;
+  onReply(): void;
+  onOpen(): void;
+  onOpenLane(name: string): void;
+  onDismiss(): void;
+}) {
+  const place = inboxPlace(item);
+  const openLabel = item.discussion
+    ? `Open ${"decisionRef" in item.discussion ? item.discussion.decisionRef : item.discussion.taskRef}`
+    : place.kind === "channel" ? `Open ${place.label}` : `Open DM with ${item.from}`;
+  return (
+    <section className="nx-inbox-detail" aria-label={[inboxTitle(item), itemTime(item) !== null ? exactTime(itemTime(item)!) : ""].filter(Boolean).join(", ")} data-testid="nexus-inbox-detail">
+      <header className="nx-inbox-dhead">
+        {onBack ? (
+          <button type="button" className="nx-inbox-icon-btn" aria-label="Back to the list" onClick={onBack}>
+            <ChevronLeft aria-hidden="true" />
+          </button>
+        ) : null}
+        <Avatar item={item} large />
+        <span className="nx-inbox-dmeta">
+          <span className="nx-inbox-dwho">{inboxTitle(item)}</span>
+          <span className="nx-inbox-dsub">
+            {item.category === "message"
+              ? <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
+              : <span className="nx-inbox-srcname">{item.from}</span>}
+            {itemTime(item) !== null ? (
+              <>
+                <span className="nx-inbox-sep" aria-hidden="true">·</span>
+                <time dateTime={new Date(itemTime(item)!).toISOString()} title={exactTime(itemTime(item)!)}>
+                  {relativeTime(itemTime(item)!, now)}
+                </time>
+              </>
+            ) : null}
+            {item.category === "message" ? (
+              <>
+                <span className="nx-inbox-sep" aria-hidden="true">·</span>
+                {item.delivery === "held" ? (
+                  <span className="nx-inbox-status" data-held="true">
+                    <Clock aria-hidden="true" />
+                    held {heldFor(item.heldSince ?? item.when, now)}, {owner} is busy
+                  </span>
+                ) : (
+                  <span className="nx-inbox-status"><Check aria-hidden="true" />delivered</span>
+                )}
+              </>
+            ) : null}
+          </span>
+        </span>
+      </header>
+      <div className="nx-inbox-dbody">
+        {item.failure ? (
+          <>
+            <p className="nx-inbox-why">{item.failure.reason}</p>
+            <dl className="nx-inbox-facts">
+              <dt>To</dt>
+              <dd><span className="nx-inbox-person"><Identicon name={item.failure.to} className="nx-inbox-identicon-xs" />{item.failure.to}</span></dd>
+              <dt>Outcome</dt>
+              <dd><span className="nx-inbox-pill" data-tone={needsYou(item, reads) ? "danger" : undefined}>not delivered</span></dd>
+              <dt>Error</dt>
+              <dd><code>{item.failure.error}</code></dd>
+              {item.failure.session ? (
+                <>
+                  <dt>Session</dt>
+                  <dd><code className="nx-inbox-code-cut" title={item.failure.session}>{item.failure.session}</code></dd>
+                </>
+              ) : null}
+            </dl>
+          </>
+        ) : (
+          <AssistantMarkdown content={item.body} />
+        )}
+      </div>
+      <footer className="nx-inbox-dfoot">
+        {item.failure ? (
+          <>
+            {needsYou(item, reads) ? (
+              <button type="button" className="nx-inbox-act" data-main="true" onClick={onDismiss}>
+                <Check aria-hidden="true" />Dismiss
+              </button>
+            ) : null}
+            <button type="button" className="nx-inbox-act" onClick={() => onOpenLane(item.failure!.to)}>
+              <ExternalLink aria-hidden="true" />{narrow ? "Open" : `Open ${item.failure.to}'s lane`}
+            </button>
+          </>
+        ) : item.category === "message" ? (
+          <>
+            <button type="button" className="nx-inbox-act" data-main="true" onClick={onReply}>
+              <Reply aria-hidden="true" />Reply
+            </button>
+            <button type="button" className="nx-inbox-act" onClick={onOpen}>
+              <ExternalLink aria-hidden="true" />{narrow ? "Open" : openLabel}
+            </button>
+          </>
+        ) : null}
+        <span className="nx-inbox-fill" />
+        {narrow ? null : (
+          <span className="nx-inbox-keys" aria-hidden="true">
+            <kbd>↑</kbd><kbd>↓</kbd>{item.category === "message" ? <><kbd>R</kbd><kbd>O</kbd></> : null}<kbd>Esc</kbd>
+          </span>
+        )}
+      </footer>
+    </section>
+  );
+}
+
+/** Places that type or keep their own keys (outside the inbox itself). */
+const OWN_KEYS = "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='dialog'], [role='alertdialog'], .cm-editor, .monaco-editor";
+
+function keysBelongElsewhere(target: EventTarget | null, inbox: HTMLElement | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const owner = target.closest(OWN_KEYS);
+  return owner !== null && !(inbox?.contains(owner) ?? false);
+}
+
+/** Another open dialog or menu above the lane: Esc is its. */
+function otherOpenLayer(inbox: HTMLElement | null): boolean {
+  for (const layer of document.querySelectorAll("[role='dialog'][aria-modal='true'], [role='alertdialog'], [role='menu']")) {
+    if (!inbox?.contains(layer)) return true;
+  }
+  return false;
+}
+
+function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>) {
+  const [place, setPlace] = useState<{ top: number; bottom: number; width: number }>({ top: 0, bottom: 0, width: 0 });
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const shell = root?.parentElement;
+    if (!root || !shell) return;
+    const measure = () => {
+      const shellRect = shell.getBoundingClientRect();
+      const occlusion = shell.querySelector<HTMLElement>(":scope > .lens-chat-shell-occlusion-top");
+      const chrome = shell.querySelector<HTMLElement>(":scope > .lens-chat-shell-bottom-chrome > .lens-chat-shell-bottom-chrome-inner");
+      const top = occlusion ? Math.round(occlusion.getBoundingClientRect().height) : 0;
+      // The docked composer (with its queue and quote tray): the inbox stops above it.
+      const bottom = chrome && chrome.getBoundingClientRect().height > 0
+        ? Math.max(0, Math.round(shellRect.bottom - chrome.getBoundingClientRect().top))
+        : 0;
+      const width = Math.round(shellRect.width);
+      setPlace((previous) =>
+        previous.top === top && previous.bottom === bottom && previous.width === width ? previous : { top, bottom, width });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(shell);
+    const chrome = shell.querySelector(":scope > .lens-chat-shell-bottom-chrome > .lens-chat-shell-bottom-chrome-inner");
+    if (chrome) observer.observe(chrome);
+    const occlusion = shell.querySelector(":scope > .lens-chat-shell-occlusion-top");
+    if (occlusion) observer.observe(occlusion);
+    return () => observer.disconnect();
+  }, [rootRef]);
+  return place;
+}
+
+export function LaneInbox({
+  owner, items, reads, state, setState, onRead, onDismiss, onReply, onOpen, onOpenLane, now: clock,
+}: LaneInboxProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const tabRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const place = useMeasuredPlace(rootRef);
+  const narrow = place.width > 0 && place.width < LANE_INBOX_NARROW_PX;
+  const now = (clock ?? Date.now)();
+  const counts = useMemo(() => inboxCounts(items, reads), [items, reads]);
+  const fresh = useMemo(() => freshIds(items, reads), [items, reads]);
+  const quiet = inboxQuiet(counts);
+  const [peek, setPeek] = useState(false);
+  const peekTimer = useRef<number | null>(null);
+
+  // Only a NEW message pulses the tab: twice, then still.
+  const [pulse, setPulse] = useState(0);
+  const lastMessages = useRef<number | null>(null);
+  useEffect(() => {
+    if (reads === null) return;
+    if (lastMessages.current !== null && counts.messages > lastMessages.current) setPulse((value) => value + 1);
+    lastMessages.current = counts.messages;
+  }, [counts.messages, reads]);
+
+  const { open, tab, selectedId, traced, showingItem } = state;
+  const list = useMemo(() => groupItems(items, tab, reads, owner, traced), [items, tab, reads, owner, traced]);
+  const flat = useMemo(() => list.flatMap((group) => group.items), [list]);
+  const selected = flat.find((item) => item.id === selectedId) ?? null;
+
+  const peekOn = useCallback(() => {
+    if (peekTimer.current !== null) window.clearTimeout(peekTimer.current);
+    peekTimer.current = null;
+    setPeek(true);
+  }, []);
+  const peekOff = useCallback(() => {
+    if (peekTimer.current !== null) window.clearTimeout(peekTimer.current);
+    peekTimer.current = window.setTimeout(() => setPeek(false), PEEK_CLOSE_MS);
+  }, []);
+  useEffect(() => () => {
+    if (peekTimer.current !== null) window.clearTimeout(peekTimer.current);
+  }, []);
+
+  const openPanel = useCallback((tabName: InboxCategory = "message", id: string | null = null) => {
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPeek(false);
+    setState(() => ({ open: true, tab: tabName, selectedId: id, traced: null, showingItem: false }));
+  }, [setState]);
+  const close = useCallback(() => {
+    setState((previous) => ({ ...previous, open: false, traced: null, showingItem: false }));
+  }, [setState]);
+
+  // A trace opened the inbox: focus returns to whatever had it.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpen.current && !returnFocus.current) {
+      returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    if (!open && wasOpen.current) {
+      const target = returnFocus.current && returnFocus.current.isConnected ? returnFocus.current : tabRef.current;
+      returnFocus.current = null;
+      // The tab is drawn again before it takes focus back.
+      window.requestAnimationFrame(() => target?.focus());
+    }
+    wasOpen.current = open;
+  }, [open]);
+
+  // Opening, or switching tab, selects the newest item (wide lanes only: in a
+  // narrow lane the list shows first).
+  useEffect(() => {
+    if (!open || selected || narrow) return;
+    const first = flat[0];
+    if (first) setState((previous) => ({ ...previous, selectedId: first.id }));
+  }, [open, selected, flat, narrow, setState]);
+
+  // Opening an item marks it read (looking at the peek marks nothing).
+  useEffect(() => {
+    if (!open || !selected) return;
+    if (narrow && !showingItem) return;
+    if (fresh.has(selected.id)) onRead([selected.id]);
+  }, [open, selected, narrow, showingItem, fresh, onRead]);
+
+  // Focus moves into the panel when it opens.
+  useEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      const panel = panelRef.current;
+      if (!panel || panel.contains(document.activeElement)) return;
+      const row = selectedId ? rowRefs.current.get(selectedId) : null;
+      (row ?? panel.querySelector<HTMLElement>("[role='tab'][aria-selected='true']") ?? panel).focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+    // Only on opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Alt+I from the lane (a plain letter would type into the composer). Never
+  // from a place that types or holds its own keys: an input, a textarea, a
+  // select, an editable or editor surface, or another dialog. Bubble phase,
+  // so whatever has focus sees the key first.
+  useEffect(() => {
+    const shell = rootRef.current?.parentElement;
+    if (!shell) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.code !== "KeyI" || event.defaultPrevented) return;
+      if (keysBelongElsewhere(event.target, rootRef.current)) return;
+      event.preventDefault();
+      if (open) close();
+      else openPanel();
+    };
+    shell.addEventListener("keydown", onKey);
+    return () => shell.removeEventListener("keydown", onKey);
+  }, [open, close, openPanel]);
+
+  // Esc closes the inbox only when the inbox has focus (the panel handles
+  // that itself) or focus was left on nothing while it is the topmost open
+  // layer (a list replaced by an item). Esc from the composer, an editor or
+  // another dialog is theirs: never taken.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as Node | null;
+      if (panelRef.current?.contains(target)) return;
+      const inInbox = rootRef.current?.contains(target) ?? false;
+      if (!inInbox && target !== document.body) return;
+      if (!inInbox && otherOpenLayer(rootRef.current)) return;
+      event.preventDefault();
+      close();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, close]);
+
+  // A narrow lane: when an item replaces the list, focus goes to its back
+  // arrow; back on the list, to the item's row.
+  useEffect(() => {
+    if (!open || !narrow) return;
+    const frame = window.requestAnimationFrame(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      if (showingItem) panel.querySelector<HTMLElement>(".nx-inbox-dhead .nx-inbox-icon-btn")?.focus();
+      else (selectedId ? rowRefs.current.get(selectedId) : null)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+    // Only when the item and the list swap.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showingItem]);
+
+  const select = useCallback((id: string, focus = false) => {
+    setState((previous) => ({ ...previous, selectedId: id, showingItem: narrow ? true : previous.showingItem }));
+    if (focus) window.requestAnimationFrame(() => rowRefs.current.get(id)?.focus());
+  }, [narrow, setState]);
+
+  const switchTab = useCallback((next: InboxCategory) => {
+    setState((previous) => previous.tab === next ? previous : { ...previous, tab: next, selectedId: null, showingItem: false });
+  }, [setState]);
+
+  const onPanelKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (narrow && showingItem) setState((previous) => ({ ...previous, showingItem: false }));
+      else close();
+      return;
+    }
+    const target = event.target as HTMLElement;
+    if (target.closest("input, textarea, [contenteditable='true']") || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!flat.length) return;
+      const index = flat.findIndex((item) => item.id === selectedId);
+      const next = Math.max(0, Math.min(flat.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+      setState((previous) => ({ ...previous, selectedId: flat[next]!.id }));
+      window.requestAnimationFrame(() => rowRefs.current.get(flat[next]!.id)?.focus());
+    } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      switchTab(event.key === "ArrowRight" ? "notification" : "message");
+    } else if ((event.key === "r" || event.key === "R") && selected?.category === "message") {
+      event.preventDefault();
+      onReply(selected);
+    } else if ((event.key === "o" || event.key === "O") && selected?.category === "message") {
+      event.preventDefault();
+      onOpen(selected);
+    }
+  };
+
+  const peekList = peekItems(items);
+  const messagesTotal = itemsOf(items, "message").length;
+  const notificationsTotal = itemsOf(items, "notification").length;
+  const tabLabel = inboxTabLabel(counts);
+  // The peek's notification line: the new ones, else how many there are.
+  const peekNotifications = counts.notifications || notificationsTotal;
+
+  const tabContent: ReactNode = quiet ? (
+    <>
+      <Inbox aria-hidden="true" className="nx-inbox-tab-glyph" />
+      {counts.failed ? <span className="nx-inbox-alert" data-alone="true" aria-hidden="true" /> : null}
+    </>
+  ) : (
+    <>
+      <span className="nx-inbox-seg" data-kind="messages">
+        <Inbox aria-hidden="true" />
+        {counts.messages ? <b>{counts.messages}</b> : null}
+      </span>
+      {counts.held ? (
+        <span className="nx-inbox-seg" data-kind="held">
+          <Clock aria-hidden="true" />
+          {counts.held}
+        </span>
+      ) : null}
+      <span className="nx-inbox-tab-sep" aria-hidden="true" />
+      <span className="nx-inbox-seg" data-kind="notifications">
+        <Bell aria-hidden="true" />
+        {counts.failed ? <span className="nx-inbox-alert" aria-hidden="true" /> : null}
+        {counts.notifications && !narrow ? <span>{counts.notifications}</span> : null}
+      </span>
+    </>
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      className="nx-inbox"
+      data-testid="nexus-lane-inbox"
+      data-narrow={narrow ? "true" : undefined}
+      data-open={open ? "true" : undefined}
+      style={{ "--nx-inbox-top": `${place.top}px`, "--nx-inbox-bottom": `${place.bottom}px` } as CSSProperties}
+    >
+      {open ? <div className="nx-inbox-scrim" data-testid="nexus-inbox-scrim" onMouseDown={close} /> : null}
+      <button
+        ref={tabRef}
+        type="button"
+        className="nx-inbox-tab"
+        data-quiet={quiet ? "true" : undefined}
+        aria-label={tabLabel}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-keyshortcuts="Alt+I"
+        title={`${tabLabel} (Alt+I)`}
+        hidden={open}
+        onMouseEnter={peekOn}
+        onMouseLeave={peekOff}
+        onFocus={peekOn}
+        onBlur={peekOff}
+        onClick={() => openPanel(counts.messages || !counts.notifications ? "message" : "notification")}
+      >
+        {tabContent}
+        {pulse ? <span key={pulse} className="nx-inbox-pulse" aria-hidden="true" /> : null}
+      </button>
+      {peek && !open ? (
+        <div
+          className="nx-inbox-peek"
+          data-testid="nexus-inbox-peek"
+          role="region"
+          aria-label="Newest messages"
+          onMouseEnter={peekOn}
+          onMouseLeave={peekOff}
+        >
+          {peekList.length ? peekList.map((item) => (
+            <Row key={item.id} item={item} reads={reads} fresh={fresh.has(item.id)} selected={false} narrow={false} now={now}
+              onSelect={() => openPanel("message", item.id)} />
+          )) : <p className="nx-inbox-empty">No messages yet.</p>}
+          <div className="nx-inbox-peek-foot">
+            <span className="nx-inbox-peek-n">
+              <Bell aria-hidden="true" />
+              {peekNotifications === 1 ? "1 notification" : `${peekNotifications} notifications`}
+            </span>
+            {counts.failed ? <span className="nx-inbox-pill" data-tone="danger">{counts.failed} not delivered</span> : null}
+            <span className="nx-inbox-fill" />
+            <span className="nx-inbox-hint">click to open</span>
+          </div>
+        </div>
+      ) : null}
+      {open ? (
+        <div
+          ref={panelRef}
+          className="nx-inbox-panel"
+          data-testid="nexus-inbox-panel"
+          role="dialog"
+          aria-label={`${owner}'s inbox`}
+          tabIndex={-1}
+          data-mode={narrow ? (showingItem && selected ? "item" : "list") : "split"}
+          data-traced={traced ? "true" : undefined}
+          onKeyDown={onPanelKey}
+        >
+          <div className="nx-inbox-head">
+            <div className="nx-inbox-tabs" role="tablist" aria-label="Inbox">
+              {(["message", "notification"] as const).map((name) => {
+                const count = name === "message" ? counts.messages : counts.notifications;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    role="tab"
+                    className="nx-inbox-ptab"
+                    aria-selected={tab === name}
+                    tabIndex={tab === name ? 0 : -1}
+                    onClick={() => switchTab(name)}
+                  >
+                    {name === "message" ? "Messages" : "Notifications"}
+                    {count ? <span className="nx-inbox-count" data-quiet={name === "notification" ? "true" : undefined}>{count}</span> : null}
+                    {name === "notification" && counts.failed ? <span className="nx-inbox-alert" aria-label={`${counts.failed} failed`} /> : null}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="nx-inbox-fill" />
+            <button type="button" className="nx-inbox-icon-btn" aria-label="Close inbox" onClick={close}>
+              <X aria-hidden="true" />
+            </button>
+          </div>
+          {narrow && showingItem && selected ? null : (
+            <div className="nx-inbox-list" role="list" aria-label={tab === "message" ? "Messages" : "Notifications"}>
+              {list.length ? list.map((group) => {
+                const rows = group.items.map((item) => (
+                  <div role="listitem" key={item.id}>
+                    <Row
+                      item={item}
+                      reads={reads}
+                      fresh={fresh.has(item.id)}
+                      selected={item.id === selectedId && !(narrow && !showingItem)}
+                      traced={group.tone === "highlight"}
+                      narrow={narrow}
+                      now={now}
+                      onSelect={() => select(item.id)}
+                      rowRef={(node) => {
+                        if (node) rowRefs.current.set(item.id, node);
+                        else rowRefs.current.delete(item.id);
+                      }}
+                    />
+                  </div>
+                ));
+                return (
+                  <div key={group.key} className="nx-inbox-group" data-tone={group.tone}>
+                    {group.label ? (
+                      <div className="nx-inbox-group-head" data-tone={group.tone}>
+                        {group.tone === "wait" ? <Clock aria-hidden="true" /> : group.tone === "danger" ? <TriangleAlert aria-hidden="true" /> : group.tone === "highlight" ? <Inbox aria-hidden="true" /> : null}
+                        <span>{group.label}</span>
+                        {group.tone !== "plain" ? <span className="nx-inbox-group-n">{group.items.length}</span> : null}
+                      </div>
+                    ) : null}
+                    {rows}
+                  </div>
+                );
+              }) : (
+                <p className="nx-inbox-empty">
+                  {tab === "message"
+                    ? messagesTotal ? "" : `No messages for ${owner} in this lane yet.`
+                    : notificationsTotal ? "" : `No notifications for ${owner} in this lane yet.`}
+                </p>
+              )}
+            </div>
+          )}
+          {selected && (!narrow || showingItem) ? (
+            <Detail
+              item={selected}
+              owner={owner}
+              narrow={narrow}
+              now={now}
+              reads={reads}
+              onBack={narrow ? () => setState((previous) => ({ ...previous, showingItem: false })) : undefined}
+              onReply={() => onReply(selected)}
+              onOpen={() => onOpen(selected)}
+              onOpenLane={onOpenLane}
+              onDismiss={() => onDismiss(selected.id)}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -18,11 +18,18 @@ export const NEXUS_SIGNAL_KIND = "nexus_signal";
 // contain "</nexus>". Other bus messages end at the ordinary closing tag.
 const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
 
+/** One bus block starting exactly at `at` (sticky), or null. */
+export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
+  const sticky = new RegExp(NEXUS_BLOCK.source, "y");
+  sticky.lastIndex = at;
+  return sticky.exec(content);
+}
+
 export function hasNexusTag(content: string): boolean {
   return /<nexus(?![\w-])[^>]*>[\s\S]*?<\/nexus>/.test(content);
 }
 
-type NexusBlock = {
+export type NexusBlock = {
   from: string;
   kind: string;
   scope: string;
@@ -31,12 +38,17 @@ type NexusBlock = {
   body: string;
 };
 
-type Segment =
+export type NexusSegment =
   | { type: "nexus"; block: NexusBlock }
   | { type: "text"; text: string };
 
-function parseSegments(content: string): Segment[] {
-  const segments: Segment[] = [];
+/** A turn's bus blocks and the text around them, in order. */
+export function parseNexusSegments(content: string): NexusSegment[] {
+  return parseSegments(content);
+}
+
+function parseSegments(content: string): NexusSegment[] {
+  const segments: NexusSegment[] = [];
   let cursor = 0;
   NEXUS_BLOCK.lastIndex = 0;
   // The paste envelope is removed before the row gets here (chatContract),

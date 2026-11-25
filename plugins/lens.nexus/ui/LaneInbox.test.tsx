@@ -1,0 +1,400 @@
+// @vitest-environment jsdom
+// The floating lane inbox (card T-248): the tab and its counts, the pulse,
+// the quiet state, the hover peek, the panel (open, close, focus), its two
+// tabs, an item shown whole with Reply and Open, held and failed deliveries,
+// the narrow form, and a trace opening the inbox on its items.
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LaneInbox, useLaneInboxState } from "./LaneInbox";
+import type { InboxItem, InboxReads } from "./laneInbox";
+import { InboxTraceTurn, LaneInboxContext } from "./laneInboxTrace";
+
+vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
+vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
+
+const T0 = new Date(2026, 10, 25, 14, 0).getTime();
+const minute = 60_000;
+
+function message(id: string, from: string, at: number, extra: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id, rowKey: `r_${id}`, from, kind: "agent", scope: "dm", thread: null, category: "message",
+    body: `${from} says ${id}`, when: T0 + at * minute, delivery: "delivered", ...extra,
+  };
+}
+
+function notification(id: string, from: string, at: number, body: string, extra: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id, rowKey: `r_${id}`, from, kind: "notification", scope: "dm", thread: null, category: "notification",
+    body, when: T0 + at * minute, delivery: "delivered", ...extra,
+  };
+}
+
+const FAILED = notification("m_fail", "nexus", 48,
+  "Delivery to neon (s_6e6d) failed (contract_error): headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter.",
+  { delivery: "failed", failure: { to: "neon", session: "s_6e6d", error: "contract_error", reason: "headed raw PTY did not show the pasted turn in its composer within 5s; refusing to send Enter." } });
+
+const ITEMS: InboxItem[] = [
+  message("m_bob1", "Bob", 49, { body: "T-221 | source passed" }),
+  message("m_bob2", "Bob", 51, { body: "Early install-scope finding: the existing s1d install.sh restarts the Gateway" }),
+  message("m_neon", "neon", 55, { body: "Never received the review request" }),
+  message("m_paul", "paul", 56, { body: "Official c41b7476 **HELD** on three P1s" }),
+  message("m_earl", "Earl Tan", 30, { scope: "thread", thread: "Nexus", body: "any way can I restart" }),
+  notification("m_pr", "pr-watch", 58, "PR #32 Approvals: verify passed. 14 checks green"),
+  notification("m_rem", "stale-check-reminder", 59, "Hourly reminder (set by Earl 2026-11-22): check for stale branches"),
+  FAILED,
+];
+
+// Before the first sight nothing is new; Bob's first and Earl's are read.
+const READS: InboxReads = { since: T0 + 40 * minute, read: new Set(["m_bob1"]), dismissed: new Set() };
+
+type HarnessProps = {
+  items?: InboxItem[];
+  reads?: InboxReads | null;
+  width?: number;
+  children?: ReactNode;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  handlers?: Partial<Record<"onRead" | "onDismiss" | "onReply" | "onOpen" | "onOpenLane", (...args: any[]) => void>>;
+};
+
+function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: HarnessProps) {
+  const { state, setState, controller } = useLaneInboxState(items);
+  const [current, setCurrent] = useState(reads);
+  return (
+    <div className="lens-chat-shell-root" data-testid="shell">
+      <div className="lens-chat-shell-occlusion-top" />
+      <LaneInboxContext.Provider value={controller}>
+        {children}
+        <textarea aria-label="Prompt" />
+        <input aria-label="Field" />
+        <select aria-label="Choice"><option>a</option></select>
+        <div data-testid="editable" contentEditable suppressContentEditableWarning tabIndex={0}>notes</div>
+        <div className="cm-editor"><div className="cm-content" data-testid="cm-content" tabIndex={0}>code</div></div>
+        <div role="dialog" aria-label="Other dialog"><button type="button">In a dialog</button></div>
+        <button type="button" data-testid="mark" onClick={() => setCurrent(reads)}>refresh</button>
+        <LaneInbox
+          owner="trisha"
+          items={items}
+          reads={current}
+          state={state}
+          setState={setState}
+          onRead={handlers.onRead ?? ((ids: string[]) => setCurrent((previous) => previous && { ...previous, read: new Set([...previous.read, ...ids]) }))}
+          onDismiss={handlers.onDismiss ?? vi.fn()}
+          onReply={handlers.onReply ?? vi.fn()}
+          onOpen={handlers.onOpen ?? vi.fn()}
+          onOpenLane={handlers.onOpenLane ?? vi.fn()}
+          now={() => T0 + 62 * minute}
+        />
+      </LaneInboxContext.Provider>
+      <div className="lens-chat-shell-bottom-chrome"><div className="lens-chat-shell-bottom-chrome-inner"><textarea aria-label="Composer" /></div></div>
+    </div>
+  );
+}
+
+let width = 900;
+beforeEach(() => {
+  width = 900;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const isShell = this.classList.contains("lens-chat-shell-root");
+    return { x: 0, y: 0, top: 0, left: 0, bottom: isShell ? 800 : 0, right: isShell ? width : 0,
+      width: isShell ? width : 0, height: isShell ? 800 : 0, toJSON: () => ({}) } as DOMRect;
+  });
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    callback(0);
+    return 0;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const tab = () => screen.getByRole("button", { name: /^Inbox/ });
+
+describe("the tab", () => {
+  it("shows new messages and new notifications apart, and a red dot for a failed delivery", () => {
+    render(<Harness />);
+    expect(tab().getAttribute("aria-label")).toBe("Inbox, 3 new messages, 3 notifications, 1 failed delivery");
+    expect(tab().querySelector("[data-kind='messages'] b")!.textContent).toBe("3");
+    expect(tab().querySelector("[data-kind='notifications']")!.textContent).toBe("3");
+    expect(tab().querySelector("[data-kind='notifications'] .nx-inbox-alert")).not.toBeNull();
+    expect(tab().getAttribute("aria-keyshortcuts")).toBe("Alt+I");
+  });
+
+  it("is quiet when nothing is new: a dim icon, no numbers, the failed delivery's dot kept", () => {
+    render(<Harness reads={{ since: T0 + 90 * minute, read: new Set(), dismissed: new Set() }} />);
+    expect(tab().dataset.quiet).toBe("true");
+    expect(tab().textContent).toBe("");
+    expect(tab().querySelector(".nx-inbox-alert")).not.toBeNull();
+    expect(tab().getAttribute("aria-label")).toBe("Inbox, nothing new, 1 failed delivery");
+  });
+
+  it("is quiet with no dot when nothing is new and nothing failed", () => {
+    render(<Harness reads={{ since: T0 + 90 * minute, read: new Set(), dismissed: new Set(["m_fail"]) }} />);
+    expect(tab().querySelector(".nx-inbox-alert")).toBeNull();
+  });
+
+  it("pulses for a new message only, never for a notification", () => {
+    const { rerender } = render(<Harness items={ITEMS} />);
+    expect(tab().querySelector(".nx-inbox-pulse")).toBeNull();
+    rerender(<Harness items={[...ITEMS, notification("m_pr2", "pr-watch", 61, "PR #33")]} />);
+    expect(tab().querySelector(".nx-inbox-pulse")).toBeNull();
+    rerender(<Harness items={[...ITEMS, notification("m_pr2", "pr-watch", 61, "PR #33"), message("m_new", "quill", 61)]} />);
+    expect(tab().querySelector(".nx-inbox-pulse")).not.toBeNull();
+  });
+
+  it("shows held messages in amber beside the new ones", () => {
+    const held = message("m_held", "Earl Tan", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
+    render(<Harness items={[...ITEMS, held]} />);
+    expect(tab().querySelector("[data-kind='held']")!.textContent).toBe("1");
+    expect(tab().getAttribute("aria-label")).toContain("1 held");
+  });
+});
+
+describe("the peek", () => {
+  it("hovering shows the newest three messages and a line for notifications, and marks nothing", () => {
+    const onRead = vi.fn();
+    render(<Harness handlers={{ onRead }} />);
+    fireEvent.mouseEnter(tab());
+    const peek = screen.getByTestId("nexus-inbox-peek");
+    const rows = [...peek.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
+    expect(rows).toEqual(["m_paul", "m_neon", "m_bob2"]);
+    expect(peek.textContent).toContain("3 notifications");
+    expect(peek.textContent).toContain("1 not delivered");
+    expect(onRead).not.toHaveBeenCalled();
+  });
+
+  it("closes a moment after the pointer leaves, and stays while it is on the peek", () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+    fireEvent.mouseEnter(tab());
+    fireEvent.mouseLeave(tab());
+    fireEvent.mouseEnter(screen.getByTestId("nexus-inbox-peek"));
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(screen.queryByTestId("nexus-inbox-peek")).not.toBeNull();
+    fireEvent.mouseLeave(screen.getByTestId("nexus-inbox-peek"));
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(screen.queryByTestId("nexus-inbox-peek")).toBeNull();
+  });
+
+  it("clicking a peeked message opens the inbox on it", () => {
+    render(<Harness />);
+    fireEvent.mouseEnter(tab());
+    fireEvent.click(screen.getByTestId("nexus-inbox-peek").querySelector("[data-item-id='m_neon']")!);
+    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");
+  });
+});
+
+describe("the panel", () => {
+  it("opens on click over a scrim that stops above the composer; focus moves in and returns on Esc", () => {
+    render(<Harness />);
+    tab().focus();
+    fireEvent.click(tab());
+    const panel = screen.getByRole("dialog", { name: "trisha's inbox" });
+    expect(screen.getByTestId("nexus-inbox-scrim")).toBeTruthy();
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(screen.getByTestId("nexus-lane-inbox").querySelector<HTMLButtonElement>(".nx-inbox-tab")!.hidden).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
+    expect(document.activeElement).toBe(tab());
+  });
+
+  it("a click outside (on the dimmed conversation) closes it; the composer stays usable", () => {
+    render(<Harness />);
+    fireEvent.click(tab());
+    screen.getByRole("textbox", { name: "Composer" }).focus();
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" })).toBeTruthy();
+    fireEvent.mouseDown(screen.getByTestId("nexus-inbox-scrim"));
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
+  });
+
+  it("Alt+I opens and closes it from the lane, the tab or the panel", () => {
+    render(<Harness />);
+    const lane = screen.getByTestId("shell");
+    fireEvent.keyDown(lane, { key: "i", code: "KeyI", altKey: true });
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "i", code: "KeyI", altKey: true });
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
+  });
+
+  // Reviewer probe L1 (2d574538): Alt+I was taken in the capture phase from
+  // wherever focus was. Typing places keep their keys.
+  it.each([
+    ["the composer", () => screen.getByRole("textbox", { name: "Composer" })],
+    ["an input", () => screen.getByRole("textbox", { name: "Field" })],
+    ["a select", () => screen.getByRole("combobox", { name: "Choice" })],
+    ["a contenteditable editor", () => screen.getByTestId("editable")],
+    ["an editor surface", () => screen.getByTestId("cm-content")],
+    ["another dialog", () => screen.getByRole("button", { name: "In a dialog" })],
+  ])("Alt+I typed in %s is left alone: no inbox, the key not taken", (_label, target) => {
+    render(<Harness />);
+    const event = new KeyboardEvent("keydown", { key: "i", code: "KeyI", altKey: true, bubbles: true, cancelable: true });
+    target().dispatchEvent(event);
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("Esc pressed in the composer, an editor or another dialog never closes the inbox or is swallowed", () => {
+    render(<Harness />);
+    fireEvent.click(tab());
+    for (const target of [
+      screen.getByRole("textbox", { name: "Composer" }),
+      screen.getByTestId("cm-content"),
+      screen.getByRole("button", { name: "In a dialog" }),
+    ]) {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      expect(screen.getByRole("dialog", { name: "trisha's inbox" })).toBeTruthy();
+      expect(event.defaultPrevented).toBe(false);
+    }
+  });
+
+  it("Messages holds only what came from a channel or a DM; Notifications everything else", () => {
+    render(<Harness />);
+    fireEvent.click(tab());
+    const ids = () => [...screen.getByRole("list").querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
+    expect(ids()).toEqual(["m_paul", "m_neon", "m_bob2", "m_bob1", "m_earl"]);
+    fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
+    expect(ids()).toEqual(["m_fail", "m_rem", "m_pr"]);
+    // The failed delivery is pinned under "Needs you".
+    expect(screen.getByText("Needs you")).toBeTruthy();
+  });
+
+  it("the arrow keys move and switch tabs; selecting shows the item whole and marks it read", () => {
+    const onRead = vi.fn();
+    render(<Harness handlers={{ onRead }} />);
+    fireEvent.click(tab());
+    // Opening selects the newest message and reads it.
+    expect(onRead).toHaveBeenLastCalledWith(["m_paul"]);
+    const detail = () => screen.getByTestId("nexus-inbox-detail");
+    expect(detail().textContent).toContain("Official c41b7476");
+    expect(detail().textContent).toContain("DM to trisha");
+    expect(detail().textContent).toContain("delivered");
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(detail().textContent).toContain("Never received the review request");
+    expect(onRead).toHaveBeenLastCalledWith(["m_neon"]);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: /Notifications/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "trisha's inbox" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: /Messages/ }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("Reply and Open act on the selected message, by button or by R and O", () => {
+    const onReply = vi.fn();
+    const onOpen = vi.fn();
+    render(<Harness handlers={{ onReply, onOpen }} />);
+    fireEvent.click(tab());
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_paul" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open DM with paul" }));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_paul" }));
+    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_earl']")!);
+    expect(screen.getByRole("button", { name: "Open #Nexus" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "r" });
+    expect(onReply).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_earl" }));
+    fireEvent.keyDown(document.activeElement!, { key: "o" });
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: "m_earl" }));
+  });
+
+  it("new, read, held and failed are told apart", () => {
+    const held = message("m_held", "Earl Tan", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
+    render(<Harness items={[...ITEMS, held]} handlers={{ onRead: vi.fn() }} />);
+    fireEvent.click(tab());
+    const row = (id: string) => screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}']`)!;
+    expect(row("m_neon").dataset.new).toBe("true");
+    expect(row("m_bob1").dataset.new).toBeUndefined();
+    expect(row("m_held").dataset.delivery).toBe("held");
+    expect(row("m_held").querySelector(".nx-inbox-when")!.textContent).toBe("1m");
+    expect(row("m_held").querySelector(".nx-inbox-av-wait")).not.toBeNull();
+    expect(screen.getByText("Held, trisha is busy")).toBeTruthy();
+    fireEvent.click(row("m_held"));
+    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("held 1m, trisha is busy");
+    fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
+    expect(row("m_fail").dataset.delivery).toBe("failed");
+    expect(row("m_fail").querySelector(".nx-inbox-pill[data-tone='danger']")!.textContent).toBe("not delivered");
+  });
+
+  it("a failed delivery shows why, to whom, its error and session; Dismiss and the recipient's lane", () => {
+    const onDismiss = vi.fn();
+    const onOpenLane = vi.fn();
+    render(<Harness handlers={{ onDismiss, onOpenLane }} />);
+    fireEvent.click(tab());
+    fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
+    const detail = screen.getByTestId("nexus-inbox-detail");
+    expect(detail.textContent).toContain("Delivery to neon failed");
+    expect(detail.textContent).toContain("refusing to send Enter");
+    expect(within(detail).getByText("contract_error")).toBeTruthy();
+    expect(within(detail).getByText("s_6e6d")).toBeTruthy();
+    fireEvent.click(within(detail).getByRole("button", { name: "Dismiss" }));
+    expect(onDismiss).toHaveBeenCalledWith("m_fail");
+    fireEvent.click(within(detail).getByRole("button", { name: "Open neon's lane" }));
+    expect(onOpenLane).toHaveBeenCalledWith("neon");
+  });
+});
+
+describe("times", () => {
+  it("each row and the selected item show the Gateway's time, relative, exact on hover; an undated message shows none", () => {
+    const now = T0 + 62 * minute;
+    const items = [
+      message("m_a", "paul", 56, { created: now - 6 * minute }),
+      message("m_b", "neon", 55, { created: null }),
+      notification("m_n", "pr-watch", 58, "PR #32", { created: null }),
+    ];
+    render(<Harness items={items} />);
+    fireEvent.click(tab());
+    const row = (id: string) => screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}'] .nx-inbox-when`);
+    expect(row("m_a")!.textContent).toBe("6m");
+    expect(row("m_a")!.getAttribute("title")).toMatch(/2026/);
+    expect(row("m_b")).toBeNull();
+    const detail = screen.getByTestId("nexus-inbox-detail");
+    expect(detail.querySelector("time")!.textContent).toBe("6m");
+    expect(detail.querySelector("time")!.getAttribute("title")).toMatch(/2026/);
+    fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
+    // A notification not readable back: the time of the turn that carried it.
+    expect(row("m_n")!.textContent).toBe("4m");
+  });
+});
+
+describe("a narrow lane", () => {
+  it("drops the tab's second count, keeps its dot; the list takes the lane and an item replaces it", () => {
+    width = 340;
+    render(<Harness />);
+    expect(screen.getByTestId("nexus-lane-inbox").dataset.narrow).toBe("true");
+    expect(tab().querySelector("[data-kind='notifications']")!.textContent).toBe("");
+    expect(tab().querySelector(".nx-inbox-alert")).not.toBeNull();
+    fireEvent.click(tab());
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" }).dataset.mode).toBe("list");
+    expect(screen.queryByTestId("nexus-inbox-detail")).toBeNull();
+    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_bob2']")!);
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" }).dataset.mode).toBe("item");
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the list" }));
+    expect(screen.getByRole("list")).toBeTruthy();
+  });
+});
+
+describe("a trace in the conversation", () => {
+  it("opens the inbox on exactly its items, outlined first", () => {
+    const when = T0 + 55 * minute;
+    const items = ITEMS.map((item) => (item.id === "m_neon" ? { ...item, created: when } : item));
+    render(
+      <Harness items={items}>
+        <InboxTraceTurn role="system" content="" timestamp={when}
+          metadata={{ laneOwner: "trisha", inboxTrace: { when, items: [
+            { id: "m_neon", from: "neon", category: "message" }, { id: "m_bob2", from: "Bob", category: "message" },
+          ] } }} />
+      </Harness>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /trisha received 2 messages here/ }));
+    const group = screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector(".nx-inbox-group[data-tone='highlight']")!;
+    expect([...group.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"))).toEqual(["m_neon", "m_bob2"]);
+    expect(group.textContent).toMatch(/trisha received these at/);
+    expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");
+    expect(screen.getByTestId("nexus-inbox-trace").dataset.on).toBe("true");
+  });
+});

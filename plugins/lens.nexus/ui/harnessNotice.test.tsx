@@ -145,11 +145,14 @@ describe("harness notice tiles (the same tile shell as bus messages)", () => {
     expect(chip.textContent).toBe(AGENT_ID);
     expect(chip.getAttribute("title")).toBe(`reported sender ${AGENT_ID}`);
     expect(caret(tile!).getAttribute("aria-label")).toBe(`Agent message, reported sender ${AGENT_ID}`);
-    // The message reads without opening the tile (Earl, 2026-11-25).
-    expect(head(tile!).querySelector(".nx-signal-sum")?.textContent).toContain("from subagent");
-    await waitFor(() => expect(tile!.querySelector(".nx-signal-preview strong")?.textContent).toBe("two"));
+    // D-45 (Earl, 2026-11-25): folded by default, which subagent and that it
+    // reported in the head; the report's text is one click away.
+    expect(head(tile!).querySelector(".nx-signal-sum")?.textContent).toContain("subagent");
+    expect(head(tile!).querySelector(".nx-signal-sum")?.textContent).toContain("reported");
+    expect(tile!.querySelector(".nx-signal-preview")).toBeNull();
     expect(tile!.querySelector(".nx-signal-body")).toBeNull();
     fireEvent.click(caret(tile!));
+    await waitFor(() => expect(tile!.querySelector("[data-testid='nexus-subagent-report'] strong")?.textContent).toBe("two"));
     expect(rows(tile!)).toEqual(["reported", "note", "source"]);
     expect(tile!.querySelectorAll("button")).toHaveLength(1);
     const source = tile!.querySelector<HTMLDetailsElement>("details")!;

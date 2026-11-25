@@ -415,6 +415,66 @@ class NexusChannelAnchor(_Camel):
     when: int
 
 
+class NexusInboxMarksArgs(_GatewaySelectorArgs):
+    """`inbox_marks`: the lane inbox's read state for one agent chat on ONE
+    Gateway (required, source-fenced), for the proved local operator."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+
+
+class NexusInboxMarksResult(_Camel):
+    """``known``: ``since`` (the inbox's first sight of the chat for this
+    viewer; what arrived before is not new) and the opened and dismissed item
+    ids. ``unknown`` (no proved operator): nothing is stored for the viewer."""
+
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    state: Literal["known", "unknown"]
+    since: StrictInt | None = None
+    anchor: StrictStr | None = None
+    read: list[StrictStr] = Field(default_factory=list)
+    dismissed: list[StrictStr] = Field(default_factory=list)
+    reason: StrictStr | None = None
+
+
+class NexusInboxTimeItem(_Camel):
+    """One inbox item to date: its id, and where it came from (a channel, or
+    the member who sent it)."""
+
+    id: StrictStr = Field(min_length=1, max_length=256)
+    sender: StrictStr | None = Field(default=None, max_length=512)
+    thread: StrictStr | None = Field(default=None, max_length=512)
+
+
+class NexusInboxTimesArgs(_GatewaySelectorArgs):
+    """`inbox_times`: the Gateway's creation time of inbox items in one agent's
+    lane (``owner`` is the agent's name: its DMs are read as that agent sees
+    them). Read once and kept; bounded per call."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    owner: StrictStr = Field(min_length=1, max_length=512)
+    items: list[NexusInboxTimeItem] = Field(min_length=1, max_length=256)
+
+
+class NexusInboxTimesResult(_Camel):
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    #: Message id to its creation time (ms); an id that could not be dated is absent.
+    times: dict[StrictStr, StrictInt]
+
+
+class NexusInboxSeenArgs(_GatewaySelectorArgs):
+    """`inbox_seen`: items the operator opened (``read``) or, a failed
+    delivery, dismissed, in one agent chat's lane inbox; or (``anchor``, one
+    item) the newest item the inbox had to show at its first sight."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    items: list[Annotated[StrictStr, Field(min_length=1, max_length=256)]] = Field(min_length=1, max_length=256)
+    state: Literal["read", "dismissed", "anchor"] = "read"
+
+
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     """Thread history. DM history has its own args, NexusDmHistoryArgs; the
     shared NexusHistoryArgs carries no selector, so a selector is never

@@ -170,6 +170,12 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-25 — C10 amended (0.b, card T-248): in an agent's session lane a
+  turn Nexus delivered leaves the conversation for the floating lane inbox
+  (messages and notifications apart, per-viewer read state kept beside the
+  rail marks); one thin trace row stays where it arrived. A subagent's
+  report is a folded harness notice row (D-45).
+
 - 2026-11-24 — C30 workspace file edit, sixth pass (Bob held 063e5c3c, UI
   only): a retired owner's unsaved text is pane-local kept text (original
   file name, Copy and Discard, no editor, no Save) whatever the pane shows,

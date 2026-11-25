@@ -9,10 +9,13 @@ from .base import Resource
 
 
 class MessagesResource(Resource):
-    async def read(self, message_id: str) -> Message:
+    async def read(self, message_id: str, *, me: str | None = None) -> Message:
+        """One message by id; ``me`` reads it in that member's scope (a DM
+        to an agent is readable as that agent)."""
         transport = await self._transport()
         payload = await transport.get(
-            f"/api/v1/messages/{quote(message_id, safe='')}"
+            f"/api/v1/messages/{quote(message_id, safe='')}",
+            params={"me": me} if me else None,
         )
         if not isinstance(payload, dict):
             raise NexusProtocolError(
@@ -69,6 +72,21 @@ class MessagesResource(Resource):
         if not isinstance(message_id, str) or not message_id.strip():
             raise NexusProtocolError("the Gateway acknowledged the DM without a message id")
         return MessageSent.model_validate(answer)
+
+    async def scope_history(
+        self, me: str, *, limit: int | None = None, before: int | None = None,
+    ) -> HistoryPage:
+        """The newest messages in one member's scope (channels, and the DMs
+        to and from that member), oldest first: GET /api/v1/history?me=."""
+        transport = await self._transport()
+        params: dict[str, Any] = {"me": me}
+        if limit is not None:
+            params["limit"] = limit
+        if before is not None:
+            params["before"] = before
+        payload = await transport.get("/api/v1/history", params=params)
+        rows = payload.get("entries", payload) if isinstance(payload, dict) else payload
+        return HistoryPage(entries=[HistoryEntry.model_validate(row) for row in rows])
 
     async def dm_history(
         self,

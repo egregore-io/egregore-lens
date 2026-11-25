@@ -31,11 +31,13 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
-import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
+import { sessionDelivery } from "./laneInbox";
+import { NEXUS_INBOX_TRACE_KIND, type InboxTraceMetadata } from "./laneInboxTrace";
 import {
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
@@ -367,8 +369,52 @@ export function buildNexusChatContract(options: {
   // Saved evidence stays in the transcript's messages unchanged, but is drawn
   // as one collapsed line per run of consecutive evidence rows.
   let openRun: RecordingEvidenceRunMetadata | null = null;
+  // An agent's session lane: what Nexus delivered to the agent lives in the
+  // lane inbox (T-248), not in the conversation. Where it arrived, one thin
+  // trace is drawn; deliveries with nothing between them share one trace.
+  let openTrace: InboxTraceMetadata | null = null;
   for (const sourceRow of options.rows) {
     const row = unwrapSessionInput(sourceRow, options.mode);
+    // The one classification shared with the inbox, made on the row as it
+    // came (it removes the paste envelope itself).
+    const delivery = sessionDelivery(sourceRow, options.mode);
+    if (delivery) {
+      openGroup = null;
+      openRun = null;
+      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
+      // The transcript keeps the turn as it came; only its drawing changes.
+      messages.push(message);
+      const items = delivery.items.map(({ id, from, category }) => ({ id, from, category }));
+      if (openTrace) {
+        openTrace.items.push(...items);
+        openTrace.when = row.when;
+      } else {
+        openTrace = { items, when: row.when };
+        rows.push({
+          id: `nexus-inbox-trace:${row.key}`,
+          role: "system",
+          content: "",
+          timestamp: row.when,
+          kind: "message" as const,
+          renderKind: NEXUS_INBOX_TRACE_KIND,
+          metadata: { source: "nexus", laneOwner: options.target, inboxTrace: openTrace },
+        });
+      }
+      // What the person typed after a paste stays theirs, in the conversation.
+      const typed = delivery.typed;
+      if (typed) {
+        openTrace = null;
+        rows.push({
+          ...message,
+          id: `${row.key}:typed`,
+          content: typed,
+          kind: "message" as const,
+          ...(parseHarnessNotice(typed) ? { renderKind: NEXUS_HARNESS_NOTICE_KIND } : {}),
+        });
+      }
+      continue;
+    }
+    openTrace = null;
     if (row.evidence) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
@@ -448,18 +494,18 @@ export function buildNexusChatContract(options: {
       continue;
     }
     messages.push(message);
-    // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
-    // only the turns that carry <nexus …> bus blocks to the D5 signal tile
-    // (checked first), and input rows that are wholly one supported harness
-    // notice to the notice tile (presentation only, never authority).
+    // Threads and DM threads keep the channel renderer. In SESSION lanes the
+    // turns Nexus delivered were drawn as inbox traces above; any other row
+    // that merely mentions a <nexus …> tag (prose, a code block, a quote, the
+    // agent's own text) stays whole as typed. Input rows that are wholly one
+    // supported harness notice get the notice tile (presentation only, never
+    // authority).
     const renderKind =
       row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
         ? "provider_reasoning"
         : options.mode === "thread" || options.mode === "dm"
         ? NEXUS_CHANNEL_MESSAGE_KIND
-        : hasNexusTag(row.body)
-          ? NEXUS_SIGNAL_KIND
-          : row.mine && parseHarnessNotice(row.body)
+        : row.mine && parseHarnessNotice(row.body)
             ? NEXUS_HARNESS_NOTICE_KIND
             : null;
     rows.push({

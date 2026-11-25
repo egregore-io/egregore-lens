@@ -25,6 +25,16 @@ from that anchor and one bounded Gateway read, never guessed:
 Bounded: at most ``READ_MARK_CAPACITY`` conversations per viewer, the
 least recently seen dropped first, and ``VIEWER_CAPACITY`` viewers, the
 oldest dropped with their marks. Never exposes the viewer key.
+
+The lane inbox (card T-248) keeps its read state in the same store, for the
+same viewer: per agent chat, when the inbox first saw it (``since``), the
+newest item it had to show then (``anchor``: what came before it is not new;
+a Lens restart replays a live lane, so arrival times alone cannot say this)
+and which delivered items the viewer opened or, for a failed delivery,
+dismissed. Item ids are the Gateway's message ids.
+Bounded the same way: ``READ_MARK_CAPACITY`` agent chats per viewer and
+``INBOX_ITEM_CAPACITY`` items per chat, the least recently marked dropped
+first (a dropped item that arrived after ``since`` shows as new again).
 """
 
 from __future__ import annotations
@@ -47,6 +57,16 @@ VIEWER_CAPACITY = 64
 
 #: Before the first message: everything in the conversation is after it.
 ORIGIN = {"origin": True}
+
+#: Inbox items remembered per agent chat and viewer; oldest marks go first.
+INBOX_ITEM_CAPACITY = 2048
+
+#: Inbox items one mark may name.
+INBOX_MARK_LIMIT = 256
+
+#: Message creation times remembered per Gateway (a fact of the Gateway, not
+#: of a viewer); the least recently used go first.
+INBOX_TIME_CAPACITY = 16384
 
 #: Messages read from a channel to place its anchor (the newest page).
 THREAD_PAGE_LIMIT = 50
@@ -78,6 +98,10 @@ def thread_key(name: str) -> str:
 
 def agent_key(agent_id: str, session_id: str) -> str:
     return json.dumps(["agent", agent_id, session_id], ensure_ascii=True, separators=(",", ":"))
+
+
+def inbox_key(agent_id: str, session_id: str) -> str:
+    return json.dumps(["inbox", agent_id, session_id], ensure_ascii=True, separators=(",", ":"))
 
 
 def _thread_anchor(anchor: Any) -> dict | None:
@@ -156,6 +180,21 @@ class ReadMarks:
             # When the rail first saw each viewer: what is newer is new to them.
             connection.execute("""CREATE TABLE IF NOT EXISTS read_viewers (
                 viewer TEXT PRIMARY KEY, since INTEGER NOT NULL)""")
+            # The lane inbox: when it first saw each agent chat for a viewer,
+            # and the items that viewer opened or dismissed there.
+            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_views (
+                viewer TEXT NOT NULL, conversation TEXT NOT NULL,
+                since INTEGER NOT NULL, seen INTEGER NOT NULL, anchor TEXT,
+                PRIMARY KEY(viewer, conversation))""")
+            # Creation times of inbox items, read from their Gateway once.
+            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_times (
+                gateway TEXT NOT NULL, item TEXT NOT NULL,
+                created INTEGER NOT NULL, seen INTEGER NOT NULL,
+                PRIMARY KEY(gateway, item))""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_items (
+                viewer TEXT NOT NULL, conversation TEXT NOT NULL, item TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('read', 'dismissed')), seen INTEGER NOT NULL,
+                PRIMARY KEY(viewer, conversation, item))""")
             connection.execute("BEGIN IMMEDIATE")
             yield connection
             connection.commit()
@@ -196,6 +235,8 @@ class ReadMarks:
             for value in dropped:
                 db.execute("DELETE FROM read_viewers WHERE viewer=?", (value,))
                 db.execute("DELETE FROM read_marks WHERE viewer=?", (value,))
+                db.execute("DELETE FROM inbox_views WHERE viewer=?", (value,))
+                db.execute("DELETE FROM inbox_items WHERE viewer=?", (value,))
             return now
 
     def _write(self, viewer: str, kind: str, conversation: str, anchor: dict, *,
@@ -220,6 +261,104 @@ class ReadMarks:
                 SELECT rowid FROM read_marks WHERE viewer=?
                 ORDER BY seen DESC, rowid DESC LIMIT ?)""", (viewer, viewer, self.capacity))
             return kept
+
+    def _inbox_view(self, db, viewer: str, conversation: str, now: int) -> int:
+        """The inbox's first sight of this chat for the viewer (kept now if
+        none), its use time refreshed; the least recently used chats beyond
+        the capacity are dropped with their items."""
+        row = db.execute("SELECT since FROM inbox_views WHERE viewer=? AND conversation=?",
+                         (viewer, conversation)).fetchone()
+        since = row[0] if row is not None else now
+        db.execute("""INSERT INTO inbox_views VALUES (?,?,?,?,NULL)
+            ON CONFLICT(viewer, conversation) DO UPDATE SET seen=excluded.seen""",
+                   (viewer, conversation, since, now))
+        dropped = [value for (value,) in db.execute(
+            """SELECT conversation FROM inbox_views WHERE viewer=? AND rowid NOT IN (
+               SELECT rowid FROM inbox_views WHERE viewer=? ORDER BY seen DESC, rowid DESC LIMIT ?)""",
+            (viewer, viewer, self.capacity)).fetchall()]
+        for value in dropped:
+            db.execute("DELETE FROM inbox_views WHERE viewer=? AND conversation=?", (viewer, value))
+            db.execute("DELETE FROM inbox_items WHERE viewer=? AND conversation=?", (viewer, value))
+        return since
+
+    def inbox(self, viewer: str, conversation: str, *, now: int, current: Callable[[], bool]) -> dict:
+        """The viewer's inbox read state for one agent chat: ``since`` (the
+        first sight, recorded now if never) and the opened and dismissed item
+        ids. Same in-transaction identity check as the rail marks."""
+        with self._db() as db:
+            if not current():
+                raise StaleReadMark("Gateway or operator changed; nothing recorded")
+            since = self._inbox_view(db, viewer, conversation, now)
+            anchor = db.execute("SELECT anchor FROM inbox_views WHERE viewer=? AND conversation=?",
+                                (viewer, conversation)).fetchone()[0]
+            read: list[str] = []
+            dismissed: list[str] = []
+            for item, state in db.execute(
+                    "SELECT item, state FROM inbox_items WHERE viewer=? AND conversation=? ORDER BY seen, rowid",
+                    (viewer, conversation)).fetchall():
+                (dismissed if state == "dismissed" else read).append(item)
+            return {"since": since, "anchor": anchor, "read": read, "dismissed": dismissed}
+
+    def inbox_mark(self, viewer: str, conversation: str, items: Iterable[str], state: str, *,
+                   now: int, current: Callable[[], bool]) -> None:
+        """Record items as opened (``read``) or, for a failed delivery,
+        ``dismissed`` (which is also read). A dismissal is never undone by a
+        later open. Bounded per chat, the least recently marked dropped."""
+        if state not in ("read", "dismissed", "anchor"):
+            raise ValueError("inbox mark state is malformed")
+        ids = list(dict.fromkeys(items))
+        if not ids or len(ids) > INBOX_MARK_LIMIT or any(
+                not isinstance(item, str) or not item or len(item) > 256 for item in ids):
+            raise ValueError("inbox mark items are malformed")
+        if state == "anchor" and len(ids) != 1:
+            raise ValueError("an inbox anchor is one item")
+        with self._db() as db:
+            if not current():
+                raise StaleReadMark("Gateway or operator changed; nothing recorded")
+            self._inbox_view(db, viewer, conversation, now)
+            if state == "anchor":
+                # The newest item when the inbox first had items to show:
+                # what came before it is not new. Kept once, never moved.
+                db.execute("""UPDATE inbox_views SET anchor=? WHERE viewer=? AND conversation=?
+                    AND anchor IS NULL""", (ids[0], viewer, conversation))
+                return
+            for item in ids:
+                db.execute("""INSERT INTO inbox_items VALUES (?,?,?,?,?)
+                    ON CONFLICT(viewer, conversation, item) DO UPDATE
+                    SET seen=excluded.seen,
+                        state=CASE WHEN inbox_items.state='dismissed' THEN 'dismissed' ELSE excluded.state END""",
+                           (viewer, conversation, item, state, now))
+            db.execute("""DELETE FROM inbox_items WHERE viewer=? AND conversation=? AND rowid NOT IN (
+                SELECT rowid FROM inbox_items WHERE viewer=? AND conversation=?
+                ORDER BY seen DESC, rowid DESC LIMIT ?)""",
+                       (viewer, conversation, viewer, conversation, INBOX_ITEM_CAPACITY))
+
+    def inbox_times(self, gateway: str, items: Iterable[str], *, now: int) -> dict[str, int]:
+        """The creation times kept for these items on this Gateway."""
+        found: dict[str, int] = {}
+        gateway = normalize_gateway_url(gateway)
+        with self._db() as db:
+            for item in dict.fromkeys(items):
+                row = db.execute("SELECT created FROM inbox_times WHERE gateway=? AND item=?",
+                                 (gateway, item)).fetchone()
+                if row is not None:
+                    found[item] = row[0]
+                    db.execute("UPDATE inbox_times SET seen=? WHERE gateway=? AND item=?", (now, gateway, item))
+        return found
+
+    def keep_inbox_times(self, gateway: str, times: dict[str, int], *, now: int) -> None:
+        """Keep creation times read from the Gateway; bounded, the least
+        recently used dropped first."""
+        gateway = normalize_gateway_url(gateway)
+        rows = [(gateway, item, created, now) for item, created in times.items()
+                if isinstance(item, str) and item and len(item) <= 256 and type(created) is int and created > 0]
+        if not rows:
+            return
+        with self._db() as db:
+            db.executemany("""INSERT INTO inbox_times VALUES (?,?,?,?)
+                ON CONFLICT(gateway, item) DO UPDATE SET created=excluded.created, seen=excluded.seen""", rows)
+            db.execute("""DELETE FROM inbox_times WHERE rowid NOT IN (
+                SELECT rowid FROM inbox_times ORDER BY seen DESC, rowid DESC LIMIT ?)""", (INBOX_TIME_CAPACITY,))
 
     def anchors(self, viewer: str, conversations: Iterable[tuple[str, str]]) -> dict[str, dict]:
         """The stored anchors for these (kind, conversation) pairs only."""

@@ -424,7 +424,8 @@ const PROJECT_INTEGRATION_FIELDS = [
   "goToLabel",
   "runtimeLinks",
   "projectManagerKind",
-  "fleet"
+  "fleet",
+  "projectTab"
 ] as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = [
   "write"
@@ -434,6 +435,10 @@ const PROJECT_INTEGRATION_FLEET_FIELDS = [
   "label"
 ] as const;
 const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64;
+const PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = [
+  "label"
+] as const;
+const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = 32;
 // Unicode category Cc, as the Projects locator rule.
 const FLEET_LABEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const AGENT_TOOL_FIELDS = [
@@ -724,6 +729,14 @@ const GATE_FIXES = {
     "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
     "fix": "Use a short human label such as \"Linked agent\""
   },
+  "projectIntegrationProjectTabObject": {
+    "violation": "projectTab must be an object",
+    "fix": "Use { \"label\": \"<tab label>\" }"
+  },
+  "projectIntegrationProjectTabLabelInvalid": {
+    "violation": "projectTab.label must be a non-blank string of at most 32 characters without control characters",
+    "fix": "Use a short tab label such as \"Nexus\""
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -881,6 +894,13 @@ export interface PluginProjectIntegrationContribution {
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
   projectManagerKind?: string;
+  /** Absent: Overview widget only. Present: declares one project-page tab. */
+  projectTab?: PluginProjectIntegrationProjectTab;
+}
+
+export interface PluginProjectIntegrationProjectTab {
+  /** Tab label shown on the project page. */
+  label: string;
 }
 
 export interface PluginProjectIntegrationFleet {
@@ -1558,6 +1578,23 @@ export function validateRawPluginManifest(
           FLEET_LABEL_CONTROL.test(fleetLabel)
         ) {
           return fail(folder, `${fleetLocus}.label`, "projectIntegrationFleetLabelInvalid");
+        }
+      }
+      if (integration.projectTab !== undefined) {
+        const tabLocus = `${locus}.projectTab`;
+        if (!isRecord(integration.projectTab)) {
+          return fail(folder, tabLocus, "projectIntegrationProjectTabObject");
+        }
+        const tabExtra = firstExtraKey(integration.projectTab, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS);
+        if (tabExtra) return fail(folder, `${tabLocus}.${tabExtra}`, "extraField");
+        const tabLabel = integration.projectTab.label;
+        if (
+          typeof tabLabel !== "string" ||
+          tabLabel.trim().length === 0 ||
+          Array.from(tabLabel).length > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(tabLabel)
+        ) {
+          return fail(folder, `${tabLocus}.label`, "projectIntegrationProjectTabLabelInvalid");
         }
       }
     }

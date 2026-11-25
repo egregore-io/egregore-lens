@@ -872,6 +872,29 @@ listens to the change event itself.
   "+N more" is `openTotal` minus the rows of the same snapshot, plain text
   with its explanation (the full Decisions list is not built).
 
+## Project tab (manifest-declared integration tabs)
+
+A manifest plugin may declare an optional `projectTab: { "label": string }`
+(trimmed non-empty, at most 32 characters, no control characters) on its
+`contributes.projectIntegrations[]` entry.
+
+- **Host-owned declaration.** The adapter copies `Object.freeze({ label })`
+  from the validated manifest onto `ProjectIntegrationContribution.projectTab`.
+  `projectTab` is omitted from `ProjectIntegrationBinding`, so a binding can
+  never add, remove or rename a project tab.
+- **Tab placement.** The project page appends one tab per registered
+  integration that declares `projectTab` after its built-in tabs
+  (`Overview | Metrics | Decisions | Action Board | Threads`), keyed
+  generically by `(extension.id, integration.id)` with no extension-specific
+  branches in core.
+- **Rendering & isolation.** Selecting the tab mounts the integration's
+  existing `Render` component in `mode="expanded"` inside a
+  `RegionErrorBoundary` keyed per project, under the integration's activation
+  state, with the project's filtered `runtimeLinks` and its manifest-gated
+  `runtimeLinkActions`. Selecting a link calls `open` through the existing
+  host admission (side targets open in the right panel while the project page
+  stays in the centre).
+
 ## Project view (the Action Board tab)
 
 A project page's strip is `Overview | Metrics | Decisions | Action Board`.

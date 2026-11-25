@@ -346,7 +346,16 @@
         "goToLabel": { "type": "string", "minLength": 1 },
         "runtimeLinks": { "$ref": "#/$defs/projectIntegrationRuntimeLinks" },
         "projectManagerKind": { "$ref": "#/$defs/runtimeLinkKind" },
-        "fleet": { "$ref": "#/$defs/projectIntegrationFleet" }
+        "fleet": { "$ref": "#/$defs/projectIntegrationFleet" },
+        "projectTab": { "$ref": "#/$defs/projectIntegrationProjectTab" }
+      }
+    },
+    "projectIntegrationProjectTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 32 }
       }
     },
     "projectIntegrationFleet": {

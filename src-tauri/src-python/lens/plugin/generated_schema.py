@@ -38,10 +38,12 @@ CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrat
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
-PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "projectManagerKind", "fleet"))
+PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel", "runtimeLinks", "projectManagerKind", "fleet", "projectTab"))
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(("write",))
 PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(("kinds", "label"))
 PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = 64
+PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = frozenset(("label",))
+PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = 32
 # Unicode category Cc, as the Projects locator rule.
 FLEET_LABEL_CONTROL = re.compile(r"[\u0000-\u001f\u007f-\u009f]")
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
@@ -285,6 +287,14 @@ GATE_FIXES = {
     "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
     "fix": "Use a short human label such as \"Linked agent\""
   },
+  "projectIntegrationProjectTabObject": {
+    "violation": "projectTab must be an object",
+    "fix": "Use { \"label\": \"<tab label>\" }"
+  },
+  "projectIntegrationProjectTabLabelInvalid": {
+    "violation": "projectTab.label must be a non-blank string of at most 32 characters without control characters",
+    "fix": "Use a short tab label such as \"Nexus\""
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -458,6 +468,10 @@ class ProjectIntegrationFleet(_Model):
     label: str = Field(min_length=1)
 
 
+class ProjectIntegrationProjectTab(_Model):
+    label: str = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
@@ -469,6 +483,7 @@ class ProjectIntegrationContribution(_Model):
     )
     fleet: ProjectIntegrationFleet | None = None
     project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
+    project_tab: ProjectIntegrationProjectTab | None = Field(default=None, alias="projectTab")
 
 
 class AgentToolContribution(_Model):
@@ -984,6 +999,22 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or FLEET_LABEL_CONTROL.search(fleet_label)
                 ):
                     return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
+            if "projectTab" in integration_record:
+                tab_locus = f"{locus}.projectTab"
+                tab_record = _record(integration_record["projectTab"])
+                if tab_record is None:
+                    return _gate(folder, tab_locus, "projectIntegrationProjectTabObject")
+                tab_extra = _extra_key(tab_record, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS)
+                if tab_extra:
+                    return _gate(folder, f"{tab_locus}.{tab_extra}", "extraField")
+                tab_label = tab_record.get("label")
+                if (
+                    not isinstance(tab_label, str)
+                    or not tab_label.strip()
+                    or len(tab_label) > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH
+                    or FLEET_LABEL_CONTROL.search(tab_label)
+                ):
+                    return _gate(folder, f"{tab_locus}.label", "projectIntegrationProjectTabLabelInvalid")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

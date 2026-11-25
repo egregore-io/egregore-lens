@@ -84,8 +84,17 @@ import {
   PROJECT_DASHBOARD_TABS,
   projectDashboardTabForScopeChange,
   projectDashboardTabLabel,
+  projectIntegrationTabs,
+  type ActiveProjectDashboardTab,
   type ProjectDashboardTab,
+  type ProjectIntegrationTabEntry,
 } from "./projectDashboardTabs";
+import { ProjectManagerControl } from "./ProjectManagerControl";
+import { useProjectRuntimeLinkActions } from "./projectRuntimeLinkActions";
+import type {
+  ProjectIntegrationActivationSnapshot,
+  ProjectIntegrationOpenTarget,
+} from "@/ports";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
@@ -178,7 +187,7 @@ export function ProjectsDashboardSurface({
     registeredExtensionsRevision,
   );
   const projectIntegrations = useMemo(
-    () => listRegisteredProjectIntegrations(),
+    () => [...listRegisteredProjectIntegrations()],
     [extensionRegistryRevision],
   );
   const actionItemsSource = projectIntegrations.find(
@@ -186,35 +195,70 @@ export function ProjectsDashboardSurface({
       owner.id === "lens.action-board" && integration.id === "action-board",
   )?.integration.actionItems;
   const [loadedActionSource, setLoadedActionSource] = useState<typeof actionItemsSource>();
-  const [dashboardTab, setDashboardTab] =
-    useState<ProjectDashboardTab>("overview");
-  const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
-  // Detail handed to the Action Board by the Overview or a comment-thread row.
-  const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
-  // The Overview's edit mode ("Edit widgets"): view state, never stored;
-  // leaving the Overview or the project ends it.
-  const [overviewEditing, setOverviewEditing] = useState(false);
-  const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
-    setBoardTarget(null);
-    setDashboardTab(tab);
-    if (tab !== "overview") setOverviewEditing(false);
-  }, []);
-  const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
-    setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
-    setDashboardTab("action-board");
-    setOverviewEditing(false);
-  }, []);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
-  // <ProjectVisitFence>. Runtime link writes and detail reads captured for an
-  // earlier visit no longer match the current one and retire. A new object
-  // per projectId change keeps project 1 -> 2 -> 1 from reviving 1's writer.
+  // <ProjectVisitFence>. Runtime link writes, detail reads, tab selection
+  // and link selection compare against this token so switching projects
+  // never flashes the previous project's tab or selected link. A new object
+  // per projectId change keeps project 1 -> 2 -> 1 from reviving 1's state.
   const projectGeneration = useMemo<ProjectVisit>(
     () => Object.freeze({ projectId }),
     [projectId],
   );
   const currentProjectGeneration = useRef<ProjectVisit | null>(null);
+  const [dashboardTabState, setDashboardTabState] = useState<{
+    visit: ProjectVisit;
+    tab: ActiveProjectDashboardTab;
+  } | null>(null);
+  const dashboardTab: ActiveProjectDashboardTab =
+    dashboardTabState?.visit === projectGeneration
+      ? dashboardTabState.tab
+      : projectDashboardTabForScopeChange();
+  const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [selectedThreadState, setSelectedThreadState] = useState<{
+    visit: ProjectVisit;
+    id: string | null;
+  } | null>(null);
+  const selectedThreadId =
+    selectedThreadState?.visit === projectGeneration ? selectedThreadState.id : null;
+  const setSelectedThreadId = useCallback(
+    (id: string | null) => setSelectedThreadState({ visit: projectGeneration, id }),
+    [projectGeneration],
+  );
+  // Detail handed to the Action Board by the Overview or a comment-thread row.
+  const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
+  // The Overview's edit mode ("Edit widgets"): view state, never stored;
+  // leaving the Overview or the project ends it.
+  const [overviewEditing, setOverviewEditing] = useState(false);
+  const integrationTabs = useMemo(
+    () => projectIntegrationTabs(projectIntegrations),
+    [projectIntegrations],
+  );
+  const activeIntegrationTab = useMemo(
+    () => integrationTabs.find((entry) => entry.id === dashboardTab) ?? null,
+    [dashboardTab, integrationTabs],
+  );
+  const effectiveDashboardTab: ActiveProjectDashboardTab =
+    dashboardTab.startsWith("integration:") && !activeIntegrationTab
+      ? "overview"
+      : dashboardTab;
+  // Once an active integration tab unregisters, commit the fallback to
+  // Overview so a later re-registration never yanks the user off Overview.
+  useEffect(() => {
+    if (dashboardTab.startsWith("integration:") && !activeIntegrationTab) {
+      setDashboardTabState({ visit: projectGeneration, tab: "overview" });
+    }
+  }, [activeIntegrationTab, dashboardTab, projectGeneration]);
+  const chooseDashboardTab = useCallback((tab: ActiveProjectDashboardTab) => {
+    setBoardTarget(null);
+    setDashboardTabState({ visit: projectGeneration, tab });
+    if (tab !== "overview") setOverviewEditing(false);
+  }, [projectGeneration]);
+  const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
+    setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
+    setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
+    setOverviewEditing(false);
+  }, [projectGeneration]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
     setProjectDetail,
@@ -234,10 +278,8 @@ export function ProjectsDashboardSurface({
   const openDecisions = useProjectOpenDecisions(decisionsScope);
 
   useEffect(() => {
-    setDashboardTab(projectDashboardTabForScopeChange());
     setOverviewEditing(false);
     setSelectedActionId(null);
-    setSelectedThreadId(null);
     setBoardTarget(null);
   }, [projectGeneration]);
 
@@ -622,12 +664,13 @@ export function ProjectsDashboardSurface({
         {scope.kind === "project" ? (
           <div className="lens-projects-tab-row">
             <ProjectDashboardTabs
-              active={dashboardTab}
+              active={effectiveDashboardTab}
               decisions={openDecisions}
+              integrationTabs={integrationTabs}
               openCommentCount={openCommentCount}
               onChange={chooseDashboardTab}
             />
-            {dashboardTab === "overview" ? (
+            {effectiveDashboardTab === "overview" ? (
               <Button
                 size="sm"
                 variant="ghost"
@@ -647,12 +690,12 @@ export function ProjectsDashboardSurface({
 
         {scope.kind === "project" ? (
           <div
-            aria-labelledby={`project-dashboard-tab-${dashboardTab}`}
+            aria-labelledby={`project-dashboard-tab-${effectiveDashboardTab}`}
             className="lens-projects-tab-panel"
             id="project-dashboard-panel"
             role="tabpanel"
           >
-            {dashboardTab === "overview" ? (
+            {effectiveDashboardTab === "overview" ? (
               <ProjectOverview
                 key={scope.projectId}
                 projectId={scope.projectId}
@@ -680,7 +723,7 @@ export function ProjectsDashboardSurface({
                 onLinkFolder={linkFolder}
                 editing={overviewEditing}
               />
-            ) : dashboardTab === "action-board" ? (
+            ) : effectiveDashboardTab === "action-board" ? (
               <ProjectActionBoardTab
                 integrations={projectIntegrations}
                 openItemId={boardTarget?.taskId ?? null}
@@ -688,7 +731,7 @@ export function ProjectsDashboardSurface({
                 projectId={scope.projectId}
                 projectName={selectedProject?.name ?? "Project"}
               />
-            ) : dashboardTab === "threads" ? (
+            ) : effectiveDashboardTab === "threads" ? (
               <ProjectCommentThreads
                 key={scope.projectId}
                 projectId={scope.projectId}
@@ -698,7 +741,7 @@ export function ProjectsDashboardSurface({
                 decisions={decisionThreads}
                 onOpen={openActionBoardTab}
               />
-            ) : dashboardTab === "decisions" ? (
+            ) : effectiveDashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions">
                 <ProjectNeedsYouPanel
                   key={scope.projectId}
@@ -707,6 +750,19 @@ export function ProjectsDashboardSurface({
                   useNoteSender={useDecisionCardSender}
                 />
               </div>
+            ) : activeIntegrationTab ? (
+              <ProjectIntegrationTabView
+                key={`${scope.projectId}:${activeIntegrationTab.id}`}
+                entry={activeIntegrationTab}
+                projectId={scope.projectId}
+                runtimeLinks={projectDetail?.project.id === scope.projectId ? projectDetail.runtime_links : []}
+                selectedId={selectedThreadId}
+                onSelect={setSelectedThreadId}
+                onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}
+                visit={projectGeneration}
+                currentVisit={currentProjectGeneration}
+                refreshProjectDetail={loadProjectDetail}
+              />
             ) : (
               <ProjectMetrics sessionCount={projectSessions?.length ?? null} />
             )}
@@ -881,15 +937,16 @@ function HomeWidgetProjection({
 function ProjectDashboardTabs({
   active,
   decisions,
+  integrationTabs,
   openCommentCount,
   onChange,
 }: {
-  active: ProjectDashboardTab;
+  active: ActiveProjectDashboardTab;
   decisions: ProjectOpenDecisions;
+  integrationTabs: readonly ProjectIntegrationTabEntry[];
   openCommentCount: number | null;
-  onChange(tab: ProjectDashboardTab): void;
+  onChange(tab: ActiveProjectDashboardTab): void;
 }) {
-  const tabs = PROJECT_DASHBOARD_TABS;
   const counts: Partial<Record<ProjectDashboardTab, ReturnType<typeof decisionsTabCount>>> = {
     decisions: decisionsTabCount(decisions.view),
     threads: {
@@ -897,44 +954,180 @@ function ProjectDashboardTabs({
       name: openCommentCount === null ? "Comment threads, open count unknown" : `Comment threads, ${openCommentCount} open`,
     },
   };
+  const items: Array<{
+    id: ActiveProjectDashboardTab;
+    label: string;
+    count?: ReturnType<typeof decisionsTabCount>;
+    title?: string;
+  }> = [
+    ...PROJECT_DASHBOARD_TABS.map((tab) => ({
+      id: tab,
+      label: projectDashboardTabLabel(tab),
+      count: counts[tab],
+      title: tab === "threads" ? "Project comment threads" : undefined,
+    })),
+    ...integrationTabs.map((tab) => ({
+      id: tab.id,
+      label: tab.label,
+    })),
+  ];
   return (
     <div className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
-      {tabs.map((tab, index) => (
+      {items.map((item, index) => (
         <button
-          key={tab}
+          key={item.id}
           aria-controls="project-dashboard-panel"
-          aria-selected={active === tab}
-          data-project-dashboard-tab={tab}
-          id={`project-dashboard-tab-${tab}`}
-          onClick={() => onChange(tab)}
+          aria-selected={active === item.id}
+          data-project-dashboard-tab={item.id}
+          id={`project-dashboard-tab-${item.id}`}
+          onClick={() => onChange(item.id)}
           onKeyDown={(event) => {
             let nextIndex: number | null = null;
-            if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
-            if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+            if (event.key === "ArrowRight") nextIndex = (index + 1) % items.length;
+            if (event.key === "ArrowLeft") nextIndex = (index - 1 + items.length) % items.length;
             if (event.key === "Home") nextIndex = 0;
-            if (event.key === "End") nextIndex = tabs.length - 1;
+            if (event.key === "End") nextIndex = items.length - 1;
             if (nextIndex === null) return;
             event.preventDefault();
-            const next = tabs[nextIndex];
+            const next = items[nextIndex]!.id;
             onChange(next);
             event.currentTarget.parentElement
               ?.querySelector<HTMLButtonElement>(`[data-project-dashboard-tab="${next}"]`)
               ?.focus();
           }}
           role="tab"
-          tabIndex={active === tab ? 0 : -1}
+          tabIndex={active === item.id ? 0 : -1}
           type="button"
-          aria-label={counts[tab]?.name}
-          title={tab === "threads" ? "Project comment threads" : undefined}
+          aria-label={item.count?.name}
+          title={item.title}
         >
-          {projectDashboardTabLabel(tab)}
-          {counts[tab]?.text != null ? (
+          {item.label}
+          {item.count?.text != null ? (
             <StatusBadge aria-hidden="true" className="lens-projects-tab-count">
-              {counts[tab].text}
+              {item.count.text}
             </StatusBadge>
           ) : null}
         </button>
       ))}
+    </div>
+  );
+}
+
+const READY_TAB_ACTIVATION: ProjectIntegrationActivationSnapshot = { status: "ready" };
+const subscribeTabNever = () => () => undefined;
+const readTabReady = () => READY_TAB_ACTIVATION;
+
+/**
+ * Generic host for a manifest-declared integration tab (C35 "Project tab").
+ * Renders the integration's existing `Render` in `mode="expanded"` inside an
+ * error boundary, with activation gating and existing `open` admission.
+ */
+function ProjectIntegrationTabView({
+  entry,
+  projectId,
+  runtimeLinks,
+  selectedId,
+  onSelect,
+  onNavigate,
+  visit,
+  currentVisit,
+  refreshProjectDetail,
+}: {
+  entry: ProjectIntegrationTabEntry;
+  projectId: string;
+  runtimeLinks: ProjectDetail["runtime_links"];
+  selectedId: string | null;
+  onSelect(id: string): void;
+  onNavigate(target: ProjectIntegrationOpenTarget): void;
+  visit: ProjectVisit;
+  currentVisit: MutableRefObject<ProjectVisit | null>;
+  refreshProjectDetail: (projectId: string) => Promise<unknown>;
+}) {
+  const { owned, label } = entry;
+  const activation = owned.integration.activation;
+  const snapshot = useSyncExternalStore(
+    activation?.subscribe ?? subscribeTabNever,
+    activation?.getSnapshot ?? readTabReady,
+    activation?.getSnapshot ?? readTabReady,
+  );
+  useEffect(() => {
+    if (snapshot.status === "idle") activation?.activate();
+  }, [activation, snapshot.status]);
+
+  const projectLinks = useMemo(
+    () => runtimeLinks.filter((link) => link.project_id === projectId),
+    [projectId, runtimeLinks],
+  );
+  const writer = useProjectRuntimeLinkActions({
+    owned,
+    projectId,
+    visit,
+    currentVisit,
+    refreshDetail: refreshProjectDetail,
+  });
+
+  if (snapshot.status === "error") {
+    return (
+      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="alert">
+        <span>{snapshot.message || `${label} failed to load.`}</span>
+        {activation ? (
+          <Button size="sm" variant="ghost" onClick={() => activation.retry()}>
+            Retry
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  if (snapshot.status !== "ready") {
+    return (
+      <div className="lens-project-integration-reduced lens-projects-board-tab-note" role="status">
+        <span>Starting {label}…</span>
+      </div>
+    );
+  }
+
+  const handleSelect = (id: string) => {
+    onSelect(id);
+    if (!id || !projectLinks.some((link) => link.id === id)) return;
+    const result = owned.integration.open({
+      projectId,
+      selectedId: id,
+      runtimeLinks: projectLinks,
+    });
+    if (result && !("status" in result)) onNavigate(result);
+  };
+
+  const view = (
+    <owned.integration.Render
+      mode="expanded"
+      projectId={projectId}
+      runtimeLinks={projectLinks}
+      selectedId={selectedId}
+      onSelect={handleSelect}
+      {...(writer && owned.integration.runtimeLinkWrite ? { runtimeLinkActions: writer } : {})}
+    />
+  );
+
+  const provider = owned.integration.projectManagerDeclaration
+    ? {
+        status: "ready" as const,
+        pluginId: owned.extension.id,
+        version: String(owned.integration.version),
+        contract: owned.integration,
+      }
+    : null;
+
+  return (
+    <div className="lens-projects-integration-tab">
+      <RegionErrorBoundary label={label} resetKey={projectId}>
+        {provider ? (
+          <ProjectManagerControl projectId={projectId} links={projectLinks} provider={provider}>
+            {view}
+          </ProjectManagerControl>
+        ) : (
+          view
+        )}
+      </RegionErrorBoundary>
     </div>
   );
 }

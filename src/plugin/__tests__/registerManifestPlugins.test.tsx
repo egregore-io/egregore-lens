@@ -4608,6 +4608,86 @@ describe("project integration decisions source is host-only", () => {
     expect(ProjectView).not.toHaveBeenCalled();
   });
 
+  it("carries a manifest-declared projectTab onto the contribution", async () => {
+    const declaredRaw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (declaredRaw.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        projectTab: { label: "Hub" },
+      },
+    ];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: declaredRaw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    const declared = () =>
+      listRegisteredExtensions()
+        .find((extension) => extension.id === "lens.testnexus")!
+        .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    expect(declared().projectTab).toEqual({ label: "Hub" });
+    expect(Object.isFrozen(declared().projectTab)).toBe(true);
+    await declared().actionItems!.refresh();
+    expect(declared().projectTab).toEqual({ label: "Hub" });
+  });
+
+  it("never carries a binding-smuggled projectTab onto the contribution", async () => {
+    const undeclaredRaw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (undeclaredRaw.contributes as Record<string, unknown>).projectIntegrations = [
+      { id: "nexus", contract: "lens.project-nexus", version: 1, title: "Project threads", goToLabel: "Go to thread" },
+    ];
+    const smuggled: Record<string, unknown> = { projectTab: { label: "Smuggled" } };
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          ...smuggled,
+        });
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: undeclaredRaw }]),
+      entries: entriesWith(plugin),
+    });
+    const undeclared = () =>
+      listRegisteredExtensions()
+        .find((extension) => extension.id === "lens.testnexus")!
+        .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    expect("projectTab" in undeclared()).toBe(false);
+    await undeclared().actionItems!.refresh();
+    expect("projectTab" in undeclared()).toBe(false);
+  });
+
+  it("refuses malformed projectTab declarations in manifests", () => {
+    const cases: Array<Record<string, unknown>> = [
+      { label: "   " },
+      { label: "a".repeat(33) },
+      { label: "Bad\nTab" },
+      { label: "Hub", extra: true },
+    ];
+    for (const bad of cases) {
+      const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+      (raw.contributes as Record<string, unknown>).projectIntegrations = [
+        {
+          id: "nexus",
+          contract: "lens.project-nexus",
+          version: 1,
+          title: "Project threads",
+          goToLabel: "Go to thread",
+          projectTab: bad,
+        },
+      ];
+      const result = promoteManifest("lens.testnexus", raw);
+      expect(result.manifest).toBeNull();
+      expect(result.error).toContain("[plugin-gate] lens.testnexus");
+    }
+  });
+
   it("never carries a manifest binding's HeaderControls (the Overview panel's header controls) onto the contribution", async () => {
     const HeaderControls = vi.fn(() => <div>smuggled controls</div>);
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;

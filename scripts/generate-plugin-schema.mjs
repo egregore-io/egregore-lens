@@ -58,6 +58,8 @@ const context = {
   runtimeLinkKindPattern: defs.runtimeLinkKind.pattern,
   projectIntegrationFleetFields: fieldNames(defs.projectIntegrationFleet),
   projectIntegrationFleetLabelMaxLength: defs.projectIntegrationFleet.properties.label.maxLength,
+  projectIntegrationProjectTabFields: fieldNames(defs.projectIntegrationProjectTab),
+  projectIntegrationProjectTabLabelMaxLength: defs.projectIntegrationProjectTab.properties.label.maxLength,
   agentToolFields: fieldNames(defs.agentTool),
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
@@ -115,6 +117,8 @@ const PROJECT_INTEGRATION_FIELDS = ${json(c.projectIntegrationFields)} as const;
 const PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = ${json(c.projectIntegrationRuntimeLinksFields)} as const;
 const PROJECT_INTEGRATION_FLEET_FIELDS = ${json(c.projectIntegrationFleetFields)} as const;
 const PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength};
+const PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = ${json(c.projectIntegrationProjectTabFields)} as const;
+const PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProjectTabLabelMaxLength};
 // Unicode category Cc, as the Projects locator rule.
 const FLEET_LABEL_CONTROL = /[\\u0000-\\u001f\\u007f-\\u009f]/;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
@@ -172,6 +176,13 @@ export interface PluginProjectIntegrationContribution {
   /** Runtime link kinds this integration projects into a project's Fleet. */
   fleet?: PluginProjectIntegrationFleet;
   projectManagerKind?: string;
+  /** Absent: Overview widget only. Present: declares one project-page tab. */
+  projectTab?: PluginProjectIntegrationProjectTab;
+}
+
+export interface PluginProjectIntegrationProjectTab {
+  /** Tab label shown on the project page. */
+  label: string;
 }
 
 export interface PluginProjectIntegrationFleet {
@@ -851,6 +862,23 @@ export function validateRawPluginManifest(
           return fail(folder, \`\${fleetLocus}.label\`, "projectIntegrationFleetLabelInvalid");
         }
       }
+      if (integration.projectTab !== undefined) {
+        const tabLocus = \`\${locus}.projectTab\`;
+        if (!isRecord(integration.projectTab)) {
+          return fail(folder, tabLocus, "projectIntegrationProjectTabObject");
+        }
+        const tabExtra = firstExtraKey(integration.projectTab, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS);
+        if (tabExtra) return fail(folder, \`\${tabLocus}.\${tabExtra}\`, "extraField");
+        const tabLabel = integration.projectTab.label;
+        if (
+          typeof tabLabel !== "string" ||
+          tabLabel.trim().length === 0 ||
+          Array.from(tabLabel).length > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH ||
+          FLEET_LABEL_CONTROL.test(tabLabel)
+        ) {
+          return fail(folder, \`\${tabLocus}.label\`, "projectIntegrationProjectTabLabelInvalid");
+        }
+      }
     }
 
     for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
@@ -1062,6 +1090,8 @@ PROJECT_INTEGRATION_FIELDS = frozenset(${pyTuple(c.projectIntegrationFields)})
 PROJECT_INTEGRATION_RUNTIME_LINKS_FIELDS = frozenset(${pyTuple(c.projectIntegrationRuntimeLinksFields)})
 PROJECT_INTEGRATION_FLEET_FIELDS = frozenset(${pyTuple(c.projectIntegrationFleetFields)})
 PROJECT_INTEGRATION_FLEET_LABEL_MAX_LENGTH = ${c.projectIntegrationFleetLabelMaxLength}
+PROJECT_INTEGRATION_PROJECT_TAB_FIELDS = frozenset(${pyTuple(c.projectIntegrationProjectTabFields)})
+PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = ${c.projectIntegrationProjectTabLabelMaxLength}
 # Unicode category Cc, as the Projects locator rule.
 FLEET_LABEL_CONTROL = re.compile(r"[\\u0000-\\u001f\\u007f-\\u009f]")
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
@@ -1135,6 +1165,10 @@ class ProjectIntegrationFleet(_Model):
     label: str = Field(min_length=1)
 
 
+class ProjectIntegrationProjectTab(_Model):
+    label: str = Field(min_length=1)
+
+
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
@@ -1146,6 +1180,7 @@ class ProjectIntegrationContribution(_Model):
     )
     fleet: ProjectIntegrationFleet | None = None
     project_manager_kind: str | None = Field(default=None, alias="projectManagerKind")
+    project_tab: ProjectIntegrationProjectTab | None = Field(default=None, alias="projectTab")
 
 
 class AgentToolContribution(_Model):
@@ -1661,6 +1696,22 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     or FLEET_LABEL_CONTROL.search(fleet_label)
                 ):
                     return _gate(folder, f"{fleet_locus}.label", "projectIntegrationFleetLabelInvalid")
+            if "projectTab" in integration_record:
+                tab_locus = f"{locus}.projectTab"
+                tab_record = _record(integration_record["projectTab"])
+                if tab_record is None:
+                    return _gate(folder, tab_locus, "projectIntegrationProjectTabObject")
+                tab_extra = _extra_key(tab_record, PROJECT_INTEGRATION_PROJECT_TAB_FIELDS)
+                if tab_extra:
+                    return _gate(folder, f"{tab_locus}.{tab_extra}", "extraField")
+                tab_label = tab_record.get("label")
+                if (
+                    not isinstance(tab_label, str)
+                    or not tab_label.strip()
+                    or len(tab_label) > PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH
+                    or FLEET_LABEL_CONTROL.search(tab_label)
+                ):
+                    return _gate(folder, f"{tab_locus}.label", "projectIntegrationProjectTabLabelInvalid")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

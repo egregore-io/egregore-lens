@@ -154,6 +154,9 @@
             "nexus-agent"
           ],
           "label": "Nexus agent"
+        },
+        "projectTab": {
+          "label": "Nexus"
         }
       }
     ]

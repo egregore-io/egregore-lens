@@ -231,6 +231,14 @@
       "violation": "fleet.label must be a non-blank string of at most 64 characters without control characters",
       "fix": "Use a short human label such as \"Linked agent\""
     },
+    "projectIntegrationProjectTabObject": {
+      "violation": "projectTab must be an object",
+      "fix": "Use { \"label\": \"<tab label>\" }"
+    },
+    "projectIntegrationProjectTabLabelInvalid": {
+      "violation": "projectTab.label must be a non-blank string of at most 32 characters without control characters",
+      "fix": "Use a short tab label such as \"Nexus\""
+    },
     "settingObject": {
       "violation": "settings contribution must be an object",
       "fix": "Use a settings contribution object"

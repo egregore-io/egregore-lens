@@ -25,8 +25,9 @@
 //
 // Then the same story with a Markdown description in the board's four-part
 // shape (bold labels, lists, code, a ticket and an unbreakable path in list
-// items) and with a long unformatted one: nothing extends past the card, the
-// labels are bold and the lists real, references in list items are links,
+// items, a ticket inside a code span) and with a long unformatted one: nothing
+// extends past the card, the labels are bold and the lists real, references in
+// list items are links, a ticket in code links and keeps the code look,
 // and a full line of the description holds about 70 characters.
 //
 // Run: timeout 300s node tests/browser/task-open.mjs
@@ -113,6 +114,12 @@ function measure() {
     labels: text ? [...text.querySelectorAll("strong")].map((node) => node.textContent) : [],
     listItems: text ? text.querySelectorAll("ul > li").length : 0,
     listLinks: text ? text.querySelectorAll("li button.lens-ref-link, li a[href^='/home/']").length : 0,
+    // A ticket inside a code span: the link sits in the code and keeps its look.
+    codeLinks: text ? [...text.querySelectorAll("code button.lens-ref-link")].map((link) => {
+      const code = getComputedStyle(link.closest("code"));
+      return { text: link.textContent, mono: getComputedStyle(link).fontFamily === code.fontFamily, chip: code.backgroundColor !== "rgba(0, 0, 0, 0)" };
+    }) : [],
+    plainCode: text ? [...text.querySelectorAll("code")].filter((code) => !code.querySelector("a, button") && !code.closest("a, button")).map((code) => code.textContent) : [],
     marks: text ? /\*\*|^- /m.test(text.innerText) : false,
     // Characters on a full rendered line of the description's prose (each
     // block's last line left out): the average, which is the measure.
@@ -314,6 +321,9 @@ try {
             check(`${at}: the labels are bold ${JSON.stringify(seen.labels)}`, () => assert.deepEqual(seen.labels, ["Now:", "Left:", "What it is:", "Evidence:"]));
             check(`${at}: the lists are real lists (${seen.listItems})`, () => assert.equal(seen.listItems, 5));
             check(`${at}: the ticket and the path in list items are links (${seen.listLinks})`, () => assert.equal(seen.listLinks, 2));
+            check(`${at}: the ticket in a code span links, still code ${JSON.stringify(seen.codeLinks)}`, () =>
+              assert.deepEqual(seen.codeLinks, [{ text: "T-156", mono: true, chip: true }]));
+            check(`${at}: an id in code stays plain code ${JSON.stringify(seen.plainCode)}`, () => assert.ok(seen.plainCode.includes("c8b81b14")));
             check(`${at}: no Markdown marks are shown`, () => assert.equal(seen.marks, false));
           }
           if (shot) {

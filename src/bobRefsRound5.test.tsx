@@ -12,7 +12,7 @@ vi.mock('@/stores/extensions/extensionStore',()=>({useOpenExtensionSurface:()=>(
 afterEach(cleanup);
 function Concierge({text}:{text:string}) {return <MD content={text} components={useConciergeWikiMarkdown('p').assistantMarkdownComponents}/>;}
 test('the real concierge preserves an authored title',async()=>{const v=render(<Concierge text={'[spec](https://example.org/spec "lens-reference:ticket")'}/>);await act(async()=>{});expect(v.container.querySelector('a')?.title).toBe('lens-reference:ticket')});
-test('non-exact backticked comment span is literal',()=>{const v=render(<ReferenceText text={'`see T-3 now`'}/>);expect(v.container.querySelectorAll('button')).toHaveLength(0)});
+/* Earl 2026-11-25 ("parser gets the links wrong if it has back ticks"): a ticket inside a longer backticked span links, inside the code. */test('a ticket inside a longer backticked comment span links, still code',()=>{const v=render(<ReferenceText text={'`see T-3 now`'}/>);const b=v.container.querySelectorAll('button');expect(b).toHaveLength(1);expect(b[0].textContent).toBe('T-3');expect(b[0].closest('code')?.textContent).toBe('see T-3 now')});
 test('a streamed reference-style author link never opens a ticket action inside its label',async()=>{const v=render(<MD content={'Read [`T-25`][ref].\n\n[ref]: https://example.org/read'}/>);await act(async()=>{});expect(v.container.querySelectorAll('button.lens-ref-link')).toHaveLength(0)});
 test('the first commit under a replacement runtime never exposes the retired path',async()=>{
 const make=(home:string)=>createTestRuntime({workspace:{getUserHomePath:async()=>home} as any});

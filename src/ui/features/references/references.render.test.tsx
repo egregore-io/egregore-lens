@@ -34,12 +34,14 @@ describe("ordinary mentions link", () => {
     expect(ticketButtons(root).sort()).toEqual(["T-21", "T-22", "T-80", "T-81", "T-82", "T-83", "T-84", "T-85", "T-86"]);
   });
 
-  it("a code span that is exactly one ticket is that link, still code", async () => {
-    const root = await rendered("Also `T-22` and `T-22 plus`.");
+  it("a code span that is exactly one ticket is that link, still code; a longer span links only its ticket", async () => {
+    const root = await rendered("Also `T-22` and `T-23 plus`.");
     const button = screen.getByRole("button", { name: "T-22" });
     expect(button.querySelector("code")?.textContent).toBe("T-22");
-    expect(root.textContent).toContain("T-22 plus");
-    expect(ticketButtons(root)).toEqual(["T-22"]);
+    // Earl 2026-11-25: a ticket inside a longer code span links too, inside the code.
+    const inside = screen.getByRole("button", { name: "T-23" });
+    expect(inside.closest("code")?.textContent).toBe("T-23 plus");
+    expect(ticketButtons(root)).toEqual(["T-22", "T-23"]);
   });
 
   it("a code span that is exactly a file path links, in documents and in chat (Earl: backticked paths open)", async () => {

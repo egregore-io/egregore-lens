@@ -24,7 +24,7 @@ import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink"
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
   REFERENCE_LINK_LIMIT,
-  codeSpanReference,
+  codeSpanReferences,
   describeReference,
   hrefForReference,
   isHomePath,
@@ -39,6 +39,7 @@ import {
   scopedReferencesRevision,
   subscribeReferenceKinds,
   subscribeScopedReferences,
+  type CodeSpanLink,
   type Reference,
   type ReferenceScope as ReferenceScopeValue,
 } from "./references";
@@ -239,9 +240,10 @@ const CODE_SPAN = /`([^`\n]+)`/g;
 
 /**
  * Plain text (a comment entry, board text) with its references clickable:
- * references in the prose, and a backticked span that is exactly one
- * reference or http(s) URL, shown as code. At most REFERENCE_LINK_LIMIT links
- * per text; everything else stays as written.
+ * references in the prose, and the references inside a backticked span
+ * (shown as code; a span that is exactly one reference or http(s) URL links
+ * whole). At most REFERENCE_LINK_LIMIT links per text; everything else stays
+ * as written.
  */
 export function ReferenceText({ text }: { text: string }) {
   // A kind bound or unbound (a plugin activating) draws the text afresh.
@@ -262,25 +264,35 @@ export function ReferenceText({ text }: { text: string }) {
   let at = 0;
   for (const match of text.matchAll(CODE_SPAN)) {
     const start = match.index ?? 0;
-    const exact = codeSpanReference(match[1]);
-    if (!exact) {
-      // Any other code span is opaque: it stays as written, nothing in it links.
-      prose(at, start);
-      parts.push(<Fragment key={`k${start}`}>{match[0]}</Fragment>);
-      at = start + match[0].length;
-      continue;
-    }
     // The prose before it spends the budget first: one budget, in document order.
     prose(at, start);
-    const code = <code>{match[1]}</code>;
-    if (left <= 0) parts.push(<Fragment key={`c${start}`}>{code}</Fragment>);
-    else {
-      parts.push(exact.ref
-        ? <ReferenceAnchor key={`c${start}`} reference={exact.ref}>{code}</ReferenceAnchor>
-        : <MarkdownPathLink key={`c${start}`} href={exact.url}>{code}</MarkdownPathLink>);
-      left -= 1;
-    }
     at = start + match[0].length;
+    const value = match[1];
+    const links = codeSpanReferences(value, left);
+    if (!links.length) {
+      // A code span with no reference in it stays as written.
+      parts.push(<Fragment key={`k${start}`}>{match[0]}</Fragment>);
+      continue;
+    }
+    left -= links.length;
+    const anchor = (link: CodeSpanLink, key: string, children: ReactNode) => link.ref
+      ? <ReferenceAnchor key={key} reference={link.ref}>{children}</ReferenceAnchor>
+      : <MarkdownPathLink key={key} href={link.url}>{children}</MarkdownPathLink>;
+    if (links.length === 1 && value.slice(links[0].start, links[0].end) === value.trim()) {
+      // Exactly one reference: that link, shown as code.
+      parts.push(anchor(links[0], `c${start}`, <code>{value}</code>));
+      continue;
+    }
+    // A longer span: still code, only its references link.
+    const pieces: ReactNode[] = [];
+    let from = 0;
+    for (const link of links) {
+      if (link.start > from) pieces.push(value.slice(from, link.start));
+      pieces.push(anchor(link, `l${link.start}`, value.slice(link.start, link.end)));
+      from = link.end;
+    }
+    if (from < value.length) pieces.push(value.slice(from));
+    parts.push(<code key={`c${start}`}>{pieces}</code>);
   }
   prose(at, text.length);
   return <>{parts}</>;

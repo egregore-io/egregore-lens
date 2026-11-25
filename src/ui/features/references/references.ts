@@ -552,11 +552,12 @@ type MdNode = {
   url?: string;
   title?: string | null;
   children?: MdNode[];
-  data?: { hProperties?: Record<string, string> };
+  data?: { hName?: string; hProperties?: Record<string, string> };
 };
 
 // Never looked into: links (inline, reference-style and autolinks, whose text
-// is the URL), images, definitions, code of every kind, math and raw HTML.
+// is the URL), images, definitions, code blocks, math and raw HTML. (An inline
+// code span is handled on its own: only its references link, still code.)
 const OPAQUE = new Set([
   "link", "linkReference", "image", "imageReference", "definition", "footnoteReference",
   "code", "inlineCode", "html", "math", "inlineMath", "yaml", "toml",
@@ -616,7 +617,94 @@ export function codeSpanReference(value: string, pathsInCode = true): { url: str
   return null;
 }
 
-function linkChildren(parent: MdNode, budget: { left: number }, options: ReferenceMarkdownOptions): void {
+/** One link inside an inline code span: where it sits in the span's text, and what it opens. */
+export type CodeSpanLink = { start: number; end: number; url: string; kind: string; ref: Reference | null };
+
+// An absolute path or an http(s) address as a word of code: at the start, or
+// after a space, an opening bracket or a quote (as bare paths are found in prose).
+const CODE_WORD = /(^|[\s([{"'])((?:\/|https?:\/\/)[^\s`<>"'[\]{}]+)/gi;
+
+/**
+ * The links inside one INLINE code span's text (never a fenced block): a span
+ * that is exactly one reference is that one link, whole; otherwise each
+ * reference prose would link (a ticket, a decision, a registered kind, a `~/`
+ * path, a local address), and each word that is an absolute path or an
+ * http(s) address, links on its own, in order, never overlapping, at most
+ * `limit`. Anything else in the span stays code.
+ */
+export function codeSpanReferences(value: string, limit = REFERENCE_LINK_LIMIT, pathsInCode = true): CodeSpanLink[] {
+  const text = value.trim();
+  if (limit <= 0 || !text) return [];
+  const exact = codeSpanReference(text, pathsInCode);
+  if (exact) {
+    const start = value.indexOf(text);
+    return [{ start, end: start + text.length, ...exact }];
+  }
+  const found: CodeSpanLink[] = [];
+  for (const span of scanReferences(value, limit)) {
+    if (span.ref.kind === "path" && !pathsInCode) continue;
+    found.push({ start: span.start, end: span.end, url: hrefForReference(span.ref), kind: span.ref.kind, ref: span.ref });
+  }
+  for (const match of value.matchAll(CODE_WORD)) {
+    const written = match[2].replace(/[),.;:!?]+$/, "");
+    const link = codeSpanReference(written, pathsInCode);
+    if (!link) continue;
+    const start = (match.index ?? 0) + match[1].length;
+    found.push({ start, end: start + written.length, ...link });
+  }
+  found.sort((a, b) => a.start - b.start || b.end - a.end);
+  const kept: CodeSpanLink[] = [];
+  let at = 0;
+  for (const link of found) {
+    if (kept.length >= limit) break;
+    if (link.start < at) continue;
+    kept.push(link);
+    at = link.end;
+  }
+  return kept;
+}
+
+/**
+ * Marks an inline code span the streaming repair closed: the span is still
+ * being written, so nothing in it links yet (`T-24` may become `T-242`). The
+ * renderer's repair step writes it just before the closing backtick it adds
+ * (a zero-width no-break space: whitespace to the repair's own tests); this
+ * plugin removes it. Never shown.
+ */
+export const OPEN_CODE_MARK = "\uFEFF";
+
+/**
+ * The source ends inside the last node of the parsed tree. Where the
+ * streaming repair marked an open code span, the mark is taken out; the open
+ * code node, if it is one, is returned so nothing in it links.
+ */
+function settleOpenCode(tree: MdNode): MdNode | null {
+  let node = tree;
+  while (node.children?.length) node = node.children[node.children.length - 1];
+  if ((node.type !== "inlineCode" && node.type !== "text") || !node.value?.includes(OPEN_CODE_MARK)) return null;
+  node.value = node.value.split(OPEN_CODE_MARK).join("");
+  return node.type === "inlineCode" ? node : null;
+}
+
+/**
+ * An inline code span with links inside it: still one `<code>` element (the
+ * code look), its text split around the references, each a marked link.
+ */
+function codeWithLinks(value: string, links: CodeSpanLink[]): MdNode {
+  const children: MdNode[] = [];
+  let at = 0;
+  for (const link of links) {
+    if (link.start > at) children.push({ type: "text", value: value.slice(at, link.start) });
+    children.push(markedLink(link.url, link.kind, [{ type: "text", value: value.slice(link.start, link.end) }]));
+    at = link.end;
+  }
+  if (at < value.length) children.push({ type: "text", value: value.slice(at) });
+  return { type: "lensCodeReferences", data: { hName: "code" }, children };
+}
+
+type LinkBudget = { left: number; open: MdNode | null };
+
+function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions): void {
   const children = parent.children;
   if (!children?.length) return;
   const next: MdNode[] = [];
@@ -654,15 +742,17 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
       continue;
     }
     if (child.type === "inlineCode") {
-      // The intended exception: a code span that is exactly one reference (a
-      // ticket or kind, a path, an http(s) URL) is that link, still code.
-      const exact = codeSpanReference(child.value ?? "", options.pathsInCode !== false);
-      if (exact) {
-        next.push(markedLink(exact.url, exact.kind, [child]));
-        budget.left -= 1;
-      } else {
-        next.push(child);
-      }
+      // An inline code span links what prose would (Earl: agents backtick
+      // ticket numbers and paths): a span that is exactly one reference is
+      // that link around the code; a longer span links only its references,
+      // inside the code. A span still being streamed links nothing yet.
+      const value = child.value ?? "";
+      const links = child === budget.open ? [] : codeSpanReferences(value, budget.left, options.pathsInCode !== false);
+      if (!links.length) next.push(child);
+      else if (links.length === 1 && value.slice(links[0].start, links[0].end) === value.trim()) {
+        next.push(markedLink(links[0].url, links[0].kind, [child]));
+      } else next.push(codeWithLinks(value, links));
+      budget.left -= links.length;
       continue;
     }
     if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
@@ -697,12 +787,13 @@ function rawDepth(depth: number, html: string): number {
 
 /**
  * A remark plugin (runs after GFM, on the parsed tree): references in prose
- * text become links, and a code span that is exactly one reference becomes
- * that link. Source bytes are never rewritten: URLs, autolinks, existing
- * links, code, images, math and raw HTML are left as parsed.
+ * text become links, and so do the references inside an inline code span
+ * (still code). Source bytes are never rewritten: URLs, autolinks, existing
+ * links, code blocks, images, math and raw HTML are left as parsed.
  */
 export function remarkReferences(options: ReferenceMarkdownOptions = {}) {
   return (tree: MdNode) => {
-    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT }, options);
+    const open = settleOpenCode(tree);
+    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT, open }, options);
   };
 }

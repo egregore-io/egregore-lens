@@ -15,13 +15,14 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ReferenceText } from "@/ui/extensions/host";
+import { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
+import { authoredLineBreaks } from "./taskDescriptionText";
 
 /** Subtasks shown before "Show more". */
 export const SUBTASKS_SHOWN = 6;
@@ -152,14 +153,31 @@ export function TaskMetaLine({
   );
 }
 
-/** The description as written: one paragraph per authored line, never one grey run;
- * references in it (T-n, D-n, paths, addresses) are links. */
+// An image in a description is never loaded: its alt text stands in.
+const DESCRIPTION_COMPONENTS: AssistantMarkdownComponents = {
+  img({ alt }) {
+    return alt ? <span className="lens-task-text-image">{alt}</span> : null;
+  },
+};
+
+/**
+ * The description as written, in the chat's Markdown renderer: labels in
+ * bold, lists, paragraphs, code, short headings, quotes and links, with its
+ * references (T-n, D-n, paths, addresses) as links. Raw HTML shows as text
+ * and no image loads. Every authored line is its own paragraph, so a
+ * description with no Markdown reads as it always did.
+ */
 export function TaskDescription({ text }: { text: string }) {
-  const lines = text.split("\n").filter((line) => line.trim());
-  if (!lines.length) return null;
+  if (!text.trim()) return null;
   return (
     <div className="lens-board-detail-description lens-task-text">
-      {lines.map((line, index) => <p key={index}><ReferenceText text={line} /></p>)}
+      <AssistantMarkdown
+        content={authoredLineBreaks(text)}
+        components={DESCRIPTION_COMPONENTS}
+        htmlAsText
+        mode="static"
+        parseIncompleteMarkdown={false}
+      />
     </div>
   );
 }

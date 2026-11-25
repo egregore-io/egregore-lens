@@ -5,7 +5,7 @@
 // subtasks when present, then the discussion. A subtask is a full card: it
 // opens in place with the same component, and its own subtasks open in turn.
 // Store, decoder and bridge are real; the fake backend is behind lensElectron.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
@@ -123,7 +123,8 @@ describe("the open task card", () => {
   it("sets the description as paragraphs, one per authored line, and the criteria as a checklist", async () => {
     const region = await openInPanel(TITLE);
     const text = card(region).querySelector(".lens-board-detail-description")!;
-    expect([...text.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Hard rule: Nexus is a broker.", "Design: specs/design.md"]);
+    // The Markdown renderer arrives as its own chunk.
+    await waitFor(() => expect([...text.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Hard rule: Nexus is a broker.", "Design: specs/design.md"]));
     const criteria = within(region).getByRole("list", { name: "Acceptance criteria" });
     const lines = within(criteria).getAllByRole("listitem");
     expect(lines.map((line) => line.textContent)).toEqual(["Writes first", "Never stalls"]);

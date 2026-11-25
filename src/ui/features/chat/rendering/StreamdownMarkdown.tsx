@@ -1,5 +1,5 @@
 import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
-import { defaultRemarkPlugins, Streamdown } from "streamdown";
+import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
 import {
@@ -73,9 +73,16 @@ export type StreamdownMarkdownProps = {
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
   /** Kept for callers; a code span that is exactly a path links everywhere now. */
   referencePathsInCode?: boolean;
+  /** Raw HTML in the source is shown as its text, never parsed (task descriptions). */
+  htmlAsText?: boolean;
 };
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
+type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+
+// Without the raw-HTML pass, an HTML node in the source is drawn as its text;
+// links and images are still hardened.
+const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
 
 // References are found on the parsed tree, after GFM: prose text and exact
 // code spans only, so the source bytes of URLs, links and code never change.
@@ -112,6 +119,7 @@ export default function StreamdownMarkdown({
   plugins,
   parseIncompleteMarkdown,
   BlockComponent,
+  htmlAsText,
 }: StreamdownMarkdownProps) {
   const markdownContent = linkifyBareLocalFilePaths(content);
   const merged = useMemo(() => {
@@ -134,6 +142,7 @@ export default function StreamdownMarkdown({
         controls={false}
         plugins={plugins}
         remarkPlugins={REMARK_PLUGINS}
+        {...(htmlAsText ? { rehypePlugins: HTML_AS_TEXT_REHYPE } : {})}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
         {...(BlockComponent ? { BlockComponent } : {})}

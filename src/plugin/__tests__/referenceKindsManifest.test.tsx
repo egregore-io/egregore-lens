@@ -117,6 +117,23 @@ describe("declared reference kinds", () => {
     expect(opens).toEqual([]);
   });
 
+  // Reviewer hold R1: one owner whose cleanup throws must not keep any kind bound.
+  it("unbinds every kind even when an owner's unsubscribe throws", async () => {
+    const CHANNEL = { id: "channel", title: "Channel", grammar: "hash-name", surface: "conversation" };
+    await activate(manifest([AGENT, CHANNEL]), plugin((ctx) => {
+      const r = refs(ctx) as unknown as { bind(id: string, owner: Record<string, unknown>): void };
+      r.bind("agent", { ...owner(() => null), subscribe: () => () => { throw new Error("cleanup failed"); } });
+      r.bind("channel", { ...owner(() => null), subscribe: () => () => { throw new Error("cleanup failed"); } });
+    }));
+    expect(isScopedReferenceKind(KIND)).toBe(true);
+    expect(isScopedReferenceKind(`${PLUGIN_ID}/channel`)).toBe(true);
+    await unregisterExtension(PLUGIN_ID);
+    expect(isScopedReferenceKind(KIND)).toBe(false);
+    expect(isScopedReferenceKind(`${PLUGIN_ID}/channel`)).toBe(false);
+    expect(referenceFor("@trisha")).toBeNull();
+    expect(referenceFor("#lens")).toBeNull();
+  });
+
   it("is plain text again once the plugin is unregistered", async () => {
     await activate(manifest([AGENT]), plugin((ctx) => refs(ctx).bind("agent", owner(() => ({ target: "trisha" })))));
     const ref = referenceFor("@trisha")!;

@@ -80,6 +80,19 @@ describe("@agent", () => {
     expect(agent.index({})).toBeNull();
   });
 
+  // Reviewer hold R2: Gateway human kinds are namespaced ("local.human", "remote.human").
+  it("never links a human member, whatever its kind's namespace", () => {
+    const { agent } = owners(snapshotOf({
+      members: [
+        member("trisha", "a_trisha"),
+        member("earl", "a_earl", { kind: "local.human" }),
+        member("guest", "a_guest", { kind: "remote.human" }),
+        member("plain", "a_plain", { kind: "human" }),
+      ],
+    }));
+    expect(keys(agent.index({ gateway: G }))).toEqual(["trisha"]);
+  });
+
   it("is plain text while this source's roster has not been read", () => {
     const { agent } = owners(snapshotOf({ rosterEpoch: 2 }));
     expect(agent.index({ gateway: G })).toBeNull();

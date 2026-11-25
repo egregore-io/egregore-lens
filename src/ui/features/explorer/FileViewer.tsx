@@ -27,7 +27,11 @@ import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar, type PendingLeavePrompt } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
-import { planHtmlPreviewImages, resolveHtmlPreviewImages } from "./htmlPreviewImages";
+import {
+  planHtmlPreviewImages,
+  resolveHtmlPreviewImages,
+  type HtmlPreviewImagePlan,
+} from "./htmlPreviewImages";
 import {
   CODE_LINE_REFUSALS,
   codeLineFocus,
@@ -160,6 +164,7 @@ export function FileViewer({
   fileComments?: FileReaderComments | null;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
+  const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [addressResetCount, setAddressResetCount] = useState(0);
   const displayedFile = versionPreview?.file ?? file;
@@ -186,6 +191,18 @@ export function FileViewer({
   const editorWritable = fileEditing.editing && !fileEditing.savePending;
   const showingPreview = Boolean(
     displayedFile && hasPreviewMode && !fileEditing.editing && activeMode === "preview",
+  );
+  const htmlAllowRemote = Boolean(
+    displayedFile && fileType === "html" && allowedRemoteHtmlByPath[displayedFile.path],
+  );
+  const htmlPreviewPlan = useMemo(
+    () =>
+      !loading && !error && showingPreview && fileType === "html" && displayedFile
+        ? planHtmlPreviewImages(displayedFile.contents, displayedFile.path, projectRoot, {
+            allowRemote: htmlAllowRemote,
+          })
+        : null,
+    [loading, error, showingPreview, fileType, displayedFile, projectRoot, htmlAllowRemote],
   );
   const mountedRef = useRef(true);
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -673,9 +690,9 @@ export function FileViewer({
       ) : isStubPreviewType(fileType) ? (
         <RoutedPreviewStub fileType={fileType} />
       ) : showingPreview ? (
-        fileType === "html" ? (
+        fileType === "html" && htmlPreviewPlan ? (
           <HtmlFilePreview
-            contents={displayedFile.contents}
+            plan={htmlPreviewPlan}
             path={displayedFile.path}
             projectRoot={projectRoot}
           />
@@ -949,6 +966,47 @@ export function FileViewer({
           onRequestSave={() => fileEditing.requestSave()}
         />
       ) : null}
+      {htmlPreviewPlan?.hasRemoteContent && displayedFile ? (
+        <div className="file-html-remote-bar" role="status">
+          <div className="file-html-remote-label">
+            <Lock aria-hidden="true" size={13} />
+            <span>
+              {htmlAllowRemote
+                ? "Remote images allowed for this file"
+                : "Remote content blocked in preview"}
+            </span>
+          </div>
+          <div className="file-html-remote-actions">
+            {htmlAllowRemote ? (
+              <Button
+                onClick={() =>
+                  setAllowedRemoteHtmlByPath((current) => ({
+                    ...current,
+                    [displayedFile.path]: false,
+                  }))
+                }
+                size="xs"
+                variant="ghost"
+              >
+                Block remote
+              </Button>
+            ) : (
+              <Button
+                onClick={() =>
+                  setAllowedRemoteHtmlByPath((current) => ({
+                    ...current,
+                    [displayedFile.path]: true,
+                  }))
+                }
+                size="xs"
+                variant="secondary"
+              >
+                Allow for this file
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : null}
       <div
         className="file-preview-body"
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
@@ -1190,28 +1248,27 @@ function MarkdownFilePreview({
 }
 
 function HtmlFilePreview({
-  contents,
+  plan,
   path,
   projectRoot,
 }: {
-  contents: string;
+  plan: HtmlPreviewImagePlan;
   path: string;
   projectRoot: string | null;
 }) {
-  const plan = useMemo(
-    () => planHtmlPreviewImages(contents, path, projectRoot),
-    [contents, path, projectRoot],
-  );
+  const contents = plan.originalContents;
+  const allowRemote = plan.allowRemote;
   const [resolved, setResolved] = useState<{
     path: string;
     contents: string;
     projectRoot: string | null;
+    allowRemote: boolean;
     html: string;
   } | null>(null);
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
-  const latestInputRef = useRef({ path, contents, projectRoot });
-  latestInputRef.current = { path, contents, projectRoot };
+  const latestInputRef = useRef({ path, contents, projectRoot, allowRemote });
+  latestInputRef.current = { path, contents, projectRoot, allowRemote };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1230,6 +1287,7 @@ function HtmlFilePreview({
     const capturedPath = path;
     const capturedContents = contents;
     const capturedProjectRoot = projectRoot;
+    const capturedAllowRemote = allowRemote;
     let cancelled = false;
 
     void resolveHtmlPreviewImages(plan, capturedProjectRoot).then((html) => {
@@ -1238,7 +1296,8 @@ function HtmlFilePreview({
       if (
         latestInputRef.current.path !== capturedPath ||
         latestInputRef.current.contents !== capturedContents ||
-        latestInputRef.current.projectRoot !== capturedProjectRoot
+        latestInputRef.current.projectRoot !== capturedProjectRoot ||
+        latestInputRef.current.allowRemote !== capturedAllowRemote
       ) {
         return;
       }
@@ -1246,6 +1305,7 @@ function HtmlFilePreview({
         path: capturedPath,
         contents: capturedContents,
         projectRoot: capturedProjectRoot,
+        allowRemote: capturedAllowRemote,
         html,
       });
     });
@@ -1254,13 +1314,14 @@ function HtmlFilePreview({
       cancelled = true;
       generationRef.current += 1;
     };
-  }, [plan, path, contents, projectRoot]);
+  }, [plan, path, contents, projectRoot, allowRemote]);
 
   const resolvedMatchesCurrent =
     resolved !== null &&
     resolved.path === path &&
     resolved.contents === contents &&
-    resolved.projectRoot === projectRoot;
+    resolved.projectRoot === projectRoot &&
+    resolved.allowRemote === allowRemote;
 
   const srcDoc =
     plan.pendingPaths.length === 0

@@ -519,6 +519,46 @@
   overflow-wrap: anywhere;
 }
 
+.file-html-remote-bar {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2) var(--lens-space-3);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-bg-tertiary);
+  padding: var(--lens-space-1) var(--lens-space-3);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+.file-html-remote-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.file-html-remote-label svg {
+  flex: 0 0 auto;
+  color: var(--lens-warning);
+}
+
+.file-html-remote-label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-html-remote-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--lens-space-1);
+}
+
 .file-edit-bar {
   display: grid;
   min-width: 0;

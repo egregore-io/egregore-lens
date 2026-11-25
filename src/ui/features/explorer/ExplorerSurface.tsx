@@ -105,7 +105,7 @@ export function ExplorerSurface({
     if (await versions.openVersions(path)) explorer.setTreeOpen(false);
   };
   const projectRootForPath = (path: string) =>
-    projectArtifactRootFor(path, {
+    artifactRootForPath(path, {
       contractRoot:
         contract?.capabilities.workspace?.available === true
           ? contract.capabilities.workspace.rootPath
@@ -306,6 +306,38 @@ async function openFileWithProjectRoot({
 function shouldRegisterArtifactRoot(path: string): boolean {
   const route = contentTypeFor(path);
   return typeof route !== "string" && (route.fileType === "pdf" || route.fileType === "html");
+}
+
+function artifactRootForPath(
+  filePath: string,
+  roots: { contractRoot?: string | null; treeRoot?: string | null },
+): string | null {
+  const route = contentTypeFor(filePath);
+  if (typeof route === "string") return null;
+  if (route.fileType === "html") {
+    return htmlArtifactRootFor(filePath, roots.contractRoot);
+  }
+  if (route.fileType === "pdf") {
+    return projectArtifactRootFor(filePath, roots);
+  }
+  return null;
+}
+
+function htmlArtifactRootFor(
+  filePath: string,
+  contractRoot?: string | null,
+): string | null {
+  if (contractRoot && isPathInsideRoot(contractRoot, filePath)) {
+    return contractRoot;
+  }
+  return dirnamePath(filePath);
+}
+
+function dirnamePath(filePath: string): string | null {
+  const normalized = normalizePath(filePath);
+  const slash = normalized.lastIndexOf("/");
+  if (slash <= 0) return null;
+  return normalized.slice(0, slash);
 }
 
 function projectArtifactRootFor(

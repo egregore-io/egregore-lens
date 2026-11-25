@@ -10,60 +10,78 @@ export type ArtifactUrlResolver = (
 
 type RefDecision =
   | { kind: "preserve" }
+  | { kind: "remote-allowed" }
+  | { kind: "remote-blocked" }
   | { kind: "refuse" }
   | { kind: "resolve"; resolvedPath: string };
+
+export interface HtmlPreviewImagePlanOptions {
+  readonly allowRemote?: boolean;
+}
 
 export interface HtmlPreviewImagePlan {
   readonly originalContents: string;
   readonly htmlPath: string;
   readonly projectRoot: string | null;
+  readonly allowRemote: boolean;
   readonly html: string;
   readonly pendingPaths: readonly string[];
   readonly needsRewrite: boolean;
+  readonly hasRemoteContent: boolean;
+  readonly blockedRemoteCount: number;
 }
+
+const CSP_BLOCK_REMOTE =
+  "default-src 'none'; img-src http://127.0.0.1:* data:; style-src 'unsafe-inline'; font-src data:;";
+const CSP_ALLOW_REMOTE_IMAGES =
+  "default-src 'none'; img-src http://127.0.0.1:* data: https: http:; style-src 'unsafe-inline'; font-src data:;";
 
 const DEFAULT_RESOLVER: ArtifactUrlResolver = (resolvedPath, projectRoot) =>
   artifactUrlForPath("project", resolvedPath, projectRoot);
 
 /**
- * Synchronously inspects an HTML document for image references in:
- * - <img src>
- * - <img srcset>
- * - <source srcset>
- * - inline style="..." CSS url(...)
- * - <style> CSS url(...)
+ * Synchronously inspects an HTML document for image and remote references in:
+ * - <img src>, <img srcset>, <source srcset>, <source src>
+ * - inline style="..." CSS url(...), <style> CSS url(...)
+ * - <link href>, <video src|poster>, <audio src>, <iframe src>
  *
- * Returns a plan:
- * - If no local or unsafe references exist, `pendingPaths` is empty and `html` is the exact original string.
- * - If only unsafe references exist (file://, path escape, or projectRoot === null), `pendingPaths` is empty
- *   and `html` already has those references stripped synchronously.
- * - If valid in-root relative references exist, `pendingPaths` lists the deduplicated normalized paths to
- *   resolve via `resolveHtmlPreviewImages`.
+ * Always injects a strict Content-Security-Policy <meta> tag as the first child of <head>.
+ * By default (`allowRemote: false`), remote http:/https: references are blocked and stripped.
  */
 export function planHtmlPreviewImages(
   contents: string,
   htmlPath: string,
   projectRoot: string | null,
+  options?: HtmlPreviewImagePlanOptions,
 ): HtmlPreviewImagePlan {
+  const allowRemote = options?.allowRemote === true;
+
   if (typeof DOMParser === "undefined") {
     return {
       originalContents: contents,
       htmlPath,
       projectRoot,
+      allowRemote,
       html: contents,
       pendingPaths: [],
       needsRewrite: false,
+      hasRemoteContent: false,
+      blockedRemoteCount: 0,
     };
   }
 
   const pendingSet = new Set<string>();
-  let hasUnsafe = false;
+  let hasRemoteContent = false;
+  let blockedRemoteCount = 0;
 
   const doc = new DOMParser().parseFromString(contents, "text/html");
   const inspectRef = (rawUrl: string): RefDecision => {
-    const decision = classifyImageUrl(rawUrl, htmlPath, projectRoot);
-    if (decision.kind === "refuse") {
-      hasUnsafe = true;
+    const decision = classifyImageUrl(rawUrl, htmlPath, projectRoot, allowRemote);
+    if (decision.kind === "remote-blocked") {
+      hasRemoteContent = true;
+      blockedRemoteCount += 1;
+    } else if (decision.kind === "remote-allowed") {
+      hasRemoteContent = true;
     } else if (decision.kind === "resolve") {
       pendingSet.add(decision.resolvedPath);
     }
@@ -71,38 +89,35 @@ export function planHtmlPreviewImages(
   };
 
   applyRewrites(doc, inspectRef, null);
+  const nonImageRemoteCount = countOtherRemoteResources(doc);
+  if (nonImageRemoteCount > 0) {
+    hasRemoteContent = true;
+    if (!allowRemote) {
+      blockedRemoteCount += nonImageRemoteCount;
+    }
+  }
+  injectCspMeta(doc, allowRemote);
 
   const pendingPaths = Array.from(pendingSet);
-  const needsRewrite = pendingPaths.length > 0 || hasUnsafe;
-
-  if (!needsRewrite) {
-    return {
-      originalContents: contents,
-      htmlPath,
-      projectRoot,
-      html: contents,
-      pendingPaths: [],
-      needsRewrite: false,
-    };
-  }
-
-  // If there are no pending paths (only refused/unsafe refs), we already have the final safe HTML synchronously.
   const syncHtml = pendingPaths.length === 0 ? serializeDocument(doc) : "";
   return {
     originalContents: contents,
     htmlPath,
     projectRoot,
+    allowRemote,
     html: syncHtml,
     pendingPaths,
     needsRewrite: true,
+    hasRemoteContent,
+    blockedRemoteCount,
   };
 }
 
 /**
  * Resolves all pending in-root local image paths through the artifact server and returns
  * the rewritten HTML string. Any path rejected by the artifact server (e.g. symlink outside
- * projectRoot, missing file, non-file, or unavailable bridge) is cleanly stripped without
- * rejecting the returned promise.
+ * projectRoot, dotfile, missing file, non-file, or unavailable bridge) is cleanly stripped
+ * without rejecting the returned promise.
  */
 export async function resolveHtmlPreviewImages(
   plan: HtmlPreviewImagePlan,
@@ -143,9 +158,10 @@ export async function resolveHtmlPreviewImages(
   const doc = new DOMParser().parseFromString(plan.originalContents, "text/html");
   applyRewrites(
     doc,
-    (rawUrl) => classifyImageUrl(rawUrl, plan.htmlPath, projectRoot),
+    (rawUrl) => classifyImageUrl(rawUrl, plan.htmlPath, projectRoot, plan.allowRemote),
     resolvedUrls,
   );
+  injectCspMeta(doc, plan.allowRemote);
   return serializeDocument(doc);
 }
 
@@ -156,8 +172,12 @@ function applyRewrites(
 ): void {
   const resolveOutcome = (rawUrl: string): { kind: "preserve" } | { kind: "refuse" } | { kind: "replace"; url: string } => {
     const decision = classify(rawUrl);
-    if (decision.kind === "preserve") return { kind: "preserve" };
-    if (decision.kind === "refuse") return { kind: "refuse" };
+    if (decision.kind === "preserve" || decision.kind === "remote-allowed") {
+      return { kind: "preserve" };
+    }
+    if (decision.kind === "refuse" || decision.kind === "remote-blocked") {
+      return { kind: "refuse" };
+    }
     if (!resolvedUrls) return { kind: "preserve" };
     const url = resolvedUrls.get(decision.resolvedPath);
     return url ? { kind: "replace", url } : { kind: "refuse" };
@@ -411,6 +431,7 @@ function classifyImageUrl(
   rawUrl: string,
   htmlPath: string,
   projectRoot: string | null,
+  allowRemote: boolean,
 ): RefDecision {
   // Strip leading/trailing ASCII whitespace and C0 control chars (matching browser URL parsing).
   const trimmed = rawUrl.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
@@ -422,7 +443,10 @@ function classifyImageUrl(
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
   if (schemeMatch) {
     const scheme = schemeMatch[1].toLowerCase();
-    if (scheme === "https" || scheme === "http" || scheme === "data") {
+    if (scheme === "https" || scheme === "http") {
+      return allowRemote ? { kind: "remote-allowed" } : { kind: "remote-blocked" };
+    }
+    if (scheme === "data") {
       return { kind: "preserve" };
     }
     if (scheme === "file") {
@@ -431,9 +455,9 @@ function classifyImageUrl(
     return { kind: "preserve" };
   }
 
-  // Protocol-relative URL (e.g. //cdn.example.com/img.png) is not a local filesystem path.
+  // Protocol-relative URL (e.g. //cdn.example.com/img.png) is a remote URL.
   if (trimmed.startsWith("//")) {
-    return { kind: "preserve" };
+    return allowRemote ? { kind: "remote-allowed" } : { kind: "remote-blocked" };
   }
 
   if (!projectRoot) {
@@ -462,7 +486,52 @@ function classifyImageUrl(
     return { kind: "refuse" };
   }
 
+  const relativeToRoot =
+    normalizedRoot === "/"
+      ? candidate.slice(1)
+      : candidate.slice(normalizedRoot.length + 1);
+  if (relativeToRoot.split("/").some((segment) => segment.startsWith("."))) {
+    return { kind: "refuse" };
+  }
+
   return { kind: "resolve", resolvedPath: candidate };
+}
+
+function isRemoteUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
+  if (!trimmed) return false;
+  if (trimmed.startsWith("//")) return true;
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (!schemeMatch) return false;
+  const scheme = schemeMatch[1].toLowerCase();
+  return scheme === "http" || scheme === "https";
+}
+
+function countOtherRemoteResources(doc: Document): number {
+  let count = 0;
+  for (const el of Array.from(doc.querySelectorAll("link[href]"))) {
+    if (isRemoteUrl(el.getAttribute("href") ?? "")) count += 1;
+  }
+  for (const el of Array.from(doc.querySelectorAll("source[src], video[src], audio[src], iframe[src]"))) {
+    if (isRemoteUrl(el.getAttribute("src") ?? "")) count += 1;
+  }
+  for (const el of Array.from(doc.querySelectorAll("video[poster]"))) {
+    if (isRemoteUrl(el.getAttribute("poster") ?? "")) count += 1;
+  }
+  return count;
+}
+
+function injectCspMeta(doc: Document, allowRemote: boolean): void {
+  let head = doc.head;
+  if (!head) {
+    head = doc.createElement("head");
+    const root = doc.documentElement;
+    root.insertBefore(head, root.firstChild);
+  }
+  const meta = doc.createElement("meta");
+  meta.setAttribute("http-equiv", "Content-Security-Policy");
+  meta.setAttribute("content", allowRemote ? CSP_ALLOW_REMOTE_IMAGES : CSP_BLOCK_REMOTE);
+  head.insertBefore(meta, head.firstChild);
 }
 
 function safeDecodeURIComponent(value: string): string {

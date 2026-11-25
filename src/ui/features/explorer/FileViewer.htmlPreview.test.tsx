@@ -74,8 +74,8 @@ describe("FileViewer HTML preview relative images", () => {
     expect(artifactUrlForPath).toHaveBeenCalledWith("project", "/repo/docs/logo.png", "/repo");
   });
 
-  it("renders synchronously with zero flicker when HTML has no local/unsafe image references", () => {
-    const html = '<h1>Plain</h1><img src="https://example.com/a.png">';
+  it("renders synchronously with zero flicker when HTML has no local/remote image references", () => {
+    const html = '<h1>Plain</h1><img src="data:image/png;base64,iVBORw0KGgo=">';
     render(
       <FileViewer
         {...baseProps}
@@ -87,8 +87,48 @@ describe("FileViewer HTML preview relative images", () => {
 
     const iframe = screen.getByTitle("plain.html HTML preview") as HTMLIFrameElement;
     expect(iframe.getAttribute("sandbox")).toBe("");
-    expect(iframe.getAttribute("srcdoc")).toBe(html);
+    expect(iframe.getAttribute("srcdoc")).toContain("Content-Security-Policy");
+    expect(iframe.getAttribute("srcdoc")).toContain("Plain");
+    expect(screen.queryByText(/Remote content blocked/i)).toBeNull();
     expect(artifactUrlForPath).not.toHaveBeenCalled();
+  });
+
+  it("blocks remote images by default with a visible note and scopes per-file Allow strictly to that file", async () => {
+    const { rerender } = render(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/remote-a.html", '<h1>A</h1><img src="https://example.com/a.png">')}
+        activePath="/repo/remote-a.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    expect(screen.getByText(/Remote content blocked/i)).toBeTruthy();
+    const allowBtn = screen.getByRole("button", { name: "Allow for this file" });
+    const iframeBlocked = screen.getByTitle("remote-a.html HTML preview") as HTMLIFrameElement;
+    expect(iframeBlocked.getAttribute("srcdoc")).not.toContain("https://example.com/a.png");
+
+    await act(async () => {
+      allowBtn.click();
+    });
+
+    const iframeAllowed = screen.getByTitle("remote-a.html HTML preview") as HTMLIFrameElement;
+    expect(iframeAllowed.getAttribute("srcdoc")).toContain("https://example.com/a.png");
+    expect(screen.getByRole("button", { name: "Block remote" })).toBeTruthy();
+
+    // Switching to another HTML file still blocks remote images by default.
+    rerender(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/remote-b.html", '<h1>B</h1><img src="https://example.com/b.png">')}
+        activePath="/repo/remote-b.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    expect(screen.getByText(/Remote content blocked/i)).toBeTruthy();
+    const iframeB = screen.getByTitle("remote-b.html HTML preview") as HTMLIFrameElement;
+    expect(iframeB.getAttribute("srcdoc")).not.toContain("https://example.com/b.png");
   });
 
   it("never shows previous file's HTML while switching to a new file and drops stale async resolutions", async () => {

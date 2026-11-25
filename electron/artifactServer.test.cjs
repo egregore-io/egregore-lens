@@ -135,3 +135,38 @@ test("refuses symlink pointing outside root AND symlink pointing into a second r
     await fsp.rm(parent, { recursive: true, force: true });
   }
 });
+
+test("refuses dotfiles, dotdirs, and symlinks to dotfiles inside confined root with 403", async () => {
+  const rootA = await makeTempDir("lens-artifact-dotfiles-");
+  const hiddenDir = path.join(rootA, ".hidden");
+  const bashrc = path.join(rootA, ".bashrc");
+  const envFile = path.join(rootA, ".env");
+  const hiddenImg = path.join(hiddenDir, "img.png");
+  const linkToDotfile = path.join(rootA, "innocent.png");
+
+  await fsp.mkdir(hiddenDir);
+  await fsp.writeFile(bashrc, "export SECRET=1\n");
+  await fsp.writeFile(envFile, "API_KEY=secret\n");
+  await fsp.writeFile(hiddenImg, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  await fsp.symlink(hiddenImg, linkToDotfile);
+
+  const port = 17734;
+  const registry = createArtifactServerRegistry({ projectPort: port });
+
+  try {
+    registry.registerRoot("project", rootA);
+    await registry.start("project");
+
+    const realRootA = fs.realpathSync(rootA);
+    for (const target of [bashrc, envFile, hiddenImg, linkToDotfile]) {
+      assert.throws(() => registry.urlForPath("project", target, rootA), `urlForPath should refuse ${target}`);
+      const res = await fetch(
+        `http://127.0.0.1:${port}/files/${encodeURIComponent(target)}?root=${encodeURIComponent(realRootA)}`,
+      );
+      assert.equal(res.status, 403, `HTTP GET should return 403 for ${target}`);
+    }
+  } finally {
+    await registry.stop("project");
+    await fsp.rm(rootA, { recursive: true, force: true });
+  }
+});

@@ -51,6 +51,9 @@ function createArtifactServerRegistry(options = {}) {
         throw new Error("Artifact root path must be a non-empty string.");
       }
       const resolvedRoot = assertInsideRoot(scope, resolved, rootPath);
+      if (hasDotSegment(path.resolve(rootPath), path.resolve(filePath))) {
+        throw new Error(`Artifact path contains a hidden dot segment inside ${resolvedRoot}.`);
+      }
       return `http://127.0.0.1:${ports[scope]}/files/${encodeURIComponent(resolved)}?root=${encodeURIComponent(resolvedRoot)}`;
     }
     assertInsideRoots(scope, resolved);
@@ -123,6 +126,9 @@ function createArtifactServerRegistry(options = {}) {
         if (!isInside(resolvedRoot, resolved)) {
           throw new Error(`Artifact path is outside root ${resolvedRoot}.`);
         }
+        if (hasDotSegment(resolvedRoot, resolved) || hasDotSegment(path.resolve(requestedRoot), path.resolve(requested))) {
+          throw new Error(`Artifact path contains a hidden dot segment inside ${resolvedRoot}.`);
+        }
       } else {
         assertInsideRoots(scope, resolved);
       }
@@ -156,6 +162,9 @@ function createArtifactServerRegistry(options = {}) {
     }
     if (!isInside(resolvedRoot, resolvedPath)) {
       throw new Error(`Artifact path is outside root ${resolvedRoot}.`);
+    }
+    if (hasDotSegment(resolvedRoot, resolvedPath)) {
+      throw new Error(`Artifact path contains a hidden dot segment inside ${resolvedRoot}.`);
     }
     return resolvedRoot;
   }
@@ -195,6 +204,14 @@ function assertScope(scope) {
 function isInside(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative === "" || (relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function hasDotSegment(root, candidate) {
+  const relative = path.relative(root, candidate);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    return false;
+  }
+  return relative.split(path.sep).some((segment) => segment.startsWith("."));
 }
 
 function normalizeLocalhostEntry(entry) {

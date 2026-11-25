@@ -30,6 +30,8 @@ const ARTIFACT_PORT = 17742;
 const ARTIFACT_ORIGIN = `http://127.0.0.1:${ARTIFACT_PORT}`;
 const FIXTURE_PORT = 17743;
 const ORIGIN = `http://127.0.0.1:${FIXTURE_PORT}`;
+const REMOTE_PORT = 17744;
+const REMOTE_ORIGIN = `http://127.0.0.1:${REMOTE_PORT}`;
 const TYPES = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -71,6 +73,7 @@ await mkdir(otherProjectRoot, { recursive: true });
 await writeFile(join(docsDir, "local.png"), PNG_1X1);
 await writeFile(join(docsDir, "anim.gif"), GIF_1X1);
 await writeFile(join(assetsDir, "icon.svg"), SVG_24);
+await writeFile(join(docsDir, ".secret.png"), PNG_1X1);
 await writeFile(outsidePng, PNG_1X1);
 await writeFile(otherProjectPng, PNG_1X1);
 await symlink(outsidePng, join(docsDir, "escape-link.png"));
@@ -84,10 +87,12 @@ const htmlContents = `<!DOCTYPE html>
     <img id="ok-png" src="./local.png" alt="ok-png">
     <img id="ok-gif" src="anim.gif" alt="ok-gif">
     <img id="ok-svg" src="../assets/icon.svg" alt="ok-svg">
+    <img id="bad-dotfile" src="./.secret.png" alt="bad-dotfile">
     <img id="bad-escape" src="../../outside.png" alt="bad-escape">
     <img id="bad-symlink" src="./escape-link.png" alt="bad-symlink">
     <img id="bad-cross-root" src="./other-project-link.png" alt="bad-cross-root">
     <img id="bad-file-uri" src="file://${outsidePng}" alt="bad-file-uri">
+    <img id="remote-img" src="${REMOTE_ORIGIN}/remote.png" alt="remote-img">
     <script>
       window.__ran = true;
       document.body.setAttribute("data-script-ran", "yes");
@@ -112,8 +117,26 @@ const check = (label, fn) => {
 };
 
 let fixtureServer = null;
+let remoteServer = null;
 try {
   await registry.start("project");
+
+  remoteServer = http.createServer((req, res) => {
+    if (req.url === "/remote.png") {
+      res.writeHead(200, { "content-type": "image/png", "content-length": PNG_1X1.length });
+      res.end(PNG_1X1);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve, reject) => {
+    remoteServer.once("error", reject);
+    remoteServer.listen(REMOTE_PORT, "127.0.0.1", () => {
+      remoteServer.off("error", reject);
+      resolve();
+    });
+  });
 
   await build({
     configFile: false,
@@ -251,14 +274,20 @@ try {
         okPng: imgInfo("ok-png"),
         okGif: imgInfo("ok-gif"),
         okSvg: imgInfo("ok-svg"),
+        badDotfile: imgInfo("bad-dotfile"),
         badEscape: imgInfo("bad-escape"),
         badSymlink: imgInfo("bad-symlink"),
         badCrossRoot: imgInfo("bad-cross-root"),
         badFileUri: imgInfo("bad-file-uri"),
+        remoteImg: imgInfo("remote-img"),
         scriptRanAttr: document.body.getAttribute("data-script-ran"),
         windowRan: window.__ran ?? null,
       };
     });
+
+    const dotfileHttpRes = await fetch(
+      `${ARTIFACT_ORIGIN}/files/${encodeURIComponent(join(docsDir, ".secret.png"))}?root=${encodeURIComponent(projectRoot)}`,
+    );
 
     check("local relative .png loads (naturalWidth > 0)", () => {
       assert.ok(report.okPng.naturalWidth > 0, JSON.stringify(report.okPng));
@@ -268,6 +297,11 @@ try {
     });
     check("local relative .svg loads (naturalWidth > 0)", () => {
       assert.ok(report.okSvg.naturalWidth > 0, JSON.stringify(report.okSvg));
+    });
+    check("dotfile ./.secret.png is refused (naturalWidth === 0, HTTP 403)", () => {
+      assert.equal(report.badDotfile.naturalWidth, 0, JSON.stringify(report.badDotfile));
+      assert.equal(report.badDotfile.src, null);
+      assert.equal(dotfileHttpRes.status, 403);
     });
     check("escaping ../../outside.png is refused (naturalWidth === 0)", () => {
       assert.equal(report.badEscape.naturalWidth, 0, JSON.stringify(report.badEscape));
@@ -285,14 +319,55 @@ try {
       assert.equal(report.badFileUri.naturalWidth, 0, JSON.stringify(report.badFileUri));
       assert.equal(report.badFileUri.src, null);
     });
+    check("remote http:// image is blocked by default (naturalWidth === 0)", () => {
+      assert.equal(report.remoteImg.naturalWidth, 0, JSON.stringify(report.remoteImg));
+      assert.equal(report.remoteImg.src, null);
+    });
     check("script inside HTML does NOT execute (sandbox='')", () => {
       assert.equal(report.scriptRanAttr, null);
       assert.equal(report.windowRan, null);
+    });
+
+    // Click "Allow for this file" and verify remote image loads while script still never runs.
+    const remoteBar = page.locator(".file-html-remote-bar");
+    await remoteBar.waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Allow for this file" }).click();
+
+    await page.waitForFunction((remoteOrigin) => {
+      const el = document.querySelector("iframe.html-file-preview");
+      return Boolean(el && (el.getAttribute("srcdoc") || "").includes(remoteOrigin));
+    }, REMOTE_ORIGIN);
+
+    const allowedFrame = await (await iframeEl.elementHandle()).contentFrame();
+    await allowedFrame.waitForFunction(() => {
+      const img = document.getElementById("remote-img");
+      return Boolean(img && img.complete && img.naturalWidth > 0);
+    });
+
+    const allowedReport = await allowedFrame.evaluate(() => {
+      const el = document.getElementById("remote-img");
+      return {
+        src: el?.getAttribute("src") ?? null,
+        naturalWidth: el?.naturalWidth ?? -1,
+        scriptRanAttr: document.body.getAttribute("data-script-ran"),
+        windowRan: window.__ran ?? null,
+      };
+    });
+
+    check("remote http:// image loads after clicking Allow for this file (naturalWidth > 0)", () => {
+      assert.ok(allowedReport.naturalWidth > 0, JSON.stringify(allowedReport));
+    });
+    check("script STILL does NOT execute after allowing remote images", () => {
+      assert.equal(allowedReport.scriptRanAttr, null);
+      assert.equal(allowedReport.windowRan, null);
     });
   } finally {
     await browser.close();
   }
 } finally {
+  if (remoteServer) {
+    await new Promise((resolve) => remoteServer.close(resolve));
+  }
   if (fixtureServer) {
     await new Promise((resolve) => fixtureServer.close(resolve));
   }

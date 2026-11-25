@@ -130,23 +130,77 @@ describe("htmlPreviewImages", () => {
     expect(parsed.querySelector("p")?.textContent).toBe("Kept");
   });
 
-  it("preserves https:, http:, data:, and SVG #fragment URLs unchanged and synchronously", () => {
+  it("refuses dotfile and dotdir references inside projectRoot without calling resolveArtifactUrl", async () => {
+    const resolveArtifactUrl = vi.fn();
     const html = [
-      '<img src="https://example.com/pic.png">',
-      '<img src="http://example.com/pic.jpg">',
-      '<img src="data:image/png;base64,iVBORw0KGgo=">',
-      '<div style="clip-path: url(#myClip)"></div>',
+      '<img id="d1" src="./.secret.png">',
+      '<img id="d2" src=".hidden/a.png">',
+      '<img id="d3" src="../.env">',
+      '<div id="d4" style="background-image: url(\'/.git/config\')"></div>',
     ].join("");
 
-    const plan = planHtmlPreviewImages(html, "/repo/index.html", "/repo");
+    const plan = planHtmlPreviewImages(html, "/repo/docs/page.html", "/repo");
     expect(plan.pendingPaths).toEqual([]);
-    expect(plan.html).toBe(html);
+    const rewritten = await resolveHtmlPreviewImages(plan, "/repo", resolveArtifactUrl);
+
+    expect(resolveArtifactUrl).not.toHaveBeenCalled();
+    const parsed = new DOMParser().parseFromString(rewritten, "text/html");
+    expect(parsed.getElementById("d1")?.getAttribute("src")).toBeNull();
+    expect(parsed.getElementById("d2")?.getAttribute("src")).toBeNull();
+    expect(parsed.getElementById("d3")?.getAttribute("src")).toBeNull();
+    expect(parsed.getElementById("d4")?.getAttribute("style")).not.toContain(".git");
+  });
+
+  it("blocks remote http:/https: images by default with strict CSP and allows them when allowRemote is true", () => {
+    const html = [
+      '<img id="r1" src="https://example.com/pic.png">',
+      '<img id="r2" src="http://example.com/pic.jpg">',
+      '<div id="r3" style="background-image: url(https://cdn.example.com/bg.png)"></div>',
+      '<img id="d1" src="data:image/png;base64,iVBORw0KGgo=">',
+      '<div id="s1" style="clip-path: url(#myClip)"></div>',
+    ].join("");
+
+    const blockedPlan = planHtmlPreviewImages(html, "/repo/index.html", "/repo");
+    expect(blockedPlan.pendingPaths).toEqual([]);
+    expect(blockedPlan.hasRemoteContent).toBe(true);
+    expect(blockedPlan.blockedRemoteCount).toBe(3);
+
+    const blockedDoc = new DOMParser().parseFromString(blockedPlan.html, "text/html");
+    const blockedMeta = blockedDoc.head.firstElementChild;
+    expect(blockedMeta?.tagName).toBe("META");
+    expect(blockedMeta?.getAttribute("http-equiv")).toBe("Content-Security-Policy");
+    const blockedCsp = blockedMeta?.getAttribute("content") ?? "";
+    expect(blockedCsp).toContain("default-src 'none'");
+    expect(blockedCsp).not.toContain("https:");
+    expect(blockedDoc.getElementById("r1")?.getAttribute("src")).toBeNull();
+    expect(blockedDoc.getElementById("r2")?.getAttribute("src")).toBeNull();
+    expect(blockedDoc.getElementById("r3")?.getAttribute("style")).not.toContain("cdn.example.com");
+    expect(blockedDoc.getElementById("d1")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(blockedDoc.getElementById("s1")?.getAttribute("style")).toContain("#myClip");
+
+    const allowedPlan = planHtmlPreviewImages(html, "/repo/index.html", "/repo", { allowRemote: true });
+    expect(allowedPlan.pendingPaths).toEqual([]);
+    expect(allowedPlan.hasRemoteContent).toBe(true);
+    expect(allowedPlan.blockedRemoteCount).toBe(0);
+
+    const allowedDoc = new DOMParser().parseFromString(allowedPlan.html, "text/html");
+    const allowedMeta = allowedDoc.head.firstElementChild;
+    expect(allowedMeta?.tagName).toBe("META");
+    const allowedCsp = allowedMeta?.getAttribute("content") ?? "";
+    expect(allowedCsp).toContain("default-src 'none'");
+    expect(allowedCsp).toContain("https:");
+    expect(allowedDoc.getElementById("r1")?.getAttribute("src")).toBe("https://example.com/pic.png");
+    expect(allowedDoc.getElementById("r2")?.getAttribute("src")).toBe("http://example.com/pic.jpg");
+    expect(allowedDoc.getElementById("r3")?.getAttribute("style")).toContain("https://cdn.example.com/bg.png");
   });
 
   it("does not mangle text nodes or script blocks", () => {
     const html = "<p>See url('./not-css.png') and file:///not-an-img</p><script>const x = '<img src=\"a.png\">';</script>";
     const plan = planHtmlPreviewImages(html, "/repo/index.html", "/repo");
     expect(plan.pendingPaths).toEqual([]);
-    expect(plan.html).toBe(html);
+    expect(plan.hasRemoteContent).toBe(false);
+    const parsed = new DOMParser().parseFromString(plan.html, "text/html");
+    expect(parsed.querySelector("p")?.textContent).toBe("See url('./not-css.png') and file:///not-an-img");
+    expect(parsed.querySelector("script")?.textContent).toBe('const x = \'<img src="a.png">\';');
   });
 });

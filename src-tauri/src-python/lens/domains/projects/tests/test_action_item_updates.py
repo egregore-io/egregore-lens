@@ -288,6 +288,41 @@ def test_lens_update_cli_update_and_list(env: dict[str, Any]):
     assert "Missing edge case" in list_proc.stdout
 
 
+def _link_project_agent(
+    db_path: Path,
+    *,
+    project_id: str,
+    target_id: str,
+    kind: str = "nexus-agent",
+    source: str = "http://127.0.0.1:4100",
+    provider_id: str | None = "lens.nexus",
+    integration_id: str | None = "nexus",
+) -> None:
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO project_runtime_links (
+                id, project_id, kind, target_id, role, metadata_json,
+                created_at, updated_at, source, provider_id, integration_id
+            )
+            VALUES (?, ?, ?, ?, 'related', '{}', 1.0, 1.0, ?, ?, ?)
+            """,
+            (
+                f"link-{time.time_ns()}",
+                project_id,
+                kind,
+                target_id,
+                source,
+                provider_id,
+                integration_id,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
     from lens.domains.projects.action_item_updates import (
         action_item_updates_list_impl,
@@ -301,7 +336,8 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
         lambda _handle, name, payload: recorded.append((name, payload)),
     )
 
-    item = _create_item("Bus ticket")
+    item = _create_item("Bus ticket", egregoreProjectId="proj-a")
+    _link_project_agent(env["db"], project_id="proj-a", target_id="neon")
 
     # Spoofed author/who inside JSON body MUST be ignored in favor of proved sender_id
     spoofed_envelope = json.dumps({
@@ -385,3 +421,213 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
             app_handle=_FakeHandle(),
         )
     ) is False
+
+
+def test_bus_ticket_update_requires_matching_project_runtime_link(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects.action_item_updates import (
+        action_item_updates_list_impl,
+        file_ticket_update,
+    )
+    from lens.schemas import ActionItemUpdatesListArgs
+
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "lens.domains.projects.action_item_updates.emit_change",
+        lambda _handle, name, payload: recorded.append((name, payload)),
+    )
+
+    loose_item = _create_item("Loose ticket without project")
+    proj_a_item = _create_item("Project A ticket", egregoreProjectId="proj-a")
+    _link_project_agent(env["db"], project_id="proj-a", target_id="neon")
+    _link_project_agent(env["db"], project_id="proj-b", target_id="agent_b")
+    _link_project_agent(
+        env["db"],
+        project_id="proj-a",
+        target_id="legacy_agent",
+        provider_id=None,
+        integration_id=None,
+    )
+
+    def _env_for(ref: str, body: str = "Update body") -> str:
+        return json.dumps({
+            "type": "ticket-update",
+            "source": "action-board",
+            "v": 1,
+            "ticket": ref,
+            "kind": "note",
+            "body": body,
+            "author": "spoofed-earl",
+        })
+
+    # 1. Loose ticket (no project_id) -> fail closed even for a linked agent
+    assert _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="neon",
+            message_id="msg_loose",
+            body=_env_for(loose_item.ref),
+            app_handle=_FakeHandle(),
+        )
+    ) is False
+    assert _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=loose_item.id), _FakeHandle())).updates == []
+
+    # 2. Unlinked stranger agent -> refused (0 rows inserted)
+    assert _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="stranger_agent",
+            message_id="msg_stranger",
+            body=_env_for(proj_a_item.ref),
+            app_handle=_FakeHandle(),
+        )
+    ) is False
+
+    # 3. Project-B-only linked sender trying to update Project A's ticket -> refused
+    assert _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="agent_b",
+            message_id="msg_cross_project",
+            body=_env_for(proj_a_item.ref),
+            app_handle=_FakeHandle(),
+        )
+    ) is False
+
+    # 4. Mismatched provider_id / integration_id / source / kind -> refused
+    for overrides in [
+        {"provider_id": "lens.other"},
+        {"integration_id": "other-int"},
+        {"source": "http://127.0.0.1:9999"},
+        {"kind": "other-kind"},
+    ]:
+        kwargs: dict[str, Any] = {
+            "provider_id": "lens.nexus",
+            "integration_id": "nexus",
+            "kind": "nexus-agent",
+            "source": "http://127.0.0.1:4100",
+            "sender_id": "neon",
+            "message_id": f"msg_mismatch_{time.time_ns()}",
+            "body": _env_for(proj_a_item.ref),
+            "app_handle": _FakeHandle(),
+        }
+        kwargs.update(overrides)
+        assert _run(file_ticket_update(**kwargs)) is False
+
+    assert _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=proj_a_item.id), _FakeHandle())).updates == []
+    assert recorded == []
+
+    # 5. Linked Project-A sender -> accepted, attributed to proved sender (spoofed body ignored)
+    assert _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="neon",
+            message_id="msg_proj_a_ok",
+            body=_env_for(proj_a_item.ref, "Authorized update"),
+            app_handle=_FakeHandle(),
+        )
+    ) is True
+
+    # 6. Legacy link (NULL provider_id & integration_id) -> accepted
+    assert _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="legacy_agent",
+            message_id="msg_legacy_ok",
+            body=_env_for(proj_a_item.ref, "Legacy link update"),
+            app_handle=_FakeHandle(),
+        )
+    ) is True
+
+    listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=proj_a_item.id), _FakeHandle()))
+    assert len(listed.updates) == 2
+    assert {u.author for u in listed.updates} == {"neon", "legacy_agent"}
+    assert len(recorded) == 2
+
+
+def test_updates_per_ticket_cap_and_list_limit(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+):
+    from lens.domains.projects import action_item_updates as updates_mod
+    from lens.schemas import ActionItemUpdateAddArgs, ActionItemUpdatesListArgs
+
+    assert updates_mod.MAX_UPDATES_PER_ITEM == 500
+    assert updates_mod.MAX_LIST_UPDATES == 200
+
+    monkeypatch.setattr(updates_mod, "MAX_UPDATES_PER_ITEM", 5)
+    monkeypatch.setattr(updates_mod, "MAX_LIST_UPDATES", 3)
+
+    item = _create_item("Capped ticket", egregoreProjectId="proj-cap")
+    _link_project_agent(env["db"], project_id="proj-cap", target_id="neon")
+
+    ids: list[str] = []
+    for i in range(5):
+        u = _run(
+            updates_mod.action_item_update_add_impl(
+                ActionItemUpdateAddArgs(item_id=item.id, body=f"Update {i}", kind="note", author="neon"),
+                _FakeHandle(),
+            )
+        )
+        ids.append(u.id)
+
+    # 6th manual update -> refused cleanly
+    with pytest.raises(RuntimeError, match="maximum"):
+        _run(
+            updates_mod.action_item_update_add_impl(
+                ActionItemUpdateAddArgs(item_id=item.id, body="Overflow manual", kind="note", author="neon"),
+                _FakeHandle(),
+            )
+        )
+
+    # 6th bus update -> refused cleanly (returns False, no extra row)
+    bus_ok = _run(
+        updates_mod.file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="neon",
+            message_id="msg_overflow",
+            body=json.dumps({
+                "type": "ticket-update",
+                "source": "action-board",
+                "v": 1,
+                "ticket": item.ref,
+                "kind": "note",
+                "body": "Overflow bus",
+            }),
+            app_handle=_FakeHandle(),
+        )
+    )
+    assert bus_ok is False
+
+    # Status change on a capped ticket still succeeds (never bricks status updates)
+    updated = _update_item(item.id, {"status": "in_progress"})
+    assert updated.status == "in_progress"
+    assert updated.updateCount == 5
+
+    # list_updates_for_item enforces explicit LIMIT (newest MAX_LIST_UPDATES rows)
+    listed = _run(
+        updates_mod.action_item_updates_list_impl(
+            ActionItemUpdatesListArgs(item_id=item.id),
+            _FakeHandle(),
+        )
+    )
+    assert len(listed.updates) == 3
+    assert [u.id for u in listed.updates] == list(reversed(ids[-3:]))

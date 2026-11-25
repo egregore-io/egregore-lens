@@ -486,7 +486,11 @@ bus_message_id IS NOT NULL`.
 - **Bounds**: `body` is a trimmed single line of 1..500 chars with no control
   characters. `findings` is accepted only when `kind == "held"`, at most 10
   trimmed single-line entries of 1..200 chars each. `source` is
-  `ui | cli | bus | auto`.
+  `ui | cli | bus | auto`. At most 500 updates per ticket
+  (`MAX_UPDATES_PER_ITEM = 500`; manual/bus inserts fail closed at the cap,
+  while automatic status/assignee transitions still commit without appending
+  past the cap). `projects.action_item_updates_list` is explicitly bounded by
+  `LIMIT` to at most 200 newest rows (`MAX_LIST_UPDATES = 200`).
 - **Atomic auto-entries**: inside `projects.action_item_update`'s `BEGIN
   IMMEDIATE` transaction, whenever the served `status` changes or
   `assignee.id` changes, the store inserts an automatic update (`auto=1`,
@@ -516,11 +520,19 @@ bus_message_id IS NOT NULL`.
   - **Proved-identity attribution**: `author` is stamped STRICTLY from the
     sending agent's proved bus identity (`from`/`sender` from bus metadata),
     NEVER from any `author`/`who` field inside the JSON body.
+  - **Project-link authorization**: the target ticket MUST belong to a project
+    (`project_id` non-empty) AND the proved sender MUST have a current
+    `project_runtime_links` row for that `project_id` matching `kind`,
+    `source`, `target_id` (proved sender), and `(provider_id, integration_id)`
+    (or legacy NULL pair), mirroring `file_thread_reply`. Unprojected tickets,
+    unlinked senders, cross-project senders, and provider/integration
+    mismatches fail closed with no row inserted.
   - **Idempotency**: deduplicated by `bus_message_id` (unique partial index) so
     re-deliveries or history re-syncs never create duplicates.
   - **Fail closed**: malformed JSON, wrong `type`/`source`/`v`, invalid or auto
-    `kind`, `findings` on non-`held`, unknown `ticket`, or missing proved
-    identity are ignored and logged without crashing the bus listener.
+    `kind`, `findings` on non-`held`, unknown or unprojected `ticket`,
+    unauthorized sender, per-ticket cap reached, or missing proved identity are
+    ignored and logged without crashing the bus listener.
   - Requires no Nexus daemon changes.
 
 ## Display aliases

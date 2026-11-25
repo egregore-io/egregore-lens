@@ -50,6 +50,8 @@ MAX_FINDING_CHARS = 200
 MAX_AUTHOR_CHARS = 120
 MAX_BUS_MESSAGE_ID_CHARS = 200
 MAX_ENVELOPE_BYTES = 65_536
+MAX_UPDATES_PER_ITEM = 500
+MAX_LIST_UPDATES = 200
 
 _TICKET_REF_RE = re.compile(r"T-([1-9][0-9]*)")
 
@@ -167,6 +169,15 @@ def insert_update(
         ).fetchone()
         if dup is not None:
             return None
+
+    count_row = conn.execute(
+        "SELECT COUNT(*) FROM action_item_updates WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    if count_row is not None and int(count_row[0]) >= MAX_UPDATES_PER_ITEM:
+        if auto:
+            return None
+        raise ValueError(f"ticket has reached the maximum of {MAX_UPDATES_PER_ITEM} updates")
 
     update_id = f"upd_{uuid.uuid4().hex[:12]}"
     ts = time.time() if now_s is None else float(now_s)
@@ -313,15 +324,22 @@ def batch_update_summaries(
     return {item_id: (latest_by_id.get(item_id), counts.get(item_id, 0)) for item_id in keys}
 
 
-def list_updates_for_item(conn: sqlite3.Connection, item_id: str) -> list[ActionItemUpdate]:
+def list_updates_for_item(
+    conn: sqlite3.Connection,
+    item_id: str,
+    *,
+    limit: int | None = None,
+) -> list[ActionItemUpdate]:
+    effective_limit = MAX_LIST_UPDATES if limit is None else max(1, min(int(limit), MAX_LIST_UPDATES))
     rows = conn.execute(
         """
         SELECT id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id
         FROM action_item_updates
         WHERE item_id = ?
         ORDER BY created_at DESC, rowid DESC
+        LIMIT ?
         """,
-        (item_id,),
+        (item_id, effective_limit),
     ).fetchall()
     return [_row_to_update(row) for row in rows]
 
@@ -478,7 +496,7 @@ async def file_ticket_update(
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute(
-                "SELECT id FROM action_items WHERE ref_number = ?",
+                "SELECT id, project_id FROM action_items WHERE ref_number = ?",
                 (envelope["ref_number"],),
             ).fetchone()
             if row is None:
@@ -486,6 +504,36 @@ async def file_ticket_update(
                 logger.warning("Ignoring ticket-update for unknown ticket %s", envelope["ticket"])
                 return False
             item_id = str(row[0])
+            project_id = str(row[1] or "").strip()
+            if not project_id:
+                conn.rollback()
+                logger.warning(
+                    "Ignoring ticket-update for %s without a project link scope",
+                    envelope["ticket"],
+                )
+                return False
+            link = conn.execute(
+                """
+                SELECT 1 FROM project_runtime_links
+                WHERE project_id = ?
+                  AND kind = ?
+                  AND source = ?
+                  AND target_id = ?
+                  AND ((provider_id IS NULL AND integration_id IS NULL)
+                       OR (provider_id = ? AND integration_id = ?))
+                LIMIT 1
+                """,
+                (project_id, kind, source, proved_author, provider_id, integration_id),
+            ).fetchone()
+            if link is None:
+                conn.rollback()
+                logger.warning(
+                    "Ignoring ticket-update for %s from unauthorized sender %s (project=%s)",
+                    envelope["ticket"],
+                    proved_author,
+                    project_id,
+                )
+                return False
             created = insert_update(
                 conn,
                 item_id=item_id,
@@ -498,6 +546,10 @@ async def file_ticket_update(
                 bus_message_id=bus_msg_id,
             )
             conn.commit()
+        except ValueError as exc:
+            conn.rollback()
+            logger.warning("Ignoring ticket-update for %s: %s", envelope["ticket"], exc)
+            return False
         except Exception:
             conn.rollback()
             logger.exception("Failed to ingest ticket-update for %s", envelope["ticket"])

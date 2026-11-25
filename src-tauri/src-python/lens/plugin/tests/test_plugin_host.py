@@ -549,3 +549,29 @@ async def test_project_message_ingress_stamps_the_declared_provider_and_fleet_ki
     assert not await host.receive_project_message("other", kind="nexus-agent", **evidence)
     assert not await host.receive_project_message("nexus", kind="other", **evidence)
     assert filed.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_project_message_ingress_routes_ticket_update_with_declared_provider(monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+    from lens.domains.projects import action_item_updates
+
+    host = BackendHost(load_manifest(REPO_PLUGINS / "lens.nexus"))
+    filed = AsyncMock(return_value=True)
+    monkeypatch.setattr(action_item_updates, "file_ticket_update", filed, raising=False)
+    envelope = json.dumps({
+        "type": "ticket-update",
+        "source": "action-board",
+        "v": 1,
+        "ticket": "T-278",
+        "kind": "note",
+        "body": "Progress update",
+    })
+    evidence = dict(source="http://gateway", sender_id="neon", message_id="msg_u1",
+                    body=envelope, app_handle=object())
+    assert await host.receive_project_message("nexus", kind="nexus-agent", **evidence)
+    filed.assert_awaited_once_with(provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent", **evidence)
+    assert not await host.receive_project_message("other", kind="nexus-agent", **evidence)
+    assert not await host.receive_project_message("nexus", kind="other", **evidence)
+    assert filed.await_count == 1

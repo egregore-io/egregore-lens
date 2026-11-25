@@ -759,7 +759,14 @@ export function storyCards(
   const shown = new Set<string>();
   const revealed = new Set<string>();
   for (const item of filtered) {
-    const story = item.parent_id ? byId.get(item.parent_id) : undefined;
+    // The card is the top of the item's tree, however deep the item sits (a repeat ends the climb).
+    let story: ActionItem | undefined;
+    const climbed = new Set([item.id]);
+    for (let parent = item.parent_id ? byId.get(item.parent_id) : undefined; parent && !climbed.has(parent.id);
+      parent = parent.parent_id ? byId.get(parent.parent_id) : undefined) {
+      climbed.add(parent.id);
+      story = parent;
+    }
     const card = story ?? item;
     if (story && !kept.has(story.id)) revealed.add(story.id);
     if (shown.has(card.id)) continue;

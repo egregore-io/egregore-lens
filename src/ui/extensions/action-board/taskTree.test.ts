@@ -2,7 +2,7 @@
 // associations): children at any depth, the path back to the root, and no
 // loop when stored parents form a cycle.
 import { describe, expect, it } from "vitest";
-import { EMPTY_DRAFT, criteriaLines, taskChildren, taskPath, taskType, type ActionItem } from "./actionBoardModel";
+import { EMPTY_DRAFT, criteriaLines, storyCards, taskChildren, taskPath, taskType, type ActionItem } from "./actionBoardModel";
 
 const ticket = (id: string, patch: Partial<ActionItem> = {}): ActionItem =>
   ({ ...EMPTY_DRAFT, id, title: id, egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, ...patch }) as ActionItem;
@@ -18,6 +18,13 @@ describe("task tree", () => {
     expect(taskChildren(all, "c1").map((item) => item.id)).toEqual(["g1"]);
     expect(taskChildren(all, "g1").map((item) => item.id)).toEqual(["h1"]);
     expect(taskChildren(all, "h1")).toEqual([]);
+  });
+
+  it("shows one card per tree, its top, however deep the matched item sits", () => {
+    expect(storyCards(all).cards.map((item) => item.id)).toEqual(["s"]);
+    const deep = storyCards([all[5]], all);
+    expect(deep.cards.map((item) => item.id)).toEqual(["s"]);
+    expect([...deep.revealed]).toEqual(["s"]);
   });
 
   it("gives the path from the root down to the parent", () => {

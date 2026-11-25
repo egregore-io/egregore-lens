@@ -894,6 +894,16 @@ export function createFakeActionItemsBackend() {
         if (task) return clone({ ...none, ref, kind: "task", task });
         return fail(command, `reference not found: ${ref}`);
       }
+      case "projects.action_item_associations_list": {
+        const itemId = String(args.item_id ?? "");
+        return {
+          item_id: itemId,
+          documents: [],
+          links: [],
+          blocked: false,
+          blocked_by_refs: [],
+        };
+      }
       default: {
         if (command.startsWith("comments.")) {
           const handled = await comments.handle(command, args);

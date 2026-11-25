@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
@@ -45,6 +45,7 @@ import {
   CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks,
   TaskTextField, TaskTitleField, type TaskOwnerControl,
 } from "./ActionBoardTaskOpen";
+import { ActionBoardAssociations, hasDraggedFilePath, LENS_FILE_PATH_MIME } from "./ActionBoardAssociations";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -219,6 +220,8 @@ export function ActionDetail({
   // Read: the meta line carries the status and Edit. Form: this header names the form's status.
   const showHeader = showHeading || (form && placement !== "card");
   const [tab, setTab] = useState("Details");
+  const [fileDropActive, setFileDropActive] = useState(false);
+  const [fileDropRequest, setFileDropRequest] = useState<{ path: string; nonce: number } | null>(null);
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const detail = detailRef.current;
@@ -258,6 +261,29 @@ export function ActionDetail({
     title: actionDisplayTitle(stored),
   };
 
+  const handleCardDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFilePath(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "link";
+    setFileDropActive(true);
+  };
+
+  const handleCardDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setFileDropActive(false);
+    }
+  };
+
+  const handleCardDrop = (event: DragEvent<HTMLElement>) => {
+    setFileDropActive(false);
+    if (!hasDraggedFilePath(event.dataTransfer)) return;
+    event.preventDefault();
+    const droppedPath = event.dataTransfer.getData(LENS_FILE_PATH_MIME).trim();
+    if (droppedPath) {
+      setFileDropRequest((prev) => ({ path: droppedPath, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
+  };
+
   return (
     <aside
       ref={detailRef}
@@ -265,6 +291,10 @@ export function ActionDetail({
       data-placement={placement}
       data-depth={depth}
       data-editing={editing ? (form ? "form" : "inline") : undefined}
+      data-file-drop={fileDropActive ? "true" : undefined}
+      onDragOver={handleCardDragOver}
+      onDragLeave={handleCardDragLeave}
+      onDrop={handleCardDrop}
     >
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
@@ -744,12 +774,18 @@ export function ActionDetail({
                     <TaskCriteria text={stored.acceptance_criteria} />
                   )}
                 </div>
-                {renderSubtask && subtasks.length ? (
-                  <div className="lens-task-col-side">
+                <div className="lens-task-col-side">
+                  {renderSubtask && subtasks.length ? (
                     <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn}
                       shownCount={placement === "card" ? CARD_SUBTASKS_SHOWN : SUBTASKS_SHOWN} onAdd={onAddSubtask} />
-                  </div>
-                ) : null}
+                  ) : null}
+                  <ActionBoardAssociations
+                    item={selected}
+                    onOpenTask={onOpenTask}
+                    externalDropRequest={fileDropRequest}
+                  />
+                </div>
+                {/* Updates (not built yet) */}
                 <div className="lens-task-col-discussion">
                   <CommentThreads
                     initialThreadRef={initialThreadRef}

@@ -22,6 +22,7 @@ import {
 } from "./actionBoardModel";
 import { boardIntentCurrent, captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
+import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { authoredLineBreaks } from "./taskDescriptionText";
 
 /** Subtasks shown before "Show more". */
@@ -106,6 +107,7 @@ export function TaskMetaLine({
       {showStatus ? (
         <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} ring />
       ) : null}
+      <ActionItemBlockedChip item={item} />
       {type ? (
         <span className="lens-task-chip" title={`Type: ${type.label}`}>
           <type.Icon aria-hidden="true" className="lens-project-action-glyph" />

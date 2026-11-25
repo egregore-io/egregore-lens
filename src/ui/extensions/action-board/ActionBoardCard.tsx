@@ -8,6 +8,7 @@ import {
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { ActionStatusChip, CopyAlias, PriorityGlyph, StatusRing } from "./ActionBoardShared";
+import { ActionItemAssociationMeta } from "./ActionBoardBlockedMark";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
@@ -18,9 +19,11 @@ type TaskMetaProps = {
   subtasks?: readonly ActionItem[];
   ownerLabelId?: string;
   ageLabelId?: string;
+  /** Row (compact icon) or Board card (red pill with ref). */
+  variant?: "row" | "card";
 };
 
-export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks }: TaskMetaProps) {
+export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, variant = "row" }: TaskMetaProps) {
   const assignee = item.assignee.id;
   const progress = subtasks ? storyProgress(subtasks) : null;
   return (
@@ -33,6 +36,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks }: Tas
           <span aria-hidden="true">{progress.done}/{progress.total}</span>
         </span>
       ) : null}
+      <ActionItemAssociationMeta item={item} variant={variant} />
       {assignee && (
         <span className="lens-project-action-avatar" title={assignee}>
           <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
@@ -66,7 +70,7 @@ export function ActionCardFace({
   // Folded, the description is one line of clean text: no Markdown marks.
   const preview = descriptionPreviewText(item.description);
   return (
-    <div className="lens-project-action-card-head" {...dragProps}>
+    <div className="lens-project-action-card-head" data-blocked={item.blocked ? "true" : undefined} {...dragProps}>
       <button type="button" {...toggleProps} title={title} className="lens-board-kanban-card-disclosure">
         <span id={titleId} title={title} className="lens-board-kanban-card-title">{title}</span>
       </button>
@@ -76,7 +80,7 @@ export function ActionCardFace({
       </div>
       {preview && <div className="lens-board-kanban-card-desc"><ReferenceText text={preview} /></div>}
       <div className="lens-project-action-card-meta">
-        <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} subtasks={subtasks} />
+        <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} subtasks={subtasks} variant="card" />
       </div>
     </div>
   );

@@ -7,6 +7,7 @@
 // the row stays collapsed, outlined as the open one; a story's caret
 // unfolds its subtasks as rows in the same columns. Groups by status
 // (Needs you pinned, then by attention; finished folded), assignee or story.
+import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Play, Tag, User,
@@ -554,6 +555,8 @@ const ListRow = memo(function ListRow({
       <span className="lens-abl-state">
         {reason ? <span className="lens-abl-you" title={reason === "question" ? `Waiting on you: ${discussion?.from ?? "an agent"} asked` : "Waiting on you"}>YOU</span>
           : blocked ? <span className="lens-abl-mk" data-mark="blocked" title={item.metadata.waiting_on ? `Blocked: waiting on ${String(item.metadata.waiting_on)}` : "Blocked"}><Ban aria-hidden="true" /></span>
+          // A closed row carries its latest update as a coloured mark (T-278).
+          : done && item.latestUpdate ? <ActionItemLatestUpdateMark item={item} />
           : null}
       </span>
       <span className="lens-abl-sub">

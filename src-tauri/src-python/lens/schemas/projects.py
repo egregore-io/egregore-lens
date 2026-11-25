@@ -395,6 +395,46 @@ class ActionItemOrigin(BaseModel):
     id: str = ""
 
 
+class ActionItemLatestUpdate(BaseModel):
+    id: str
+    kind: str
+    body: str
+    author: str
+    auto: bool = False
+    createdAt: int
+
+
+class ActionItemUpdate(BaseModel):
+    id: str
+    itemId: str
+    kind: str
+    body: str
+    findings: list[str] = []
+    author: str
+    source: str
+    auto: bool = False
+    createdAt: int
+    busMessageId: str | None = None
+
+
+class ActionItemUpdatesListArgs(BaseModel):
+    item_id: str
+
+
+class ActionItemUpdatesListResult(BaseModel):
+    updates: list[ActionItemUpdate] = []
+
+
+class ActionItemUpdateAddArgs(BaseModel):
+    item_id: str
+    body: str
+    kind: str = "note"
+    findings: list[str] | None = None
+    author: str | None = None
+    source: str = "ui"
+    bus_message_id: str | None = None
+
+
 class ActionItem(BaseModel):
     id: str
     # Display alias ``T-<n>`` of ``id`` (the immutable primary id). Unique
@@ -457,6 +497,9 @@ class ActionItem(BaseModel):
     blockedByRefs: list[str] = []
     documentCount: int = 0
     linkCount: int = 0
+    # Output only: projected from action_item_updates in batch (never stored in item_json).
+    latestUpdate: ActionItemLatestUpdate | None = None
+    updateCount: int = 0
 
 
 ActionItemDocumentKind = Literal["file", "url"]

@@ -184,3 +184,170 @@ def test_gateway_move_after_resolving_the_link_never_dispatches_the_dm(monkeypat
     state["on_resolve"][2] = "gateway"
     assert _run(backend.dm_agent(args, object())).status == "refused"
     assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_fleet_ticket_update_event_forwards_proved_sender_and_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    backend = _backend(monkeypatch)
+    receive = AsyncMock(return_value=True)
+    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
+    listener = Mock()
+    monkeypatch.setattr(backend_module, "TopicEventReader", listener)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader",
+                        backend_module.NexusBackend._ensure_fleet_reader.__get__(backend))
+    _mock_async_client(monkeypatch, lambda request: httpx.Response(200, json={"members": []}))
+    app = SimpleNamespace(emit=Mock())
+    await backend.members(backend_module.NexusEmptyArgs(), app)
+    _, _, topics, emit = listener.call_args.args
+
+    # Subscribes automatically to the dedicated quiet channel topic (never sys.dm.*)
+    assert "sys.message.thread.ticket-updates" in topics
+    assert not any(topic.startswith("sys.dm.") for topic in topics)
+
+    envelope = json.dumps({
+        "type": "ticket-update",
+        "source": "action-board",
+        "v": 1,
+        "ticket": "T-278",
+        "kind": "sent_to_review",
+        "body": "Round 2 sent to paul",
+        "author": "earl",
+    })
+    # Inline event on ticket-updates -> ingested with proved sender + channel,
+    # and suppressed from FLEET_EVENT (quiet: no UI unread/notification bump).
+    event = {
+        "kind": "message",
+        "topic": "sys.message.thread.ticket-updates",
+        "thread": "ticket-updates",
+        "messageId": "m_901",
+        "from": "neon",
+        "body": envelope,
+    }
+    await emit(event)
+    receive.assert_awaited_once_with(
+        "nexus",
+        kind="nexus-agent",
+        source=GATEWAY,
+        sender_id="neon",
+        message_id="m_901",
+        body=envelope,
+        app_handle=app,
+        channel="ticket-updates",
+    )
+    app.emit.assert_not_called()
+
+    # Missing proved sender or listener error never crashes the fleet reader and stays quiet
+    receive.reset_mock()
+    await emit({
+        "kind": "message",
+        "topic": "sys.message.thread.ticket-updates",
+        "thread": "ticket-updates",
+        "messageId": "m_902",
+        "body": envelope,
+    })
+    receive.assert_not_awaited()
+    app.emit.assert_not_called()
+
+    receive.side_effect = RuntimeError("db locked")
+    await emit({
+        "kind": "message",
+        "topic": "sys.message.thread.ticket-updates",
+        "thread": "ticket-updates",
+        "messageId": "m_903",
+        "from": "neon",
+        "body": envelope,
+    })
+    app.emit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ticket_update_rejected_from_dm_and_other_channels_and_lightweight_push_syncs_quietly(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    backend = _backend(monkeypatch)
+    receive = AsyncMock(return_value=True)
+    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
+    listener = Mock()
+    monkeypatch.setattr(backend_module, "TopicEventReader", listener)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader",
+                        backend_module.NexusBackend._ensure_fleet_reader.__get__(backend))
+
+    envelope = json.dumps({
+        "type": "ticket-update",
+        "source": "action-board",
+        "v": 1,
+        "ticket": "T-278",
+        "kind": "note",
+        "body": "Channel-only update",
+    })
+    history_calls: list[str] = []
+
+    def gateway(request):
+        path = request.url.path
+        if path == "/api/v1/members":
+            return httpx.Response(200, json={"members": []})
+        if path == "/api/v1/threads/ticket-updates/history":
+            history_calls.append(path)
+            return httpx.Response(200, json={"entries": [
+                {"messageId": "m_hist_1", "from": "neon", "body": envelope, "when": 1_000},
+            ]})
+        if path == "/api/v1/threads/general/history":
+            history_calls.append(path)
+            return httpx.Response(200, json={"entries": [
+                {"messageId": "m_gen_1", "from": "neon", "body": envelope, "when": 1_000},
+            ]})
+        if path == "/api/v1/dms/neon/history":
+            history_calls.append(path)
+            return httpx.Response(200, json={"entries": [
+                {"messageId": "m_dm_1", "from": "neon", "body": envelope, "when": 1_000},
+            ]})
+        return httpx.Response(404)
+
+    _mock_async_client(monkeypatch, gateway)
+    app = SimpleNamespace(emit=Mock())
+    await backend.members(backend_module.NexusEmptyArgs(), app)
+    _, _, _, emit = listener.call_args.args
+
+    # DMs, other channels, and untagged events must NEVER ingest ticket-updates
+    for ignored_event in [
+        {"kind": "message", "topic": "sys.dm.earl", "dm": "neon", "messageId": "m_d1", "from": "neon", "body": envelope},
+        {"kind": "message", "dm": "neon", "messageId": "m_d2", "from": "neon", "body": envelope},
+        {"kind": "message", "topic": "sys.message.thread.general", "thread": "general", "messageId": "m_g1", "from": "neon", "body": envelope},
+        {"kind": "message", "topic": "sys.message.thread.ops", "thread": "ops", "messageId": "m_o1", "from": "neon", "body": envelope},
+        {"kind": "message", "topic": "sys.message.thread.ticket-updates-2", "thread": "ticket-updates-2", "messageId": "m_t2", "from": "neon", "body": envelope},
+        {"kind": "message", "messageId": "m_no_chan", "from": "neon", "body": envelope},
+    ]:
+        await emit(ignored_event)
+    receive.assert_not_awaited()
+    assert app.emit.call_count == 6
+
+    # dm_history and other thread_history must NEVER ingest ticket-updates
+    await backend.dm_history(backend_module.NexusDmHistoryArgs(name="neon", me="earl"), app)
+    await backend.thread_history(backend_module.NexusThreadHistoryArgs(name="general"), app)
+    receive.assert_not_awaited()
+
+    # Lightweight push notification on sys.message.thread.ticket-updates (no inline body)
+    # fetches ticket-updates history, ingests quietly, and does NOT emit FLEET_EVENT.
+    app.emit.reset_mock()
+    await emit({
+        "kind": "message",
+        "topic": "sys.message.thread.ticket-updates",
+        "thread": "ticket-updates",
+        "messageId": "m_hist_1",
+    })
+    assert "/api/v1/threads/ticket-updates/history" in history_calls
+    receive.assert_awaited_once_with(
+        "nexus",
+        kind="nexus-agent",
+        source=GATEWAY,
+        sender_id="neon",
+        message_id="m_hist_1",
+        body=envelope,
+        app_handle=app,
+        channel="ticket-updates",
+    )
+    app.emit.assert_not_called()

@@ -1,0 +1,574 @@
+"""Action Board ticket updates: append-only progress log apart from Discussion (T-278).
+
+Portable — only SQLite + schemas. No runtime/session_manager coupling.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+import time
+import uuid
+from typing import TYPE_CHECKING, Any
+
+from lens.bridge_events import emit_change
+from lens.domains.projects.action_board_rules import has_control_character
+from lens.schemas import (
+    ActionItemLatestUpdate,
+    ActionItemUpdate,
+    ActionItemUpdateAddArgs,
+    ActionItemUpdatesListArgs,
+    ActionItemUpdatesListResult,
+)
+from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+MANUAL_UPDATE_KINDS: tuple[str, ...] = (
+    "started",
+    "sent_to_review",
+    "held",
+    "passed",
+    "shipped",
+    "blocked",
+    "note",
+)
+AUTO_UPDATE_KINDS: tuple[str, ...] = (
+    "status_change",
+    "assignee_change",
+)
+ALL_UPDATE_KINDS: tuple[str, ...] = (*MANUAL_UPDATE_KINDS, *AUTO_UPDATE_KINDS)
+UPDATE_SOURCES: tuple[str, ...] = ("ui", "cli", "bus", "auto")
+
+MAX_BODY_CHARS = 500
+MAX_FINDINGS = 10
+MAX_FINDING_CHARS = 200
+MAX_AUTHOR_CHARS = 120
+MAX_BUS_MESSAGE_ID_CHARS = 200
+MAX_ENVELOPE_BYTES = 65_536
+MAX_UPDATES_PER_ITEM = 500
+MAX_LIST_UPDATES = 200
+TICKET_UPDATES_CHANNEL = "ticket-updates"
+
+_TICKET_REF_RE = re.compile(r"T-([1-9][0-9]*)")
+
+
+def _clean_single_line(raw: Any, *, field: str, max_chars: int, required: bool = True) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"invalid {field}: expected string")
+    text = raw.strip()
+    if required and not text:
+        raise ValueError(f"{field} cannot be empty")
+    if len(text) > max_chars:
+        raise ValueError(f"{field} exceeds {max_chars} characters")
+    if has_control_character(text):
+        raise ValueError(f"{field} must be a single line without control characters")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{field} is not valid UTF-8") from exc
+    return text
+
+
+def validate_manual_kind(kind: Any) -> str:
+    if not isinstance(kind, str) or kind not in MANUAL_UPDATE_KINDS:
+        allowed = ", ".join(MANUAL_UPDATE_KINDS)
+        raise ValueError(f"invalid update kind {kind!r}; expected one of: {allowed}")
+    return kind
+
+
+def validate_findings(kind: str, findings: Any) -> list[str]:
+    if findings is None:
+        return []
+    if not isinstance(findings, list):
+        raise ValueError("findings must be a list of strings")
+    if not findings:
+        return []
+    if kind != "held":
+        raise ValueError("findings are only allowed for 'held' updates")
+    if len(findings) > MAX_FINDINGS:
+        raise ValueError(f"findings exceed maximum of {MAX_FINDINGS}")
+    cleaned: list[str] = []
+    for entry in findings:
+        cleaned.append(_clean_single_line(entry, field="finding", max_chars=MAX_FINDING_CHARS))
+    return cleaned
+
+
+def _row_to_update(row: Any) -> ActionItemUpdate:
+    findings_raw = row[4]
+    findings: list[str] = []
+    if findings_raw:
+        try:
+            parsed = json.loads(str(findings_raw))
+            if isinstance(parsed, list):
+                findings = [str(v) for v in parsed]
+        except Exception:
+            findings = []
+    return ActionItemUpdate(
+        id=str(row[0]),
+        itemId=str(row[1]),
+        kind=str(row[2]),
+        body=str(row[3]),
+        findings=findings,
+        author=str(row[5]),
+        source=str(row[6]),
+        auto=bool(row[7]),
+        createdAt=int(round(float(row[8]) * 1000)),
+        busMessageId=None if row[9] is None else str(row[9]),
+    )
+
+
+def insert_update(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    kind: str,
+    body: str,
+    author: str,
+    source: str,
+    auto: bool = False,
+    findings: list[str] | None = None,
+    bus_message_id: str | None = None,
+    now_s: float | None = None,
+) -> ActionItemUpdate | None:
+    """Insert an update row inside the caller's transaction.
+
+    Returns ``None`` if ``bus_message_id`` was already recorded (idempotent).
+    """
+    if auto:
+        if kind not in AUTO_UPDATE_KINDS:
+            raise ValueError(f"invalid auto update kind: {kind!r}")
+        if source != "auto":
+            raise ValueError("auto updates must use source='auto'")
+        cleaned_findings: list[str] = []
+    else:
+        kind = validate_manual_kind(kind)
+        if source not in ("ui", "cli", "bus"):
+            raise ValueError(f"invalid update source: {source!r}")
+        cleaned_findings = validate_findings(kind, findings)
+
+    cleaned_body = _clean_single_line(body, field="body", max_chars=MAX_BODY_CHARS)
+    cleaned_author = _clean_single_line(author, field="author", max_chars=MAX_AUTHOR_CHARS)
+    cleaned_bus_id: str | None = None
+    if bus_message_id is not None:
+        cleaned_bus_id = _clean_single_line(
+            bus_message_id, field="bus_message_id", max_chars=MAX_BUS_MESSAGE_ID_CHARS
+        )
+
+    exists = conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item_id,)).fetchone()
+    if exists is None:
+        raise ValueError(f"action item not found: {item_id}")
+
+    if cleaned_bus_id is not None:
+        dup = conn.execute(
+            "SELECT 1 FROM action_item_updates WHERE bus_message_id = ?",
+            (cleaned_bus_id,),
+        ).fetchone()
+        if dup is not None:
+            return None
+
+    count_row = conn.execute(
+        "SELECT COUNT(*) FROM action_item_updates WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    if count_row is not None and int(count_row[0]) >= MAX_UPDATES_PER_ITEM:
+        if auto:
+            return None
+        raise ValueError(f"ticket has reached the maximum of {MAX_UPDATES_PER_ITEM} updates")
+
+    update_id = f"upd_{uuid.uuid4().hex[:12]}"
+    ts = time.time() if now_s is None else float(now_s)
+    findings_json = json.dumps(cleaned_findings, ensure_ascii=False, separators=(",", ":")) if cleaned_findings else None
+    try:
+        conn.execute(
+            """
+            INSERT INTO action_item_updates (
+                id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                update_id,
+                item_id,
+                kind,
+                cleaned_body,
+                findings_json,
+                cleaned_author,
+                source,
+                1 if auto else 0,
+                ts,
+                cleaned_bus_id,
+            ),
+        )
+    except sqlite3.IntegrityError:
+        if cleaned_bus_id is not None:
+            return None
+        raise
+
+    return ActionItemUpdate(
+        id=update_id,
+        itemId=item_id,
+        kind=kind,
+        body=cleaned_body,
+        findings=cleaned_findings,
+        author=cleaned_author,
+        source=source,
+        auto=auto,
+        createdAt=int(round(ts * 1000)),
+        busMessageId=cleaned_bus_id,
+    )
+
+
+def record_auto_updates(
+    conn: sqlite3.Connection,
+    *,
+    item_id: str,
+    old_status: str,
+    new_status: str,
+    old_assignee_id: str,
+    new_assignee_id: str,
+    now_s: float,
+    author: str = "system",
+) -> list[ActionItemUpdate]:
+    """Write automatic status_change / assignee_change rows inside the item update transaction."""
+    created: list[ActionItemUpdate] = []
+    if old_status != new_status:
+        row = insert_update(
+            conn,
+            item_id=item_id,
+            kind="status_change",
+            body=f"Status: {old_status or 'none'} -> {new_status}",
+            author=author,
+            source="auto",
+            auto=True,
+            now_s=now_s,
+        )
+        if row is not None:
+            created.append(row)
+    if old_assignee_id != new_assignee_id:
+        body = f"Assigned to {new_assignee_id}" if new_assignee_id else "Unassigned"
+        row = insert_update(
+            conn,
+            item_id=item_id,
+            kind="assignee_change",
+            body=body,
+            author=author,
+            source="auto",
+            auto=True,
+            now_s=now_s,
+        )
+        if row is not None:
+            created.append(row)
+    return created
+
+
+def batch_update_summaries(
+    conn: sqlite3.Connection,
+    item_ids: list[str] | None = None,
+) -> dict[str, tuple[ActionItemLatestUpdate | None, int]]:
+    """Fetch (latestUpdate, updateCount) for items in O(1) SQL queries (zero N+1)."""
+    if item_ids is not None and not item_ids:
+        return {}
+    if item_ids is None:
+        count_rows = conn.execute(
+            "SELECT item_id, COUNT(*) FROM action_item_updates GROUP BY item_id"
+        ).fetchall()
+        latest_rows = conn.execute(
+            """
+            SELECT item_id, id, kind, body, author, auto, created_at
+            FROM (
+                SELECT
+                    item_id, id, kind, body, author, auto, created_at,
+                    ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY created_at DESC, rowid DESC) AS rn
+                FROM action_item_updates
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+    else:
+        placeholders = ",".join("?" for _ in item_ids)
+        count_rows = conn.execute(
+            f"SELECT item_id, COUNT(*) FROM action_item_updates WHERE item_id IN ({placeholders}) GROUP BY item_id",
+            item_ids,
+        ).fetchall()
+        latest_rows = conn.execute(
+            f"""
+            SELECT item_id, id, kind, body, author, auto, created_at
+            FROM (
+                SELECT
+                    item_id, id, kind, body, author, auto, created_at,
+                    ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY created_at DESC, rowid DESC) AS rn
+                FROM action_item_updates
+                WHERE item_id IN ({placeholders})
+            )
+            WHERE rn = 1
+            """,
+            item_ids,
+        ).fetchall()
+
+    counts = {str(row[0]): int(row[1]) for row in count_rows}
+    latest_by_id: dict[str, ActionItemLatestUpdate] = {}
+    for row in latest_rows:
+        latest_by_id[str(row[0])] = ActionItemLatestUpdate(
+            id=str(row[1]),
+            kind=str(row[2]),
+            body=str(row[3]),
+            author=str(row[4]),
+            auto=bool(row[5]),
+            createdAt=int(round(float(row[6]) * 1000)),
+        )
+    keys = set(counts) | set(latest_by_id)
+    return {item_id: (latest_by_id.get(item_id), counts.get(item_id, 0)) for item_id in keys}
+
+
+def list_updates_for_item(
+    conn: sqlite3.Connection,
+    item_id: str,
+    *,
+    limit: int | None = None,
+) -> list[ActionItemUpdate]:
+    effective_limit = MAX_LIST_UPDATES if limit is None else max(1, min(int(limit), MAX_LIST_UPDATES))
+    rows = conn.execute(
+        """
+        SELECT id, item_id, kind, body, findings_json, author, source, auto, created_at, bus_message_id
+        FROM action_item_updates
+        WHERE item_id = ?
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ?
+        """,
+        (item_id, effective_limit),
+    ).fetchall()
+    return [_row_to_update(row) for row in rows]
+
+
+async def action_item_updates_list_impl(
+    body: ActionItemUpdatesListArgs,
+    app_handle: "AppHandle",
+) -> ActionItemUpdatesListResult:
+    item_id = str(body.item_id or "").strip()
+    if not item_id:
+        raise RuntimeError("item_id cannot be empty")
+    conn = _connect_ui_cache_db()
+    try:
+        updates = list_updates_for_item(conn, item_id)
+    finally:
+        conn.close()
+    return ActionItemUpdatesListResult(updates=updates)
+
+
+async def action_item_update_add_impl(
+    body: ActionItemUpdateAddArgs,
+    app_handle: "AppHandle",
+) -> ActionItemUpdate:
+    item_id = str(body.item_id or "").strip()
+    if not item_id:
+        raise RuntimeError("item_id cannot be empty")
+    author = (body.author or "").strip() or "user"
+    source = (body.source or "ui").strip()
+    conn = _connect_ui_cache_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            created = insert_update(
+                conn,
+                item_id=item_id,
+                kind=body.kind,
+                body=body.body,
+                author=author,
+                source=source,
+                auto=False,
+                findings=body.findings,
+                bus_message_id=body.bus_message_id,
+            )
+            conn.commit()
+        except ValueError as exc:
+            conn.rollback()
+            raise RuntimeError(str(exc)) from exc
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
+    if created is None:
+        raise RuntimeError("duplicate bus_message_id")
+    emit_change(
+        app_handle,
+        "action_items_changed",
+        {"id": item_id, "updated": True, "updateAdded": True, "updateId": created.id},
+    )
+    return created
+
+
+# ---------------------------------------------------------------------------
+# Nexus bus envelope parser & ingestion
+# ---------------------------------------------------------------------------
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def parse_ticket_update_envelope(body: str) -> dict[str, Any] | None:
+    """Parse a structured ``ticket-update`` bus envelope, or return ``None`` (fail closed).
+
+    Canonical shape::
+
+        {
+            "type": "ticket-update",
+            "source": "action-board",
+            "v": 1,
+            "ticket": "T-278",
+            "kind": "sent_to_review",
+            "body": "Round 2 sent to paul",
+            "findings": ["..."]  # optional, only for kind == "held"
+        }
+
+    Any ``author``/``who`` inside the JSON body is ignored; callers must stamp
+    the proved bus sender identity.
+    """
+    if not isinstance(body, str) or len(body.encode("utf-8", errors="ignore")) > MAX_ENVELOPE_BYTES:
+        return None
+    stripped = body.strip()
+    if not stripped.startswith("{") or not stripped.endswith("}"):
+        return None
+    try:
+        value = json.loads(stripped, parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    if value.get("type") != "ticket-update" or value.get("source") != "action-board":
+        return None
+    if type(value.get("v")) is not int or value.get("v") != 1:
+        return None
+    ticket = value.get("ticket")
+    if not isinstance(ticket, str) or not _TICKET_REF_RE.fullmatch(ticket):
+        return None
+    try:
+        kind = validate_manual_kind(value.get("kind"))
+        cleaned_body = _clean_single_line(value.get("body"), field="body", max_chars=MAX_BODY_CHARS)
+        findings = validate_findings(kind, value.get("findings"))
+    except ValueError:
+        return None
+    return {
+        "ticket": ticket,
+        "ref_number": int(ticket[2:]),
+        "kind": kind,
+        "body": cleaned_body,
+        "findings": findings,
+    }
+
+
+async def file_ticket_update(
+    *,
+    provider_id: str,
+    integration_id: str,
+    kind: str,
+    source: str,
+    sender_id: str,
+    message_id: str,
+    body: str,
+    app_handle: Any,
+    channel: str | None = None,
+) -> bool:
+    """Ingest a ``ticket-update`` bus message with proved sender identity and idempotent dedup.
+
+    Only messages from the dedicated quiet ``ticket-updates`` channel are accepted;
+    DMs (``channel=None``) and all other channels fail closed. Also fails closed
+    (returns ``False``, logs, never raises) on malformed payloads, missing proved
+    identity, unknown ticket, unauthorized sender, or duplicate ``bus_message_id``.
+    """
+    if channel != TICKET_UPDATES_CHANNEL:
+        logger.debug("Ignoring ticket-update bus message outside %s channel (channel=%r)", TICKET_UPDATES_CHANNEL, channel)
+        return False
+    envelope = parse_ticket_update_envelope(body)
+    if envelope is None:
+        return False
+    if not all((provider_id, integration_id, kind, source)):
+        return False
+    try:
+        proved_author = _clean_single_line(sender_id, field="sender_id", max_chars=MAX_AUTHOR_CHARS)
+        bus_msg_id = _clean_single_line(message_id, field="message_id", max_chars=MAX_BUS_MESSAGE_ID_CHARS)
+    except ValueError:
+        logger.warning("Ignoring ticket-update bus message with invalid sender_id or message_id")
+        return False
+
+    conn = _connect_ui_cache_db()
+    created: ActionItemUpdate | None = None
+    item_id: str | None = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT id, project_id FROM action_items WHERE ref_number = ?",
+                (envelope["ref_number"],),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                logger.warning("Ignoring ticket-update for unknown ticket %s", envelope["ticket"])
+                return False
+            item_id = str(row[0])
+            project_id = str(row[1] or "").strip()
+            if not project_id:
+                conn.rollback()
+                logger.warning(
+                    "Ignoring ticket-update for %s without a project link scope",
+                    envelope["ticket"],
+                )
+                return False
+            link = conn.execute(
+                """
+                SELECT 1 FROM project_runtime_links
+                WHERE project_id = ?
+                  AND kind = ?
+                  AND source = ?
+                  AND target_id = ?
+                  AND ((provider_id IS NULL AND integration_id IS NULL)
+                       OR (provider_id = ? AND integration_id = ?))
+                LIMIT 1
+                """,
+                (project_id, kind, source, proved_author, provider_id, integration_id),
+            ).fetchone()
+            if link is None:
+                conn.rollback()
+                logger.warning(
+                    "Ignoring ticket-update for %s from unauthorized sender %s (project=%s)",
+                    envelope["ticket"],
+                    proved_author,
+                    project_id,
+                )
+                return False
+            created = insert_update(
+                conn,
+                item_id=item_id,
+                kind=envelope["kind"],
+                body=envelope["body"],
+                author=proved_author,
+                source="bus",
+                auto=False,
+                findings=envelope["findings"] or None,
+                bus_message_id=bus_msg_id,
+            )
+            conn.commit()
+        except ValueError as exc:
+            conn.rollback()
+            logger.warning("Ignoring ticket-update for %s: %s", envelope["ticket"], exc)
+            return False
+        except Exception:
+            conn.rollback()
+            logger.exception("Failed to ingest ticket-update for %s", envelope["ticket"])
+            return False
+    finally:
+        conn.close()
+
+    if created is None or item_id is None:
+        return False
+    emit_change(
+        app_handle,
+        "action_items_changed",
+        {"id": item_id, "updated": True, "updateAdded": True, "updateId": created.id},
+    )
+    return True

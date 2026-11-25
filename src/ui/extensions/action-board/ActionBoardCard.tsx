@@ -10,6 +10,7 @@ import {
 import { ActionStatusChip, CopyAlias, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { ActionItemAssociationMeta, ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
+import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
 
@@ -50,6 +51,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, varia
           <PriorityGlyph priority={item.priority} />
         </span>
       )}
+      <ActionItemLatestUpdateMark item={item} />
       <TaskDiscussionMark taskId={item.id} />
       <span className="lens-project-action-age">
         <Clock aria-hidden="true" className="lens-project-action-glyph" />

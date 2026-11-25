@@ -554,6 +554,57 @@ export interface ActionItemOrigin {
   id: string;
 }
 
+export type ActionItemManualUpdateKind =
+  | "started"
+  | "sent_to_review"
+  | "held"
+  | "passed"
+  | "shipped"
+  | "blocked"
+  | "note";
+
+export type ActionItemAutoUpdateKind = "status_change" | "assignee_change";
+
+export type ActionItemUpdateKind = ActionItemManualUpdateKind | ActionItemAutoUpdateKind;
+
+export type ActionItemUpdateSource = "ui" | "cli" | "bus" | "auto";
+
+export interface ActionItemLatestUpdate {
+  id: string;
+  kind: ActionItemUpdateKind;
+  body: string;
+  author: string;
+  auto: boolean;
+  createdAt: number;
+}
+
+export interface ActionItemUpdate {
+  id: string;
+  itemId: string;
+  kind: ActionItemUpdateKind;
+  body: string;
+  findings: string[];
+  author: string;
+  source: ActionItemUpdateSource;
+  auto: boolean;
+  createdAt: number;
+  busMessageId?: string | null;
+}
+
+export interface ActionItemUpdatesListResult {
+  updates: ActionItemUpdate[];
+}
+
+export interface ActionItemUpdateAddInput {
+  item_id: string;
+  body: string;
+  kind?: ActionItemManualUpdateKind;
+  findings?: string[];
+  author?: string;
+  source?: Exclude<ActionItemUpdateSource, "auto">;
+  bus_message_id?: string;
+}
+
 export interface PersistedActionItem {
   id: string;
   /**
@@ -622,6 +673,10 @@ export interface PersistedActionItem {
   documentCount?: number;
   /** Output only: number of ticket-to-ticket links on this ticket. */
   linkCount?: number;
+  /** Output only: latest update summary projected in batch from action_item_updates. */
+  latestUpdate?: ActionItemLatestUpdate | null;
+  /** Output only: total update count projected in batch from action_item_updates. */
+  updateCount?: number;
 }
 
 export type ActionItemDocumentKind = "file" | "url";
@@ -1648,6 +1703,14 @@ export async function listActionItemAssociations(
   });
 }
 
+export async function listActionItemUpdates(
+  item_id: string,
+): Promise<ActionItemUpdatesListResult> {
+  return invokeBackend<ActionItemUpdatesListResult>("projects.action_item_updates_list", {
+    item_id,
+  });
+}
+
 export async function addActionItemDocument(input: {
   item_id: string;
   kind: ActionItemDocumentKind;
@@ -1705,6 +1768,20 @@ export async function updateActionItemLink(input: {
 
 export async function removeActionItemLink(id: string): Promise<boolean> {
   return invokeBackend<boolean>("projects.action_item_link_remove", { id });
+}
+
+export async function addActionItemUpdate(
+  input: ActionItemUpdateAddInput,
+): Promise<ActionItemUpdate> {
+  return invokeBackend<ActionItemUpdate>("projects.action_item_update_add", {
+    item_id: input.item_id,
+    body: input.body,
+    ...(input.kind !== undefined ? { kind: input.kind } : {}),
+    ...(input.findings !== undefined ? { findings: input.findings } : {}),
+    ...(input.author !== undefined ? { author: input.author } : {}),
+    ...(input.source !== undefined ? { source: input.source } : {}),
+    ...(input.bus_message_id !== undefined ? { bus_message_id: input.bus_message_id } : {}),
+  });
 }
 
 /**

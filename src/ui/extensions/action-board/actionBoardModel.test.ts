@@ -32,9 +32,11 @@ describe("action item track normalisation", () => {
 
   it("leaves every other field as before", () => {
     const legacy = { id: "a1", title: "Old row", egregoreProjectId: "p1", createdAt: 1, updatedAt: 2 };
-    const { trackId, ref, ...rest } = normalizeActionItem(legacy) as ActionItem;
+    const { trackId, ref, latestUpdate, updateCount, ...rest } = normalizeActionItem(legacy) as ActionItem;
     expect(trackId).toBeNull();
     expect(ref).toBeNull();
+    expect(latestUpdate).toBeNull();
+    expect(updateCount).toBe(0);
     // Adapted (board successor 3, Bob ruling (a)): a missing status stays missing (""), never an invented "todo".
     // A row from before time in status reads it from its last write (as the store does).
     expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2 });

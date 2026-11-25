@@ -156,6 +156,31 @@ describe("only the daemon's envelope is a delivery", () => {
     expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["message"]);
   });
 
+  // Re-review L3b (6bf68973): only the first batch was taken.
+  it("two batches on separate lines: both go to the inbox, nothing is left as typed text", () => {
+    const delivery = sessionDelivery(row(`${batch(DM)}\n${batch(THREAD)}`))!;
+    expect(delivery.items.map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
+    expect(delivery.typed).toBe("");
+  });
+
+  it("two adjacent batches (as the daemon writes them): both go to the inbox", () => {
+    const delivery = sessionDelivery(row(`${batch(DM)}${batch(THREAD)}`))!;
+    expect(delivery.items.map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
+    expect(delivery.typed).toBe("");
+  });
+
+  it("three batches, and a batch followed by a bare nexus element: all items in order", () => {
+    expect(rowInboxItems(row(`${batch(DM)}\n${batch(THREAD)}${batch(PR)}`)).map((item) => item.id)).toEqual(["m_dm1", "m_thread1", "m_pr1"]);
+    expect(rowInboxItems(row(`${batch(DM)}\n${REMINDER}`)).map((item) => item.id)).toEqual(["m_dm1", "m_rem1"]);
+  });
+
+  it("batches followed by the person's own text on its own line: the batches to the inbox, the text stays theirs", () => {
+    const delivery = sessionDelivery(row(`${batch(DM)}${batch(THREAD)}\ncan you look?`))!;
+    expect(delivery.items).toHaveLength(2);
+    expect(delivery.typed).toBe("can you look?");
+    expect(sessionDelivery(row(`${batch(DM)}${batch(THREAD)} can you look?`))).toBeNull();
+  });
+
   it("a batch with the person's own text after it on its own line: the batch to the inbox, the text stays theirs", () => {
     const delivery = sessionDelivery(row(PASTED_WITH_TRAILING_TEXT_TURN))!;
     expect(delivery.items).toHaveLength(1);

@@ -84,39 +84,42 @@ export function classifyBusBlock(block: Pick<NexusBlock, "kind" | "scope" | "thr
   return "notification";
 }
 
-/** The envelope the daemon writes at the start of `text`: a nexus-batch
- * wrapper holding only nexus elements, or a run of nexus elements with only
- * whitespace between them. Returns where it ends, or -1 when the text does
- * not start with one. */
+/** The envelope the daemon writes at the start of `text`: one or more
+ * nexus-batch wrappers (each holding only nexus elements) and bare nexus
+ * elements, with only whitespace between them (adjacent batches included).
+ * Returns where the last one ends, or -1 when the text does not start with
+ * one. */
 function envelopeEnd(text: string): number {
   const skip = (at: number) => {
     while (at < text.length && /\s/.test(text[at]!)) at += 1;
     return at;
+  };
+  /** One whole batch starting at `at`: where it ends, or -1. */
+  const batchEnd = (at: number) => {
+    const opener = /^<nexus-batch(?![\w-])[^>]*>/.exec(text.slice(at, at + 4096));
+    if (!opener) return -1;
+    let cursor = at + opener[0].length;
+    let blocks = 0;
+    for (;;) {
+      cursor = skip(cursor);
+      const block = nexusBlockAt(text, cursor);
+      if (!block) break;
+      cursor += block[0].length;
+      blocks += 1;
+    }
+    return blocks && text.startsWith("</nexus-batch>", cursor) ? cursor + "</nexus-batch>".length : -1;
   };
   // Blank lines may lead; the envelope's own line may not be indented as
   // code (four spaces or a tab).
   const lead = /^(?:[ \t]*\r?\n)*([ \t]*)/.exec(text)!;
   if (lead[1]!.includes("\t") || lead[1]!.length >= 4) return -1;
   let at = lead[0].length;
-  const opener = /^<nexus-batch(?![\w-])[^>]*>/.exec(text.slice(at));
-  if (opener) {
-    at += opener[0].length;
-    let blocks = 0;
-    for (;;) {
-      at = skip(at);
-      const block = nexusBlockAt(text, at);
-      if (!block) break;
-      at += block[0].length;
-      blocks += 1;
-    }
-    if (!blocks || !text.startsWith("</nexus-batch>", at)) return -1;
-    return at + "</nexus-batch>".length;
-  }
   let end = -1;
   for (;;) {
-    const block = nexusBlockAt(text, at);
-    if (!block) break;
-    end = at + block[0].length;
+    const batch = batchEnd(at);
+    const block = batch < 0 ? nexusBlockAt(text, at) : null;
+    if (batch < 0 && !block) break;
+    end = batch >= 0 ? batch : at + block![0].length;
     at = skip(end);
   }
   return end;

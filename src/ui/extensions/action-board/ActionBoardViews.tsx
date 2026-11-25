@@ -204,9 +204,10 @@ function useFoldChoices(key: string, scope: string | null, foldedByDefault: (sta
   }));
   const choices = state.scope === scope ? state.choices : readFoldChoices(key, scope);
   const isFolded = (status: string) => choices.get(status) ?? foldedByDefault(status);
-  const toggleFold = (status: string) => {
+  // `folded`: what the person sees changes to (by default the opposite of the stored fold).
+  const toggleFold = (status: string, folded = !isFolded(status)) => {
     const next = new Map(choices);
-    next.set(status, !isFolded(status));
+    next.set(status, folded);
     setState({ scope, choices: next });
     writeFoldChoices(key, scope, next);
   };
@@ -520,7 +521,7 @@ export function KanbanBoard({
             onClick={isFolded ? (event: ReactMouseEvent<HTMLElement>) => {
               const target = event.target as Element;
               if (!event.currentTarget.contains(target) || target.closest("button, input, [role^='menu']")) return;
-              fold.toggleFold(status);
+              fold.toggleFold(status, false);
             } : undefined}
             leading={<span className="lens-project-action-dot" data-stage={statusStage(status, scope ?? "")} data-colour={column?.colour || undefined} aria-hidden="true" />}
             title={column && admin.renaming === column.id
@@ -539,7 +540,8 @@ export function KanbanBoard({
                 aria-label={`${isFolded ? "Unfold" : "Fold"} ${name}`}
                 onClick={(event) => {
                   event.stopPropagation();
-                  fold.toggleFold(status);
+                  // From what is shown: the open task's column shows open whatever its fold.
+                  fold.toggleFold(status, !isFolded);
                 }}
               >
                 <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />

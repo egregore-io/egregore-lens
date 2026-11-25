@@ -160,3 +160,18 @@ describe("Board view: terminal columns start folded", () => {
     expect(column("Done").getAttribute("data-collapsed")).toBe("true");
   });
 });
+
+describe("Board view fold control follows what is shown", () => {
+  it("Fold on the open task's column folds it once that task closes", () => {
+    const view = render(
+      <KanbanBoard scope="p1" items={items()} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()}
+        inline={{ regionId: "task-region", openId: "p1-c", content: <div>Open task detail</div> }} />,
+    );
+    // Open by default while its task is open: Fold stores "folded".
+    fireEvent.click(screen.getByRole("button", { name: "Fold Done" }));
+    view.rerender(
+      <KanbanBoard scope="p1" items={items()} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()} />,
+    );
+    expect(folded("Done")).toBe(true);
+  });
+});

@@ -210,6 +210,18 @@ describe("rail unread marks", () => {
     ]);
   });
 
+  it("records the saved-history head when the operator leaves an agent chat, on its own Gateway", async () => {
+    const h = harness();
+    h.tracker.seen(A, { kind: "agent", agentId: "a_trisha", sessionId: "s_1", rootId: "root", revision: 4 });
+    h.tracker.seenAtHead(A, TRISHA);
+    h.tracker.seenAtHead(B, TRISHA);
+    h.tracker.seenAtHead(A, NEXUS);
+    await settle();
+    expect(seenCalls(h.invoke)).toEqual([
+      { expectedGatewayUrl: A, kind: "agent", agentId: "a_trisha", sessionId: "s_1", atHead: true },
+    ]);
+  });
+
   it("does not record a mark captured before the source changed", async () => {
     const h = harness();
     h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });

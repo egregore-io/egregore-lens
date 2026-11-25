@@ -136,6 +136,19 @@ it("records the saved-history head an agent's chat has shown", async () => {
   ]);
 });
 
+it("records the saved-history head when the operator leaves a live agent chat", async () => {
+  const { ui, invoke } = await harness({ head: { root_id: "root_1", revision: 7 } });
+  const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_ada", sessionId: "s_1" }, "ada", "project-7");
+  const SideChat = makeSideChat(ui);
+  const view = render(<SideChat params={target.params} chatBinding={target.chatBinding} active updateParams={() => {}} />);
+  await vi.waitFor(() => expect(seen(invoke)).toHaveLength(1), { timeout: 3_000 });
+  view.unmount();
+  await wait();
+  expect(seen(invoke)[1]).toEqual(
+    { expectedGatewayUrl: GATEWAY, kind: "agent", agentId: "a_ada", sessionId: "s_1", atHead: true },
+  );
+});
+
 it("records nothing for an agent's chat that has shown no saved history", async () => {
   const { ui, invoke } = await harness();
   const target = exactAgentSideChatTarget({ gatewayUrl: GATEWAY, agentId: "a_ada", sessionId: "s_1" }, "ada", "project-7");

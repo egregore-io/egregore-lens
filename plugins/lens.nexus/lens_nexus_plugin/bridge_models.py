@@ -95,9 +95,9 @@ class NexusQueueDismissal(_Camel):
 
 
 class NexusQueueDismissed(NexusQueueDismissal):
-    """A stored dismissal matching a selector, with what it acknowledged:
-    `unconfirmed` (the row was unconfirmed; real evidence shows again) or
-    `other` (what any other row showed)."""
+    """A stored dismissal matching a selector, with what the row showed when
+    it was dismissed: `unconfirmed` or `other`. Diagnostics only: the
+    dismissal is final whatever evidence arrives later."""
 
     evidence: Literal["unconfirmed", "other"]
 

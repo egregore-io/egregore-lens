@@ -2678,20 +2678,41 @@ describe("NexusSessionStreamStore", () => {
     expect(store.isQueueCommandDismissed("otto", "owned")).toBe(true);
   });
 
-  // Earl 2026-11-25: dismissing an Unconfirmed row acknowledges that it is
-  // unconfirmed; it never hides the real outcome once there is evidence.
-  it("shows the real state of a row dismissed while unconfirmed once evidence arrives", () => {
-    const store = new NexusSessionStreamStore();
-    store.bindRuntimeSession("otto", "session-1");
-    const acknowledged = [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }];
-    store.restoreQueueDismissals("otto", acknowledged as never);
-    store.apply({ session: "otto", op: "queue_transition", command: {
-      ...queueCommand("A", "saving"), deliveryEvidence: "ack_pending_uncertain",
-    } });
-    expect(store.isQueueCommandDismissed("otto", "A")).toBe(true);
-    // The daemon now holds it: accepted into the queue with a sequence.
-    store.apply({ session: "otto", op: "queue_transition", command: queueCommand("A", "queued", 4) });
-    expect(store.isQueueCommandDismissed("otto", "A")).toBe(false);
+  // Earl 2026-11-25: "if I dismiss them ... this means that they should be
+  // dead on the ui." A dismissal is final per viewer and command: no later
+  // evidence (delivered, failed or still unconfirmed) brings the row back,
+  // in this run or after a reload. The evidence it was made on is kept for
+  // diagnostics only.
+  it.each([
+    ["delivered", { ...queueCommand("A", "queued", 4) }],
+    ["completed", { ...queueCommand("A", "completed", 5) }],
+    ["failed", { ...queueCommand("A", "failed", 5) }],
+    ["still unconfirmed", { ...queueCommand("A", "saving"), deliveryEvidence: "terminal_uncertain" }],
+  ] satisfies Array<[string, NexusQueueCommand]>)("keeps a row dismissed while unconfirmed hidden when %s evidence arrives", (_label, later) => {
+    const unconfirmed = { ...queueCommand("A", "saving"), deliveryEvidence: "ack_pending_uncertain" } satisfies NexusQueueCommand;
+    // This run: dismissed on the row, then evidence arrives.
+    const live = new NexusSessionStreamStore();
+    live.bindRuntimeSession("otto", "session-1");
+    live.apply({ session: "otto", op: "queue_transition", command: unconfirmed });
+    live.dismissQueueCommand("otto", "A");
+    live.restoreQueueDismissals("otto", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    expect(live.isQueueCommandDismissed("otto", "A")).toBe(true);
+    live.apply({ session: "otto", op: "queue_transition", command: later });
+    expect(live.isQueueCommandDismissed("otto", "A")).toBe(true);
+    // After a reload: the stored dismissal is restored before or after the
+    // row's facts, and still hides it whatever they say.
+    const reloaded = new NexusSessionStreamStore();
+    reloaded.bindRuntimeSession("otto", "session-1");
+    reloaded.restoreQueueDismissals("otto", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    reloaded.apply({ session: "otto", op: "queue_transition", command: unconfirmed });
+    expect(reloaded.isQueueCommandDismissed("otto", "A")).toBe(true);
+    reloaded.apply({ session: "otto", op: "queue_transition", command: later });
+    expect(reloaded.isQueueCommandDismissed("otto", "A")).toBe(true);
+    const restoredLate = new NexusSessionStreamStore();
+    restoredLate.bindRuntimeSession("otto", "session-1");
+    restoredLate.apply({ session: "otto", op: "queue_transition", command: later });
+    restoredLate.restoreQueueDismissals("otto", [{ commandId: "A", clientMessageId: "client-A", evidence: "unconfirmed" }]);
+    expect(restoredLate.isQueueCommandDismissed("otto", "A")).toBe(true);
   });
 
   it("keeps hiding a row dismissed on what it already showed", () => {

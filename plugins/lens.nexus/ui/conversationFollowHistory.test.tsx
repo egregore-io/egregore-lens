@@ -1,18 +1,23 @@
 // @vitest-environment jsdom
-// A lane following its saved history says so (stopgap, 2026-11-25): a small
-// visible mark that it is not live, gone once the lane is live again.
+// A lane whose live stream is stuck draws its saved history (stopgap,
+// 2026-11-25) and simply shows the conversation: no "saved history" or
+// "not live" mark on screen (Earl 2026-11-25: the user does not need to
+// know where the rows came from). Fixture: the redacted stuck-lane capture
+// also used by runtimeFollowHistory.test.ts.
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
 import { NexusUi } from "./runtime";
 import type { PluginContext } from "./plugin-api";
+import fixture from "../tests/fixtures/stuck-lane.json";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
 }));
 
-const authority = { agentId: "agent", sessionId: "session" };
+type Hook = { kind: string; data: Record<string, unknown> };
+const authority = { agentId: fixture.binding.agentId, sessionId: fixture.binding.sessionId };
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
@@ -22,18 +27,30 @@ afterEach(() => {
   cleanup();
   for (const dispose of disposers.splice(0)) dispose();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
+
+/** The saved history's agent text, in record order. */
+function savedTexts(): string[] {
+  return fixture.transcript.events
+    .map((event) => (event.evidence.entry.record as { payload: { event: { document: Hook } } }).payload.event.document)
+    .filter((doc) => doc.kind === "text")
+    .map((doc) => doc.data.text as string);
+}
 
 async function mount() {
   const ctx = {
     backend: { invoke: vi.fn(async (verb: string) => {
       if (verb === "status") return { configured: true, connected: true, writeAuthenticated: true,
-        gatewayUrl: "http://gateway", recordingMode: "gateway" };
-      if (verb === "members") return { members: [{ name: "one", ...authority, agent: "claude", presence: "online" }] };
+        gatewayUrl: fixture.binding.gateway, recordingMode: "gateway" };
+      if (verb === "members") return { members: [{ name: "trisha", ...authority, agent: "claude", presence: "online" }] };
       if (verb === "threads") return { threads: [] };
       if (verb === "runtimes") return { runtimes: [] };
-      if (verb === "observe_tail") return { events: [{ id: "live", role: "agent", when: 2, text: "live reply" }], turnActive: false };
-      if (verb === "session_transcript") return { events: [], recording_warning: null };
+      if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
+      if (verb === "observe_tail") return fixture.stuckTail;
+      // The whole saved history is this one page: nothing earlier to read.
+      if (verb === "session_transcript") return { ...fixture.transcript, has_before: false };
+      if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
       if (verb === "history") return { messages: [] };
       return {};
     }) },
@@ -45,19 +62,19 @@ async function mount() {
   disposers.push(() => ui.dispose());
   await ui.store.refresh();
   const Conversation = makeConversation(ui);
-  render(<Conversation params={{ mode: "session", target: "one", ...authority }} active updateParams={() => {}} />);
+  render(<Conversation params={{ mode: "session", target: "trisha", ...authority }} active updateParams={() => {}} />);
   await act(async () => {});
-  return { ui, key: ui.sessionLaneKey("one", authority) };
+  return { ui, key: ui.sessionLaneKey("trisha", authority) };
 }
 
-it("marks a lane that follows its saved history as not live, and clears the mark once it is live", async () => {
+it("shows the saved history's rows when the live stream is stuck, with no saved-history mark", async () => {
+  vi.useFakeTimers();
   const { ui, key } = await mount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_000); });
+  expect(ui.sessionFollowingHistory(key)).toBe(true);
+  const lane = screen.getByTestId("nexus-conversation");
+  for (const text of savedTexts()) expect(lane.textContent).toContain(text);
   expect(screen.queryByTestId("history-follow-banner")).toBeNull();
-  act(() => ui.sessionStream.setFollowingHistory(key, true));
-  const banner = screen.getByTestId("history-follow-banner");
-  expect(banner.getAttribute("role")).toBe("status");
-  expect(banner.textContent).toMatch(/saved history/i);
-  expect(banner.textContent).toMatch(/not live/i);
-  act(() => ui.sessionStream.setFollowingHistory(key, false));
-  expect(screen.queryByTestId("history-follow-banner")).toBeNull();
+  expect(lane.textContent).not.toMatch(/saved history/i);
+  expect(lane.textContent).not.toMatch(/not live/i);
 });

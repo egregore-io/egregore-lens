@@ -87,7 +87,7 @@ describe("board card text", () => {
   it("a card's description links the tickets it names", () => {
     const item = {
       id: "a1", ref: "T-1", title: "Wire the board", description: "Blocked by T-3.", status: "todo", priority: "medium",
-      updatedAt: Date.now(), assignee: { type: "user", id: "" },
+      updatedAt: Date.now(), assignee: { type: "user", id: "" }, labels: [],
     } as never;
     render(
       <ActionCardFace item={item} onMove={() => undefined} toggleProps={{}} dragProps={{}} ownerLabelId="o" ageLabelId="a" />,

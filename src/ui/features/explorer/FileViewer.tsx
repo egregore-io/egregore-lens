@@ -253,7 +253,7 @@ export function FileViewer({
     // A failed read says so and offers the same read again (never a spinner).
     const retryPath = activePath;
     mainContent = (
-      <EmptyState title="Could not open file" body={error}>
+      <EmptyState className="file-preview-error" title="Could not open file" body={error}>
         {retryPath && onOpenPath ? (
           <Button
             className="file-preview-retry"

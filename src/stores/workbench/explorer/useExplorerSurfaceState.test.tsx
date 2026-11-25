@@ -643,7 +643,9 @@ describe("useExplorerSurfaceState", () => {
   it("shows the error for a missing chat-requested file when the pane mounts twice", async () => {
     const { contract } = createFilesStateHarness("files-request-strict-missing");
     mockReadFile.mockImplementation(async (path: string) => {
-      throw new Error(`workspace.read_workspace_file: ${path}`);
+      throw new Error(
+        `Error invoking remote method 'lens:invoke': Error: workspace.read_workspace_file: No file at ${path}`,
+      );
     });
     requestExplorerFileOpen("/repo/missing.md");
     const view = renderHook(
@@ -653,6 +655,7 @@ describe("useExplorerSurfaceState", () => {
     await waitFor(() => {
       expect(view.result.current.fileError).not.toBeNull();
     });
+    expect(view.result.current.fileError).toBe("No file at /repo/missing.md");
     expect(view.result.current.fileLoading).toBe(false);
     expect(view.result.current.activeFile).toBeNull();
     expect(view.result.current.activePath).toBe("/repo/missing.md");

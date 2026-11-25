@@ -934,9 +934,12 @@ function formatExplorerError(error: unknown): string {
     return "No active session is available for the file tree yet.";
   }
   const bridgePrefix = "Error invoking remote method 'lens:invoke': Error:";
-  return message.startsWith(bridgePrefix)
+  const unwrapped = message.startsWith(bridgePrefix)
     ? message.slice(bridgePrefix.length).trim()
     : message;
+  // The bridge names the failed command first ("workspace.read_workspace_file:
+  // No file at …"); the pane shows only what went wrong.
+  return unwrapped.replace(/^workspace\.[a-z_]+:\s*/, "");
 }
 
 function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {

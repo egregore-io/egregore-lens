@@ -389,3 +389,76 @@ describe("NexusStore.applyBusEvent", () => {
     ).toBe("online");
   });
 });
+
+// Earl 2026-11-25: "weird flickering here in the nexus dashboard". A refresh
+// that brings back what is already shown must change nothing a view can see:
+// no loading flash, no new snapshot, no new list or row identities.
+describe("NexusStore.refresh with unchanged data", () => {
+  const STATUS = {
+    configured: true, connected: true, gatewayUrl: "http://g", writeAuthenticated: true,
+    localOperatorName: "Earl Tan", localOperatorProject: "default",
+  };
+  const THREADS = [
+    { name: "Nexus", members: ["Earl Tan", "trisha"], lastAt: 10 },
+    { name: "nexus-team", members: ["Earl Tan"], lastAt: 20 },
+  ];
+  const MEMBERS = [
+    { agentId: "a_trisha", identity: "id-trisha", name: "trisha", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
+    { agentId: "a_paul", identity: "id-paul", name: "paul", sessionId: "s_2", agent: "codex", role: null, presence: "busy", currentWork: "T-241" },
+  ];
+  // Every answer is a fresh copy, as the bridge delivers it.
+  function freshContext(answers: { status: unknown; threads: unknown; members: unknown }) {
+    const invoke = vi.fn(async (verb: string) =>
+      JSON.parse(JSON.stringify(verb === "status" ? answers.status : verb === "threads" ? { threads: answers.threads } : { members: answers.members })));
+    return { manifest: { id: "lens.nexus" }, backend: { invoke }, fail: vi.fn() } as unknown as PluginContext;
+  }
+
+  it("publishes nothing and keeps every identity", async () => {
+    const store = new NexusStore(freshContext({ status: STATUS, threads: THREADS, members: MEMBERS }));
+    await store.refresh();
+    const before = store.getSnapshot();
+    const listener = vi.fn();
+    store.subscribe(listener);
+    await store.refresh();
+    await store.refresh();
+    expect(listener).not.toHaveBeenCalled();
+    const after = store.getSnapshot();
+    expect(after).toBe(before);
+    expect(after.status).toBe(before.status);
+    expect(after.threads).toBe(before.threads);
+    expect(after.members).toBe(before.members);
+    expect(after.avatars).toBe(before.avatars);
+  });
+
+  it("never shows a loading state once data is shown", async () => {
+    const store = new NexusStore(freshContext({ status: STATUS, threads: THREADS, members: MEMBERS }));
+    await store.refresh();
+    const loading: boolean[] = [];
+    store.subscribe(() => loading.push(store.getSnapshot().loading));
+    const answers = { status: STATUS, threads: THREADS, members: [{ ...MEMBERS[0], presence: "busy" }, MEMBERS[1]] };
+    const changing = new NexusStore(freshContext(answers));
+    await changing.refresh();
+    const seen: boolean[] = [];
+    changing.subscribe(() => seen.push(changing.getSnapshot().loading));
+    answers.members = MEMBERS;
+    await changing.refresh();
+    expect(seen).toEqual([false]);
+    expect(loading).toEqual([]);
+  });
+
+  it("keeps the rows that did not change when one row changes", async () => {
+    const answers = { status: STATUS, threads: THREADS, members: MEMBERS };
+    const store = new NexusStore(freshContext(answers));
+    await store.refresh();
+    const before = store.getSnapshot();
+    answers.members = [MEMBERS[0]!, { ...MEMBERS[1]!, presence: "online", currentWork: null }];
+    await store.refresh();
+    const after = store.getSnapshot();
+    expect(after.members).not.toBe(before.members);
+    expect(after.members[0]).toBe(before.members[0]);
+    expect(after.members[1]).not.toBe(before.members[1]);
+    expect(after.members[1]?.presence).toBe("online");
+    expect(after.threads).toBe(before.threads);
+    expect(after.status).toBe(before.status);
+  });
+});

@@ -43,7 +43,11 @@ export function DecisionAnswerCard({
 }: {
   decision: AdmittedDecision;
   baseId: string;
-  answer: (decision: AdmittedDecision, answer: DecisionAnswer) => Promise<DecisionWriteOutcome>;
+  answer: (
+    decision: AdmittedDecision,
+    answer: DecisionAnswer,
+    onceRecorded?: () => Promise<void>,
+  ) => Promise<DecisionWriteOutcome>;
   sender: DecisionNoteSender | null;
   thread?: ReactNode;
   /** Told once an answer IS recorded, with whether the agent was told. */
@@ -104,24 +108,25 @@ export function DecisionAnswerCard({
           : chosen
             ? { kind: "option", key: chosen.key, note: words }
             : { kind: "approve", note: words };
-      const outcome = await answer(decision, given);
-      if (!outcome.ok) {
-        setStatus({ tone: "error", text: `Not recorded: ${outcome.message}` });
-        return;
-      }
       const label =
         mode === "change"
           ? words
           : `(${(chosen ?? recommended)!.key}) ${(chosen ?? recommended)!.label}${words ? `. Note: ${words}` : ""}`;
-      let notice: DecisionNotice;
-      if (!clicked) {
+      // The agent is told once the store has recorded the answer and before
+      // the lists are read again, while this card (and its thread) is still
+      // here: telling it after the card has left the list would be cut off.
+      let notice: DecisionNotice = { tone: "done", text: `${decision.ref} recorded. No agent to tell.` };
+      const outcome = await answer(decision, given, async () => {
         // Nobody to tell at the click: record only. Never a send, a thread or a registration.
-        notice = { tone: "done", text: `${decision.ref} recorded. No agent to tell.` };
-      } else {
+        if (!clicked) return;
         const told = await clicked.sender.send(`Decided ${decision.ref}: ${label}`, { recipientKey: clicked.key });
         notice = told.ok
           ? { tone: "done", text: `${decision.ref} recorded and sent to ${clicked.recipient}.` }
           : { tone: "error", text: `${decision.ref} recorded. Telling ${clicked.recipient} failed: ${told.message}` };
+      });
+      if (!outcome.ok) {
+        setStatus({ tone: "error", text: `Not recorded: ${outcome.message}` });
+        return;
       }
       // With a panel to say it, the panel says it: this card leaves the list.
       if (onRecorded) {

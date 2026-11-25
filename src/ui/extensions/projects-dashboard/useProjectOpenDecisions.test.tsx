@@ -361,6 +361,47 @@ describe("useProjectOpenDecisions", () => {
       expect(seen.at(-1)?.notice).toBeNull();
     });
 
+    it("runs the caller's step after the answer is recorded and BEFORE the lists are read again", async () => {
+      const w = writer();
+      const source = mounted(w);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      const order: string[] = [];
+      (source.refresh as ReturnType<typeof vi.fn>).mockImplementation(() => { order.push("refresh"); });
+      w.answer.mockImplementation(async () => { order.push("answer"); return { status: "ok", decision: {} }; });
+      await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" }, async () => { order.push("tell"); }));
+      expect(order).toEqual(["answer", "tell", "refresh"]);
+      // A refused answer never runs it.
+      w.answer.mockImplementation(async () => ({ status: "conflict", decision: {} }));
+      const told = vi.fn(async () => undefined);
+      await act(() => seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" }, told));
+      expect(told).not.toHaveBeenCalled();
+    });
+
+    it("keeps the answering card in the view until the caller's step ends, even when the store no longer lists it", async () => {
+      const w = writer();
+      host.writer = w;
+      let open: unknown[] = [openRow];
+      const source = scriptedSource((owner) => ({ owner, state: "current", decisions: open, openTotal: open.length, readAt: open.length + 1 }));
+      register(source);
+      render(<Probe scope={p1} />);
+      let finish: () => void = () => undefined;
+      const rows = () => {
+        const view = seen.at(-1)!.view;
+        return view.state === "current" ? view.decisions.map((row) => row.id) : view.state;
+      };
+      let pending: Promise<unknown> = Promise.resolve();
+      await act(async () => {
+        pending = seen.at(-1)!.answer!(shown(), { kind: "option", key: "a" }, () => new Promise<void>((resolve) => { finish = resolve; }));
+        await Promise.resolve();
+      });
+      // The store announces the answer: the open list is read again and is empty.
+      open = [];
+      act(() => source.notify.get(source.owners[0])!());
+      expect(rows()).toEqual(["d1"]);
+      await act(async () => { finish(); await pending; });
+      expect(rows()).toEqual([]);
+    });
+
     it("removes at the id and revision shown and returns the revision the store left it at", async () => {
       const w = writer();
       const source = mounted(w);

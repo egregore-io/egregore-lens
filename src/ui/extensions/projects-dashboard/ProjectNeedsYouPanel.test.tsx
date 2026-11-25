@@ -249,7 +249,10 @@ describe("ProjectNeedsYouPanel", () => {
     const tile = (name: RegExp) => screen.getByRole("button", { name });
 
     it("shows the question in full with its options as tiles, the recommended one marked", () => {
-      actionable(vi.fn<Answer>(async () => ({ ok: true })));
+      actionable(vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      }));
       const card = screen.getByRole("article", { name: "D-3 Question D-3" });
       expect(within(card).getByText(/Line one/)).toBeTruthy();
       expect(within(card).getByText("Smaller risk.")).toBeTruthy();
@@ -262,7 +265,10 @@ describe("ProjectNeedsYouPanel", () => {
     });
 
     it("records the tile picked with the note, then tells the agent", async () => {
-      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      });
       const { shown, given } = actionable(answer);
       fireEvent.click(tile(/Wait for editor/));
       expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("true");
@@ -270,23 +276,29 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
       await screen.findByText("D-3 recorded and sent to trisha.");
       expect(answer).toHaveBeenCalledTimes(1);
-      expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "after the demo" });
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "after the demo" }, expect.any(Function));
       expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo", { recipientKey: "link-trisha" });
     });
 
     it("approves the recommended option when nothing is picked, and picking twice unpicks", async () => {
-      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      });
       const { shown } = actionable(answer);
       fireEvent.click(tile(/Wait for editor/));
       fireEvent.click(tile(/Wait for editor/));
       expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
       await screen.findByText("D-3 recorded and sent to trisha.");
-      expect(answer).toHaveBeenCalledWith(shown, { kind: "approve", note: "" });
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "approve", note: "" }, expect.any(Function));
     });
 
     it("Change records the note as the answer and needs one; nothing is recorded without it", async () => {
-      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      });
       const { shown, given } = actionable(answer);
       fireEvent.click(screen.getByRole("button", { name: "Change" }));
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
@@ -295,12 +307,15 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "Neither, park it" } });
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
       await screen.findByText("D-3 recorded and sent to trisha.");
-      expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" });
+      expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" }, expect.any(Function));
       expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it", { recipientKey: "link-trisha" });
     });
 
     it("Discuss sends the note to the agent and records no answer", async () => {
-      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      });
       const { given } = actionable(answer);
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "Why not Friday?" } });
@@ -320,25 +335,37 @@ describe("ProjectNeedsYouPanel", () => {
       expect(first.given!.send).not.toHaveBeenCalled();
       cleanup();
       const failing = sender({ send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: false, message: "trisha is offline", saved: true })) });
-      actionable(vi.fn<Answer>(async () => ({ ok: true })), failing);
+      actionable(vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      }), failing);
       fireEvent.click(tile(/Ship now/));
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
       expect((await screen.findByRole("alert")).textContent).toBe("D-3 recorded. Telling trisha failed: trisha is offline");
     });
 
     it("says when sending adds the agent to the thread, and why there is nobody to send to", () => {
-      const view = actionable(vi.fn<Answer>(async () => ({ ok: true })), { ...sender(), adds: true } as TestSender);
+      const view = actionable(vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      }), { ...sender(), adds: true } as TestSender);
       expect(screen.getByText("trisha will be added to this decision's thread.")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       expect(screen.getByRole("button", { name: "Add trisha to thread and send" })).toBeTruthy();
       void view;
       cleanup();
-      actionable(vi.fn<Answer>(async () => ({ ok: true })), { ...sender({ recipientLabel: null }), reason: "Several agents are on this thread; choose one in Discuss." } as TestSender);
+      actionable(vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      }), { ...sender({ recipientLabel: null }), reason: "Several agents are on this thread; choose one in Discuss." } as TestSender);
       expect(screen.getByText("Several agents are on this thread; choose one in Discuss.")).toBeTruthy();
     });
 
     it("with no agent to tell, records and says so; Discuss has nowhere to go", async () => {
-      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      });
       actionable(answer, null);
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "hello" } });
@@ -360,7 +387,11 @@ describe("ProjectNeedsYouPanel", () => {
 
     it("F1A: the recipient seen at the click is the one named and the one expected, whoever the default becomes", async () => {
       let release: (value: { ok: true }) => void = () => undefined;
-      const answer = vi.fn<Answer>(() => new Promise((resolve) => { release = resolve; }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await new Promise((resolve) => { release = resolve as (value: { ok: true }) => void; });
+        await once?.();
+        return { ok: true };
+      });
       const sendTrisha = vi.fn(async (_t: string, _e?: { recipientKey: string | null }): Promise<Sent> => ({ ok: false, saved: false, message: "Not sent: who this goes to changed after you clicked. Nothing was written." }));
       const sendBob = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
       let now: DecisionNoteSender = { recipientLabel: "trisha", recipientKey: "link-trisha", send: sendTrisha };
@@ -380,7 +411,11 @@ describe("ProjectNeedsYouPanel", () => {
 
     it("F1B and F2: with nobody to tell at the click, Record records and never sends, whatever loads meanwhile", async () => {
       let release: (value: { ok: true }) => void = () => undefined;
-      const answer = vi.fn<Answer>(() => new Promise((resolve) => { release = resolve; }));
+      const answer = vi.fn<Answer>(async (_d, _a, once) => {
+        await new Promise((resolve) => { release = resolve as (value: { ok: true }) => void; });
+        await once?.();
+        return { ok: true };
+      });
       const send = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
       let now: DecisionNoteSender = { recipientLabel: null, recipientKey: null, reason: "No agent linked", send };
       const useNoteSender: UseDecisionNoteSender = () => now;
@@ -398,7 +433,10 @@ describe("ProjectNeedsYouPanel", () => {
     it("F2: Discuss with nobody to send to says why and sends nothing", async () => {
       const send = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
       const useNoteSender: UseDecisionNoteSender = () => ({ recipientLabel: null, recipientKey: null, reason: "Several agents are on this thread; choose one in Discuss.", send });
-      render(<Harness base={base(vi.fn<Answer>(async () => ({ ok: true })))} useNoteSender={useNoteSender} />);
+      render(<Harness base={base(vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      }))} useNoteSender={useNoteSender} />);
       fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
       fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "hello" } });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -410,7 +448,10 @@ describe("ProjectNeedsYouPanel", () => {
       let release: (value: { ok: true }) => void = () => undefined;
       const reopen = vi.fn<NonNullable<ProjectOpenDecisions["reopen"]>>(() => new Promise((resolve) => { release = resolve; }));
       const remove = vi.fn<NonNullable<ProjectOpenDecisions["remove"]>>(async () => ({ ok: true, revision: 5 }));
-      const withOne: Base = { ...base(vi.fn<Answer>(async () => ({ ok: true }))), reopen, remove };
+      const withOne: Base = { ...base(vi.fn<Answer>(async (_d, _a, once) => {
+        await once?.();
+        return { ok: true };
+      })), reopen, remove };
       const view = render(<Harness base={withOne} />);
       fireEvent.click(screen.getByRole("button", { name: "Remove D-3 from the board" }));
       await screen.findByRole("button", { name: "Undo removing D-3" });

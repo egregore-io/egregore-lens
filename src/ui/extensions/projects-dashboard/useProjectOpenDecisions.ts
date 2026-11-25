@@ -39,7 +39,18 @@ export type ProjectOpenDecisions = Readonly<{
    * sent; the store commits only at that revision. Nothing is shown as
    * decided before the store says so.
    */
-  answer: ((decision: AdmittedDecision, answer: DecisionAnswer) => Promise<DecisionWriteOutcome>) | null;
+  answer:
+    | ((
+        decision: AdmittedDecision,
+        answer: DecisionAnswer,
+        /**
+         * Run once the store has recorded the answer and BEFORE the lists are
+         * read again: the card is still on screen then, so what it does here
+         * (telling the agent) is not cut off by the card leaving the list.
+         */
+        onceRecorded?: () => Promise<void>,
+      ) => Promise<DecisionWriteOutcome>)
+    | null;
   /** Reopen a decided or removed decision at the revision given. Null like `answer`. */
   reopen: ((decision: DecisionAtRevision) => Promise<DecisionWriteOutcome>) | null;
   /** Take an open decision off the board at the revision shown; `reopen` puts it back. Null like `answer`. */
@@ -340,13 +351,47 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
   const decided: DecidedView =
     key === null ? DECIDED_UNAVAILABLE : decidedState && decidedState.key === key ? decidedState.view : DECIDED_LOADING;
 
+  // Cards held on screen while their own step finishes, kept with their scope.
+  const [held, setHeld] = useState<{ key: object | null; cards: readonly AdmittedDecision[] }>({ key: null, cards: [] });
+  const holdCard = useCallback(
+    (decision: AdmittedDecision) => {
+      setHeld((current) => ({
+        key,
+        cards: [...(current.key === key ? current.cards : []).filter((card) => card.id !== decision.id), decision],
+      }));
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        setHeld((current) =>
+          current.key === key ? { key, cards: current.cards.filter((card) => card.id !== decision.id) } : current,
+        );
+      };
+    },
+    [key],
+  );
+  const heldCards = key !== null && held.key === key ? held.cards : [];
+  // The view the panel draws: the store's open decisions, plus any held card
+  // the store no longer lists. The count stays the store's, never below the
+  // rows drawn.
+  const shownView = useMemo<NeedsYouView>(() => {
+    if (heldCards.length === 0 || (view.state !== "current" && view.state !== "stale")) return view;
+    const extra = heldCards.filter((card) => !view.decisions.some((decision) => decision.id === card.id));
+    if (extra.length === 0) return view;
+    const decisions = Object.freeze([...view.decisions, ...extra]);
+    return Object.freeze({ ...view, decisions, openTotal: Math.max(view.openTotal, decisions.length) });
+  }, [heldCards, view]);
+
   const write = useCallback(
     async (
       forKey: object | null,
       ref: string,
       send: () => Promise<{ status: "ok" | "conflict"; decision?: { revision?: unknown } }>,
+      onceRecorded?: () => Promise<void>,
+      release?: () => void,
     ): Promise<DecisionWriteOutcome> => {
       if (!forKey || activeKey.current !== forKey) {
+        release?.();
         return { ok: false, message: "Decisions changed in this window. Nothing was recorded." };
       }
       let outcome: DecisionWriteOutcome;
@@ -361,6 +406,14 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
       } catch (error) {
         outcome = { ok: false, message: refusalWords(error) };
       }
+      if (outcome.ok && onceRecorded) {
+        try {
+          await onceRecorded();
+        } catch {
+          // The caller reports its own failure; the answer is recorded either way.
+        }
+      }
+      release?.();
       // Success, conflict or refusal: show what the store holds now, but only
       // where the write was made. A scope left meanwhile reads its own lists.
       if (activeKey.current === forKey && owner && capture && captureIsCurrent(capture)) {
@@ -377,8 +430,15 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
   );
 
   const answer = useCallback(
-    (decision: AdmittedDecision, given: DecisionAnswer) =>
-      write(key, decision.ref, () =>
+    (decision: AdmittedDecision, given: DecisionAnswer, onceRecorded?: () => Promise<void>) => {
+      // While the caller's step runs, the card must stay on screen: the store
+      // announces the answer and the open list is read again at once, which
+      // would take the card (and what it is doing) away mid-step.
+      const release = onceRecorded ? holdCard(decision) : undefined;
+      return write(
+        key,
+        decision.ref,
+        () =>
         writer!.answer(
           decision.id,
           decision.revision,
@@ -388,8 +448,11 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
               ? { via: "approve", ...(given.note ? { note: given.note } : {}) }
               : { via: "change", text: given.text },
         ),
-      ),
-    [key, write, writer],
+        onceRecorded,
+        release,
+      );
+    },
+    [holdCard, key, write, writer],
   );
   const reopen = useCallback(
     (decision: DecisionAtRevision) => write(key, decision.ref, () => writer!.reopen(decision.id, decision.revision)),
@@ -419,7 +482,7 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
 
   return useMemo(
     () => ({
-      view,
+      view: shownView,
       retry: canRetry ? retryBoth : null,
       answer: canWrite ? answer : null,
       reopen: canWrite ? reopen : null,
@@ -429,6 +492,6 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
       notice,
       setNotice,
     }),
-    [answer, canRetry, canWrite, decided, decidedNeedsRetry, notice, remove, reopen, retryBoth, retryDecided, setNotice, view],
+    [answer, canRetry, canWrite, decided, decidedNeedsRetry, notice, remove, reopen, retryBoth, retryDecided, setNotice, shownView],
   );
 }

@@ -1,7 +1,13 @@
-// Chromium layout check for the open-task card on the surfaces that open a
-// task: the Overview's Action Board widget (List and Board) and the project
-// page's Action Board tab (List and Board), bundled with the app's shipped
-// CSS (fixtures/task-open). No application, backend or network.
+// Chromium layout check for the open-task card, bundled with the app's
+// shipped CSS (fixtures/task-open). No application, backend or network.
+//
+// Where a ticket opens (Earl 2026-11-25): a click on a row or card of the
+// Overview's Action Board widget or the project tab (List and Board) opens it
+// in the RIGHT RAIL (the door is recorded here: there is no workbench); the
+// row or card stays as it is, outlined, and nothing expands in place. Ctrl+click
+// opens the dedicated POP-UP over the board. The card assertions below run on
+// the pop-up, and on the rail's task view (`surface=companion`), at 320, 360,
+// 630 and 1400 px.
 //
 // The story has a long title, a description with authored line breaks and
 // one unbreakable path, acceptance criteria, twelve subtasks and a comment
@@ -16,12 +22,11 @@
 //   Board card);
 // - Edit shares its line with the age (never alone on a line);
 // - a long owner name stays inside the meta line, cut with an ellipsis;
-// - six subtasks show before the rest, four in a Board card;
+// - six subtasks show before the rest;
 // - the discussion as the task card mock-up draws it (screen 05): the
 //   thread's comment shown on the card, never folded, and the reply on ONE
 //   row (field and Send on one line; up to two in a Board card);
-// - wide (1400 px List), the subtasks sit beside the text (direction B);
-//   at 630 px and less they follow it.
+// - in the rail and the pop-up the subtasks follow the text (one column).
 //
 // Then the same story's ticket moved to Done, on the right rail's task tab at
 // 320, 360, 630 and 1400 px: its closed discussions, the disabled
@@ -52,6 +57,8 @@ const ORIGIN = "http://fixture.invalid";
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
   ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json" };
 const TITLE = "Hooks redesign: write events down first; observers read from the record, and nothing an observer does can hold up a send";
+/** The story's row or card: "Open T-209 <title>". */
+const OPEN = new RegExp(`^Open (T-\\d+ )?${TITLE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 const shot = process.env.LENS_SHOT || "";
 
 const failures = [];
@@ -68,8 +75,10 @@ const check = (label, fn) => {
 function measure() {
   const card = document.querySelector(".lens-task-open");
   if (!card) return { missing: true };
-  const owner = card.closest(".lens-project-action-item, .lens-board-triage-item, article");
-  const panel = document.querySelector(".lens-project-action-panel, .lens-board-project-view");
+  // The card's own frame: the pop-up, or the rail (the companion's aside).
+  const owner = card.closest(".lens-ticket-popup") ?? card.closest("aside:not(.lens-task-open)") ?? card;
+  const panel = document.querySelector(".lens-ticket-popup") ?? owner;
+  const list = document.querySelector(".lens-project-action-panel, .lens-board-project-view");
   const name = (node) => `${node.tagName.toLowerCase()}.${String(node.className.baseVal ?? node.className).split(" ")[0]}`;
   const box = owner.getBoundingClientRect();
   const edge = panel.getBoundingClientRect();
@@ -87,11 +96,13 @@ function measure() {
     if (rect.right > box.right + 0.5 || rect.left < box.left - 0.5) past.push(`${name(node)} ${Math.round(rect.left)}-${Math.round(rect.right)} of ${Math.round(box.left)}-${Math.round(box.right)}`);
   }
   const rows = [];
-  for (const node of panel.querySelectorAll(".lens-project-action-row *, .lens-board-triage-row *")) {
+  // The list behind it: no row's marks pushed past its panel.
+  const listEdge = list?.getBoundingClientRect();
+  for (const node of list ? list.querySelectorAll(".lens-abl-row *, .lens-abc *") : []) {
     const rect = node.getBoundingClientRect();
-    if (rect.width && rect.height && !scroller(node) && rect.right > edge.right + 0.5) rows.push(`${name(node)} ${Math.round(rect.right)} > ${Math.round(edge.right)}`);
+    if (rect.width && rect.height && !scroller(node) && rect.right > listEdge.right + 0.5) rows.push(`${name(node)} ${Math.round(rect.right)} > ${Math.round(listEdge.right)}`);
   }
-  const title = owner.querySelector(".lens-project-action-title, .lens-board-triage-title, .lens-board-kanban-card-title");
+  const title = card.querySelector(".lens-board-detail-title");
   const text = card.querySelector(".lens-task-text");
   const field = card.querySelector("textarea");
   const edit = card.querySelector("button[aria-label='Edit']");
@@ -169,7 +180,8 @@ function measure() {
     // Editing in place: the title field never covers the row's task number.
     refCovered: (() => {
       const field = card.querySelector(".lens-task-title-field");
-      const ref = owner.querySelector(".lens-board-ref-column, .lens-board-kanban-card-top");
+      // The ticket's number: the heading's alias in the rail and the pop-up.
+      const ref = card.querySelector(".lens-board-detail-alias");
       if (!field || !ref) return null;
       const a = field.getBoundingClientRect();
       const b = ref.getBoundingClientRect();
@@ -205,16 +217,30 @@ try {
     base: "./",
     logLevel: "error",
     plugins: [react()],
-    resolve: { alias: { "@": join(root, "src") } },
+    resolve: {
+      alias: [
+        // The rail door is recorded (window.__rail): the fixture has no workbench layout.
+        { find: "@/plugin/taskDiscussionSideOpen", replacement: join(root, "tests/browser/fixtures/action-board-list/railDoorStub.ts") },
+        { find: "@", replacement: join(root, "src") },
+      ],
+    },
     define: { __LENS_VERSION__: JSON.stringify("fixture") },
     build: { outDir: out, emptyOutDir: true, minify: false, reportCompressedSize: false, chunkSizeWarningLimit: 1e9 },
   });
 
   const browser = await chromium.launch({ headless: true, timeout: 20_000 });
   try {
+    // Every surface that opens a ticket: the widget and the tab (List and Board) open it from a
+    // click (the rail, recorded) and from Ctrl+click (the pop-up, measured); the companion is the
+    // rail's task view itself, measured.
+    const OPENERS = [];
     for (const surface of ["widget", "tab"]) {
-      for (const [width, view] of [[320, "list"], [360, "list"], [630, "list"], [1400, "list"], [630, "board"], [1400, "board"]]) {
-        const at = `${surface} ${view} ${width}px`;
+      for (const [width, view] of [[320, "list"], [360, "list"], [630, "list"], [1400, "list"], [630, "board"], [1400, "board"]]) OPENERS.push([surface, width, view]);
+    }
+    for (const width of [320, 360, 630, 1400]) OPENERS.push(["companion", width, "list"]);
+    {
+      for (const [surface, width, view] of OPENERS) {
+        const at = `${surface === "companion" ? "rail" : `${surface} ${view} pop-up`} ${width}px`;
         const page = await browser.newPage({ viewport: { width, height: 900 } });
         page.setDefaultTimeout(8_000);
         const errors = [];
@@ -232,11 +258,11 @@ try {
         await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}`);
         // Closed, every row's marks stay inside the column too (a narrow widget wraps them under the title).
         if (view === "list" && surface === "widget") {
-          await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().waitFor({ state: "attached" });
+          await page.getByRole("button", { name: OPEN }).first().waitFor({ state: "attached" });
           const closedPast = await page.evaluate(() => {
             const column = document.querySelector(".lens-project-integration-bento") ?? document.querySelector(".lens-project-action-panel, .lens-board-project-view");
             const edge = column.getBoundingClientRect();
-            return [...column.querySelectorAll(".lens-project-action-row *, .lens-board-triage-row *")]
+            return [...column.querySelectorAll(".lens-abl-row *")]
               .filter((node) => { const rect = node.getBoundingClientRect(); return rect.width > 0 && rect.right > edge.right + 0.5; })
               .slice(0, 5).map((node) => `${String(node.className.baseVal ?? node.className).split(" ")[0]} ${Math.round(node.getBoundingClientRect().right - edge.left)}px of ${Math.round(edge.width)}`);
           });
@@ -244,12 +270,29 @@ try {
         }
         let opened = true;
         try {
-          await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
+          if (surface !== "companion") {
+            // A click: the right rail (recorded), the row or card outlined, nothing in place.
+            const row = page.getByRole("button", { name: OPEN }).first();
+            await row.click();
+            await page.waitForTimeout(200);
+            const after = await page.evaluate(() => ({
+              rail: (window.__rail ?? []).at(-1)?.ref ?? null,
+              selected: [...document.querySelectorAll('[data-selected="true"]')].some((node) => /Hooks redesign/.test(node.getAttribute("aria-label") ?? "")),
+              inPlace: document.querySelectorAll(".lens-task-open").length,
+            }));
+            check(`${at}: a click opens the ticket in the right rail, outlined, never in place ${JSON.stringify(after)}`, () => {
+              assert.equal(after.rail, "T-209");
+              assert.equal(after.selected, true);
+              assert.equal(after.inPlace, 0);
+            });
+            // Ctrl+click: the dedicated pop-up over the board.
+            await row.click({ modifiers: ["Control"] });
+          }
           await page.locator(".lens-task-open textarea").first().waitFor({ state: "visible" });
         } catch {
           opened = false;
         }
-        check(`${at}: the task opens ${errors.join(" | ")}`, () => assert.ok(opened));
+        check(`${at}: the ticket opens ${errors.join(" | ")}`, () => assert.ok(opened));
         if (!opened) {
           await page.close();
           continue;
@@ -269,7 +312,7 @@ try {
           check(`${at} ${state}: the card is inside the panel`, () => assert.ok(seen.cardInPanel));
           check(`${at} ${state}: no row is pushed past the panel ${JSON.stringify(seen.rows)}`, () => assert.deepEqual(seen.rows, []));
           check(`${at} ${state}: the page does not scroll sideways`, () => assert.equal(seen.sideways, false));
-          if (surface === "widget") check(`${at} ${state}: nothing reaches past the widget column ${JSON.stringify(seen.column)}`, () => {
+          if (surface === "widget") check(`${at} ${state}: nothing of the list reaches past the widget column ${JSON.stringify(seen.column)}`, () => {
             assert.deepEqual(seen.column.past, []);
             assert.equal(seen.column.scrolls, false);
           });
@@ -283,16 +326,15 @@ try {
         });
         check(`${at}: the description keeps its four authored lines (${seen.paragraphs})`, () => assert.equal(seen.paragraphs, 4));
         check(`${at}: the description is no wider than a readable line (${seen.textRems} rem)`, () => assert.ok(seen.textRems <= 46.1));
-        if (view === "list") check(`${at}: the description is at the row's text size ${seen.textFont}`, () => assert.equal(seen.textFont, "15px"));
-        // A Board card is narrow enough for the field's hint to take a second line.
-        check(`${at}: the empty reply field is one row, two in a card (${seen.fieldHeight}px)`, () => assert.ok(seen.fieldHeight <= (view === "list" ? 40 : 60)));
+        check(`${at}: the description is at the ticket's text size ${seen.textFont}`, () => assert.equal(seen.textFont, "15px"));
+        check(`${at}: the empty reply field is one row, two when narrow (${seen.fieldHeight}px)`, () => assert.ok(seen.fieldHeight <= (width >= 630 ? 40 : 60)));
         check(`${at}: Edit shares its line with the age`, () => assert.ok(seen.editWithAge));
         check(`${at}: a long owner name stays inside the meta line, cut with an ellipsis ${JSON.stringify(seen.owner)}`, () => {
           assert.ok(seen.owner.inside);
           assert.equal(seen.owner.ellipsis, "ellipsis");
           if (width <= 630) assert.ok(seen.owner.cut);
         });
-        check(`${at}: ${view === "board" ? "four" : "six"} subtasks show before the rest (${seen.subtasks})`, () => assert.equal(seen.subtasks, view === "board" ? 4 : 6));
+        check(`${at}: six subtasks show before the rest (${seen.subtasks})`, () => assert.equal(seen.subtasks, 6));
         check(`${at}: the thread's comment is on the card, not folded (${seen.comments} shown, ${seen.folded} folds)`, () => {
           assert.equal(seen.comments, 1);
           assert.equal(seen.folded, 0);
@@ -300,12 +342,10 @@ try {
         check(`${at}: the reply is one row ${JSON.stringify(seen.reply)}`, () => {
           assert.ok(seen.reply && seen.reply.parts >= 2);
           // Under about 24rem of card the field takes its own line (who it goes to and Send the next).
-          if (view === "list" && width >= 630) assert.ok(seen.reply.oneLine);
+          if (width >= 630) assert.ok(seen.reply.oneLine);
           else assert.ok(seen.reply.height <= 80);
         });
-        if (view === "list") {
-          check(`${at}: the subtasks ${width >= 1400 ? "sit beside" : "follow"} the text (${seen.beside})`, () => assert.equal(seen.beside, width >= 1400));
-        }
+        check(`${at}: the subtasks follow the text (${seen.beside})`, () => assert.ok(!seen.beside));
 
         // A subtask, then its own subtask, opened inside the card.
         let nestedOpen = true;
@@ -373,7 +413,7 @@ try {
       await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}&description=wall&pane=1`);
       const depth = nested ? "1" : "0";
       try {
-        if (surface !== "companion") await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
+        if (surface !== "companion") await page.getByRole("button", { name: OPEN }).first().click({ modifiers: ["Control"] });
         if (nested) await page.locator(".lens-task-open").first().getByRole("button", { name: "Open C3 Observer cursor and replay", exact: true }).click();
         const card = page.locator(`.lens-task-open[data-depth="${depth}"]`).first();
         await card.waitFor({ state: "visible" });
@@ -452,7 +492,7 @@ try {
           await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}&description=${variant}`);
           let opened = true;
           try {
-            await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
+            await page.getByRole("button", { name: OPEN }).first().click({ modifiers: ["Control"] });
             await page.locator(".lens-task-open .lens-task-text p").first().waitFor({ state: "visible" });
           } catch {
             opened = false;

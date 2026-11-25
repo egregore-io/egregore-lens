@@ -341,7 +341,7 @@ export function ActionDetail({
               </h2>
             )}
             {showHeading && inPlace ? (
-              <span className="u-min-w-0 u-flex-1">
+              <span className="lens-board-detail-title-edit u-min-w-0">
                 <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={escape} autoFocus />
               </span>
             ) : null}

@@ -32,6 +32,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   getUserHomePath() {
     return ipcRenderer.invoke("lens:get-user-home-path");
   },
+  flushStorage() {
+    return ipcRenderer.invoke("lens:flush-storage");
+  },
   getPathForFile(file) {
     return webUtils.getPathForFile(file);
   },

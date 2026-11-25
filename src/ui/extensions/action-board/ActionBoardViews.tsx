@@ -30,7 +30,7 @@ import {
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import { TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
+import { flushExtensionStorage, TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
 import {
   CopyAlias,
   StatusRing,
@@ -192,7 +192,10 @@ function writeFoldChoices(key: string, scope: string | null, choices: ReadonlyMa
     window.localStorage.setItem(key, JSON.stringify(all));
   } catch {
     // Not remembered; the fold still works for this view.
+    return;
   }
+  // On disk at once, so a quick restart keeps it.
+  flushExtensionStorage();
 }
 
 /**

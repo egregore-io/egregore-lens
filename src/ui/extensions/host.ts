@@ -244,6 +244,21 @@ const EXTENSION_STORAGE_PREFIX = "lens:extension";
 
 export type ExtensionStorage = ReturnType<typeof createExtensionStorage>;
 
+/**
+ * Ask the desktop shell to commit localStorage to disk now: a write is
+ * otherwise committed seconds later and a quick quit loses it. For a choice
+ * the person expects back after a restart. Never throws; a no-op outside the
+ * desktop shell.
+ */
+export function flushExtensionStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    void window.lensElectron?.flushStorage?.()?.catch(() => undefined);
+  } catch {
+    // Not flushed: the browser still commits it later.
+  }
+}
+
 export function createExtensionStorage(namespace: string) {
   const storageKey = (key: string) =>
     `${EXTENSION_STORAGE_PREFIX}:${namespace}:${key}`;

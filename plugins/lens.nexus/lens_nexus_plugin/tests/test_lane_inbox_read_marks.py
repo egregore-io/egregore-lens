@@ -1,0 +1,190 @@
+"""Read state of the lane inbox (card T-248), kept beside the rail marks.
+
+The inbox in an agent's session lane shows what Nexus delivered to the agent.
+What the viewer opened must survive a restart, per Gateway and proved local
+operator, in the same store as the rail unread marks (rail-read-marks.sqlite3)
+and behind the same identity checks. What arrived before the inbox first saw
+the chat is not new; after it, an item is new until opened. A failed delivery
+stays pinned until dismissed, and a later open never undoes a dismissal.
+"""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.bridge_models import NexusInboxMarksArgs, NexusInboxSeenArgs
+from lens_nexus_plugin.read_marks import (
+    INBOX_ITEM_CAPACITY,
+    READ_MARK_CAPACITY,
+    VIEWER_CAPACITY,
+    ReadMarks,
+    StaleReadMark,
+    inbox_key,
+    read_viewer,
+)
+from lens_nexus_plugin.recording_auth import RecordingAuthScope
+from lens_nexus_plugin.tests.test_rail_read_marks import _A, _B, _ME, _always, _backend, _run
+
+_KEY = inbox_key("a_trisha", "s_trisha")
+
+
+def _marks(backend, gateway: str = _A, agent: str = "a_trisha", session: str = "s_trisha") -> dict:
+    result = _run(backend.inbox_marks(NexusInboxMarksArgs(
+        expectedGatewayUrl=gateway, agentId=agent, sessionId=session), None))
+    return result.model_dump(by_alias=True)
+
+
+def _seen(backend, items, state="read", gateway: str = _A):
+    return _run(backend.inbox_seen(NexusInboxSeenArgs(
+        expectedGatewayUrl=gateway, agentId="a_trisha", sessionId="s_trisha", items=list(items), state=state), None))
+
+
+# -- the store ---------------------------------------------------------------
+
+def test_the_first_sight_is_kept_and_what_came_before_is_not_new(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    first = store.inbox(viewer, _KEY, now=1_000, current=_always)
+    assert first == {"since": 1_000, "read": [], "dismissed": []}
+    # A later look keeps the first sight.
+    assert store.inbox(viewer, _KEY, now=9_000, current=_always)["since"] == 1_000
+
+
+def test_opened_and_dismissed_items_are_kept_and_a_dismissal_is_never_undone(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    store.inbox_mark(viewer, _KEY, ["m_1", "m_2"], "read", now=2_000, current=_always)
+    store.inbox_mark(viewer, _KEY, ["m_fail"], "dismissed", now=2_100, current=_always)
+    store.inbox_mark(viewer, _KEY, ["m_fail", "m_2"], "read", now=2_200, current=_always)
+    state = store.inbox(viewer, _KEY, now=3_000, current=_always)
+    assert sorted(state["read"]) == ["m_1", "m_2"]
+    assert state["dismissed"] == ["m_fail"]
+
+
+def test_it_lives_in_the_rail_marks_file_beside_the_rail_marks(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    store.inbox_mark(viewer, _KEY, ["m_1"], "read", now=2_000, current=_always)
+    assert store.path.name == "rail-read-marks.sqlite3"
+    with sqlite3.connect(store.path) as db:
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"read_marks", "read_viewers", "inbox_views", "inbox_items"} <= tables
+
+
+def test_identity_is_rechecked_inside_the_write_and_a_stale_mark_stores_nothing(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    with pytest.raises(StaleReadMark):
+        store.inbox_mark(viewer, _KEY, ["m_1"], "read", now=2_000, current=lambda: False)
+    with pytest.raises(StaleReadMark):
+        store.inbox(viewer, _KEY, now=2_000, current=lambda: False)
+    assert store.inbox(viewer, _KEY, now=3_000, current=_always) == {"since": 3_000, "read": [], "dismissed": []}
+
+
+def test_items_are_bounded_per_chat_oldest_marks_dropped(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    ids = [f"m_{index:05d}" for index in range(INBOX_ITEM_CAPACITY + 5)]
+    for start in range(0, len(ids), 200):
+        store.inbox_mark(viewer, _KEY, ids[start:start + 200], "read", now=10_000 + start, current=_always)
+    read = store.inbox(viewer, _KEY, now=99_999, current=_always)["read"]
+    assert len(read) == INBOX_ITEM_CAPACITY
+    assert "m_00000" not in read and ids[-1] in read
+
+
+def test_chats_are_bounded_per_viewer_least_recently_used_dropped(tmp_path):
+    store = ReadMarks(tmp_path, capacity=3)
+    viewer = read_viewer(_A, _ME, "default")
+    for index in range(4):
+        store.inbox_mark(viewer, inbox_key("a", f"s{index}"), ["m_1"], "read", now=1_000 + index, current=_always)
+    # The oldest chat was dropped with its items: it starts again from now.
+    assert store.inbox(viewer, inbox_key("a", "s0"), now=5_000, current=_always) == {
+        "since": 5_000, "read": [], "dismissed": []}
+    assert store.inbox(viewer, inbox_key("a", "s3"), now=5_001, current=_always)["read"] == ["m_1"]
+    assert READ_MARK_CAPACITY >= 3
+
+
+def test_a_dropped_viewer_takes_its_inbox_with_it(tmp_path):
+    store = ReadMarks(tmp_path)
+    first = read_viewer(_A, "viewer-0", "default")
+    store.viewer_since(first, now=1, current=_always)
+    store.inbox_mark(first, _KEY, ["m_1"], "read", now=2, current=_always)
+    for index in range(1, VIEWER_CAPACITY + 1):
+        store.viewer_since(read_viewer(_A, f"viewer-{index}", "default"), now=10 + index, current=_always)
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM inbox_items WHERE viewer=?", (first,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM inbox_views WHERE viewer=?", (first,)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("items", [[], [""], ["x" * 257]])
+def test_a_malformed_mark_is_refused(tmp_path, items):
+    store = ReadMarks(tmp_path)
+    with pytest.raises(ValueError):
+        store.inbox_mark(read_viewer(_A, _ME, "default"), _KEY, items, "read", now=1, current=_always)
+    with pytest.raises(ValueError):
+        store.inbox_mark(read_viewer(_A, _ME, "default"), _KEY, ["m_1"], "seen", now=1, current=_always)
+
+
+# -- the backend commands ----------------------------------------------------
+
+def test_read_state_survives_a_restart(monkeypatch, tmp_path):
+    first, state, _requests = _backend(monkeypatch, tmp_path)
+    assert _marks(first)["since"] == state["now"]
+    assert _seen(first, ["m_1", "m_2"]).recorded is True
+    assert _seen(first, ["m_fail"], state="dismissed").recorded is True
+    restarted, later, requests = _backend(monkeypatch, tmp_path)
+    later["now"] = 9_999
+    marks = _marks(restarted)
+    assert marks["state"] == "known"
+    assert marks["since"] == 1_500
+    assert sorted(marks["read"]) == ["m_1", "m_2"]
+    assert marks["dismissed"] == ["m_fail"]
+    # Read state is local: no Gateway read is made for it.
+    assert requests == []
+
+
+def test_another_operator_or_gateway_never_shares_inbox_state(monkeypatch, tmp_path):
+    mine, _state, _requests = _backend(monkeypatch, tmp_path)
+    _marks(mine)
+    _seen(mine, ["m_1"])
+    ray, _state, _requests = _backend(monkeypatch, tmp_path, identity=("Ray", "default"))
+    assert _marks(ray)["read"] == []
+    elsewhere, state, _requests = _backend(monkeypatch, tmp_path)
+    state["gateway"] = _B
+    elsewhere._control_scope = RecordingAuthScope(gateway=_B, source="discovery",
+                                                  generation=elsewhere._session_source_generation)
+    assert _marks(elsewhere, gateway=_B)["read"] == []
+    assert _marks(mine)["read"] == ["m_1"]
+
+
+def test_an_unproved_operator_gets_no_state_and_records_nothing(monkeypatch, tmp_path):
+    backend, _state, _requests = _backend(monkeypatch, tmp_path, identity=None)
+    assert _marks(backend)["state"] == "unknown"
+    assert _seen(backend, ["m_1"]).recorded is False
+    assert not (tmp_path / "rail-read-marks.sqlite3").exists()
+
+
+def test_a_foreign_gateway_reads_and_records_nothing(monkeypatch, tmp_path):
+    backend, _state, _requests = _backend(monkeypatch, tmp_path)
+    with pytest.raises(backend_module.PluginCommandError):
+        _marks(backend, gateway=_B)
+    with pytest.raises(backend_module.PluginCommandError):
+        _seen(backend, ["m_1"], gateway=_B)
+    assert not (tmp_path / "rail-read-marks.sqlite3").exists()
+
+
+def test_a_mark_is_dropped_when_the_operator_changes_inside_the_write(monkeypatch, tmp_path):
+    backend, _state, _requests = _backend(monkeypatch, tmp_path)
+    real = ReadMarks.inbox_mark
+
+    def switch_then_mark(self, viewer, conversation, items, state, *, now, current):
+        backend._control_auth.local_identity = ("Ray", "default")
+        return real(self, viewer, conversation, items, state, now=now, current=current)
+
+    monkeypatch.setattr(ReadMarks, "inbox_mark", switch_then_mark)
+    assert _seen(backend, ["m_1"]).recorded is False
+    monkeypatch.setattr(ReadMarks, "inbox_mark", real)
+    backend._control_auth.local_identity = (_ME, "default")
+    assert _marks(backend)["read"] == []

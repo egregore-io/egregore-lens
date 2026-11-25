@@ -400,6 +400,39 @@ class NexusRailSeenResult(_Camel):
     reason: StrictStr | None = None
 
 
+class NexusInboxMarksArgs(_GatewaySelectorArgs):
+    """`inbox_marks`: the lane inbox's read state for one agent chat on ONE
+    Gateway (required, source-fenced), for the proved local operator."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+
+
+class NexusInboxMarksResult(_Camel):
+    """``known``: ``since`` (the inbox's first sight of the chat for this
+    viewer; what arrived before is not new) and the opened and dismissed item
+    ids. ``unknown`` (no proved operator): nothing is stored for the viewer."""
+
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    state: Literal["known", "unknown"]
+    since: StrictInt | None = None
+    read: list[StrictStr] = Field(default_factory=list)
+    dismissed: list[StrictStr] = Field(default_factory=list)
+    reason: StrictStr | None = None
+
+
+class NexusInboxSeenArgs(_GatewaySelectorArgs):
+    """`inbox_seen`: items the operator opened (``read``) or, a failed
+    delivery, dismissed, in one agent chat's lane inbox."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    items: list[Annotated[StrictStr, Field(min_length=1, max_length=256)]] = Field(min_length=1, max_length=256)
+    state: Literal["read", "dismissed"] = "read"
+
+
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     """Thread history. DM history has its own args, NexusDmHistoryArgs; the
     shared NexusHistoryArgs carries no selector, so a selector is never

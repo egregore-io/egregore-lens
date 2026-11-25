@@ -106,6 +106,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusQueueSnapshotResult,
     NexusRailSeenArgs,
     NexusRailSeenResult,
+    NexusInboxMarksArgs,
+    NexusInboxMarksResult,
+    NexusInboxSeenArgs,
     NexusRailUnreadArgs,
     NexusRailUnreadResult,
     NexusSessionModelCatalogResult,
@@ -2507,6 +2510,51 @@ class NexusBackend:
         self._rail_cache.pop((viewer, key), None)
         return NexusRailSeenResult(recorded=True)
 
+    async def inbox_marks(
+        self, body: NexusInboxMarksArgs, app_handle: "AppHandle"
+    ) -> NexusInboxMarksResult:
+        """The lane inbox's read state for one agent chat (card T-248), kept
+        beside the rail marks for the same viewer: the captured Gateway and
+        the proved local operator. The first ask records the inbox's first
+        sight of the chat (what arrived before it is not new). No Gateway
+        read; an unproved operator gets ``unknown`` and nothing is stored."""
+        _client, gateway, auth = await self._captured_source(
+            body.expected_gateway_url, mismatch="inbox gateway no longer matches the captured gateway")
+        generation = self._session_source_generation
+        proved = self._read_viewer(gateway)
+        if proved is None:
+            return NexusInboxMarksResult(gatewayUrl=gateway, state="unknown", reason="operator identity not proved")
+        viewer, _operator = proved
+        current = self._rail_current(gateway, auth, generation, proved)
+        try:
+            state = rail_marks.ReadMarks(self._host.storage_dir).inbox(
+                viewer, rail_marks.inbox_key(body.agent_id, body.session_id), now=_rail_now_ms(), current=current)
+        except rail_marks.StaleReadMark:
+            raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user") from None
+        return NexusInboxMarksResult(gatewayUrl=gateway, state="known", **state)
+
+    async def inbox_seen(
+        self, body: NexusInboxSeenArgs, app_handle: "AppHandle"
+    ) -> NexusRailSeenResult:
+        """Record lane inbox items as opened or dismissed, for the proved
+        local operator on the captured Gateway only; identity is checked
+        again inside the write transaction."""
+        _client, gateway, auth = await self._captured_source(
+            body.expected_gateway_url, mismatch="inbox gateway no longer matches the captured gateway")
+        generation = self._session_source_generation
+        proved = self._read_viewer(gateway)
+        if proved is None:
+            return NexusRailSeenResult(recorded=False, reason="operator identity not proved; nothing recorded")
+        viewer, _operator = proved
+        current = self._rail_current(gateway, auth, generation, proved)
+        try:
+            rail_marks.ReadMarks(self._host.storage_dir).inbox_mark(
+                viewer, rail_marks.inbox_key(body.agent_id, body.session_id), body.items, body.state,
+                now=_rail_now_ms(), current=current)
+        except rail_marks.StaleReadMark:
+            return NexusRailSeenResult(recorded=False, reason="Gateway or operator changed; nothing recorded")
+        return NexusRailSeenResult(recorded=True)
+
     async def submission_recovery(
         self, body: NexusSubmissionRecoveryArgs, app_handle: "AppHandle"
     ) -> NexusSubmissionRecoveryResult:
@@ -3250,6 +3298,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.queue_dismiss)
     host.command(backend.rail_unread)
     host.command(backend.rail_seen)
+    host.command(backend.inbox_marks)
+    host.command(backend.inbox_seen)
     host.command(backend.steer)
     host.command(backend.interrupt)
     host.command(backend.queue_mutate)

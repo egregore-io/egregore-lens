@@ -60,6 +60,9 @@ import {
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
+import { inboxItemsFromRows, type InboxItem } from "../laneInbox";
+import { LaneInbox, useLaneInboxState } from "../LaneInbox";
+import { LaneInboxContext } from "../laneInboxTrace";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
 function windowAttended(): boolean {
@@ -858,6 +861,54 @@ export function makeConversation(
       withheldQueueMessageIds,
     ]);
 
+    // The lane inbox (T-248): what Nexus delivered to this agent, out of the
+    // conversation. Read state is the viewer's, kept beside the rail marks.
+    const inboxItems = useMemo<InboxItem[]>(
+      () => (mode === "session" ? inboxItemsFromRows(transcriptRows, "session") : []),
+      [mode, transcriptRows],
+    );
+    const laneInbox = useLaneInboxState(inboxItems);
+    const inboxAgentId = mode === "session" ? sessionAuthority?.agentId ?? null : null;
+    const inboxSessionId = mode === "session" ? sessionAuthority?.sessionId ?? null : null;
+    useEffect(() => {
+      if (inboxAgentId && inboxSessionId) ui.inbox.ensure(inboxAgentId, inboxSessionId);
+    }, [inboxAgentId, inboxSessionId, snapshot.sourceEpoch, ui]);
+    const readInboxReads = useCallback(
+      () => (inboxAgentId && inboxSessionId ? ui.inbox.get(inboxAgentId, inboxSessionId) : null),
+      [inboxAgentId, inboxSessionId, ui],
+    );
+    const inboxReads = useSyncExternalStore(ui.inbox.subscribe, readInboxReads, readInboxReads);
+    const markInboxRead = useCallback((ids: string[]) => {
+      if (inboxAgentId && inboxSessionId) ui.inbox.markRead(inboxAgentId, inboxSessionId, ids);
+    }, [inboxAgentId, inboxSessionId, ui]);
+    const dismissInboxItem = useCallback((id: string) => {
+      if (inboxAgentId && inboxSessionId) ui.inbox.dismiss(inboxAgentId, inboxSessionId, id);
+    }, [inboxAgentId, inboxSessionId, ui]);
+    // Reply: the viewer writes to the sender (a DM) or in the channel.
+    const replyToInboxItem = useCallback((item: InboxItem) => {
+      if (item.thread) ui.openSideChat("thread", item.thread);
+      else ui.openSideChat("dm", item.from);
+    }, [ui]);
+    // Open: where the item lives (the channel; the DM between the sender and
+    // this agent; an Action Board comment's own thread).
+    const openInboxItem = useCallback((item: InboxItem) => {
+      const discussion = item.discussion;
+      if (discussion) {
+        try {
+          if ("decisionRef" in discussion) {
+            ui.ctx.nav.openSurface("lens.action-board:action-board-decision", { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef });
+          } else {
+            ui.ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef: discussion.taskRef, threadRef: discussion.threadRef });
+          }
+        } catch (error) {
+          ui.ctx.fail("Open comment thread", error);
+        }
+        return;
+      }
+      if (item.thread) ui.openSideChat("thread", item.thread);
+      else ui.openSideChat("dm", item.from, target || undefined);
+    }, [target, ui]);
+
     // References in this conversation resolve against ITS Gateway (captured,
     // else the connected one): @agent, #channel and a loaded message id.
     const referenceScope = useMemo(
@@ -1407,10 +1458,25 @@ export function makeConversation(
         >
           <ReferenceScope value={referenceScope}>
             <ReferenceLanding landingKey={focusKey} rowKey={focusRowKey} container={mainRef} />
+            <LaneInboxContext.Provider value={mode === "session" ? laneInbox.controller : null}>
             <ChatPanel
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
+              overlays={mode === "session" ? (
+                <LaneInbox
+                  owner={displayTarget}
+                  items={inboxItems}
+                  reads={inboxReads}
+                  state={laneInbox.state}
+                  setState={laneInbox.setState}
+                  onRead={markInboxRead}
+                  onDismiss={dismissInboxItem}
+                  onReply={replyToInboxItem}
+                  onOpen={openInboxItem}
+                  onOpenLane={(name) => ui.openSideChat("session", name)}
+                />
+              ) : undefined}
               // A synthetic agent-viewpoint DM has no authenticated human composer.
               composer={mode === "dm" && viewAs ? undefined : (
                 <>
@@ -1420,6 +1486,7 @@ export function makeConversation(
                 </>
               )}
             />
+            </LaneInboxContext.Provider>
           </ReferenceScope>
         </InteractiveElementsProvider>
       </div>

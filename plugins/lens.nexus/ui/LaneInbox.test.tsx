@@ -53,7 +53,8 @@ type HarnessProps = {
   reads?: InboxReads | null;
   width?: number;
   children?: ReactNode;
-  handlers?: Partial<Record<"onRead" | "onDismiss" | "onReply" | "onOpen" | "onOpenLane", ReturnType<typeof vi.fn>>>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  handlers?: Partial<Record<"onRead" | "onDismiss" | "onReply" | "onOpen" | "onOpenLane", (...args: any[]) => void>>;
 };
 
 function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: HarnessProps) {
@@ -72,7 +73,7 @@ function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: Harn
           reads={current}
           state={state}
           setState={setState}
-          onRead={handlers.onRead ?? ((ids) => setCurrent((previous) => previous && { ...previous, read: new Set([...previous.read, ...ids]) }))}
+          onRead={handlers.onRead ?? ((ids: string[]) => setCurrent((previous) => previous && { ...previous, read: new Set([...previous.read, ...ids]) }))}
           onDismiss={handlers.onDismiss ?? vi.fn()}
           onReply={handlers.onReply ?? vi.fn()}
           onOpen={handlers.onOpen ?? vi.fn()}

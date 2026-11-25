@@ -38,6 +38,7 @@
   pointer-events: auto;
 }
 
+/* Identity shortens last (mock-up screen 5): items give way first. */
 .lens-surface-frame-identity {
   display: inline-flex;
   align-items: center;
@@ -103,8 +104,18 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   overflow: hidden;
+}
+
+/* A row whose items hold a growing one (a ticket's title) gives that room
+   up first; otherwise the title (identity) shortens. */
+.lens-surface-frame-items:has(> [data-grow="true"]) {
+  flex: 0 1000 auto;
+}
+
+.lens-surface-frame-row:has([data-grow="true"]) > .lens-surface-frame-identity {
+  flex-shrink: 0;
 }
 
 .lens-surface-frame-tools {
@@ -119,6 +130,7 @@
 /* An item: muted, always shown (Earl 2026-11-25: "always shown, muted"). */
 .lens-surface-frame-item {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -131,6 +143,11 @@
   color: var(--color-muted-foreground, var(--lens-text-muted));
   font: inherit;
   white-space: nowrap;
+}
+
+/* The one item that takes what is left and truncates (a ticket's title). */
+.lens-surface-frame-item[data-grow="true"] {
+  flex: 0 1 auto;
 }
 
 .lens-surface-frame-item[data-display="chip"] {
@@ -202,6 +219,7 @@
 /* A segmented switch (Chat | Terminal, Read | Edit). */
 .lens-surface-frame-switch {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 1px;
   height: 24px;

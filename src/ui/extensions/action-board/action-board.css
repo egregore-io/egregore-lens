@@ -3742,7 +3742,7 @@
 .lens-ticket-frame-avatar {
   width: 14px;
   height: 14px;
-  border-radius: 3px;
+  border-radius: var(--lens-radius-xs, 6px);
 }
 
 .lens-ticket-popup-frame {

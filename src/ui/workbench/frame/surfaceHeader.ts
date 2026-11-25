@@ -59,12 +59,14 @@ export type SurfaceHeaderItem = Readonly<{
   /** Disabled, with the reason shown as its tooltip. */
   disabled?: string | null;
   /**
-   * When the row is narrow, items leave in order of `fold` (higher first) and
-   * are listed at the top of the "more" menu. 0 or absent: never folds.
+   * The fold level at which the item leaves the row for the top of the "more"
+   * menu: 1 (row ≤520 px), 2 (≤440), 3 (≤400), 4 (≤330). 0 or absent: never.
    */
   fold?: number;
   /** Drawn in place of icon + label (an avatar stack, a member menu). */
   content?: ReactNode;
+  /** Takes the room left in the row and truncates first (a ticket's title). */
+  grow?: boolean;
 }>;
 
 export type SurfaceHeaderIdentity = Readonly<{

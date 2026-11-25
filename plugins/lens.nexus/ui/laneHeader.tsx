@@ -137,7 +137,7 @@ export function buildLaneHeader({
       id: "harness",
       label: headed ? `${harness}, headed` : harness,
       display: "icon",
-      fold: 2,
+      fold: 3,
       ...(mark
         ? { content: <PresentationMarkView mark={mark} fallbackText={harness} /> }
         : { icon: <span className="nx-lane-harness-text">{harness}</span> }),
@@ -158,7 +158,7 @@ export function buildLaneHeader({
       kind: "tool",
       display: "icon",
       icon: <Square aria-hidden="true" />,
-      fold: 2,
+      fold: 3,
       onSelect: onInterrupt,
     });
   }
@@ -418,6 +418,7 @@ export function makeFramedConversation(
           ? [{
               id: "members",
               label: "Members",
+              fold: 3,
               content: <ChannelMembers active pane={{ id: target, params } as never} paneId={target} slot="main" updateParams={() => {}} />,
             }]
           : [],

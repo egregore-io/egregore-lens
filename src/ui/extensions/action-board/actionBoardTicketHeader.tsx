@@ -32,7 +32,7 @@ export function ticketHeaderDeclaration({
       title: task.ref ?? title,
     },
     items: [
-      { id: "title", label: title, display: "text", fold: 1 },
+      { id: "title", label: title, display: "text", fold: 1, grow: true },
       {
         id: "assignee",
         label: owner || "no owner",
@@ -44,11 +44,11 @@ export function ticketHeaderDeclaration({
         id: "priority",
         label: task.priority,
         display: "text",
-        fold: 3,
+        fold: 4,
         tone: task.priority === "urgent" || task.priority === "high" ? "danger" : "neutral",
         icon: <PriorityGlyph priority={task.priority} />,
       },
-      { id: "edit", label: "Edit", kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
+      { id: "edit", label: "Edit ticket", kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
     ],
     ...(task.ref ? { link: task.ref } : {}),
     ...(popOut ? { popOut } : {}),

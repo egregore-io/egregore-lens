@@ -23,6 +23,7 @@ import {
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
@@ -645,67 +646,28 @@ export function FileViewer({
   const headerDirty = fileEditing.dirty;
   const headerBusy = fileEditing.savePending || fileEditing.opening;
   const findAvailable = Boolean(displayedFile) && !showingPreview && !loading && !error;
-  const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
-    if (!headerPath) return null;
-    const segments = headerPath.split(/[\\/]/).filter(Boolean);
-    const name = segments.pop() ?? headerPath;
-    return {
-      identity: {
-        mark: <FileText aria-hidden="true" />,
-        title: name,
-        ...(segments.length ? { crumb: segments.slice(-3).join(" / ") } : {}),
-      },
-      items: [
-        ...(headerEditing
-          ? [{
-              id: "saved",
-              label: headerDirty ? "edited" : "saved",
-              tone: headerDirty ? ("warning" as const) : ("neutral" as const),
-              icon: <span className="file-frame-saved-dot" aria-hidden="true" />,
-            }]
-          : []),
-        {
-          id: "find",
-          label: "Find",
-          kind: "tool" as const,
-          display: "icon" as const,
-          fold: 3,
-          icon: <Search aria-hidden="true" />,
-          disabled: findAvailable ? null : "Find works in the source view",
-          onSelect: () => {
-            const content = viewerRef.current?.querySelector<HTMLElement>(".cm-content");
-            if (!content) return;
-            content.focus();
-            content.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true }));
-          },
-        },
-        {
-          id: "mode",
-          label: "File mode",
-          kind: "tool" as const,
-          options: [
-            {
-              id: "read",
-              label: "Read",
-              icon: <Eye aria-hidden="true" />,
-              selected: !headerEditing,
-              disabled: headerEditing && headerBusy ? "Saving…" : null,
-              onSelect: () => requestReadModeRef.current(),
+  const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(
+    () =>
+      headerPath
+        ? fileFrameDeclaration({
+            path: headerPath,
+            editing: headerEditing,
+            dirty: headerDirty,
+            busy: headerBusy,
+            findAvailable,
+            editDisabledReason: editDisabled ? editTitle : null,
+            onFind: () => {
+              const content = viewerRef.current?.querySelector<HTMLElement>(".cm-content");
+              if (!content) return;
+              content.focus();
+              content.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true }));
             },
-            {
-              id: "edit",
-              label: "Edit",
-              icon: <Pencil aria-hidden="true" />,
-              selected: headerEditing,
-              disabled: !headerEditing && editDisabled ? editTitle : null,
-              onSelect: () => beginEditingRef.current(),
-            },
-          ],
-        },
-      ],
-      link: headerPath,
-    };
-  }, [editDisabled, editTitle, findAvailable, headerBusy, headerDirty, headerEditing, headerPath]);
+            onRead: () => requestReadModeRef.current(),
+            onEdit: () => beginEditingRef.current(),
+          })
+        : null,
+    [editDisabled, editTitle, findAvailable, headerBusy, headerDirty, headerEditing, headerPath],
+  );
   const frameOwnsMode = useSurfaceHeader(frameDecl);
 
   let mainContent: ReactNode;

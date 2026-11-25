@@ -74,11 +74,13 @@ export function splitFoldedItems(
   items: readonly SurfaceHeaderItem[],
   level: FoldLevel,
 ): { shown: SurfaceHeaderItem[]; folded: SurfaceHeaderItem[] } {
-  const threshold = level >= 4 ? 1 : level >= 3 ? 2 : Number.POSITIVE_INFINITY;
+  // `fold` is the fold level at which the item leaves the row:
+  // 1 (≤520), 2 (≤440), 3 (≤400), 4 (≤330). 0 or absent: never.
   const shown: SurfaceHeaderItem[] = [];
   const folded: SurfaceHeaderItem[] = [];
   for (const item of items) {
-    if ((item.fold ?? 0) > 0 && (item.fold ?? 0) >= threshold) folded.push(item);
+    const at = item.fold ?? 0;
+    if (at > 0 && level >= at) folded.push(item);
     else shown.push(item);
   }
   return { shown, folded };
@@ -92,6 +94,7 @@ function ItemView({ item, compact }: { item: SurfaceHeaderItem; compact: boolean
     "data-kind": item.kind ?? "item",
     "data-tone": item.tone,
     "data-display": item.display ?? "text",
+    "data-grow": item.grow ? "true" : undefined,
   } as const;
   if (item.content !== undefined) {
     return (
@@ -361,7 +364,11 @@ export function SurfaceFrameRow({
   const identity = decl?.identity;
   const title = identity?.title ?? frameTitle;
   const items = decl?.items ?? [];
-  const { shown, folded } = splitFoldedItems(items, level);
+  // Where the placement has no menu (popped out, its own window), nothing
+  // folds into one: "close, nothing else" / "no extra controls".
+  const { shown, folded } = menuActions.length > 0
+    ? splitFoldedItems(items, level)
+    : { shown: [...items], folded: [] as SurfaceHeaderItem[] };
   const leftItems = shown.filter((item) => (item.kind ?? "item") === "item");
   const tools = shown.filter((item) => item.kind === "tool");
   const compact = level >= 3;

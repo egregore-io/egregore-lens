@@ -185,7 +185,7 @@ function describe(
       };
     case "close":
       return {
-        label: placement === "overlay" ? "Close (puts it back)" : "Close",
+        label: "Close",
         icon: X,
         ...(input.locked ? { reason: "main lane stays open" } : {}),
       };

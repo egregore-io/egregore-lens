@@ -5,6 +5,7 @@ import { backendRefusalText } from "./actionBoardStore";
 import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
+  ChevronDown,
   CalendarDays,
   Circle,
   ClipboardList,
@@ -143,6 +144,41 @@ function moveOrRefuse(
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
+// The List view's folded sections, per board, in this browser only: a
+// convenience, never needed for the list to draw (storage may be absent).
+const FOLDED_GROUPS_KEY = "lens.action-board.list-folded.v1";
+
+/** Every board's folded sections as stored, or an empty record when the value is missing, corrupt or not a plain object. */
+function readAllFolded(): Record<string, unknown> {
+  try {
+    const all: unknown = JSON.parse(window.localStorage.getItem(FOLDED_GROUPS_KEY) ?? "{}");
+    if (typeof all !== "object" || all === null || Array.isArray(all)) return Object.create(null);
+    return Object.assign(Object.create(null), all) as Record<string, unknown>;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+function readFoldedGroups(scope: string | null): ReadonlySet<string> {
+  const all = readAllFolded();
+  const key = scope ?? "";
+  const mine = Object.hasOwn(all, key) ? all[key] : null;
+  return new Set(Array.isArray(mine) ? mine.filter((entry): entry is string => typeof entry === "string") : []);
+}
+
+/** A corrupt stored value is replaced by the first write, so the fold heals. */
+function writeFoldedGroups(scope: string | null, folded: ReadonlySet<string>): void {
+  const all = readAllFolded();
+  const key = scope ?? "";
+  if (folded.size === 0) delete all[key];
+  else all[key] = [...folded];
+  try {
+    window.localStorage.setItem(FOLDED_GROUPS_KEY, JSON.stringify(all));
+  } catch {
+    // Not remembered; the fold still works for this view.
+  }
+}
+
 export function TickTickActionList({
   inline,
   compact = false,
@@ -187,6 +223,21 @@ export function TickTickActionList({
   const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
+  // Which sections are folded, remembered per board in this browser only.
+  // Held with the board it belongs to: another board never shows it, not even
+  // for the render in which the board changes.
+  const [foldState, setFoldState] = useState<{ scope: string | null; set: ReadonlySet<string> }>(() => ({
+    scope,
+    set: readFoldedGroups(scope),
+  }));
+  const folded = foldState.scope === scope ? foldState.set : readFoldedGroups(scope);
+  const toggleFold = (status: string) => {
+    const next = new Set(folded);
+    if (next.has(status)) next.delete(status);
+    else next.add(status);
+    setFoldState({ scope, set: next });
+    writeFoldedGroups(scope, next);
+  };
   return (
     <div className="lens-board-triage">
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
@@ -204,8 +255,23 @@ export function TickTickActionList({
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
-          />
-          {group.items.map((item) => (
+            data-folded={folded.has(group.status) || undefined}
+            onClick={() => toggleFold(group.status)}
+          >
+            <button
+              type="button"
+              className="lens-board-triage-fold"
+              aria-expanded={!folded.has(group.status)}
+              aria-label={`${folded.has(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleFold(group.status);
+              }}
+            >
+              <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
+            </button>
+          </SectionHeaderCount>
+          {folded.has(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
               <div className="lens-board-triage-item">
                 <TriageRow

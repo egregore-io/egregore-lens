@@ -537,6 +537,32 @@
     color: var(--lens-text-secondary);
   }
 
+  .lens-board-triage-head {
+    cursor: pointer;
+  }
+
+  .lens-board-triage-fold {
+    display: inline-grid;
+    margin-left: auto;
+    place-items: center;
+    border: 0;
+    border-radius: var(--lens-radius-sm, 4px);
+    padding: 2px;
+    background: transparent;
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  .lens-board-triage-fold-icon {
+    width: 14px;
+    height: 14px;
+    transition: transform 120ms ease;
+  }
+
+  .lens-board-triage-fold[aria-expanded="false"] .lens-board-triage-fold-icon {
+    transform: rotate(-90deg);
+  }
+
   .lens-board-triage-head-count {
     font-weight: 400;
     color: var(--lens-text-faint);

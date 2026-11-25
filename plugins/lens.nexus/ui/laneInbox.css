@@ -573,6 +573,10 @@
 .nx-inbox[data-narrow="true"] .nx-inbox-dsub .nx-inbox-status {
   flex-basis: 100%;
 }
+/* The status takes its own line there: no separator left dangling. */
+.nx-inbox[data-narrow="true"] .nx-inbox-dsub .nx-inbox-sep:has(+ .nx-inbox-status) {
+  display: none;
+}
 .nx-inbox-dbody {
   flex: 1 1 auto;
   min-height: 0;

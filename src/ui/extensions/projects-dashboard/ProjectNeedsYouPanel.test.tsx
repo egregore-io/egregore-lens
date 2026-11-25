@@ -393,6 +393,28 @@ describe("ProjectNeedsYouPanel", () => {
       expect(screen.getByRole("button", { name: "Approve A: Ship now (recommended)" })).toBeTruthy();
     });
 
+    it("Discuss saved in the thread but not delivered also clears the box and comes back to Approve; unsaved keeps the words", async () => {
+      const answer = vi.fn<Answer>(async () => ({ ok: true }));
+      const saved = sender({ send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: false, message: "Linked on another Gateway", saved: true })) });
+      actionable(answer, saved);
+      fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Question or comment on D-3" }), { target: { value: "Why?" } });
+      fireEvent.click(screen.getByRole("button", { name: "Ask trisha, keep open" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Saved in the thread, not sent: Linked on another Gateway");
+      expect(screen.getByRole("button", { name: "Approve" }).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+      cleanup();
+      const lost = sender({ send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: false, message: "offline", saved: false })) });
+      actionable(answer, lost);
+      fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Question or comment on D-3" }), { target: { value: "Why?" } });
+      fireEvent.click(screen.getByRole("button", { name: "Ask trisha, keep open" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Not sent: offline");
+      expect(screen.getByRole("button", { name: "Discuss" }).getAttribute("aria-pressed")).toBe("true");
+      expect((screen.getByRole("textbox", { name: "Question or comment on D-3" }) as HTMLTextAreaElement).value).toBe("Why?");
+      expect(answer).not.toHaveBeenCalled();
+    });
+
     it("Approve hides an empty box again, and keeps a box that has words in it", () => {
       actionable(vi.fn<Answer>(async (_d, _a, once) => {
         await once?.();

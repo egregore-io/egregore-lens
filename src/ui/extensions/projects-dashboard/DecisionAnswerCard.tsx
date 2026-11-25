@@ -135,7 +135,8 @@ export function DecisionAnswerCard({
           reset();
           setStatus({ tone: "done", text: `Sent to ${clicked!.recipient} (${sent.threadRef}). The decision stays open.` });
         } else {
-          if (sent.saved) setNote("");
+          // Saved in the thread: the words are there, so the card starts again on Approve.
+          if (sent.saved) reset();
           setStatus({ tone: "error", text: sent.saved ? `Saved in the thread, not sent: ${sent.message}` : `Not sent: ${sent.message}` });
         }
         return;

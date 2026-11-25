@@ -738,6 +738,64 @@ describe("Nexus project integration: compact rows", () => {
   });
 });
 
+describe("Nexus project integration: expanded project hub (Nexus tab)", () => {
+  it("declares the Nexus project tab in the plugin manifest", () => {
+    expect(nexusManifest.contributes.projectIntegrations[0]).toMatchObject({
+      id: "nexus",
+      projectTab: { label: "Nexus" },
+    });
+  });
+
+  it("renders the project hub with gateway status, linked channels, and linked agents with state, harness, and current work", () => {
+    const onSelect = vi.fn();
+    render(
+      view({
+        mode: "expanded",
+        ui: fakeUi({
+          threads: [{ name: "ops-room", members: ["mel", "trisha"], lastAt: 20 }],
+          members: [
+            member({
+              name: "mel",
+              agentId: "a_mel",
+              sessionId: "s_mel",
+              agent: "claude",
+              presence: "online",
+              currentWork: "Building Nexus tab",
+            }),
+            member({
+              name: "peeta",
+              agentId: "a_peeta",
+              sessionId: "s_peeta",
+              agent: "codex",
+              presence: "offline",
+              currentWork: null,
+            }),
+          ],
+        }),
+        runtimeLinks: [
+          runtimeLink("nexus-thread", "ops-room"),
+          agentLink("a_mel"),
+          agentLink("a_peeta"),
+        ],
+        runtimeLinkActions: fakeActions(),
+        onSelect,
+      }),
+    );
+    expect(screen.getByTestId("nexus-project-hub")).toBeTruthy();
+    expect(screen.getByText("#ops-room")).toBeTruthy();
+    expect(screen.getByText("mel")).toBeTruthy();
+    expect(screen.getByText("Building Nexus tab")).toBeTruthy();
+    expect(screen.getByText("peeta")).toBeTruthy();
+    expect(screen.getByText(/claude/i)).toBeTruthy();
+    expect(screen.getByText(/codex/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^#ops-room,/ }));
+    expect(onSelect).toHaveBeenCalledWith("link-ops-room");
+    fireEvent.click(screen.getByRole("button", { name: /^mel,/ }));
+    expect(onSelect).toHaveBeenCalledWith("link-a_mel");
+    expect(linkButton()).toBeTruthy();
+  });
+});
+
 describe("Nexus project integration: open", () => {
   const HOME = {
     extensionId: "lens.nexus",
@@ -1078,6 +1136,7 @@ describe("Nexus project integration: manifest entry", () => {
         runtimeLinks: { write: ["nexus-agent", "nexus-thread"] },
         projectManagerKind: "nexus-agent",
         fleet: { kinds: ["nexus-agent"], label: "Nexus agent" },
+        projectTab: { label: "Nexus" },
       },
     ]);
   });

@@ -1663,6 +1663,9 @@ function makeLazyProjectIntegration(
         label: integration.fleet.label,
       })
     : undefined;
+  const projectTab = integration.projectTab
+    ? Object.freeze({ label: integration.projectTab.label })
+    : undefined;
   const projectManagerDeclaration = integration.projectManagerKind
     ? Object.freeze({
         kinds: Object.freeze([integration.projectManagerKind]),
@@ -1715,6 +1718,7 @@ function makeLazyProjectIntegration(
     goToLabel: integration.goToLabel,
     ...(runtimeLinkWrite ? { runtimeLinkWrite } : {}),
     ...(projectManagerDeclaration ? { projectManagerDeclaration } : {}),
+    ...(projectTab ? { projectTab } : {}),
     activation: {
       getSnapshot: () => getPluginActivationSnapshot(manifest.id),
       subscribe: (listener) => subscribePluginActivation(manifest.id, listener),

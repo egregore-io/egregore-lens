@@ -2806,6 +2806,124 @@ button.nx-project-link-main:focus-visible {
   font-size: var(--lens-text-sm);
 }
 
+/* Project Nexus tab (C35 "Project tab"): visual hub over linked channels and agents. */
+.nx-project-hub {
+  display: grid;
+  gap: var(--lens-space-4);
+}
+
+.nx-project-hub-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-bg-secondary);
+}
+
+.nx-project-hub-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-4);
+  font-size: var(--lens-text-sm);
+  color: var(--lens-text-secondary);
+}
+
+.nx-project-hub-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  font-weight: 500;
+  color: var(--lens-text-primary);
+}
+
+.nx-project-hub-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--lens-space-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-project-hub-stat strong {
+  color: var(--lens-text-primary);
+  font-weight: 600;
+}
+
+.nx-project-hub-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.nx-project-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: var(--lens-space-4);
+  align-items: start;
+}
+
+.nx-project-hub-card {
+  display: grid;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  padding: var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-bg-secondary);
+}
+
+.nx-project-hub-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+}
+
+.nx-project-hub-count {
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-project-hub-row-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.nx-project-hub-row-top {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.nx-project-hub-work {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-project-harness {
+  flex: none;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-tertiary);
+  padding-inline: var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  line-height: var(--lens-line-tight);
+}
+
 .nx-project-picker {
   box-sizing: border-box;
   display: flex;

@@ -404,6 +404,13 @@ export type ProjectIntegrationContribution = {
    * Action Board's view switch). Only the bundled Action Board supplies it.
    */
   HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>;
+  /**
+   * Host-owned, from the manifest only: when present, the project page adds
+   * one tab with this label after its built-in tabs, rendering this
+   * integration's own `Render` in `mode="expanded"` under host readiness
+   * and failure isolation. A binding can never add or widen it.
+   */
+  projectTab?: Readonly<{ label: string }>;
   /** Set by the host from the manifest; absent means read-only. */
   runtimeLinkWrite?: ProjectRuntimeLinkWriteCapability;
   /** Fleet link kinds and label; from the manifest for manifest plugins. */
@@ -450,6 +457,7 @@ export type ProjectIntegrationBinding = Omit<
   | "taskDiscussionSurfaceId"
   | "ProjectView"
   | "HeaderControls"
+  | "projectTab"
   | "open"
 > & {
   /** The provider's own open always returns a target; only the host refuses. */

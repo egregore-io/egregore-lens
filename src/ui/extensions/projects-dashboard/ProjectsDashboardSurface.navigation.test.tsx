@@ -648,6 +648,94 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:");
   });
 
+  it("shows a tab after Threads for an integration declaring projectTab and mounts Render in expanded mode", async () => {
+    const link = {
+      id: "link-1",
+      project_id: "project-1",
+      kind: "nexus-agent",
+      source: "http://127.0.0.1:7777",
+      target_id: "a_mel",
+      role: "related",
+      created_at: 1,
+      updated_at: 1,
+      metadata: { label: "mel" },
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "",
+        purpose: "",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [link],
+      sessions: [],
+    });
+    const open = vi.fn(() => ({ status: "opened" as const, surfaceId: "nexus-side-chat" }));
+    projectIntegrations.push({
+      extension: { id: "lens.nexus" },
+      integration: {
+        id: "nexus",
+        title: "Agents and channels",
+        contract: "lens.project-nexus",
+        version: 1,
+        goToLabel: "Open",
+        projectTab: { label: "Nexus" },
+        Render: ({ mode, projectId, runtimeLinks, onSelect }: any) =>
+          React.createElement(
+            "div",
+            { "data-testid": `nexus-render-${mode}` },
+            `${mode}:${projectId}:${runtimeLinks.length}`,
+            React.createElement("button", { type: "button", onClick: () => onSelect("link-1") }, "open mel"),
+          ),
+        open,
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    await screen.findByRole("heading", { level: 1, name: "Egregore" });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.getAttribute("data-project-dashboard-tab"))).toEqual([
+      "overview",
+      "metrics",
+      "decisions",
+      "action-board",
+      "threads",
+      "integration:lens.nexus:nexus",
+    ]);
+    const nexusTab = screen.getByRole("tab", { name: "Nexus" });
+    fireEvent.click(nexusTab);
+    expect(nexusTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("nexus-render-expanded").textContent).toContain("expanded:project-1:1");
+    fireEvent.click(within(screen.getByTestId("nexus-render-expanded")).getByRole("button", { name: "open mel" }));
+    expect(open).toHaveBeenCalledWith({
+      projectId: "project-1",
+      selectedId: "link-1",
+      runtimeLinks: [link],
+    });
+    expect(mockTo).not.toHaveBeenCalled();
+  });
+
   it("expands a card of the Overview's Action Board panel in place; Go to Action Board then opens that task in the tab", async () => {
     mockGetProject.mockResolvedValue({
       project: {

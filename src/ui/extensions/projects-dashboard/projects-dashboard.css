@@ -454,6 +454,10 @@
     margin-top: var(--lens-space-3);
   }
 
+  .lens-projects-integration-tab {
+    margin-top: var(--lens-space-3);
+  }
+
   .lens-projects-decisions {
     container-type: inline-size;
     margin: 0;

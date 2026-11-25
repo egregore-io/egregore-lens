@@ -154,12 +154,11 @@ def test_a_matching_gateway_sends_once_through_the_captured_source(monkeypatch, 
 
 
 def test_without_a_selector_both_routes_are_unchanged(monkeypatch, tmp_path):
-    backend, state, requests, readers = _fenced_backend(monkeypatch, tmp_path)
-    state["gateway"] = _B  # ambient: whichever Gateway resolves
+    backend, _state, requests, _readers = _fenced_backend(monkeypatch, tmp_path)
     _run(backend.dm_history(_history(), object()))
     _run(backend.dm(_dm(), object()))
     assert [str(request.url).split("?")[0] for request in requests] == [
-        _B + "/api/v1/dms/trisha/history", _B + "/api/v1/messages",
+        _A + "/api/v1/dms/trisha/history", _A + "/api/v1/messages",
     ]
     assert "sys.dm.Earl Tan" in backend._bus_topics
     assert backend._source_topics == ()

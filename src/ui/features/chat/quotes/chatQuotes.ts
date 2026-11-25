@@ -146,15 +146,21 @@ export function shownMessageText(content: string): string {
 const UNPROVED_HARNESS = new Set(["human", "other"]);
 
 /**
- * Whether a row may offer answers to its list items, and the bus message id
- * they would quote. Only what is proved: a whole Nexus post in a channel or
- * a DM (never a live session row, never one still streaming), written by a
- * member who is an agent (a known harness, not a person and not an unknown
- * name), not the operator's own message, carrying the producer's own
- * message id (a row without one keeps the key Lens made up for it, which no
- * one else can look up, so it offers nothing), and marked `boundAgent` by its
- * conversation: its exact sender is an agent by a roster read bound to the
- * same Gateway, in the same source epoch, as the history it came from.
+ * Whether a row may offer answers to its list items, and the message id they
+ * would quote. Only what is proved, never one still streaming and never the
+ * operator's own words:
+ *
+ * - a whole Nexus post in a channel or a DM, written by a member who is an
+ *   agent (a known harness, not a person and not an unknown name), carrying
+ *   the producer's own message id (a row without one keeps the key Lens made
+ *   up for it, which no one else can look up, so it offers nothing), and
+ *   marked `boundAgent` by its conversation: its exact sender is an agent by
+ *   a roster read bound to the same Gateway, in the same source epoch, as the
+ *   history it came from;
+ * - a message of an agent's own session lane (`nexusSession`): the lane's
+ *   agent speaking, its exact version settled, with its own message id, and
+ *   marked `boundAgent` by its lane: the lane is bound to that agent's exact
+ *   session in the current source visit.
  */
 export function listItemAnswerProof(row: {
   role: string;
@@ -162,15 +168,16 @@ export function listItemAnswerProof(row: {
   streaming?: boolean;
 }): { messageId: string } | null {
   const proof = listItemRowProof(row);
-  const nexus = record(record(row.metadata)?.nexus);
-  return proof && nexus?.boundAgent === true ? proof : null;
+  const metadata = record(row.metadata);
+  const bound = record(metadata?.nexusSession) ?? record(metadata?.nexus);
+  return proof && bound?.boundAgent === true ? proof : null;
 }
 
 /**
- * Everything `listItemAnswerProof` asks except the Gateway-bound sender
- * proof, which may arrive after the row is first drawn: a row that passes
- * this is drawn the way it will be drawn once answerable, so the proof
- * arriving switches its buttons on without redrawing its text.
+ * Everything `listItemAnswerProof` asks except the sender proof, which may
+ * arrive after the row is first drawn: a row that passes this is drawn the
+ * way it will be drawn once answerable, so the proof arriving switches its
+ * buttons on without redrawing its text.
  */
 export function listItemRowProof(row: {
   role: string;
@@ -180,8 +187,10 @@ export function listItemRowProof(row: {
   if (row.role !== "assistant" || row.streaming === true) return null;
   const metadata = record(row.metadata);
   if (!metadata || metadata.source !== "nexus") return null;
-  if ("projection" in metadata || "taskDiscussion" in metadata || "decisionDiscussion" in metadata ||
-    "recordingEvidence" in metadata) return null;
+  if ("taskDiscussion" in metadata || "decisionDiscussion" in metadata || "recordingEvidence" in metadata) return null;
+  const session = record(metadata.nexusSession);
+  if (session) return sessionRowProof(metadata, session);
+  if ("projection" in metadata) return null;
   const author = record(metadata.author);
   const nexus = record(metadata.nexus);
   if (!author || !nexus || author.kind !== "agent") return null;
@@ -190,6 +199,24 @@ export function listItemRowProof(row: {
   if (nexus.mode !== "thread" && nexus.mode !== "dm") return null;
   const producerId = text(nexus.producerMessageId);
   return producerId && text(nexus.messageId) === producerId ? { messageId: producerId } : null;
+}
+
+/**
+ * A row of an agent's own session lane: no byline and no bus metadata (a
+ * session row carries neither), the lane's live projection, its exact
+ * version affirmatively settled (its words no longer change), and its own
+ * message id.
+ */
+function sessionRowProof(
+  metadata: Record<string, unknown>,
+  session: Record<string, unknown>,
+): { messageId: string } | null {
+  if ("author" in metadata || "nexus" in metadata) return null;
+  if (!text(metadata.laneOwner) || metadata.projection !== "live-aggregate" || metadata.markdownSettled !== true) {
+    return null;
+  }
+  const messageId = text(session.messageId);
+  return messageId ? { messageId } : null;
 }
 
 function parseAttribution(raw: string): Omit<ParsedChatQuote, "text"> {

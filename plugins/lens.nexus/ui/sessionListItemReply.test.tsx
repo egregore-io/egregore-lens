@@ -90,12 +90,13 @@ it("offers a reply per item on the agent's settled message in its session lane, 
   const row = await rowWith("Three options for the build:");
   const buttons = await within(row).findAllByRole("button", { name: /^Reply to item / });
   expect(buttons).toHaveLength(3);
-  // Never on the operator's own words, never on a message still being written.
-  for (const text of ["My own list:", "Still writing:"]) {
-    const other = await rowWith(text);
-    await waitFor(() => expect(other.querySelectorAll("li").length).toBe(2));
-    expect(within(other).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
-  }
+  // Never on a message still being written, never on the operator's own words.
+  const open = await rowWith("Still writing:");
+  await waitFor(() => expect(open.querySelectorAll("li").length).toBe(2));
+  expect(within(open).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+  const mine = (await screen.findByText(/^My own list:/)).closest("[data-chat-row-id]") as HTMLElement;
+  expect(within(mine).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+  expect(screen.getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
   fireEvent.click(buttons[1]!);
   fireEvent.change(screen.getByRole("textbox", { name: "Your reply to 2. Hold for Bob" }), { target: { value: "hold it" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));

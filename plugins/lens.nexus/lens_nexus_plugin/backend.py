@@ -82,6 +82,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusDmAgentArgs,
     NexusDmAgentResult,
     NexusDmArgs,
+    NexusDmHistoryArgs,
     NexusPostArgs,
     NexusCommandArgs,
     NexusCommandCatalogResult,
@@ -1384,18 +1385,34 @@ class NexusBackend:
         )
 
     async def dm_history(
-        self, body: NexusHistoryArgs, app_handle: "AppHandle"
+        self, body: NexusDmHistoryArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
         """Full two-way DM lane with one peer — feeds the SYNTHETIC DM
         THREAD (a DM conversation renders like a channel).
-        wire: nexus.dm_history → GET /api/v1/dms/:name/history"""
-        try:
-            await self._ensure_conversation_topic(
-                f"sys.dm.{body.me or _local_operator_display_name()}", app_handle
+        wire: nexus.dm_history → GET /api/v1/dms/:name/history
+
+        With `expectedGatewayUrl` (a DM whose list items may be answered) the
+        selector is checked BEFORE the push topic is touched; the topic is then
+        recorded for that Gateway only, and the read goes through the captured
+        client and is fenced, as a bound thread read is. Without it: the
+        legacy ambient path, unchanged."""
+        topic = f"sys.dm.{body.me or _local_operator_display_name()}"
+        if body.expected_gateway_url is None:
+            try:
+                await self._ensure_conversation_topic(topic, app_handle)
+            except Exception:  # noqa: BLE001 — bounded read still serves history
+                logger.exception("dm push subscription failed for %s", body.name)
+            client = await self._nexus()
+        else:
+            client, gateway, auth = await self._captured_source(
+                body.expected_gateway_url,
+                mismatch="dm gateway no longer matches the captured gateway",
             )
-        except Exception:  # noqa: BLE001 — bounded read still serves history
-            logger.exception("dm push subscription failed for %s", body.name)
-        page = await (await self._nexus()).messages.dm_history(
+            try:
+                self._ensure_captured_topic(topic, gateway, auth, app_handle)
+            except Exception:  # noqa: BLE001 — bounded read still serves history
+                logger.exception("dm push subscription failed for %s", body.name)
+        page = await client.messages.dm_history(
             body.name, me=body.me, limit=body.limit
         )
         return NexusHistoryResult.model_validate(
@@ -1406,8 +1423,19 @@ class NexusBackend:
         self, body: NexusDmArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """DM a peer as the operator.  wire: nexus.dm →
-        POST /api/v1/messages {to: {verb: "dm", name}, body}"""
-        await (await self._nexus()).messages.dm(body.name, body.message)
+        POST /api/v1/messages {to: {verb: "dm", name}, body}
+
+        With `expectedGatewayUrl` (answers to a DM's list items) the send is
+        fenced to that Gateway through its captured client, or refused with
+        nothing sent; an uncertain outcome is reported, never retried."""
+        if body.expected_gateway_url is None:
+            client = await self._nexus()
+        else:
+            client, _gateway, _auth = await self._captured_source(
+                body.expected_gateway_url,
+                mismatch="dm gateway no longer matches the captured gateway",
+            )
+        await client.messages.dm(body.name, body.message)
         return NexusOkResult()
 
     async def dm_agent(

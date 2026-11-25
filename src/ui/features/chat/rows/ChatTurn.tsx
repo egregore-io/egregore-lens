@@ -27,7 +27,17 @@ import {
   type NexusAttachmentRef,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import { ChatMessageQuotes } from "../quotes/ChatQuoteCards";
-import { parseQuotedMessage, type ParsedChatQuote } from "../quotes/chatQuotes";
+import {
+  listItemAnswerProof,
+  listItemRowProof,
+  parseQuotedMessage,
+  type ParsedChatQuote,
+} from "../quotes/chatQuotes";
+import {
+  LIST_ITEM_REPLY_COMPONENTS,
+  ListItemReplyBlock,
+  ListItemReplyScope,
+} from "../quotes/ListItemReply";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
@@ -117,6 +127,14 @@ function ChatTurnImpl({
   const renderedContent = assistantMarkdownTransform
     ? assistantMarkdownTransform(visibleContent)
     : visibleContent;
+  // An agent's settled message in its own session lane may offer a reply per
+  // list item (chatQuotes.listItemRowProof); anything unproved renders as
+  // before. Its text is complete, so it is parsed as written, section by
+  // section, which is how the reply overrides find each item's source.
+  const replyRow = role === "assistant" && !streaming && !SpecialRenderer
+    ? listItemRowProof({ role, metadata, streaming })
+    : null;
+  const replyProof = replyRow ? listItemAnswerProof({ role, metadata, streaming }) : null;
   if (SpecialRenderer) {
     return (
       <SpecialRenderer
@@ -180,6 +198,20 @@ function ChatTurnImpl({
               components={assistantMarkdownComponents}
               content={renderedContent}
             />
+	        ) : replyRow ? (
+          <ListItemReplyScope
+            messageId={replyProof?.messageId ?? ""}
+            original={content}
+            visible={renderedContent}
+          >
+            <AssistantMarkdown
+              BlockComponent={ListItemReplyBlock}
+              components={{ ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
+              content={renderedContent}
+              layoutWidth={layoutWidth}
+              parseIncompleteMarkdown={false}
+            />
+          </ListItemReplyScope>
 	        ) : (
 	          <AssistantMarkdown
               components={assistantMarkdownComponents}

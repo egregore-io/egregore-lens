@@ -238,11 +238,6 @@ class NexusRegisterArgs(_Camel):
     name: str
 
 
-class NexusDmArgs(_Camel):
-    name: str
-    message: str
-
-
 class NexusDmAgentArgs(_Camel):
     """One DM to one agent by its stable id, for a Lens comment delivery.
 
@@ -331,12 +326,26 @@ class NexusChannelRosterArgs(_GatewaySelectorArgs):
 
 
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
-    """Thread history only. DM history keeps NexusHistoryArgs, which has no
-    selector, so a selector sent there is never silently ignored."""
+    """Thread history. DM history has its own args, NexusDmHistoryArgs; the
+    shared NexusHistoryArgs carries no selector, so a selector is never
+    silently ignored by a route that does not honour it."""
 
 
 class NexusPostArgs(_GatewaySelectorArgs):
     thread: str
+    message: str
+
+
+# DM routes. Answers to an agent's list items in a direct chat are bound to the
+# Gateway the DM was read from, as in a channel. Omitted: the legacy ambient
+# behaviour. Present: the route reads or sends only through the client captured
+# for exactly that Gateway, or refuses.
+class NexusDmHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    pass
+
+
+class NexusDmArgs(_GatewaySelectorArgs):
+    name: str
     message: str
 
 

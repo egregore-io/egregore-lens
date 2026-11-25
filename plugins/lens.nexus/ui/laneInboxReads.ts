@@ -1,0 +1,173 @@
+// Read state of the lane inbox (card T-248), per viewer. Kept by the plugin
+// backend beside the rail unread marks (rail-read-marks.sqlite3, the same
+// viewer: the connected Gateway and the PROVED local operator), through
+// `inbox_marks` and `inbox_seen`. This tracker asks once per agent chat and
+// source, shows opens at once, and records them:
+//
+// - an answer belongs to the source it was asked under (Gateway, operator
+//   and the store's source epoch); a late answer for another source is
+//   dropped, and opens made while it was on its way are kept;
+// - with no proved operator (or no answer), the inbox still works for this
+//   run of the app: its first sight is now and opens are held in memory, so
+//   nothing that arrived before is shown as new, and nothing is stored.
+import type { InboxReads } from "./laneInbox";
+import type { NexusSnapshot } from "./store";
+
+type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+export type LaneInboxReadsDeps = {
+  invoke: Invoke;
+  store: { getSnapshot(): NexusSnapshot; subscribe(listener: () => void): () => void };
+  now?: () => number;
+};
+
+type Entry = {
+  reads: InboxReads | null;
+  /** Stored by the backend for a proved viewer (else held in memory only). */
+  persisted: boolean;
+  gateway: string | null;
+  agentId: string;
+  sessionId: string;
+  /** Opens made before the stored state arrived. */
+  pendingRead: Set<string>;
+  pendingDismissed: Set<string>;
+};
+
+function sourceOf(snapshot: NexusSnapshot): { key: string; gateway: string | null; proved: boolean } {
+  const status = snapshot.status;
+  const gateway = status?.connected === true && typeof status.gatewayUrl === "string" && status.gatewayUrl
+    ? status.gatewayUrl : null;
+  const name = status?.localOperatorName;
+  const project = status?.localOperatorProject;
+  const proved = gateway !== null && typeof name === "string" && !!name.trim() && typeof project === "string" && !!project.trim();
+  return { key: JSON.stringify([gateway, proved ? name : null, proved ? project : null, snapshot.sourceEpoch ?? 0]), gateway, proved };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
+}
+
+export class LaneInboxReads {
+  private readonly listeners = new Set<() => void>();
+  private readonly entries = new Map<string, Entry>();
+  private sourceKey: string;
+
+  constructor(private readonly deps: LaneInboxReadsDeps) {
+    this.sourceKey = sourceOf(deps.store.getSnapshot()).key;
+    deps.store.subscribe(() => {
+      const next = sourceOf(deps.store.getSnapshot()).key;
+      if (next === this.sourceKey) return;
+      // Another Gateway, operator or epoch: nothing from the last one is shown.
+      this.sourceKey = next;
+      this.entries.clear();
+      this.emit();
+    });
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  private key(agentId: string, sessionId: string): string {
+    return `${this.sourceKey}\u0000${agentId}\u0000${sessionId}`;
+  }
+
+  /** The viewer's read state for this chat, or null while unknown. */
+  get(agentId: string, sessionId: string): InboxReads | null {
+    return this.entries.get(this.key(agentId, sessionId))?.reads ?? null;
+  }
+
+  /** Ask once for this chat under the current source. */
+  ensure(agentId: string, sessionId: string): void {
+    const key = this.key(agentId, sessionId);
+    if (this.entries.has(key)) return;
+    const source = sourceOf(this.deps.store.getSnapshot());
+    const entry: Entry = {
+      reads: null, persisted: false, gateway: source.gateway, agentId, sessionId,
+      pendingRead: new Set(), pendingDismissed: new Set(),
+    };
+    this.entries.set(key, entry);
+    const local = () => {
+      entry.reads = { since: this.now(), read: new Set(entry.pendingRead), dismissed: new Set(entry.pendingDismissed) };
+      this.emit();
+    };
+    if (!source.proved || !source.gateway) {
+      local();
+      return;
+    }
+    const askedUnder = this.sourceKey;
+    void this.deps.invoke<unknown>("inbox_marks", { expectedGatewayUrl: source.gateway, agentId, sessionId })
+      .then((answer) => {
+        if (this.sourceKey !== askedUnder || this.entries.get(key) !== entry) return;
+        const value = (answer ?? {}) as Record<string, unknown>;
+        if (value.state !== "known" || !Number.isSafeInteger(value.since) || value.gatewayUrl !== source.gateway) {
+          local();
+          return;
+        }
+        entry.persisted = true;
+        const read = new Set([...stringList(value.read), ...entry.pendingRead]);
+        const dismissed = new Set([...stringList(value.dismissed), ...entry.pendingDismissed]);
+        entry.reads = { since: value.since as number, read, dismissed };
+        // Opens made while the answer was on its way are stored now.
+        if (entry.pendingRead.size) this.record(entry, [...entry.pendingRead], "read");
+        if (entry.pendingDismissed.size) this.record(entry, [...entry.pendingDismissed], "dismissed");
+        entry.pendingRead.clear();
+        entry.pendingDismissed.clear();
+        this.emit();
+      })
+      .catch(() => {
+        if (this.sourceKey !== askedUnder || this.entries.get(key) !== entry) return;
+        local();
+      });
+  }
+
+  /** The viewer opened these items. */
+  markRead(agentId: string, sessionId: string, ids: readonly string[]): void {
+    this.mark(agentId, sessionId, ids, "read");
+  }
+
+  /** The viewer dismissed a failed delivery (it is read as well). */
+  dismiss(agentId: string, sessionId: string, id: string): void {
+    this.mark(agentId, sessionId, [id], "dismissed");
+  }
+
+  private mark(agentId: string, sessionId: string, ids: readonly string[], state: "read" | "dismissed"): void {
+    const entry = this.entries.get(this.key(agentId, sessionId));
+    if (!entry) return;
+    const reads = entry.reads;
+    const fresh = ids.filter((id) => id && (state === "read"
+      ? !(reads?.read.has(id) || reads?.dismissed.has(id))
+      : !reads?.dismissed.has(id)));
+    if (!fresh.length) return;
+    if (!reads) {
+      for (const id of fresh) (state === "read" ? entry.pendingRead : entry.pendingDismissed).add(id);
+      return;
+    }
+    entry.reads = {
+      since: reads.since,
+      read: new Set([...reads.read, ...fresh]),
+      dismissed: state === "dismissed" ? new Set([...reads.dismissed, ...fresh]) : reads.dismissed,
+    };
+    if (entry.persisted) this.record(entry, fresh, state);
+    this.emit();
+  }
+
+  private record(entry: Entry, ids: string[], state: "read" | "dismissed"): void {
+    if (!entry.gateway) return;
+    for (let start = 0; start < ids.length; start += 256) {
+      void this.deps.invoke("inbox_seen", {
+        expectedGatewayUrl: entry.gateway, agentId: entry.agentId, sessionId: entry.sessionId,
+        items: ids.slice(start, start + 256), state,
+      }).catch(() => {});
+    }
+  }
+}

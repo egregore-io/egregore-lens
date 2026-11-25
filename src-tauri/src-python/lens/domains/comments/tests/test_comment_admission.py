@@ -59,7 +59,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         events.append((name, payload))
 
     for module in ("projects.crud", "projects.action_items", "projects.action_tracks",
-                   "comments.threads", "comments.capabilities"):
+                   "comments.threads", "comments.capabilities", "comments.lifecycle"):
         monkeypatch.setattr(f"lens.domains.{module}.emit_change", record)
     availability.reset_for_tests()
     capabilities.reset_for_tests()

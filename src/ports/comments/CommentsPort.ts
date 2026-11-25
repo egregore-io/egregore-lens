@@ -285,6 +285,11 @@ export type CommentThreadView = {
   entryCount: number;
   createdAt: number;
   closedAt: number | null;
+  /**
+   * Why its ticket or decision closed it ("ticket done"); absent when open or
+   * closed by hand. Such a thread never reopens: a new discussion starts instead.
+   */
+  closedReason?: string | null;
   /** File-reader comments: what it points at and where it is now. */
   location?: CommentFileLocationView | null;
 };
@@ -305,6 +310,11 @@ export type CommentThreadsPageView = {
   olderThreads: CommentCursor;
   /** The agent of the newest accepted comment send (any thread): a suggestion only. */
   lastSent?: CommentLastSentView | null;
+  /**
+   * The subject is done, dropped, decided or withdrawn: why no discussion may
+   * start on it now ("T-12 is done: reopen it to start a discussion").
+   */
+  subjectClosed?: string | null;
 };
 
 /** The agent of the newest accepted comment send: an exact identity, offered, never applied. */

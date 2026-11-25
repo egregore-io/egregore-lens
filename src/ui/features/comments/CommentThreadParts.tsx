@@ -1368,6 +1368,8 @@ export function CommentThreadCard({
   previewActions?: ReactNode;
 }) {
   const marks = useCommentMarks();
+  // "Closed (ticket done)" when its ticket or decision closed it.
+  const closedText = thread.closedReason ? `Closed (${thread.closedReason})` : "Closed";
   // Marks: the folded summary already shows the state and the count.
   const head = (
     <div className="lens-comments-thread-head">
@@ -1403,9 +1405,9 @@ export function CommentThreadCard({
                 {thread.entryCount}
               </span>
               {thread.state === "closed" && (
-                <span className="lens-comments-preview-closed" data-state="closed" title="Closed">
+                <span className="lens-comments-preview-closed" data-state="closed" title={closedText}>
                   <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" />
-                  <span className="lens-comments-sr-only">Closed</span>
+                  <span className="lens-comments-sr-only">{closedText}</span>
                 </span>
               )}
               {latest && <>
@@ -1419,7 +1421,7 @@ export function CommentThreadCard({
             </>
           ) : <>
             <span className="lens-comments-state">Discuss · {thread.entryCount}</span>
-            {thread.state === "closed" && <span className="lens-comments-state" data-state="closed">Closed</span>}
+            {thread.state === "closed" && <span className="lens-comments-state" data-state="closed">{closedText}</span>}
             {latest && <>
               <span className="lens-comments-preview-author"
                 title={latest.author.kind === "reply_door" ? replyDoorAuthorText(latest.author.label) : undefined}>
@@ -1444,7 +1446,7 @@ export function CommentThreadCard({
         <Disclosure
           className="lens-comments-fold"
           defaultOpen={false}
-          label={`${thread.alias} closed`}
+          label={thread.closedReason ? `${thread.alias} closed (${thread.closedReason})` : `${thread.alias} closed`}
           meta={commentCountLabel(thread.entryCount)}
         >
           {head}

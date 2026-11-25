@@ -1,9 +1,18 @@
-"""Read an Action Board discussion or a file comment, or append an agent's reply.
+"""Find, open and read Action Board discussions, and append an agent's reply.
 
+    python3 -I lens_thread.py list T-63                     # a ticket's discussions
+    python3 -I lens_thread.py open T-63 "Rollout plan"      # start one; prints T-63/TH-4
     python3 -I lens_thread.py history T-63/TH-1
     python3 -I lens_thread.py --home /path/to/data reply T-63/TH-1 --who bea < reply.txt
-    python3 -I lens_thread.py history D-12/TH-9     # a discussion of a decision
-    python3 -I lens_thread.py history TH-7          # a comment made in the file reader
+    python3 -I lens_thread.py list D-12                     # a decision's discussions
+    python3 -I lens_thread.py history D-12/TH-9             # a discussion of a decision
+    python3 -I lens_thread.py history TH-7                  # a comment made in the file reader
+
+``list`` prints one tab-separated line per discussion: its id, its state
+(``closed (ticket done)`` when its ticket closed it), its title, its number
+of entries, and when and by whom the last entry was written. ``open`` needs
+a title. A ticket that is done or dropped, or a decision that is decided or
+withdrawn, takes no new discussion and no reply: reopen it first.
 
 Messages carry the least they can: the entry (``id``, ``type``, ``seq``,
 ``content``), for a file comment ``at`` (``/abs/path:5-7``, ``(drifted)`` when
@@ -13,6 +22,8 @@ first: for a file comment ``path``, ``start_line``/``end_line`` (where the
 commented text is now), ``block``, ``anchor`` (the commented source lines),
 ``quote`` (the selected words) and ``drifted``; and always ``reply``. Then one
 line per entry. Older messages that carried all of this still work.
+
+Errors are one line on stderr and a non-zero exit.
 """
 from __future__ import annotations
 
@@ -23,6 +34,7 @@ import re
 import shlex
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -33,10 +45,12 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from lens.appspace import resolve_lens_data_home
+from lens.stores import comment_lifecycle as lifecycle
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
 from lens.stores.comment_threads_v2_migration import recognise_state
 
 MAX_BODY_CHARS = 8000
+MAX_TITLE_CHARS = 200
 TASK_SOURCE = "action-board"
 FILE_SOURCE = "file-reader"
 #: What a file comment's reply may echo of what it points at (never stored):
@@ -150,61 +164,191 @@ def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object]
     return location
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+#: ``T-<n>`` names a ticket, ``D-<n>`` a decision.
+_SUBJECT_REF = re.compile(r"(T|D)-([1-9][0-9]*)")
+_SUBJECTS = {"T": ("task", "action_items", "ticket"), "D": ("decision", "action_decisions", "decision")}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def lookup_subject(conn: sqlite3.Connection, ref: str) -> tuple[str, str, str | None]:
+    """``(kind, id, project_id)`` of the ticket or decision ``ref`` names."""
+    match = _SUBJECT_REF.fullmatch(ref)
+    if not match:
+        raise ValueError(f"Name a ticket or decision, like T-12 or D-3, not {ref!r}.")
+    kind, table, noun = _SUBJECTS[match.group(1)]
+    row = conn.execute(f"SELECT id, project_id FROM {table} WHERE ref_number = ?", (match.group(2),)).fetchone()
+    if row is None:
+        raise ValueError(f"Unknown {noun} {ref}.")
+    return kind, str(row[0]), None if row[1] is None else str(row[1])
+
+
+def subject_json(kind: str, key: str) -> str:
+    """The stored subject, exactly as Lens encodes it (``subjects.Subject.json``)."""
+    value = {"kind": kind, "v": 1, ("taskId" if kind == "task" else "decisionId"): key}
+    return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+
+
+def _when(seconds: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def _require_v2(conn: sqlite3.Connection) -> None:
+    if recognise_state(conn).state != "v2":
+        raise ValueError("Action Board comment store unavailable.")
+
+
+# ---------------------------------------------------------------------------
+# Verbs: each takes the open connection (inside its transaction), the parsed
+# arguments and the data home. ``VERBS`` names whether a verb writes.
+# ---------------------------------------------------------------------------
+
+def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -> int:
+    thread = lookup_thread(conn, args.id)
+    if thread is None:
+        raise ValueError("Unknown Action Board thread.")
+    thread_id, subject_type = thread
+    location = file_location(conn, thread_id) if subject_type == "file" else None
+    # First line: the whole context and the reply command; then the entries,
+    # each as small as a delivered message.
+    print(json.dumps({"thread": args.id, "type": subject_type, **(location or {}),
+                      "reply": commands(args.id, home)["reply"]},
+                     ensure_ascii=False, separators=(",", ":")))
+    rows = conn.execute(
+        """SELECT number - 1, author_id, body FROM comment_entries
+           WHERE thread_id = ? ORDER BY number""", (thread_id,),
+    )
+    for seq, speaker, content in rows:
+        print(encode_message(args.id, subject_type, seq, content, speaker=speaker, location=location))
+    return 0
+
+
+def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -> int:
+    _require_v2(conn)
+    thread = lookup_thread(conn, args.id)
+    if thread is None:
+        if _SUBJECT_REF.fullmatch(args.id):
+            raise ValueError(f"Name a discussion, like {args.id}/TH-1; list them with: list {args.id}")
+        raise ValueError("Unknown Action Board thread.")
+    thread_id, _subject_type = thread
+    state, kind, key = conn.execute(
+        "SELECT state, subject_kind, subject_key FROM comment_threads WHERE id = ?", (thread_id,)
+    ).fetchone()
+    if state != "open":
+        raise ValueError(lifecycle.closed_thread_message(args.id, lifecycle.closure_reason(conn, thread_id)))
+    ref, word = lifecycle.subject_terminal(conn, str(kind), str(key))
+    if word is not None:
+        # Lens closes these when it next starts; the rule holds before that too.
+        raise ValueError(f"{ref or args.id} is {word}: its discussions are closed")
+    if not append_agent_reply(conn, thread_id, args.who, args.who, args.body, provider_id=SCRIPT_PROVIDER_ID):
+        raise ValueError("Could not append the Action Board reply.")
+    print(f"Replied on {args.id}.")
+    return 0
+
+
+def verb_list(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -> int:
+    kind, key, _project = lookup_subject(conn, args.id)
+    rows = conn.execute(
+        """
+        SELECT t.id, t.ref_number, t.state, t.title,
+               (SELECT COUNT(*) FROM comment_entries e WHERE e.thread_id = t.id),
+               (SELECT e.created_at FROM comment_entries e WHERE e.thread_id = t.id ORDER BY e.number DESC LIMIT 1),
+               (SELECT e.author_label FROM comment_entries e WHERE e.thread_id = t.id ORDER BY e.number DESC LIMIT 1)
+        FROM comment_threads t WHERE t.subject_kind = ? AND t.subject_key = ? ORDER BY t.ref_number
+        """,
+        (kind, key),
+    ).fetchall()
+    if not rows:
+        print(f"No discussions on {args.id}.")
+        return 0
+    for thread_id, number, state, title, count, last_at, last_by in rows:
+        if state == "closed":
+            reason = lifecycle.closure_reason(conn, str(thread_id))
+            state = f"closed ({reason})" if reason else "closed"
+        entries = "1 entry" if count == 1 else f"{count} entries"
+        last = "no entries" if last_at is None else f"last {_when(float(last_at))} by {last_by}"
+        print("\t".join((f"{args.id}/TH-{int(number)}", str(state), title or "(untitled)", entries, last)))
+    return 0
+
+
+def verb_open(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -> int:
+    _require_v2(conn)
+    kind, key, project_id = lookup_subject(conn, args.id)
+    _thread_id, number = lifecycle.insert_thread(
+        conn, subject_kind=kind, subject_version=1, subject_key=key, subject_json=subject_json(kind, key),
+        project_id=project_id, title=args.title, now=time.time(),
+    )
+    print(f"{args.id}/TH-{number}")
+    return 0
+
+
+#: verb -> (handler, writes). A new verb is one function and one row here.
+VERBS = {
+    "history": (verb_history, False),
+    "list": (verb_list, False),
+    "open": (verb_open, True),
+    "reply": (verb_reply, True),
+}
+
+
+class _Parser(argparse.ArgumentParser):
+    """Usage errors are one line too."""
+
+    def error(self, message: str):  # type: ignore[override]
+        self.exit(2, f"{self.prog}: {message}\n")
+
+
+def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
+    parser = _Parser(prog="lens_thread.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--home", type=Path, help="Lens data home")
     parser.add_argument("--who", help="replying agent (default: NEXUS_NAME)")
-    parser.add_argument("command", choices=("history", "reply"))
-    parser.add_argument("id")
-    parser.add_argument("text", nargs="?", help="reply text (default: UTF-8 stdin)")
-    args = parser.parse_intermixed_args()
-    replying = args.command == "reply"
-    if not replying and (args.text is not None or args.who is not None):
-        parser.error("text and --who are for reply only")
+    parser.add_argument("command", choices=tuple(VERBS))
+    parser.add_argument("id", help="T-n or D-n (list, open); T-n/TH-m, D-n/TH-m or TH-m (history, reply)")
+    parser.add_argument("text", nargs="?", help="reply text (default: UTF-8 stdin); the title for open")
+    args = parser.parse_intermixed_args(argv)
+    if args.command != "reply" and args.who is not None:
+        parser.error("--who is for reply only")
+    if args.command not in ("reply", "open") and args.text is not None:
+        parser.error(f"{args.command} takes no text")
+    return args, parser
+
+
+def _prepare(args: argparse.Namespace, parser: _Parser) -> None:
+    """Validate a write's input before the writer lock is taken."""
+    if args.command == "reply":
+        who = (args.who if args.who is not None else os.environ.get("NEXUS_NAME", "")).strip()
+        if not who or len(who) > 120 or _CONTROL.search(who):
+            raise ValueError("Provide an agent name with --who or NEXUS_NAME.")
+        # Collect stdin before taking the same writer lock Lens uses.
+        body = args.text
+        if body is None:
+            body = sys.stdin.buffer.read(4 * MAX_BODY_CHARS + 1).decode("utf-8")
+        if not body.strip() or len(body) > MAX_BODY_CHARS or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", body):
+            raise ValueError("Reply text must be 1 to 8000 characters of nonblank plain text.")
+        args.who, args.body = who, body
+    elif args.command == "open":
+        title = (args.text or "").strip()
+        if not title:
+            parser.error('open needs a title, e.g. open T-12 "Rollout plan"')
+        if len(title) > MAX_TITLE_CHARS or _CONTROL.search(title):
+            raise ValueError(f"The title must be one line of at most {MAX_TITLE_CHARS} characters.")
+        args.title = title
+
+
+def main(argv: list[str] | None = None) -> int:
+    args, parser = _parse(argv)
+    handler, writes = VERBS[args.command]
     try:
-        if replying:
-            who = (args.who if args.who is not None else os.environ.get("NEXUS_NAME", "")).strip()
-            if not who or len(who) > 120 or re.search(r"[\x00-\x1f\x7f-\x9f]", who):
-                raise ValueError("Provide an agent name with --who or NEXUS_NAME.")
-            # Collect stdin before taking the same writer lock Lens uses.
-            body = args.text
-            if body is None:
-                body = sys.stdin.buffer.read(4 * MAX_BODY_CHARS + 1).decode("utf-8")
-            if not body.strip() or len(body) > MAX_BODY_CHARS or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", body):
-                raise ValueError("Reply text must be 1 to 8000 characters of nonblank plain text.")
-        path = (args.home or resolve_lens_data_home()).expanduser() / "cache" / "ui-cache.sqlite3"
-        uri = path.absolute().as_uri() + ("?mode=rw" if replying else "?mode=ro")
+        _prepare(args, parser)
+        home = (args.home or resolve_lens_data_home()).expanduser()
+        path = home / "cache" / "ui-cache.sqlite3"
+        uri = path.absolute().as_uri() + ("?mode=rw" if writes else "?mode=ro")
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn, conn:
             # Match projects.action_items._write_transaction; lock before resolving refs/number.
-            conn.execute("BEGIN IMMEDIATE" if replying else "BEGIN")
-            if replying and recognise_state(conn).state != "v2":
-                raise ValueError("Action Board comment store unavailable.")
-            thread = lookup_thread(conn, args.id)
-            if thread is None:
-                raise ValueError("Unknown Action Board thread.")
-            thread_id, subject_type = thread
-            if not replying:
-                location = file_location(conn, thread_id) if subject_type == "file" else None
-                # First line: the whole context and the reply command; then
-                # the entries, each as small as a delivered message.
-                home = (args.home or resolve_lens_data_home()).expanduser()
-                print(json.dumps({"thread": args.id, "type": subject_type, **(location or {}),
-                                  "reply": commands(args.id, home)["reply"]},
-                                 ensure_ascii=False, separators=(",", ":")))
-                rows = conn.execute(
-                    """SELECT number - 1, author_id, body FROM comment_entries
-                       WHERE thread_id = ? ORDER BY number""", (thread_id,),
-                )
-                for seq, speaker, content in rows:
-                    print(encode_message(args.id, subject_type, seq, content, speaker=speaker, location=location))
-                return 0
-            state, = conn.execute("SELECT state FROM comment_threads WHERE id = ?", (thread_id,)).fetchone()
-            if state != "open":
-                raise ValueError("Action Board thread is closed.")
-            if not append_agent_reply(conn, thread_id, who, who, body, provider_id=SCRIPT_PROVIDER_ID):
-                raise ValueError("Could not append the Action Board reply.")
-        print(f"Replied on {args.id}.")
-        return 0
+            conn.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
+            return handler(conn, args, home)
+    except lifecycle.SubjectClosed as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except (sqlite3.Error, OSError, UnicodeError, RuntimeError, KeyError, TypeError):
         print("Could not access the Action Board discussion or reply text.", file=sys.stderr)
         return 1

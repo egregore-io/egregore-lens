@@ -209,6 +209,11 @@ export type CommentPanelState = {
   openingThread: boolean;
   /** The agent of the newest accepted comment send (any thread): a suggestion only. */
   lastSent: CommentLastSentView | null;
+  /**
+   * The subject is done, dropped, decided or withdrawn (as of the last read):
+   * why no discussion may start or reopen on it now.
+   */
+  subjectClosed: string | null;
 };
 
 export type CommentWriteResult =
@@ -307,6 +312,7 @@ function initialState(identity: string, port: CommentsPort | null): CommentPanel
     newThreadError: null,
     openingThread: false,
     lastSent: null,
+    subjectClosed: null,
   };
 }
 
@@ -775,6 +781,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
               olderThreads: result.olderThreads,
               threads,
               lastSent: result.lastSent ?? null,
+              subjectClosed: result.subjectClosed ?? null,
             };
           });
           // Same synchronous step as the adoption: nothing can run between.

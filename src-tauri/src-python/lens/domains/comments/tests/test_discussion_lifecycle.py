@@ -1,0 +1,293 @@
+"""Discussions follow their subject's lifecycle (Earl 2026-11-25).
+
+A ticket that is done or dropped (a decision decided or withdrawn) closes
+every open discussion on it in the same write; a closed discussion is
+readable and takes nothing new; nothing new opens on a terminal subject;
+reopening the subject revives nothing; a one-time catch-up closes what was
+already terminal before these rules.
+"""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from typing import Any
+
+import pytest
+
+from lens.domains.comments.tests.test_comment_admission import (
+    _FakeHandle,
+    append,
+    open_thread,
+    project,
+    run,
+    store,  # noqa: F401  (fixture)
+    task,
+)
+from lens.domains.comments.tests.test_comment_threads import _entries, _reopen
+from lens.domains.comments.tests.test_decision_threads import decision, list_threads, open_decision_thread
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.action_columns.emit_change", lambda *a, **k: None)
+
+
+def move(task_id: str, status: str) -> Any:
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    return run(action_item_update_impl(ActionItemUpdateArgs(id=task_id, patch={"status": status}), _FakeHandle()))
+
+
+def threads_of(subject: dict[str, Any]) -> dict[str, Any]:
+    return {page.thread.id: page.thread for page in list_threads(subject=subject).threads}
+
+
+def task_subject(task_id: str) -> dict[str, Any]:
+    return {"kind": "task", "v": 1, "taskId": task_id}
+
+
+def decision_subject(decision_id: str) -> dict[str, Any]:
+    return {"kind": "decision", "v": 1, "decisionId": decision_id}
+
+
+def closures(db: Any) -> dict[str, tuple[Any, ...]]:
+    with closing(sqlite3.connect(db)) as conn:
+        return {row[0]: row[1:] for row in conn.execute(
+            "SELECT thread_id, reason, cause, subject_ref FROM comment_thread_closures")}
+
+
+def thread_events(store: dict[str, Any]) -> list[tuple[str | None, str]]:
+    return [(p.get("threadId"), p["change"]) for name, p in store["events"] if name == "comment_threads_changed"]
+
+
+# ---------------------------------------------------------------------------
+# Rule 1: entering a terminal state closes every open discussion, same write
+# ---------------------------------------------------------------------------
+
+def test_a_task_moved_to_done_closes_both_open_discussions_with_a_reason(store) -> None:
+    work = task()
+    first, second = open_thread(work.id), open_thread(work.id)
+    append(first.id, "Status?")
+    store["events"].clear()
+    move(work.id, "done")
+    shown = threads_of(task_subject(work.id))
+    assert {shown[t.id].state for t in (first, second)} == {"closed"}
+    assert all(shown[t.id].closed_at is not None for t in (first, second))
+    assert {shown[t.id].closed_reason for t in (first, second)} == {"ticket done"}
+    assert closures(store["db"]) == {
+        first.id: ("ticket done", "subject", work.ref), second.id: ("ticket done", "subject", work.ref),
+    }
+    # Each closed discussion and the subject itself are announced after commit.
+    changes = thread_events(store)
+    assert (first.id, "closed") in changes and (second.id, "closed") in changes
+    assert (None, "subject_state") in changes
+
+
+def test_cancelled_and_custom_dropped_or_done_columns_close_discussions_too(store) -> None:
+    from lens.domains.projects.action_columns import action_column_create_impl
+    from lens.schemas import ActionColumnCreateArgs
+
+    owner = project()
+    cancelled, wont, shipped = (task(owner.id, title) for title in ("A", "B", "C"))
+    threads = {item.id: open_thread(item.id) for item in (cancelled, wont, shipped)}
+    columns = run(action_column_create_impl(
+        ActionColumnCreateArgs(project_scope=owner.id, name="Won't do", kind="dropped"), _FakeHandle()))
+    wont_id = next(c.id for c in columns.columns if c.name == "Won't do")
+    columns = run(action_column_create_impl(
+        ActionColumnCreateArgs(project_scope=owner.id, name="Shipped", kind="done"), _FakeHandle()))
+    shipped_id = next(c.id for c in columns.columns if c.name == "Shipped")
+    move(cancelled.id, "cancelled")
+    move(wont.id, wont_id)
+    move(shipped.id, shipped_id)
+    reasons = {item.id: threads_of(task_subject(item.id))[threads[item.id].id].closed_reason
+               for item in (cancelled, wont, shipped)}
+    assert reasons == {cancelled.id: "ticket cancelled", wont.id: "ticket cancelled", shipped.id: "ticket done"}
+
+
+def test_re_kinding_or_deleting_a_column_into_done_closes_its_tickets_discussions(store) -> None:
+    from lens.domains.projects.action_columns import (
+        action_column_create_impl,
+        action_column_delete_impl,
+        action_column_update_impl,
+    )
+    from lens.schemas import ActionColumnCreateArgs, ActionColumnDeleteArgs, ActionColumnUpdateArgs
+
+    owner = project()
+    columns = run(action_column_create_impl(
+        ActionColumnCreateArgs(project_scope=owner.id, name="Parked", kind="waiting"), _FakeHandle()))
+    parked = next(c.id for c in columns.columns if c.name == "Parked")
+    rekinded, deleted = task(owner.id, "A"), task(owner.id, "B")
+    move(rekinded.id, parked)
+    first = open_thread(rekinded.id)
+    run(action_column_update_impl(
+        ActionColumnUpdateArgs(project_scope=owner.id, id=parked, kind="done"), _FakeHandle()))
+    assert threads_of(task_subject(rekinded.id))[first.id].state == "closed"
+    move(deleted.id, "in_review")
+    second = open_thread(deleted.id)
+    run(action_column_delete_impl(
+        ActionColumnDeleteArgs(project_scope=owner.id, id="in_review", destination_id="done"), _FakeHandle()))
+    assert threads_of(task_subject(deleted.id))[second.id].state == "closed"
+
+
+def test_moves_between_open_columns_close_nothing(store) -> None:
+    work = task()
+    thread = open_thread(work.id)
+    for status in ("in_progress", "in_review", "blocked", "todo"):
+        move(work.id, status)
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"
+    assert closures(store["db"]) == {}
+
+
+def test_a_decision_decided_or_withdrawn_closes_its_discussions(store) -> None:
+    from lens.domains.projects.action_decisions import action_decision_answer_impl, action_decision_withdraw_impl
+    from lens.schemas import ActionDecisionAnswerArgs, ActionDecisionWithdrawArgs
+
+    decided, withdrawn = decision(title="Pick a database"), decision(title="Pick a queue")
+    first, second = open_decision_thread(decided.id), open_decision_thread(withdrawn.id)
+    run(action_decision_answer_impl(ActionDecisionAnswerArgs(
+        id=decided.id, expected_revision=decided.revision, via="change", text="Postgres"), _FakeHandle()))
+    run(action_decision_withdraw_impl(ActionDecisionWithdrawArgs(
+        id=withdrawn.id, expected_revision=withdrawn.revision), _FakeHandle()))
+    assert threads_of(decision_subject(decided.id))[first.id].closed_reason == "decision decided"
+    assert threads_of(decision_subject(withdrawn.id))[second.id].closed_reason == "decision withdrawn"
+
+
+# ---------------------------------------------------------------------------
+# Rules 2-4: closed stays readable; nothing new on a terminal subject; no revival
+# ---------------------------------------------------------------------------
+
+def test_a_closed_discussion_stays_readable_and_refuses_new_entries_naming_the_reason(store) -> None:
+    work = task()
+    thread = open_thread(work.id)
+    append(thread.id, "Kept")
+    move(work.id, "done")
+    assert [e.body for e in _entries(thread.id).entries] == ["Kept"]
+    with pytest.raises(RuntimeError, match=r"is closed \(ticket done\)"):
+        append(thread.id, "Late")
+    assert [e.body for e in _entries(thread.id).entries] == ["Kept"]
+
+
+def test_no_new_or_reopened_discussion_on_a_done_task(store) -> None:
+    work = task()
+    thread = open_thread(work.id)
+    move(work.id, "done")
+    with pytest.raises(RuntimeError, match=rf"^{work.ref} is done: reopen it to start a discussion$"):
+        open_thread(work.id)
+    with pytest.raises(RuntimeError, match=rf"^{work.ref} is done: reopen it to start a discussion$"):
+        _reopen(thread.id)
+    listed = list_threads(subject=task_subject(work.id))
+    assert [page.thread.id for page in listed.threads] == [thread.id]
+    assert listed.subject_closed == f"{work.ref} is done: reopen it to start a discussion"
+
+
+def test_reopening_the_task_revives_nothing_and_allows_a_new_discussion(store) -> None:
+    work = task()
+    old = open_thread(work.id)
+    move(work.id, "done")
+    move(work.id, "in_progress")
+    assert threads_of(task_subject(work.id))[old.id].state == "closed"
+    with pytest.raises(RuntimeError, match="start a new discussion"):
+        _reopen(old.id)
+    fresh = open_thread(work.id)
+    listed = list_threads(subject=task_subject(work.id))
+    assert listed.subject_closed is None
+    assert {page.thread.id: page.thread.state for page in listed.threads} == {old.id: "closed", fresh.id: "open"}
+    append(fresh.id, "Back on it")
+
+
+def test_a_decided_decision_refuses_a_new_discussion_until_reopened(store) -> None:
+    from lens.domains.projects.action_decisions import action_decision_answer_impl, action_decision_reopen_impl
+    from lens.schemas import ActionDecisionAnswerArgs, ActionDecisionReopenArgs
+
+    asked = decision()
+    old = open_decision_thread(asked.id)
+    answered = run(action_decision_answer_impl(ActionDecisionAnswerArgs(
+        id=asked.id, expected_revision=asked.revision, via="change", text="Postgres"), _FakeHandle()))
+    with pytest.raises(RuntimeError, match=rf"^{asked.ref} is decided: reopen it to start a discussion$"):
+        open_decision_thread(asked.id)
+    run(action_decision_reopen_impl(ActionDecisionReopenArgs(
+        id=asked.id, expected_revision=answered.decision.revision), _FakeHandle()))
+    fresh = open_decision_thread(asked.id)
+    states = {t: s.state for t, s in threads_of(decision_subject(asked.id)).items()}
+    assert states == {old.id: "closed", fresh.id: "open"}
+
+
+def test_a_hand_closed_discussion_on_an_open_task_still_reopens(store) -> None:
+    from lens.domains.comments.tests.test_comment_threads import _close
+
+    work = task()
+    thread = open_thread(work.id)
+    _close(thread.id)
+    assert _reopen(thread.id).state == "open"
+    assert threads_of(task_subject(work.id))[thread.id].closed_reason is None
+
+
+# ---------------------------------------------------------------------------
+# Rule 5: the one-time, idempotent catch-up
+# ---------------------------------------------------------------------------
+
+def _seed_before_the_rules(db: Any) -> tuple[Any, ...]:
+    """Open discussions on subjects that became terminal before these rules
+    (written as an older Lens would have: no closure, still open)."""
+    done, live = task(title="Done before"), task(title="Still open")
+    kept = [open_thread(done.id), open_thread(done.id), open_thread(live.id)]
+    asked = decision()
+    kept.append(open_decision_thread(asked.id))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (done.id,))
+        conn.execute("UPDATE action_decisions SET state = 'withdrawn' WHERE id = ?", (asked.id,))
+        conn.execute("DELETE FROM comment_lifecycle_catch_up")
+    return done, live, asked, kept
+
+
+def test_the_catch_up_closes_already_terminal_discussions_once_and_records_the_count(store) -> None:
+    from lens.stores.comment_lifecycle import count_catch_up
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    done, live, asked, (a, b, c, d) = _seed_before_the_rules(store["db"])
+    with closing(sqlite3.connect(f"file:{store['db']}?mode=ro", uri=True)) as ro:
+        assert count_catch_up(ro) == 3
+    _connect_ui_cache_db().close()
+    with closing(sqlite3.connect(store["db"])) as conn:
+        assert conn.execute("SELECT closed_count FROM comment_lifecycle_catch_up").fetchall() == [(3,)]
+        states = dict(conn.execute("SELECT id, state FROM comment_threads").fetchall())
+    assert (states[a.id], states[b.id], states[c.id], states[d.id]) == ("closed", "closed", "open", "closed")
+    assert {k: v[:2] for k, v in closures(store["db"]).items()} == {
+        a.id: ("ticket done", "catch_up"), b.id: ("ticket done", "catch_up"), d.id: ("decision withdrawn", "catch_up"),
+    }
+    # Idempotent: later starts read one row and close nothing, even a new case.
+    with closing(sqlite3.connect(store["db"])) as conn, conn:
+        conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (live.id,))
+    _connect_ui_cache_db().close()
+    with closing(sqlite3.connect(store["db"])) as conn:
+        assert conn.execute("SELECT state FROM comment_threads WHERE id = ?", (c.id,)).fetchone() == ("open",)
+        assert conn.execute("SELECT closed_count FROM comment_lifecycle_catch_up").fetchall() == [(3,)]
+
+
+def test_a_fresh_store_records_a_catch_up_of_nothing(store) -> None:
+    from lens.stores.scaffold_cache import _connect_ui_cache_db
+
+    _connect_ui_cache_db().close()
+    with closing(sqlite3.connect(store["db"])) as conn:
+        assert conn.execute("SELECT closed_count FROM comment_lifecycle_catch_up").fetchall() == [(0,)]
+
+
+def test_file_comments_have_no_terminal_state(store) -> None:
+    from lens.stores.comment_lifecycle import subject_terminal
+
+    with closing(sqlite3.connect(store["db"])) as conn:
+        assert subject_terminal(conn, "file", "/tmp/a.md") == (None, None)
+
+
+def test_deleting_a_task_with_its_discussions_removes_their_closure_records(store) -> None:
+    from lens.domains.projects.action_items import action_item_delete_impl
+    from lens.schemas import ActionItemDeleteArgs
+
+    work = task()
+    open_thread(work.id)
+    move(work.id, "done")
+    assert len(closures(store["db"])) == 1
+    run(action_item_delete_impl(ActionItemDeleteArgs(id=work.id, delete_threads=True), _FakeHandle()))
+    assert closures(store["db"]) == {}

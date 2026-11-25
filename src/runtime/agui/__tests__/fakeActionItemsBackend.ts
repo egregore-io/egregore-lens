@@ -543,6 +543,7 @@ export function createFakeActionItemsBackend() {
     };
     decisionEvents.push(event);
     const decided = change.state === "decided";
+    const wasTerminal = comments.terminal("decision", id) !== null;
     decisions.set(id, {
       ...stored,
       state: change.state,
@@ -552,6 +553,7 @@ export function createFakeActionItemsBackend() {
       decided_at: decided ? state.clock : null,
     });
     const updated = decisionView(decisions.get(id)!);
+    comments.subjectStateChanged("decision", id, wasTerminal);
     emitFrame("action_items_changed", { ...decisionEvent(updated), change: change.change });
     return { status: "ok", decision: updated };
   }
@@ -622,7 +624,9 @@ export function createFakeActionItemsBackend() {
         if (patch.status === "done" && !patch.completedAt) patch.completedAt = state.clock;
         const item = { ...previous, ...patch, id } as PersistedActionItem;
         item.trackId = resolveUpdateTrack(command, previous, patch, item.egregoreProjectId ?? "");
+        const wasTerminal = comments.terminal("task", id) !== null;
         table.set(id, item);
+        comments.subjectStateChanged("task", id, wasTerminal);
         const previousTrack = previous.trackId ?? null;
         emitFrame("action_items_changed", {
           id,

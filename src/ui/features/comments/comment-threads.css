@@ -47,6 +47,16 @@
     margin-inline-start: auto;
   }
 
+  /* A control the subject refuses now (a done ticket): the wrapper carries
+     the hover reason, which a disabled button does not show. */
+  .lens-comments-blocked {
+    display: inline-flex;
+  }
+
+  .lens-comments-head > .lens-comments-blocked {
+    margin-inline-start: auto;
+  }
+
   .lens-comments-subject {
     display: flex;
     flex-direction: column;
@@ -928,6 +938,7 @@
   }
 
   .lens-comments-card-label {
+    white-space: nowrap;
     color: var(--lens-text-muted);
     font-size: var(--lens-text-micro);
     font-weight: 600;
@@ -936,6 +947,7 @@
   }
 
   .lens-comments-card-count {
+    white-space: nowrap;
     color: var(--lens-text-muted);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-micro);

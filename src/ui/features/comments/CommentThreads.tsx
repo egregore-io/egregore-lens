@@ -265,8 +265,12 @@ function CommentThreadsPanel({
     if (composeRequest.create) setComposingNew(local);
     else setComposingNew((current) => (current === local ? null : current));
   }, [composeRequest, local]);
+  // The subject is done, dropped, decided or withdrawn: nothing starts or
+  // reopens here (Earl 2026-11-25); its discussions stay readable.
+  const subjectClosed = state.subjectClosed;
   const showNewComposer =
     canWrite &&
+    !subjectClosed &&
     (composingNew === local || (state.phase === "ready" && !state.loadError && visibleThreads.length === 0));
   // The save-time check of a new thread: in progress, and its last refusal for this draft.
   const [checkingNew, setCheckingNew] = useState(false);
@@ -726,7 +730,19 @@ function CommentThreadsPanel({
     }
   };
 
-  const newThreadAction = canWrite && visibleThreads.length > 0 && composingNew !== local ? (
+  const newThreadAction = canWrite && subjectClosed && visibleThreads.length > 0 ? (
+    <span className="lens-comments-blocked" title={subjectClosed}>
+      <Button
+        variant="ghost"
+        size={compact ? "icon-xs" : "xs"}
+        className="lens-comments-new"
+        aria-label={`New comment thread: ${subjectClosed}`}
+        disabled
+      >
+        {compact ? <MessageSquarePlus aria-hidden="true" className="lens-comments-mark-icon" /> : "New comment thread"}
+      </Button>
+    </span>
+  ) : canWrite && visibleThreads.length > 0 && composingNew !== local ? (
     <Button
       variant="ghost"
       size={compact ? "icon-xs" : "xs"}
@@ -741,6 +757,9 @@ function CommentThreadsPanel({
       {compact ? <MessageSquarePlus aria-hidden="true" className="lens-comments-mark-icon" /> : "New comment thread"}
     </Button>
   ) : null;
+  /** Why a closed thread cannot reopen: its subject is closed now, or closed it for good. */
+  const reopenBlocked = (thread: CommentThreadView): string | null =>
+    subjectClosed ?? (thread.closedReason ? `Closed (${thread.closedReason}): start a new discussion` : null);
   const renderThread = (entry: CommentThreadState, index: number) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
@@ -774,6 +793,13 @@ function CommentThreadsPanel({
         >
           {compact ? <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" /> : "Close"}
         </Button>
+      ) : reopenBlocked(thread) ? (
+        <span className="lens-comments-blocked" title={reopenBlocked(thread) ?? undefined}>
+          <Button variant="ghost" size="xs" disabled
+            aria-label={`Reopen comment thread ${thread.alias}: ${reopenBlocked(thread)}`}>
+            Reopen
+          </Button>
+        </span>
       ) : (
         <Button
           variant="ghost"
@@ -921,7 +947,7 @@ function CommentThreadsPanel({
             title="Close comment thread" onClick={() => void threads.closeThread(thread.id)}>
             <CircleCheck aria-hidden="true" className="lens-comments-mark-icon" />
           </Button>
-        ) : (
+        ) : reopenBlocked(thread) ? null : (
           <Button variant="ghost" size="xs" disabled={entry.busy !== null} aria-label="Reopen comment thread"
             title="Reopen comment thread" onClick={() => {
               void threads.reopenThread(thread.id).then((ok) => {
@@ -958,7 +984,10 @@ function CommentThreadsPanel({
               <span className="lens-comments-card-label">Discussion</span>
               <span className="lens-comments-card-count" title={`Comment thread ${thread.alias}`}>{thread.alias}</span>
               <span className="lens-comments-card-count" title={commentCountLabel(thread.entryCount)}>{thread.entryCount}</span>
-              {open ? null : <span className="lens-comments-card-count" data-state="closed">Closed</span>}
+              {open ? null : (
+                <span className="lens-comments-card-count" data-state="closed"
+                  title={reopenBlocked(thread) ?? undefined}>Closed</span>
+              )}
               <span className="lens-comments-card-actions">
                 {threadAction}
                 {newThreadAction}
@@ -1080,8 +1109,10 @@ function CommentThreadsPanel({
         {state.phase === "loading" && !visibleThreads.length ? (
           <p className="lens-comments-empty" role="status">Loading comments</p>
         ) : null}
-        {state.phase === "ready" && !visibleThreads.length && !state.loadError && !canWrite && !storeRefused ? (
-          <p className="lens-comments-empty">No comments.</p>
+        {state.phase === "ready" && !visibleThreads.length && !state.loadError && (!canWrite || subjectClosed) && !storeRefused && !tight ? (
+          <p className="lens-comments-empty" title={subjectClosed ?? undefined}>
+            {subjectClosed ? "No discussion." : "No comments."}
+          </p>
         ) : null}
       </section>
     );
@@ -1160,8 +1191,8 @@ function CommentThreadsPanel({
           Loading comments
         </p>
       ) : null}
-      {state.phase === "ready" && !visibleThreads.length && !state.loadError && !canWrite && !storeRefused ? (
-        <p className="lens-comments-empty">No comments.</p>
+      {state.phase === "ready" && !visibleThreads.length && !state.loadError && (!canWrite || subjectClosed) && !storeRefused ? (
+        <p className="lens-comments-empty">{subjectClosed ?? "No comments."}</p>
       ) : null}
       {!compact && visibleThreads.length ? (
         <ol className="lens-comments-threads">{visibleThreads.map(renderThread)}</ol>

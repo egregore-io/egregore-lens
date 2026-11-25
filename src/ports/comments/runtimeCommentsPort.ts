@@ -218,6 +218,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           threads: result.threads.map(threadPageView),
           olderThreads: result.threads_before,
           lastSent: lastSentView(result.last_sent),
+          subjectClosed: result.subject_closed ?? null,
         };
       }),
     listEntries: (threadId, options = {}) =>
@@ -411,6 +412,7 @@ function threadView(thread: CommentThread): CommentThreadView {
     entryCount: typeof thread.entry_count === "number" ? thread.entry_count : 0,
     createdAt: thread.created_at,
     closedAt: thread.closed_at ?? null,
+    closedReason: thread.state === "closed" ? thread.closed_reason ?? null : null,
   };
   const location = thread.subject_kind === "file" ? fileLocationView(thread) : null;
   return location ? { ...view, location } : view;

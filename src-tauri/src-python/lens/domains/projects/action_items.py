@@ -26,6 +26,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
 from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.domains.comments import lifecycle
 from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
 from lens.stores.ref_counters import allocate_ref_number
 from lens.schemas import (
@@ -623,8 +624,13 @@ async def action_item_update_impl(
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         parent_report = _parent_after_update(conn, previous, patch, item)
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
+        was_terminal = lifecycle.is_terminal(conn, "task", action_id)
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
+        # Done or dropped closes the ticket's open discussions in this write.
+        closed = lifecycle.Closed()
+        lifecycle.close_for_subject(conn, "task", action_id, was_terminal, closed)
+    lifecycle.announce(app_handle, closed)
     emit_change(
         app_handle,
         "action_items_changed",

@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
+from lens.domains.comments import lifecycle
 from lens.domains.projects._helpers import _project_ms, _validate_project_id
 from lens.domains.projects.action_board_rules import (
     entity_id,
@@ -391,6 +392,7 @@ def _transition(
             if current.revision != expected:
                 raise _Conflict(current)
             change = decide(current)
+            was_terminal = lifecycle.is_terminal(conn, "decision", decision_id)
             revision = current.revision + 1
             (number,) = conn.execute(
                 "SELECT COALESCE(MAX(number), 0) + 1 FROM action_decision_events WHERE decision_id = ?",
@@ -420,8 +422,12 @@ def _transition(
             if updated_rows != 1:
                 raise RuntimeError(f"action decision changed during its write: {decision_id}")
             updated = _decision_from_row(_read_row(conn, decision_id))
+            # Decided or withdrawn closes the decision's open discussions in this write.
+            closed = lifecycle.Closed()
+            lifecycle.close_for_subject(conn, "decision", decision_id, was_terminal, closed)
     except _Conflict as conflict:
         return ActionDecisionWriteResult(status="conflict", decision=conflict.decision)
+    lifecycle.announce(app_handle, closed)
     emit_change(app_handle, _CHANGE_CHANNEL, _change_event(change.change, updated))
     return ActionDecisionWriteResult(status="ok", decision=updated)
 

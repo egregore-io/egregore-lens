@@ -65,4 +65,29 @@ describe("List view sections", () => {
     fireEvent.click(screen.getByRole("button", { name: "Fold Todo" }));
     expect(screen.queryByText("First todo")).toBeNull();
   });
+
+  it.each(["[]", "null", "123", "\"oops\"", "{bad json"])("heals a stored value of %s on the first fold and remembers it", (stored) => {
+    window.localStorage.setItem("lens.action-board.list-folded.v1", stored);
+    const first = render(list());
+    expect(screen.getByText("First todo")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Fold Todo" }));
+    first.unmount();
+    render(list());
+    expect(screen.queryByText("First todo")).toBeNull();
+  });
+
+  it("never shows one board's folds on another, not even on the render that switches boards", () => {
+    const view = render(list("p1"));
+    fireEvent.click(screen.getByRole("button", { name: "Fold Todo" }));
+    const seen: boolean[] = [];
+    const Spy = () => {
+      seen.push(document.querySelector('[aria-label="Unfold Todo"]') !== null);
+      return null;
+    };
+    view.rerender(<>{list("p2")}<Spy /></>);
+    expect(screen.getByRole("button", { name: "Fold Todo" })).toBeTruthy();
+    expect(screen.getByText("First todo")).toBeTruthy();
+    view.rerender(list("p1"));
+    expect(screen.getByRole("button", { name: "Unfold Todo" })).toBeTruthy();
+  });
 });

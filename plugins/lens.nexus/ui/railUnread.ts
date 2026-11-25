@@ -139,7 +139,9 @@ export class RailUnreadTracker {
   /** The last list signal acted on: thread lastAt / revision, agent presence. */
   private readonly signals = new Map<string, string>();
   private readonly pending = new Set<string>();
-  private readonly pendingSeen = new Map<string, { anchor: RailSeenAnchor; source: string; gateway: string }>();
+  private readonly pendingSeen = new Map<string, {
+    anchor: RailSeenAnchor | null; atHead: boolean; conversation: RailConversation; source: string; gateway: string;
+  }>();
   private readonly agentTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private seenTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,13 +239,39 @@ export class RailUnreadTracker {
   seen(gatewayUrl: string, anchor: RailSeenAnchor): void {
     const source = this.source;
     if (this.disposed || !source || source.gateway !== gatewayUrl) return;
-    const key = railConversationKey(anchorConversation(anchor));
+    const conversation = anchorConversation(anchor);
+    const key = railConversationKey(conversation);
     const previous = this.pendingSeen.get(key);
+    const same = previous && previous.source === source.key ? previous : undefined;
     this.pendingSeen.set(key, {
-      anchor: previous && previous.source === source.key ? newerAnchor(previous.anchor, anchor) : anchor,
+      anchor: newerAnchor(same?.anchor ?? undefined, anchor),
+      atHead: same?.atHead ?? false,
+      conversation,
       source: source.key,
       gateway: gatewayUrl,
     });
+    this.afterSeen(key);
+  }
+
+  /** The operator left a live agent chat: record its saved-history head as
+   * seen (the backend reads it), since saved history lags the live stream
+   * that already showed the agent's text. */
+  seenAtHead(gatewayUrl: string, conversation: RailConversation): void {
+    const source = this.source;
+    if (this.disposed || !source || source.gateway !== gatewayUrl || conversation.kind !== "agent") return;
+    const key = railConversationKey(conversation);
+    const previous = this.pendingSeen.get(key);
+    this.pendingSeen.set(key, {
+      anchor: previous && previous.source === source.key ? previous.anchor : null,
+      atHead: true,
+      conversation,
+      source: source.key,
+      gateway: gatewayUrl,
+    });
+    this.afterSeen(key);
+  }
+
+  private afterSeen(key: string): void {
     this.bumpSeen(key);
     if (this.marks.delete(key)) this.emit();
     if (this.seenTimer === null) {
@@ -419,11 +447,15 @@ export class RailUnreadTracker {
   private async flushSeen(): Promise<void> {
     const batch = [...this.pendingSeen.values()];
     this.pendingSeen.clear();
-    for (const { anchor, source, gateway } of batch) {
+    for (const { anchor, atHead, conversation, source, gateway } of batch) {
       // Captured under another Gateway, operator or epoch: record nothing.
       if (this.disposed || this.source?.key !== source) continue;
+      const args = atHead && conversation.kind === "agent"
+        ? { kind: "agent", agentId: conversation.agentId, sessionId: conversation.sessionId, atHead: true }
+        : anchor ? anchorArgs(anchor) : null;
+      if (!args) continue;
       try {
-        await this.deps.invoke("rail_seen", { expectedGatewayUrl: gateway, ...anchorArgs(anchor) });
+        await this.deps.invoke("rail_seen", { expectedGatewayUrl: gateway, ...args });
       } catch {
         // Not recorded: the next check reports what the backend knows.
       }

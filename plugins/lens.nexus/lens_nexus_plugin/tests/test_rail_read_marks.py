@@ -367,7 +367,6 @@ def test_read_state_survives_a_restart(monkeypatch, tmp_path):
 
 def test_another_operator_or_gateway_never_shares_read_state(monkeypatch, tmp_path):
     mine, _state, _requests = _backend(monkeypatch, tmp_path)
-    _seen_thread(mine, "Nexus", 7)
     _seen_thread(mine, "Nexus", 4)
     assert _marks(mine)[0]["count"] == 3
     # Ray, and the same name on Gateway B, start from their own baseline.
@@ -387,12 +386,8 @@ def test_an_unproved_operator_sees_no_mark_and_records_nothing(monkeypatch, tmp_
     assert result.recorded is False
     assert _marks(backend)[0]["state"] == "unknown"
     assert not any("/history" in request.url.path for request in requests)
-    db = sqlite3.connect(tmp_path / "rail-read-marks.sqlite3")
-    try:
-        assert db.execute("SELECT count(*) FROM read_marks").fetchone()[0] == 0
-        assert db.execute("SELECT count(*) FROM read_viewers").fetchone()[0] == 0
-    finally:
-        db.close()
+    # Not even a first sight is recorded for an unproved operator.
+    assert not (tmp_path / "rail-read-marks.sqlite3").exists()
 
 
 def test_a_foreign_gateway_reads_nothing_and_records_nothing(monkeypatch, tmp_path):

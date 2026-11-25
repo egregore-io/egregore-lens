@@ -14,11 +14,17 @@ from that anchor and one bounded Gateway read, never guessed:
 - an agent's chat is a dot only: saved history keeps text in chunks, so no
   message count exists, and only the agent's own text output counts (the
   operator's prompts and bus deliveries are input, never unread);
-- with no anchor at all (never opened in Lens), no mark: Lens does not know
-  what the operator has read.
+- the first time the rail learns of a conversation for a viewer, it keeps a
+  BASELINE anchor: the conversation's newest message (an agent's chat: its
+  saved-history head), so what arrives after it is unread. A channel whose
+  whole newest page is later than the viewer's first sight (created since)
+  is unread from its first message (the ``origin`` anchor). A baseline is
+  stored as such (``source = 'baseline'``), only where no anchor exists, and
+  is not a read by the operator; opening the conversation replaces it.
 
 Bounded: at most ``READ_MARK_CAPACITY`` conversations per viewer, the
-least recently seen dropped first. Never exposes the viewer key.
+least recently seen dropped first, and ``VIEWER_CAPACITY`` viewers, the
+oldest dropped with their marks. Never exposes the viewer key.
 """
 
 from __future__ import annotations
@@ -35,6 +41,12 @@ from lens_nexus.config import normalize_gateway_url
 
 #: Conversations remembered per viewer (Gateway and operator); oldest go first.
 READ_MARK_CAPACITY = 256
+
+#: Viewers (Gateway and operator pairs) remembered; the oldest go first, with their marks.
+VIEWER_CAPACITY = 64
+
+#: Before the first message: everything in the conversation is after it.
+ORIGIN = {"origin": True}
 
 #: Messages read from a channel to place its anchor (the newest page).
 THREAD_PAGE_LIMIT = 50
@@ -69,6 +81,8 @@ def agent_key(agent_id: str, session_id: str) -> str:
 
 
 def _thread_anchor(anchor: Any) -> dict | None:
+    if anchor == ORIGIN:
+        return ORIGIN
     if (isinstance(anchor, dict) and set(anchor) == {"messageId", "when"}
             and isinstance(anchor["messageId"], str) and anchor["messageId"]
             and type(anchor["when"]) is int and anchor["when"] > 0):
@@ -77,6 +91,8 @@ def _thread_anchor(anchor: Any) -> dict | None:
 
 
 def _agent_anchor(anchor: Any) -> dict | None:
+    if anchor == ORIGIN:
+        return ORIGIN
     if (isinstance(anchor, dict) and set(anchor) == {"rootId", "revision"}
             and isinstance(anchor["rootId"], str) and anchor["rootId"]
             and type(anchor["revision"]) is int and anchor["revision"] >= 0):
@@ -86,8 +102,10 @@ def _agent_anchor(anchor: Any) -> dict | None:
 
 def _newer(kind: str, stored: dict | None, offered: dict) -> dict:
     """The anchor to keep: a late or older mark never moves it back."""
-    if stored is None:
+    if stored is None or stored == ORIGIN:
         return offered
+    if offered == ORIGIN:
+        return stored
     if kind == "thread":
         return offered if (offered["when"], offered["messageId"]) >= (stored["when"], stored["messageId"]) else stored
     if offered["rootId"] != stored["rootId"]:
@@ -116,9 +134,13 @@ class ReadMarks:
                 viewer TEXT NOT NULL, conversation TEXT NOT NULL,
                 kind TEXT NOT NULL CHECK (kind IN ('thread', 'agent')),
                 anchor TEXT NOT NULL, seen INTEGER NOT NULL,
+                source TEXT NOT NULL CHECK (source IN ('seen', 'baseline')),
                 PRIMARY KEY(viewer, conversation))""")
             connection.execute("""CREATE INDEX IF NOT EXISTS read_marks_age
                 ON read_marks(viewer, seen)""")
+            # When the rail first saw each viewer: what is newer is new to them.
+            connection.execute("""CREATE TABLE IF NOT EXISTS read_viewers (
+                viewer TEXT PRIMARY KEY, since INTEGER NOT NULL)""")
             connection.execute("BEGIN IMMEDIATE")
             yield connection
             connection.commit()
@@ -134,6 +156,35 @@ class ReadMarks:
         the write transaction, that the Gateway and operator the mark was
         captured under are still the ones in force; otherwise nothing is
         stored. Returns the anchor now kept (never older than before)."""
+        return self._write(viewer, kind, conversation, anchor, now=now, current=current, source="seen")
+
+    def baseline(self, viewer: str, kind: str, conversation: str, anchor: dict, *,
+                 now: int, current: Callable[[], bool]) -> dict:
+        """The rail's first sight of a conversation: kept only where no
+        anchor exists (never over what was seen), stored as a baseline, not
+        a read. Same in-transaction identity check. Returns the anchor kept."""
+        return self._write(viewer, kind, conversation, anchor, now=now, current=current, source="baseline")
+
+    def viewer_since(self, viewer: str, *, now: int, current: Callable[[], bool]) -> int:
+        """When the rail first saw this viewer (recorded now if never)."""
+        with self._db() as db:
+            if not current():
+                raise StaleReadMark("Gateway or operator changed; nothing recorded")
+            row = db.execute("SELECT since FROM read_viewers WHERE viewer=?", (viewer,)).fetchone()
+            if row is not None:
+                return row[0]
+            db.execute("INSERT INTO read_viewers VALUES (?,?)", (viewer, now))
+            dropped = [value for (value,) in db.execute(
+                """SELECT viewer FROM read_viewers WHERE rowid NOT IN (
+                   SELECT rowid FROM read_viewers ORDER BY since DESC, rowid DESC LIMIT ?)""",
+                (VIEWER_CAPACITY,)).fetchall()]
+            for value in dropped:
+                db.execute("DELETE FROM read_viewers WHERE viewer=?", (value,))
+                db.execute("DELETE FROM read_marks WHERE viewer=?", (value,))
+            return now
+
+    def _write(self, viewer: str, kind: str, conversation: str, anchor: dict, *,
+               now: int, current: Callable[[], bool], source: str) -> dict:
         valid = _thread_anchor(anchor) if kind == "thread" else _agent_anchor(anchor) if kind == "agent" else None
         if valid is None:
             raise ValueError("read mark anchor is malformed")
@@ -146,11 +197,13 @@ class ReadMarks:
             if row is not None and row[0] == kind:
                 parsed = json.loads(row[1])
                 stored = _thread_anchor(parsed) if kind == "thread" else _agent_anchor(parsed)
+            if source == "baseline" and stored is not None:
+                return stored
             kept = _newer(kind, stored, valid)
-            db.execute("""INSERT INTO read_marks VALUES (?,?,?,?,?)
+            db.execute("""INSERT INTO read_marks VALUES (?,?,?,?,?,?)
                 ON CONFLICT(viewer, conversation) DO UPDATE
-                SET kind=excluded.kind, anchor=excluded.anchor, seen=excluded.seen""",
-                       (viewer, conversation, kind, json.dumps(kept, sort_keys=True), now))
+                SET kind=excluded.kind, anchor=excluded.anchor, seen=excluded.seen, source=excluded.source""",
+                       (viewer, conversation, kind, json.dumps(kept, sort_keys=True), now, source))
             db.execute("""DELETE FROM read_marks WHERE viewer=? AND rowid NOT IN (
                 SELECT rowid FROM read_marks WHERE viewer=?
                 ORDER BY seen DESC, rowid DESC LIMIT ?)""", (viewer, viewer, self.capacity))
@@ -188,7 +241,10 @@ def thread_unread(entries: list[dict], anchor: dict | None, operator: str, *, li
     if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != len(ids):
         return unknown("history has messages without an identity")
     since = None
-    if anchor["messageId"] in ids:
+    if anchor == ORIGIN:
+        since = entries
+        exact = len(entries) < limit
+    elif anchor["messageId"] in ids:
         position = ids.index(anchor["messageId"])
         if entries[position].get("when") != anchor["when"]:
             return unknown("the last seen message changed")
@@ -208,6 +264,34 @@ def thread_unread(entries: list[dict], anchor: dict | None, operator: str, *, li
     if others == 0:
         return unknown("only the operator's own messages are in reach")
     return {"state": "unread", "count": None, "atLeast": others}
+
+
+def thread_baseline(entries: list[dict], since: int) -> dict | None:
+    """The anchor for a channel the rail sees for the first time: its newest
+    message, unless every message in reach is later than the viewer's first
+    sight (``since``), when the channel is new to them: the origin. None when
+    the history has messages without an identity."""
+    ids = [entry.get("messageId") for entry in entries]
+    if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != len(ids):
+        return None
+    if any(type(entry.get("when")) is not int for entry in entries):
+        return None
+    if not any(entry["when"] <= since for entry in entries):
+        return ORIGIN
+    newest = max(entries, key=lambda entry: (entry["when"], entry["messageId"]))
+    return {"messageId": newest["messageId"], "when": newest["when"]}
+
+
+def agent_baseline(page: dict) -> dict | None:
+    """The anchor for an agent's chat seen for the first time: its saved-
+    history head, or the origin when it has no saved history yet."""
+    head = page.get("head")
+    if head is None and not page.get("events"):
+        return ORIGIN
+    if not isinstance(head, dict) or not isinstance(head.get("root_id"), str) or not head["root_id"] \
+            or type(head.get("revision")) is not int or head["revision"] < 0:
+        return None
+    return {"rootId": head["root_id"], "revision": head["revision"]}
 
 
 def _record_kind(entry: dict) -> str:
@@ -235,21 +319,25 @@ def agent_unread(page: dict, anchor: dict | None) -> dict:
     if anchor is None:
         return unknown("not opened in Lens yet")
     head = page.get("head")
+    if anchor == ORIGIN and head is None and not page.get("events"):
+        return {"state": "read"}
     if not isinstance(head, dict) or not isinstance(head.get("root_id"), str) or type(head.get("revision")) is not int:
         return unknown("saved history has no head")
-    if head["root_id"] != anchor["rootId"]:
+    origin = anchor == ORIGIN
+    floor = -1 if origin else anchor["revision"]
+    if not origin and head["root_id"] != anchor["rootId"]:
         return unknown("saved history was replaced")
-    if head["revision"] <= anchor["revision"]:
+    if head["revision"] <= floor:
         return {"state": "read"}
     entries = [((event.get("evidence") or {}).get("entry") or {}) for event in page.get("events") or []]
     revisions = [entry.get("revision") for entry in entries]
     if any(type(value) is not int for value in revisions):
         return unknown("saved history is malformed")
-    after = [entry for entry in entries if entry["revision"] > anchor["revision"]]
+    after = [entry for entry in entries if entry["revision"] > floor]
     kinds = [_record_kind(entry) for entry in after]
     if "text" in kinds:
         return {"state": "unread", "count": None}
     if "gap" in kinds:
         return unknown("saved history has a gap")
-    reaches_back = page.get("has_before") is False or any(value <= anchor["revision"] for value in revisions)
+    reaches_back = page.get("has_before") is False or any(value <= floor for value in revisions)
     return {"state": "read"} if reaches_back else unknown("newer saved history is out of reach")

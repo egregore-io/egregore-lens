@@ -649,8 +649,19 @@ export function makeConversation(
     const railAnchorKey = railAnchor ? JSON.stringify(railAnchor) : null;
     useEffect(() => {
       if (!attended || !railGateway || !railConversation) return;
-      return ui.unread.looking(railGateway, railConversation);
-    }, [attended, railConversation, railGateway, ui]);
+      const release = ui.unread.looking(railGateway, railConversation);
+      return () => {
+        release();
+        // Leaving a LIVE agent chat: it showed the agent's text before saved
+        // history caught up, so the head read now is what was seen. Not when
+        // the lane was only following saved history (that head is exact).
+        if (railConversation.kind !== "agent") return;
+        const lane = ui.sessionStream.getSnapshot(sessionLaneKey);
+        if (lane.pactRootId && !ui.sessionFollowingHistory(sessionLaneKey)) {
+          ui.unread.seenAtHead(railGateway, railConversation);
+        }
+      };
+    }, [attended, railConversation, railGateway, sessionLaneKey, ui]);
     useEffect(() => {
       if (!attended || !railGateway || !railAnchor) return;
       ui.unread.seen(railGateway, railAnchor);

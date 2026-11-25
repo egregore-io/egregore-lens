@@ -368,7 +368,9 @@ class NexusRailUnreadResult(_Camel):
 class NexusRailSeenArgs(_GatewaySelectorArgs):
     """`rail_seen`: what the operator was shown in one conversation. A
     channel: its newest shown message (id and time). An agent's chat: the
-    saved-history root and revision it showed."""
+    saved-history root and revision it showed, or ``atHead`` when the
+    operator leaves a live chat (the backend reads the head then: saved
+    history lags what the live stream already showed)."""
 
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
     kind: Literal["thread", "agent"]
@@ -379,15 +381,22 @@ class NexusRailSeenArgs(_GatewaySelectorArgs):
     session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1, max_length=256)
     root_id: StrictStr | None = Field(default=None, alias="rootId", min_length=1, max_length=4096)
     revision: StrictInt | None = Field(default=None, ge=0)
+    at_head: Literal[True] | None = Field(default=None, alias="atHead")
 
     @model_validator(mode="after")
     def _one_conversation(self):
         thread = (self.name, self.message_id, self.when)
-        agent = (self.agent_id, self.session_id, self.root_id, self.revision)
-        if self.kind == "thread" and (None in thread or any(value is not None for value in agent)):
+        agent = (self.agent_id, self.session_id)
+        position = (self.root_id, self.revision)
+        if self.kind == "thread" and (None in thread or any(value is not None for value in (*agent, *position, self.at_head))):
             raise ValueError("a channel mark needs name, messageId and when, and nothing else")
-        if self.kind == "agent" and (None in agent or any(value is not None for value in thread)):
-            raise ValueError("an agent chat mark needs agentId, sessionId, rootId and revision, and nothing else")
+        if self.kind == "agent":
+            if None in agent or any(value is not None for value in thread):
+                raise ValueError("an agent chat mark needs agentId and sessionId, and no channel fields")
+            if self.at_head is not None and any(value is not None for value in position):
+                raise ValueError("an agent chat mark is either atHead or rootId and revision")
+            if self.at_head is None and None in position:
+                raise ValueError("an agent chat mark needs rootId and revision, or atHead")
         return self
 
 

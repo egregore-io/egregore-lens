@@ -48,10 +48,13 @@ export function TileFrame({
     if (target instanceof Element && target.closest("[data-frame-general]")) return;
     onFocus();
   };
-  const offset =
-    (regionId === "main" && mainSurfaceHeaderInset(surface) === "offset") ||
-    // The expand layer starts under the app header; its row must clear it.
-    (expanded === true && regionId !== "main");
+  // Alone in main (header seat) the body keeps the surface's declared inset.
+  const bodyOffset =
+    seat === "header" && regionId === "main" && mainSurfaceHeaderInset(surface) === "offset";
+  // A frame that draws its own row under the app header must clear it: a
+  // pane of a split in main (whatever its inset), and the expand layer.
+  const frameOffset =
+    seat === "tile" && (regionId === "main" || expanded === true);
   return (
     <SurfaceFrame
       frameKey={surface.id}
@@ -67,7 +70,7 @@ export function TileFrame({
         active && "lens-tile-frame-active",
         // A pane of a split in main draws its own row: the whole frame sits
         // under the app header, so the row stays visible.
-        offset && seat === "tile" && "lens-header-offset",
+        frameOffset && "lens-header-offset",
       )}
       data-region-controls={chrome?.controls}
       data-surface-kind={surface.kind}
@@ -79,7 +82,7 @@ export function TileFrame({
         // The inset resolves from the surface's REGISTERED CONTRIBUTION
         // (single source of truth), never from threaded open-input state —
         // takeover seeds and rehydrated layouts can't drop it in transit.
-        offset && seat === "header" && "lens-header-offset",
+        bodyOffset && "lens-header-offset",
       )}
     >
       {children}

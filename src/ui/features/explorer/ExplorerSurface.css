@@ -1255,3 +1255,17 @@
   gap: var(--lens-space-3);
   padding: var(--lens-space-4);
 }
+
+/* Surface frame (docs/contracts/surface-frame.md): where the frame row draws
+   the file's Read | Edit, the viewer's own switch drops out of its mode bar. */
+.file-viewer[data-frame-owns-mode="true"] .file-mode-switch[aria-label="File mode"] {
+  display: none;
+}
+
+.file-frame-saved-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}

@@ -3727,3 +3727,25 @@
   }
 
 }
+
+/* Surface frame (docs/contracts/surface-frame.md): where the frame row shows
+   the ticket's ring, number, back and Edit, the ticket's own heading drops
+   them; its title stays as the reading heading. */
+[data-frame-owns-identity="true"] .lens-board-detail-back-btn,
+[data-frame-owns-identity="true"] .lens-board-detail-ring,
+[data-frame-owns-identity="true"] .lens-board-detail-alias,
+[data-frame-owns-identity="true"] .lens-board-detail-head-actions,
+[data-frame-owns-identity="true"] .lens-board-detail-edit {
+  display: none;
+}
+
+.lens-ticket-frame-avatar {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+
+.lens-ticket-popup-frame {
+  height: 100%;
+  min-height: 0;
+}

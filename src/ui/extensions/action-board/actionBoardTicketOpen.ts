@@ -64,7 +64,13 @@ function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Eleme
 
 // --- The pop-up -------------------------------------------------------------
 
-export type TicketPopupState = Readonly<{ taskId: string; taskRef: string | null; host: string }>;
+export type TicketPopupState = Readonly<{
+  taskId: string;
+  taskRef: string | null;
+  host: string;
+  /** Popped out of the rail: closing puts it back in the rail tab (surface frame v2). */
+  origin?: "rail";
+}>;
 
 let popup: TicketPopupState | null = null;
 const popupListeners = new Set<() => void>();
@@ -103,11 +109,38 @@ export function hasTicketPopupHost(except?: string): boolean {
   return hosts.some((host) => host !== except);
 }
 
-export function openTicketPopup(ticket: Pick<ActionItem, "id" | "ref">): boolean {
+export function openTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, origin?: "rail"): boolean {
   const host = hosts[hosts.length - 1];
   if (!host) return false;
-  setPopup({ taskId: ticket.id, taskRef: ticket.ref ?? null, host });
+  setPopup({ taskId: ticket.id, taskRef: ticket.ref ?? null, host, ...(origin ? { origin } : {}) });
   return true;
+}
+
+/**
+ * Close the pop-up (its close, Esc, or a click outside): a ticket popped out
+ * of the rail goes back to the rail tab it came from, which lights up (the
+ * cue); one opened over the board just closes. There is no dock.
+ */
+export function closeTicketPopupToOrigin(
+  current: TicketPopupState,
+  openTicket: OpenTicket,
+  from: Element | null = null,
+): void {
+  if (current.origin === "rail" && current.taskRef) {
+    openTicket(current.taskId, "rail", from);
+    return;
+  }
+  closeTicketPopup();
+}
+
+/** "Keep tab open" (the frame's menu, or double-click the tab): the next ticket opens a new tab. */
+export function keepTicketTabOpen(surfaceId: string): void {
+  if (railTab === surfaceId) railTab = null;
+}
+
+/** False only for the one rail tab the next ticket click would replace. */
+export function isTicketTabKept(surfaceId: string): boolean {
+  return railTab !== surfaceId;
 }
 
 export function closeTicketPopup(): void {

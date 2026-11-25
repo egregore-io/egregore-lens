@@ -22,6 +22,7 @@ import {
 } from "@/stores/workbench/explorer";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
+import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
@@ -42,6 +43,7 @@ import {
 } from "@/ui/features/comments/fileReader";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
+
 type FileViewMode = "preview" | "source";
 export type FileViewerLeaveGuard = (request: {
   targetLabel: string;
@@ -407,6 +409,8 @@ export function FileViewer({
     void fileEditing.begin();
   };
 
+  const beginEditingRef = useRef<() => void>(() => {});
+  const requestReadModeRef = useRef<() => void>(() => {});
   const requestReadMode = () => {
     if (!fileEditing.editing || fileEditing.savePending || fileEditing.opening) return;
     requestLeave({
@@ -631,6 +635,79 @@ export function FileViewer({
                   ? "Edit file (saves to the file on disk)"
                   : "Edit file";
 
+  beginEditingRef.current = beginEditing;
+  requestReadModeRef.current = requestReadMode;
+  // The surface frame draws the file's own items in its row (surface header
+  // v2): path crumb and name, the saved state, Find and Read | Edit. Outside a
+  // frame the viewer keeps its own mode bar.
+  const headerPath = displayedFile?.path ?? null;
+  const headerEditing = fileEditing.editing;
+  const headerDirty = fileEditing.dirty;
+  const headerBusy = fileEditing.savePending || fileEditing.opening;
+  const findAvailable = Boolean(displayedFile) && !showingPreview && !loading && !error;
+  const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
+    if (!headerPath) return null;
+    const segments = headerPath.split(/[\\/]/).filter(Boolean);
+    const name = segments.pop() ?? headerPath;
+    return {
+      identity: {
+        mark: <FileText aria-hidden="true" />,
+        title: name,
+        ...(segments.length ? { crumb: segments.slice(-3).join(" / ") } : {}),
+      },
+      items: [
+        ...(headerEditing
+          ? [{
+              id: "saved",
+              label: headerDirty ? "edited" : "saved",
+              tone: headerDirty ? ("warning" as const) : ("neutral" as const),
+              icon: <span className="file-frame-saved-dot" aria-hidden="true" />,
+            }]
+          : []),
+        {
+          id: "find",
+          label: "Find",
+          kind: "tool" as const,
+          display: "icon" as const,
+          fold: 3,
+          icon: <Search aria-hidden="true" />,
+          disabled: findAvailable ? null : "Find works in the source view",
+          onSelect: () => {
+            const content = viewerRef.current?.querySelector<HTMLElement>(".cm-content");
+            if (!content) return;
+            content.focus();
+            content.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true }));
+          },
+        },
+        {
+          id: "mode",
+          label: "File mode",
+          kind: "tool" as const,
+          options: [
+            {
+              id: "read",
+              label: "Read",
+              icon: <Eye aria-hidden="true" />,
+              selected: !headerEditing,
+              disabled: headerEditing && headerBusy ? "Saving…" : null,
+              onSelect: () => requestReadModeRef.current(),
+            },
+            {
+              id: "edit",
+              label: "Edit",
+              icon: <Pencil aria-hidden="true" />,
+              selected: headerEditing,
+              disabled: !headerEditing && editDisabled ? editTitle : null,
+              onSelect: () => beginEditingRef.current(),
+            },
+          ],
+        },
+      ],
+      link: headerPath,
+    };
+  }, [editDisabled, editTitle, findAvailable, headerBusy, headerDirty, headerEditing, headerPath]);
+  const frameOwnsMode = useSurfaceHeader(frameDecl);
+
   let mainContent: ReactNode;
   let status: ReactNode = null;
 
@@ -741,6 +818,7 @@ export function FileViewer({
   return (
     <div
       className="file-viewer file-preview"
+      data-frame-owns-mode={frameOwnsMode && frameDecl ? "true" : undefined}
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={fileEditing.editing ? "true" : "false"}
       ref={viewerRef}

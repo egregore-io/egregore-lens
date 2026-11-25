@@ -12,9 +12,9 @@ import {
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, PictureInPicture2, Plus, Search, User } from "lucide-react";
+import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, Plus, Search, User } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { IconButton, Input } from "@/ui/design/primitives";
+import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
 import type {
   ExtensionHeaderControlsProps,
@@ -109,7 +109,8 @@ import {
 import { ActionBoardList, listGrouping, type ListGrouping } from "./ActionBoardList";
 export { listGrouping };
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { hasTicketPopupHost, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
+import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
+import { useTicketFrameHeader } from "./actionBoardTicketHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
 
 // Read at call time, so importing this module touches no store export.
@@ -984,30 +985,35 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   }, [title, contract.title, updateParams]);
   useTicketOpenCue();
   const panel = useRef<HTMLDivElement>(null);
+  // Pop out is the FRAME's control (surface header v2): the ticket supplies
+  // only what it does. The ticket leaves the rail for the pop-up over the
+  // board; closing the pop-up puts it back in this rail tab. Only where a
+  // board can draw it.
+  const surfaceId = contract.identity?.surfaceId ?? "";
+  const canPopOut = task !== null && hasTicketPopupHost();
+  const popOut = useMemo(() => (canPopOut && task ? () => {
+    if (!openTicketPopup(task, "rail")) return;
+    publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? null, target: "popup", from: panel.current, surfaceId: null });
+    close();
+  } : undefined), [canPopOut, task, close]);
+  const [kept, setKept] = useState(() => isTicketTabKept(surfaceId));
+  const keepOpen = useMemo(() => (surfaceId ? {
+    kept: kept && isTicketTabKept(surfaceId),
+    onToggle: () => { keepTicketTabOpen(surfaceId); setKept(true); },
+  } : undefined), [kept, surfaceId]);
+  const framed = useTicketFrameHeader({ task: task ?? null, panel, popOut, keepOpen });
 
   if (!task) {
     return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
   }
-  // Pop out (v4): the ticket leaves the rail for the pop-up over the board;
-  // the rail goes back to what it showed. Only where a board can draw it.
-  const popOut = hasTicketPopupHost() ? () => {
-    if (!openTicketPopup(task)) return;
-    publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? null, target: "popup", from: panel.current, surfaceId: null });
-    close();
-  } : null;
   return (
-    <div ref={panel} className="lens-board-task-tab u-stack u-min-h-0">
+    <div ref={panel} className="lens-board-task-tab u-stack u-min-h-0" data-frame-owns-identity={framed ? "true" : undefined}>
       <ActionBoardItemDetail
         selected={task}
         selectedId={task.id}
         selection={selection}
         initialThreadRef={threadRef}
         onClose={close}
-        headerActions={popOut ? (
-          <IconButton type="button" variant="ghost" size="icon" aria-label="Pop out" title="Pop out: show it as a pop-up over the board" onClick={popOut}>
-            <PictureInPicture2 className="lens-board-rail-heading-glyph" />
-          </IconButton>
-        ) : null}
       />
     </div>
   );

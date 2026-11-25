@@ -91,6 +91,11 @@ import {
 } from "./runtime/backendInvoke";
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
+import {
+  createEditorPlaneContract,
+  createEditorPlaneLifetime,
+  type EditorPlaneLifetime,
+} from "./editor-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
 import { projectIntegrationTitle } from "@/ports/extensions/projectIntegrationTitle";
 import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
@@ -307,6 +312,7 @@ const activationCleanups = new Map<string, () => Promise<void>>();
 // publication. Revoked synchronously on every retirement path, before any
 // plugin cleanup is awaited; a missing or held deactivate cannot keep it.
 const resolverLifetimes = new Map<string, ChatPaneBindingResolverLifetime>();
+const editorPlaneLifetimes = new Map<string, EditorPlaneLifetime>();
 const listeners = new Set<() => void>();
 
 function revokeResolverLifetime(
@@ -316,6 +322,16 @@ function revokeResolverLifetime(
   lifetime?.revoke();
   if (lifetime && resolverLifetimes.get(pluginId) === lifetime) {
     resolverLifetimes.delete(pluginId);
+  }
+}
+
+function retireEditorPlaneLifetime(
+  pluginId: string,
+  lifetime: EditorPlaneLifetime | undefined = editorPlaneLifetimes.get(pluginId),
+): void {
+  lifetime?.retire();
+  if (lifetime && editorPlaneLifetimes.get(pluginId) === lifetime) {
+    editorPlaneLifetimes.delete(pluginId);
   }
 }
 
@@ -688,6 +704,7 @@ function buildCtx(
   binds: Binds,
   interop: PluginInteropHandle,
   resolverLifetime: ChatPaneBindingResolverLifetime,
+  editorPlaneLifetime: EditorPlaneLifetime,
 ): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
@@ -888,6 +905,9 @@ function buildCtx(
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
       ? createChatPlaneContract(resolverLifetime)
       : undefined,
+    editorPlane: manifest.capabilities.includes("kernel:editor-plane")
+      ? createEditorPlaneContract(editorPlaneLifetime)
+      : undefined,
     terminal: manifest.capabilities?.includes("kernel:terminal")
       ? {
           registerProvider(providerId: string, provider: TerminalProvider) {
@@ -947,9 +967,15 @@ async function ensureActivated(
   // A replaced activation (a retry never runs its cleanup) stops serving and
   // admitting resolvers now; this activation gets its own lifetime.
   revokeResolverLifetime(manifest.id);
+  retireEditorPlaneLifetime(manifest.id);
   const resolverLifetime = createChatPaneBindingResolverLifetime(manifest.id, generation);
   resolverLifetimes.set(manifest.id, resolverLifetime);
-  const retireResolvers = () => revokeResolverLifetime(manifest.id, resolverLifetime);
+  const editorPlaneLifetime = createEditorPlaneLifetime(manifest.id);
+  editorPlaneLifetimes.set(manifest.id, editorPlaneLifetime);
+  const retireResolvers = () => {
+    revokeResolverLifetime(manifest.id, resolverLifetime);
+    retireEditorPlaneLifetime(manifest.id, editorPlaneLifetime);
+  };
   const interop = createPluginInteropHandle(manifest);
   interopHandles.set(manifest.id, interop);
   let plugin: LensPlugin | undefined;
@@ -1013,7 +1039,7 @@ async function ensureActivated(
       }
     }
     plugin = activePlugin;
-    const ctx = buildCtx(manifest, binds, interop, resolverLifetime);
+    const ctx = buildCtx(manifest, binds, interop, resolverLifetime, editorPlaneLifetime);
     try {
       await activePlugin.activate(ctx);
     } finally {
@@ -1114,6 +1140,7 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   activationGenerations.delete(pluginId);
   // Synchronously, before the plugin's (possibly held) cleanup is awaited.
   revokeResolverLifetime(pluginId);
+  retireEditorPlaneLifetime(pluginId);
   unbindReferenceKinds(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
@@ -1876,6 +1903,7 @@ function makeLazyProjectIntegration(
         // C13 §1: the outgoing activation's resolvers stop BEFORE anyone hears
         // "idle" (listeners run inline and may throw).
         revokeResolverLifetime(manifest.id);
+        retireEditorPlaneLifetime(manifest.id);
         activations.delete(manifest.id);
         publishPluginActivation(manifest.id, { status: "idle" });
         void ensureActivated(manifest, entries);
@@ -2452,6 +2480,8 @@ export function registerManifestPlugins(options?: {
 export function __resetPluginActivations(): void {
   for (const lifetime of resolverLifetimes.values()) lifetime.revoke();
   resolverLifetimes.clear();
+  for (const lifetime of editorPlaneLifetimes.values()) lifetime.retire();
+  editorPlaneLifetimes.clear();
   for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();

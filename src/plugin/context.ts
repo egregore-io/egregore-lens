@@ -31,6 +31,7 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
+import type { EditorPlaneContract } from "./editor-plane";
 import type { ProjectIntegrationBinding } from "@/ports";
 import type { PluginInteropAPI } from "./interopTypes";
 
@@ -162,4 +163,7 @@ export interface PluginContext {
 
   /** Open/register terminal panes over the terminal plane (capability `kernel:terminal`). */
   terminal?: TerminalPlaneContract;
+
+  /** Open/mount in-memory documents over the editor plane (capability `kernel:editor-plane`). */
+  editorPlane?: EditorPlaneContract;
 }

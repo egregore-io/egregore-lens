@@ -1,10 +1,16 @@
 import path from "node:path";
 import { defineConfig } from "vitest/config";
+import { vimUnavailableFallback } from "./vite/vimCoreGuard";
 
 // Isolated test config: reuses the "@/" source alias but NOT the app's dev
 // plugins (react/tailwind/inspector), so pure logic suites (reducers, ports)
 // run fast in a node environment. Component suites can opt into jsdom per-file.
 export default defineConfig({
+  // Tests run as a preview build; release behaviour is proven on the release
+  // artifact and by passing previewBuild explicitly.
+  define: { __LENS_EDITOR_PREVIEW__: "true" },
+  // A tree without vim still loads the editor in tests (vim's import yields a refusal module).
+  plugins: [vimUnavailableFallback()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -26,6 +32,8 @@ export default defineConfig({
       "scripts/dev/**/*.test.mjs",
       // Dev-server config helpers (node-only, typed by tsconfig.node.json).
       "vite/**/*.test.ts",
+      // The Lens-patched vim core: its refusal matrix, verifier and build-route guards.
+      "vendor/codemirror-vim-core/test/**/*.test.ts",
     ],
     environment: "node",
     fileParallelism: false,

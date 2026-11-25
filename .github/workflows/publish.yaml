@@ -60,21 +60,23 @@ jobs:
           enable-cache: true
           # version-file: "pyproject.toml"
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          # Optional: when there is a `packageManager` field in the `package.json`
-          version: "latest"
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           # Or: `node-version-file: package.json`
           node-version: lts/*
-          cache: "pnpm"
+          cache: "npm"
 
+      # package-lock.json is the single lock. npm ci applies its overrides
+      # (the Lens-patched vim core); pnpm would ignore them. Dependency
+      # lifecycle scripts are not needed by the Tauri frontend build.
       - name: Install project dependencies
         run: |
-          pnpm install
+          npm ci --ignore-scripts
+
+      - name: Verify the vim core artifact
+        run: |
+          node vendor/codemirror-vim-core/verify.mjs .
 
       # See:
       # - <https://github.com/astral-sh/python-build-standalone/releases>

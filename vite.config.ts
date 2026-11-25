@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 import { linkedPluginRoots } from "./vite/linkedPluginRoots";
+import { VIM_PACKAGES, vimCoreGuard } from "./vite/vimCoreGuard";
 
 const preserveLoggingBuild =
   process.env.VITE_LENS_PRESERVE_LOGGING === "1" ||
@@ -30,8 +31,15 @@ function lensDevIdentityPlugin(): Plugin {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(async () => ({
+// Editor preview features (vim) exist only in the dev server and the prealpha
+// build. Release builds compile __LENS_EDITOR_PREVIEW__ to false, so the vim
+// import is dead code and no vim chunk is emitted.
+const editorPreviewBuild = (command: string) =>
+  command === "serve" || process.env.LENS_BUILD_FLAVOR === "prealpha-dev";
+
+export default defineConfig(async ({ command }) => ({
   define: {
+    __LENS_EDITOR_PREVIEW__: JSON.stringify(editorPreviewBuild(command)),
     __LENS_VERSION__: JSON.stringify(
       JSON.parse(
         readFileSync(new URL("./package.json", import.meta.url), "utf8"),
@@ -39,10 +47,22 @@ export default defineConfig(async () => ({
     ),
   },
   base: "./",
-  plugins: [lensDevIdentityPlugin(), react(), inspectorPlugin()],
+  plugins: [
+    vimCoreGuard({ root: realpathSync(__dirname), previewBuild: editorPreviewBuild(command) }),
+    lensDevIdentityPlugin(),
+    react(),
+    inspectorPlugin(),
+  ],
   build: {
     minify: preserveLoggingBuild ? false : "esbuild",
     sourcemap: preserveLoggingBuild,
+  },
+
+  // The vim adapter and its Lens-patched core are served as their real files
+  // in dev, never pre-bundled, so the vim core guard verifies exactly what the
+  // browser loads. Every other dependency keeps the default optimization.
+  optimizeDeps: {
+    exclude: VIM_PACKAGES,
   },
 
   resolve: {

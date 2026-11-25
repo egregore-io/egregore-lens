@@ -98,19 +98,27 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** A list row or Board card's open button: "Open <T-n> <title>". */
+const opener = (title: string) => new RegExp(`^Open (T-\\d+ )?${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+
+/**
+ * Open a task from the Overview panel. A click opens it in the right rail
+ * (Earl 2026-11-25); with no workbench layout here, in the pop-up: the same
+ * ticket component either way. Returns the pop-up.
+ */
 async function openInPanel(title: string) {
   render(<Bridge><Panel /></Bridge>);
-  fireEvent.click(await screen.findByRole("button", { name: `Open ${title}` }));
+  fireEvent.click(await screen.findByRole("button", { name: opener(title) }));
   await flush();
-  return screen.getByRole("region", { name: title });
+  return screen.getByRole("dialog");
 }
 
 describe("the open task card", () => {
   it("shows the whole title in its row and one meta line: status, type, priority, owner, age and Edit", async () => {
     const region = await openInPanel(TITLE);
-    const row = region.closest(".lens-project-action-item")!;
-    expect(row.getAttribute("data-open")).toBe("true");
-    expect(row.querySelector(".lens-project-action-title")!.textContent).toBe(TITLE);
+    // The row stays a row, outlined as the open one; the whole title heads the ticket.
+    expect(screen.getByRole("button", { name: opener(TITLE) }).getAttribute("data-selected")).toBe("true");
+    expect(region.querySelector(".lens-board-detail-title")!.textContent).toBe(TITLE);
     const meta = within(within(region).getAllByRole("group", { name: "Task details" })[0]);
     expect(meta.getByRole("button", { name: "Change status: Todo" })).toBeTruthy();
     expect(meta.getByTitle("Type: Feature").textContent).toContain("Feature");
@@ -262,11 +270,13 @@ describe("the same card on every surface", () => {
     render(<Bridge><ActionBoardProjectView projectId="p1" projectName="Project One" /></Bridge>);
     await flush();
     if (view === "kanban") fireEvent.click(screen.getByRole("button", { name: /Board/ }));
-    fireEvent.click(await screen.findByRole("button", { name: `Open ${TITLE}` }));
+    const opened = await screen.findByRole("button", { name: opener(TITLE) });
+    fireEvent.click(opened);
     await flush();
-    expectCard(document.body);
-    const owner = card(document.body).closest(view === "kanban" ? "article" : ".lens-board-triage-item")!;
-    expect(owner.getAttribute("data-open")).toBe("true");
+    expectCard(screen.getByRole("dialog"));
+    // The row or card is outlined, never expanded in place.
+    expect(opened.getAttribute("data-selected")).toBe("true");
+    expect(opened.querySelector(".lens-task-open")).toBeNull();
   });
 
   it("the detail companion, which carries the title itself", async () => {
@@ -291,13 +301,15 @@ describe("the card as designed (task card mock-ups, 2026-11-25)", () => {
     expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Save comment" })).toBeTruthy();
   });
 
-  it("shows four subtasks in a Board card before the rest", async () => {
+  // Adapted (Earl 2026-11-25): a Board card never opens in place, so its
+  // four-subtask cut is gone; opened from a card, the ticket shows six, as everywhere.
+  it("shows six subtasks of a ticket opened from a Board card before the rest", async () => {
     for (let n = 0; n < 8; n += 1) backend.table.set(`m${n}`, item(`m${n}`, { ref: `T-${20 + n}`, title: `More ${n}`, parent_id: "bare" }));
     window.localStorage.setItem(PANEL_VIEW, "kanban");
     const region = await openInPanel("Only a title");
     const list = within(region).getByRole("list", { name: "Subtasks of T-7" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
-    fireEvent.click(within(region).getByRole("button", { name: "Show 4 more subtasks" }));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(6);
+    fireEvent.click(within(region).getByRole("button", { name: "Show 2 more subtasks" }));
     expect(within(list).getAllByRole("listitem")).toHaveLength(8);
   });
 
@@ -369,7 +381,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     fireEvent.change(within(open).getByRole("textbox", { name: "Title" }), { target: { value: "Also thrown away" } });
     fireEvent.keyDown(within(open).getByRole("textbox", { name: "Title" }), { key: "Escape" });
     expect(within(open).queryByRole("textbox", { name: "Title" })).toBeNull();
-    expect(region.closest(".lens-project-action-item")!.querySelector(".lens-project-action-title")!.textContent).toBe(TITLE);
+    expect(region.querySelector(".lens-board-detail-title")!.textContent).toBe(TITLE);
     await flush();
     expect(backend.state.updateCalls.length).toBe(before);
     expect(backend.table.get("s")!.description).toBe("Hard rule: Nexus is a broker.\nDesign: specs/design.md");
@@ -405,8 +417,10 @@ describe("the rest of the design", () => {
 
   it("marks a closed story's row with its subtasks done out of total", async () => {
     render(<Bridge><Panel /></Bridge>);
-    const row = await screen.findByRole("button", { name: `Open ${TITLE}` });
-    expect(within(row).getByRole("img", { name: "1 of 2 subtasks done" }).textContent).toBe("1/2");
+    const row = await screen.findByRole("button", { name: opener(TITLE) });
+    const mark = row.querySelector<HTMLElement>(".lens-abl-sub > span")!;
+    expect(mark.title).toBe("1 of 2 subtasks done");
+    expect(mark.textContent).toBe("1/2");
   });
 
   it("draws the status as its ring on the meta line", async () => {

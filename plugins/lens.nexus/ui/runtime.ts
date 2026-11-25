@@ -1175,6 +1175,12 @@ export class NexusUi {
     if (lane.isDisposed) await this.channelLanes.lane(gatewayUrl, target).open();
   }
 
+  /** A channel's held entries on `gatewayUrl` after bringing them up to date. */
+  async channelEntries(target: string, gatewayUrl: string): Promise<readonly ChannelEntry[]> {
+    await this.syncChannel(target, gatewayUrl);
+    return this.channelLanes.peek(gatewayUrl, target)?.entries ?? [];
+  }
+
   private channelLaneIo(): ChannelLaneIo {
     // Resolved at call time: lanes are made before the constructor body runs.
     const invoke = <T,>(verb: string, args: Record<string, unknown>) =>

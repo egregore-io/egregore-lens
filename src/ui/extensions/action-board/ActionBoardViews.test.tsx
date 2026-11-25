@@ -108,6 +108,11 @@ describe("board card face", () => {
     expect(meta?.lastElementChild?.className).toBe("lens-project-action-age");
   });
 
+  it("folds a Markdown description to clean text on the card face", () => {
+    const { card } = board({ description: "**Now:** Built.\n\n**Left:**\n- paul checks `r9`\n- Earl installs" });
+    expect(card.querySelector(".lens-board-kanban-card-desc")?.textContent).toBe("Now: Built. Left: paul checks r9 Earl installs");
+  });
+
   it("wraps the title to two lines and truncates the description to one", () => {
     const css = readFileSync(resolve(__dirname, "action-board.css"), "utf8");
     const titleRule = css.match(/\.lens-board-kanban-card-title\s*\{([^}]*)}/)?.[1];

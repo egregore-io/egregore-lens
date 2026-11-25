@@ -75,10 +75,10 @@ describe("Nexus project integration: threads", () => {
     expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
   });
 
-  it("lists linked agents followed by channels, with channel terminology throughout", () => {
+  it("lists linked channels first, then agents, with channel terminology throughout", () => {
     render(view({ runtimeLinkActions: fakeActions() }));
     expect(screen.getAllByRole("region").map(region => region.getAttribute("aria-label"))).toEqual([
-      "Linked agents", "Linked channels",
+      "Linked channels", "Linked agents",
     ]);
     expect(document.body.textContent).toContain("No channels linked");
     expect(document.body.textContent).not.toMatch(/thread/i);

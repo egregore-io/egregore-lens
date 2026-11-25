@@ -2902,11 +2902,12 @@ button.nx-project-link-main:focus-visible {
 }
 
 /* The same view in the Projects bar, under Fleet (the host's
-   .lens-rail-agents-channels): the bar's row size and section labels. The
-   agents sit straight under FLEET; Channels reads as the bar's next label. */
+   .lens-rail-agents-channels): the bar's row size and section labels.
+   Channels come first and sit straight under FLEET; Agents reads as the
+   bar's next label. */
 .lens-rail-agents-channels .nx-project { gap: 0; }
 .lens-rail-agents-channels .nx-project-section { max-width: none; gap: 0; }
-.lens-rail-agents-channels .nx-project-section[aria-label="Linked agents"] > .nx-project-section-title { display: none; }
+.lens-rail-agents-channels .nx-project-section[aria-label="Linked channels"] > .nx-project-section-title { padding-top: var(--lens-space-1); }
 .lens-rail-agents-channels .nx-project-section-title {
   padding: var(--lens-space-4) var(--lens-space-1) var(--lens-space-1);
   color: var(--lens-text-muted);

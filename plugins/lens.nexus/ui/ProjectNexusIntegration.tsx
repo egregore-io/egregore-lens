@@ -483,6 +483,15 @@ export function ProjectNexusIntegrationView({
           />
         </HeaderAction>
       )}
+      {/* Channels first, then the agents (chats), as a chat app lists them. */}
+      <section className="nx-project-section" aria-label="Linked channels">
+        {threads.length > 0 ? <>
+          <h3 className="nx-project-section-title">Channels</h3>
+          <ul className="nx-project-link-list">
+            {threads.map(entry => <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} />)}
+          </ul>
+        </> : <div className="nx-project-empty">No channels linked</div>}
+      </section>
       <section className="nx-project-section" aria-label="Linked agents">
         {agents.length > 0 ? <>
           <h3 className="nx-project-section-title">Agents</h3>
@@ -498,14 +507,6 @@ export function ProjectNexusIntegrationView({
           </ul>
         </> : <div className="nx-project-empty">No agents linked</div>}
         {projectManager?.status}
-      </section>
-      <section className="nx-project-section" aria-label="Linked channels">
-        {threads.length > 0 ? <>
-          <h3 className="nx-project-section-title">Channels</h3>
-          <ul className="nx-project-link-list">
-            {threads.map(entry => <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} />)}
-          </ul>
-        </> : <div className="nx-project-empty">No channels linked</div>}
       </section>
       {notice && (
         <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>

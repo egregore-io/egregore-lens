@@ -159,39 +159,69 @@ export class LaneInboxReads {
     return this.times.get(this.timeKey(id));
   }
 
+  /** Items waiting to be dated, newest first, and the owner to read as. */
+  private timeQueue: Array<{ key: string; owner: string; item: { id: string; sender: string | null; thread: string | null } }> = [];
+  private timeInFlight = false;
+
   /** Date the items not yet asked, once each, from the Gateway (the backend
-   * keeps what it reads across restarts). One request per batch. */
+   * keeps what it reads across restarts). Newest first, one batch of 256 in
+   * flight at a time, so a long lane never sends a burst at its start. */
   resolveTimes(owner: string, items: readonly { id: string; sender: string | null; thread: string | null }[]): void {
     const source = sourceOf(this.deps.store.getSnapshot());
     if (!source.gateway || !owner) return;
-    const fresh = items.filter((item) => {
+    const queued = new Set(this.timeQueue.map((entry) => entry.key));
+    const fresh: typeof this.timeQueue = [];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]!;
       const key = this.timeKey(item.id);
-      return !this.times.has(key) && !this.asking.has(key);
-    });
-    if (!fresh.length) return;
-    const askedUnder = this.sourceKey;
-    for (let start = 0; start < fresh.length; start += 256) {
-      const batch = fresh.slice(start, start + 256);
-      const keys = batch.map((item) => this.timeKey(item.id));
-      for (const key of keys) this.asking.add(key);
-      void this.deps.invoke<unknown>("inbox_times", {
-        expectedGatewayUrl: source.gateway, owner,
-        items: batch.map((item) => ({ id: item.id, ...(item.sender ? { sender: item.sender } : {}), ...(item.thread ? { thread: item.thread } : {}) })),
-      }).then((answer) => {
-        const value = (answer ?? {}) as { gatewayUrl?: unknown; times?: Record<string, unknown> };
-        if (this.sourceKey !== askedUnder || value.gatewayUrl !== source.gateway) return;
-        for (const item of batch) {
-          const time = value.times?.[item.id];
-          this.times.set(this.timeKey(item.id), typeof time === "number" && Number.isSafeInteger(time) && time > 0 ? time : null);
-        }
-        this.timesVersion += 1;
-        this.emit();
-      }).catch(() => {
-        // Unanswered: asked again on the next change, never guessed.
-      }).finally(() => {
-        for (const key of keys) this.asking.delete(key);
-      });
+      if (this.times.has(key) || this.asking.has(key) || queued.has(key)) continue;
+      queued.add(key);
+      fresh.push({ key, owner, item });
     }
+    if (!fresh.length) return;
+    // Newer items go ahead of what was already waiting.
+    this.timeQueue = [...fresh, ...this.timeQueue];
+    this.pumpTimes();
+  }
+
+  private pumpTimes(): void {
+    if (this.timeInFlight || !this.timeQueue.length) return;
+    const source = sourceOf(this.deps.store.getSnapshot());
+    if (!source.gateway) {
+      this.timeQueue = [];
+      return;
+    }
+    const owner = this.timeQueue[0]!.owner;
+    const batch: typeof this.timeQueue = [];
+    const rest: typeof this.timeQueue = [];
+    for (const entry of this.timeQueue) {
+      if (batch.length < 256 && entry.owner === owner && entry.key.startsWith(`${this.sourceKey}\u0000`)) batch.push(entry);
+      else if (entry.key.startsWith(`${this.sourceKey}\u0000`)) rest.push(entry);
+    }
+    this.timeQueue = rest;
+    if (!batch.length) return;
+    const askedUnder = this.sourceKey;
+    for (const entry of batch) this.asking.add(entry.key);
+    this.timeInFlight = true;
+    void this.deps.invoke<unknown>("inbox_times", {
+      expectedGatewayUrl: source.gateway, owner,
+      items: batch.map(({ item }) => ({ id: item.id, ...(item.sender ? { sender: item.sender } : {}), ...(item.thread ? { thread: item.thread } : {}) })),
+    }).then((answer) => {
+      const value = (answer ?? {}) as { gatewayUrl?: unknown; times?: Record<string, unknown> };
+      if (this.sourceKey !== askedUnder || value.gatewayUrl !== source.gateway) return;
+      for (const { item } of batch) {
+        const time = value.times?.[item.id];
+        this.times.set(this.timeKey(item.id), typeof time === "number" && Number.isSafeInteger(time) && time > 0 ? time : null);
+      }
+      this.timesVersion += 1;
+      this.emit();
+    }).catch(() => {
+      // Unanswered: asked again on the next change, never guessed.
+    }).finally(() => {
+      for (const entry of batch) this.asking.delete(entry.key);
+      this.timeInFlight = false;
+      this.pumpTimes();
+    });
   }
 
   /** Bumped whenever an item is dated. */

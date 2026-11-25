@@ -4,7 +4,7 @@
 // tabs, an item shown whole with Reply and Open, held and failed deliveries,
 // the narrow form, and a trace opening the inbox on its items.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaneInbox, useLaneInboxState } from "./LaneInbox";
 import type { InboxItem, InboxReads } from "./laneInbox";
@@ -60,6 +60,7 @@ type HarnessProps = {
 function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: HarnessProps) {
   const { state, setState, controller } = useLaneInboxState(items);
   const [current, setCurrent] = useState(reads);
+  useEffect(() => setCurrent(reads), [reads]);
   return (
     <div className="lens-chat-shell-root" data-testid="shell">
       <div className="lens-chat-shell-occlusion-top" />
@@ -152,6 +153,17 @@ describe("the tab", () => {
     render(<Harness items={[...ITEMS, held]} />);
     expect(tab().querySelector("[data-kind='held']")!.textContent).toBe("1");
     expect(tab().getAttribute("aria-label")).toContain("1 held");
+  });
+});
+
+describe("before the read state is known", () => {
+  it("the tab shows no count, only a neutral loading state, and does not pulse when it arrives", () => {
+    const { rerender } = render(<Harness reads={null} />);
+    expect(tab().dataset.loading).toBe("true");
+    expect(tab().textContent).toBe("");
+    expect(tab().getAttribute("aria-label")).toBe("Inbox, loading");
+    rerender(<Harness reads={READS} items={[...ITEMS, message("m_late", "quill", 61)]} />);
+    expect(tab().querySelector(".nx-inbox-pulse")).toBeNull();
   });
 });
 
@@ -354,8 +366,8 @@ describe("times", () => {
     expect(detail.querySelector("time")!.textContent).toBe("6m");
     expect(detail.querySelector("time")!.getAttribute("title")).toMatch(/2026/);
     fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
-    // A notification not readable back: the time of the turn that carried it.
-    expect(row("m_n")!.textContent).toBe("4m");
+    // A notification the Gateway could not date: no time, never the time Lens received it.
+    expect(row("m_n")).toBeNull();
   });
 });
 

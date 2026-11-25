@@ -47,7 +47,7 @@ import {
   exactTime,
   inboxTitle,
   itemTime,
-  relativeTime,
+  displayTime,
   freshIds,
   itemsOf,
   needsYou,
@@ -165,7 +165,7 @@ function When({ item, now }: { item: InboxItem; now: number }) {
   }
   const time = itemTime(item);
   if (time === null) return null;
-  return <span className="nx-inbox-when" title={exactTime(time)}>{relativeTime(time, now)}</span>;
+  return <span className="nx-inbox-when" title={exactTime(time)}>{displayTime(time, now)}</span>;
 }
 
 function Row({
@@ -255,7 +255,7 @@ function Detail({
               <>
                 <span className="nx-inbox-sep" aria-hidden="true">·</span>
                 <time dateTime={new Date(itemTime(item)!).toISOString()} title={exactTime(itemTime(item)!)}>
-                  {relativeTime(itemTime(item)!, now)}
+                  {displayTime(itemTime(item)!, now)}
                 </time>
               </>
             ) : null}
@@ -571,11 +571,16 @@ export function LaneInbox({
   const peekList = peekItems(items);
   const messagesTotal = itemsOf(items, "message").length;
   const notificationsTotal = itemsOf(items, "notification").length;
-  const tabLabel = inboxTabLabel(counts);
+  // Until the viewer's read state is known no count is shown at all: every
+  // item would otherwise read as new.
+  const loading = reads === null;
+  const tabLabel = loading ? "Inbox, loading" : inboxTabLabel(counts);
   // The peek's notification line: the new ones, else how many there are.
   const peekNotifications = counts.notifications || notificationsTotal;
 
-  const tabContent: ReactNode = quiet ? (
+  const tabContent: ReactNode = loading ? (
+    <Inbox aria-hidden="true" className="nx-inbox-tab-glyph" />
+  ) : quiet ? (
     <>
       <Inbox aria-hidden="true" className="nx-inbox-tab-glyph" />
       {counts.failed ? <span className="nx-inbox-alert" data-alone="true" aria-hidden="true" /> : null}
@@ -615,7 +620,8 @@ export function LaneInbox({
         ref={tabRef}
         type="button"
         className="nx-inbox-tab"
-        data-quiet={quiet ? "true" : undefined}
+        data-quiet={quiet || loading ? "true" : undefined}
+        data-loading={loading ? "true" : undefined}
         aria-label={tabLabel}
         aria-haspopup="dialog"
         aria-expanded={open}

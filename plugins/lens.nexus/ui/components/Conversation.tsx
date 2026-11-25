@@ -927,13 +927,6 @@ export function makeConversation(
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [mode, transcriptRows, inboxTimesVersion, ui],
     );
-    useEffect(() => {
-      if (mode !== "session" || !displayTarget) return;
-      const undated = inboxItems.filter((item) => item.created === undefined && /^m_/.test(item.id));
-      if (undated.length) {
-        ui.inbox.resolveTimes(displayTarget, undated.map((item) => ({ id: item.id, sender: item.from, thread: item.thread })));
-      }
-    }, [displayTarget, inboxItems, mode, ui]);
     const laneInbox = useLaneInboxState(inboxItems);
     const inboxAgentId = mode === "session" ? sessionAuthority?.agentId ?? null : null;
     const inboxSessionId = mode === "session" ? sessionAuthority?.sessionId ?? null : null;
@@ -942,6 +935,14 @@ export function makeConversation(
       [inboxAgentId, inboxSessionId, ui],
     );
     const inboxReads = useSyncExternalStore(ui.inbox.subscribe, readInboxReads, readInboxReads);
+    useEffect(() => {
+      // Dated after the read state is in: the count comes first.
+      if (mode !== "session" || !displayTarget || inboxReads === null) return;
+      const undated = inboxItems.filter((item) => item.created === undefined && /^m_/.test(item.id));
+      if (undated.length) {
+        ui.inbox.resolveTimes(displayTarget, undated.map((item) => ({ id: item.id, sender: item.from, thread: item.thread })));
+      }
+    }, [displayTarget, inboxItems, inboxReads, mode, ui]);
     // Asked once per chat and source; asked again whenever the state is not
     // known under the current source (ensure is idempotent).
     useEffect(() => {

@@ -139,6 +139,34 @@ describe("lane inbox read state", () => {
     expect(backend.calls.find(([command]) => command === "inbox_times")![1]).toMatchObject({ owner: "trisha", expectedGatewayUrl: A });
   });
 
+  it("dates the newest items first, one batch in flight at a time (never a burst at lane start)", async () => {
+    const releases: Array<() => void> = [];
+    const asked: string[][] = [];
+    const invoke = vi.fn((command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "inbox_times") return Promise.resolve({});
+      const items = (args.items as Array<{ id: string }>).map((item) => item.id);
+      asked.push(items);
+      return new Promise((resolve) => releases.push(() => resolve({ gatewayUrl: A, times: {} })));
+    });
+    const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
+    const items = Array.from({ length: 600 }, (_, index) => ({ id: `m_${index}`, sender: "paul", thread: null }));
+    reads.resolveTimes("trisha", items);
+    reads.resolveTimes("trisha", items);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]![0]).toBe("m_599");
+    expect(asked[0]).toHaveLength(256);
+    releases.shift()!();
+    await settle();
+    expect(asked).toHaveLength(2);
+    expect(asked[1]![0]).toBe("m_343");
+    releases.shift()!();
+    await settle();
+    releases.shift()!();
+    await settle();
+    expect(asked).toHaveLength(3);
+    expect(asked.flat()).toHaveLength(600);
+  });
+
   it("opens made before the stored state arrives are kept and stored", async () => {
     const backend = fakeBackend();
     const reads = new LaneInboxReads({ invoke: backend.invoke, store: fakeStore(snapshot()) });

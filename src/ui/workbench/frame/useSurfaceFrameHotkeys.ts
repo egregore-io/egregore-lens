@@ -15,6 +15,7 @@ import {
   closeOverlayKind,
   isOverlayKindOpen,
 } from "@/stores/workbench/overlays/overlayStore";
+import { afterEditorKeyHandled } from "@/ui/workbench/overlays/afterEditorKeyHandled";
 import { readSurfaceHeader } from "./surfaceHeader";
 import { surfaceFrameActions, type SurfaceFrameActionId } from "./surfaceFrameActions";
 import { placementOfTiledSurface, surfaceFramePolicyFor } from "./surfaceFrameLayout";
@@ -66,7 +67,7 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
   useEffect(() => {
     let armedUntil = 0;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.isComposing || event.keyCode === 229) return;
       const chordArmed = Date.now() < armedUntil;
       const wanted = frameActionForKey(event, chordArmed);
       if (wanted === null) {
@@ -74,16 +75,24 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
         return;
       }
       if (wanted === "arm-chord") {
-        // The palette's own Ctrl+K toggle still runs; the chord waits.
+        // The palette's own capture-phase Ctrl+K toggle still runs (and
+        // marks the key handled); the chord only waits for its second key.
         armedUntil = Date.now() + CHORD_MS;
         return;
       }
+      if (event.defaultPrevented) return;
       armedUntil = 0;
-      const ran = runFrameActionOnActiveSurface(port, wanted);
-      if (!ran && !chordArmed) return;
+      const run = () => {
+        const ran = runFrameActionOnActiveSurface(port, wanted);
+        if (chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");
+        return ran;
+      };
+      // Inside an editor (Vim's Ctrl+W, Find's keys) the editor sees the key
+      // first; the frame acts only on a key the editor left alone.
+      if (!chordArmed && afterEditorKeyHandled(event, () => void run())) return;
+      if (!run() && !chordArmed) return;
       event.preventDefault();
       event.stopPropagation();
-      if (chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);

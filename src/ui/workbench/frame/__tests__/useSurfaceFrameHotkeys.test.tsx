@@ -85,3 +85,42 @@ describe("runFrameActionOnActiveSurface", () => {
     expect(port.maximizeSurface).toHaveBeenCalled();
   });
 });
+
+describe("living with the command palette and editors", () => {
+  it("Ctrl+K arms the chord even when the palette's capture listener handled it first", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return null;
+    }
+    // The palette registers first (WorkbenchShell order) and marks Ctrl+K handled.
+    const palette = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.key === "k") event.preventDefault();
+    };
+    window.addEventListener("keydown", palette, true);
+    render(<Host />);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", cancelable: true }));
+    expect(port.moveSurface).toHaveBeenCalledWith(port.state.activeSurfaceId, "main");
+    window.removeEventListener("keydown", palette, true);
+  });
+
+  it("inside an editor scope, a key the editor consumes (Vim's Ctrl+W) is left to the editor", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return null;
+    }
+    render(<Host />);
+    const scope = document.createElement("div");
+    scope.setAttribute("data-lens-editor-scope", "");
+    const editor = document.createElement("div");
+    editor.tabIndex = 0;
+    scope.append(editor);
+    document.body.append(scope);
+    editor.addEventListener("keydown", (event) => event.preventDefault());
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(port.closeSurface).not.toHaveBeenCalled();
+    scope.remove();
+  });
+});

@@ -35,10 +35,10 @@ const DESCRIPTION = [
   "Trace: /home/user/.local/state/nexus/recordings/2026-11-25/hooks-producer-consumer/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
 ].join("\n");
 // `?description=fourpart`: the board's four-part Markdown shape, a ticket and
-// an unbreakable path inside list items. `?description=wall`: a long
+// an unbreakable path inside list items, and a ticket inside a code span. `?description=wall`: a long
 // description written as one unformatted run (the old T-111).
 const FOUR_PART = [
-  "**Now:** Round 2 (0b8ce48a) closed paul's three earlier findings but is held on a new one: with dimmed wide characters in the terminal's history an empty, ready input line can be rejected forever. neon builds round 3, after T-156.",
+  "**Now:** Round 2 (0b8ce48a) closed paul's three earlier findings but is held on a new one: with dimmed wide characters in the terminal's history an empty, ready input line can be rejected forever. neon builds round 3, after `T-156 r2 Builder` (`c8b81b14`).",
   "",
   "**Left:**",
   "- round 3 fixes the line-count mismatch between the two screen readings",

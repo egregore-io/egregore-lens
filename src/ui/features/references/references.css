@@ -20,3 +20,11 @@
   outline-offset: 1px;
   border-radius: var(--lens-radius-xs, 4px);
 }
+
+/* Where a reference landed (a message row, a decision): marked for a moment, then plain. */
+[data-reference-landed="true"] {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--lens-radius-sm, 6px);
+  transition: outline-color 600ms ease-out;
+}

@@ -39,7 +39,7 @@ type ScopedApi = {
       index(scope: Scope): ReadonlyMap<string, Entry> | null;
       confirm(token: string, entry: Entry, scope: Scope): Readonly<Record<string, unknown>> | null;
     };
-    open(params: Readonly<Record<string, unknown>>): boolean;
+    open(params: Readonly<Record<string, unknown>>, entry: Entry): boolean;
   }): () => void;
 };
 const api = references as unknown as ScopedApi;
@@ -123,7 +123,7 @@ it("a local address, with or without its scheme, opens in the in-app browser", a
 });
 
 function agentKind(confirm: (token: string, entry: Entry) => Readonly<Record<string, unknown>> | null = (token, entry) => ({ target: token, agentId: entry.id })) {
-  const open = vi.fn((_params: Readonly<Record<string, unknown>>) => true);
+  const open = vi.fn((_params: Readonly<Record<string, unknown>>, _entry: Entry) => true);
   disposers.push(api.registerScopedReferenceKind({
     id: "test.nexus/agent",
     grammar: { type: "sigil-name", sigil: "@" },
@@ -163,7 +163,8 @@ it("a click re-validates the identity with its owner and opens only what it conf
   const open = agentKind();
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text="ask @trisha" /></Scoped>);
   fireEvent.click(screen.getByRole("button", { name: /@trisha/ }));
-  expect(open).toHaveBeenCalledWith({ target: "trisha", agentId: "a_trisha" });
+  // The confirmed params, and the entry (its label titles the opened tab).
+  expect(open).toHaveBeenCalledWith({ target: "trisha", agentId: "a_trisha" }, { id: "a_trisha", label: "trisha" });
   cleanup();
   for (const dispose of disposers.splice(0)) dispose();
   const refused = agentKind(() => null);
@@ -185,7 +186,7 @@ it("an unbound kind is plain text again, in Markdown and in plain text", async (
   expect(buttons()).toEqual([]);
 });
 
-it("a message id kind matches its exact prefix and length only", async () => {
+it("a message id kind links only its prefix and an id its owner knows, never inside a word", async () => {
   const open = vi.fn(() => true);
   const id = "m_" + "a1".repeat(16);
   disposers.push(api.registerScopedReferenceKind({

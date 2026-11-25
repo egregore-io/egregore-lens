@@ -123,6 +123,7 @@ import { registerSettingsContribution } from "@/ui/features/app-pages/settings/s
 import {
   registerScopedReferenceKind,
   type ReferenceGrammar,
+  type ReferenceScope,
   type ScopedReferenceProvider,
 } from "@/ui/features/references/references";
 import type { PluginReferenceKindContribution } from "./schema/generated";
@@ -243,6 +244,9 @@ function bindReferenceKinds(
 ): void {
   unbindReferenceKinds(manifest.id);
   const live = () => isCurrent() && !registeredExtensionIsDisabled(manifest.id);
+  // An owner reads only the project links its own plugin stamped (C35 owner).
+  const ownScope = (scope: ReferenceScope): ReferenceScope =>
+    scope.links ? { ...scope, links: scope.links.filter((link) => link.provider === manifest.id) } : scope;
   const unbinds: Array<() => void> = [];
   for (const kind of manifest.contributes?.referenceKinds ?? []) {
     const owner = owners.get(kind.id);
@@ -252,14 +256,20 @@ function bindReferenceKinds(
         id: `${manifest.id}/${kind.id}`,
         grammar: grammarOf(kind),
         provider: {
-          index: (scope) => (live() ? owner.index(scope) : null),
-          confirm: (token, entry, scope) => (live() ? owner.confirm(token, entry, scope) : null),
+          index: (scope) => (live() ? owner.index(ownScope(scope)) : null),
+          confirm: (token, entry, scope) => (live() ? owner.confirm(token, entry, ownScope(scope)) : null),
           ...(owner.subscribe ? { subscribe: owner.subscribe } : {}),
         },
-        open: (params) => {
+        open: (params, entry) => {
           const plain = live() ? plainParams(params) : null;
           if (!plain || !getExtensionSurface(manifest.id, kind.surface)) return false;
-          return dispatchPluginNavOpenSurface({ extensionId: manifest.id, surfaceId: kind.surface, params: plain });
+          const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
+          return dispatchPluginNavOpenSurface({
+            extensionId: manifest.id,
+            surfaceId: kind.surface,
+            params: plain,
+            ...(title ? { placement: { title } } : {}),
+          });
         },
       }));
     } catch (error) {

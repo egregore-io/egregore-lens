@@ -13,6 +13,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences";
 import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features/chat/askUser/AskUserElement";
 import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
@@ -686,6 +688,59 @@ export function makeConversation(
       withheldQueueMessageIds,
     ]);
 
+    // References in this conversation resolve against ITS Gateway (captured,
+    // else the connected one): @agent, #channel and a loaded message id.
+    const referenceScope = useMemo(
+      () => conversationReferenceScope({ mode, gatewayUrl: params.gatewayUrl, projectId: params.projectId, status }),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [mode, params.gatewayUrl, params.projectId, status?.connected, status?.gatewayUrl],
+    );
+    // The messages this conversation shows are linkable while it is mounted
+    // (a channel or the operator's own DM; never a synthetic agent viewpoint).
+    const loadedOwner = useMemo(() => ({}), []);
+    useEffect(() => {
+      const registry = loadedMessagesOf(ui);
+      if ((mode === "thread" || mode === "dm") && !viewAs && referenceScope?.gateway) {
+        registry.publish(
+          loadedOwner,
+          referenceScope.gateway,
+          transcriptRows.flatMap((row) => (row.messageId ? [{ messageId: row.messageId, mode, target }] : [])),
+        );
+      } else registry.release(loadedOwner);
+    }, [loadedOwner, mode, referenceScope, target, transcriptRows, ui, viewAs]);
+    useEffect(() => () => loadedMessagesOf(ui).release(loadedOwner), [loadedOwner, ui]);
+    // A message reference opened here lands on its row once it is drawn.
+    const mainRef = useRef<HTMLDivElement | null>(null);
+    const landed = useRef<string | null>(null);
+    const focusMessage = typeof params.focusMessage === "string" ? params.focusMessage : null;
+    const focusKey = focusMessage ? `${focusMessage}#${String(params.focusLanding ?? "")}` : null;
+    useEffect(() => {
+      if (!focusKey || !focusMessage || landed.current === focusKey) return;
+      const row = transcriptRows.find((candidate) => candidate.messageId === focusMessage);
+      if (!row) return;
+      // The row is drawn after this commit: look for it a few times (bounded).
+      let tries = 0;
+      let timer = 0;
+      const land = () => {
+        const element = [...(mainRef.current?.querySelectorAll<HTMLElement>("[data-chat-row-id]") ?? [])].find(
+          (candidate) => candidate.dataset.chatRowId === row.key,
+        );
+        if (!element) {
+          tries += 1;
+          if (tries < 30) timer = window.setTimeout(land, 100);
+          return;
+        }
+        landed.current = focusKey;
+        element.scrollIntoView({ block: "center" });
+        element.dataset.referenceLanded = "true";
+        window.setTimeout(() => {
+          delete element.dataset.referenceLanded;
+        }, 2400);
+      };
+      land();
+      return () => window.clearTimeout(timer);
+    }, [focusKey, focusMessage, transcriptRows]);
+
     // Ask-user cards: from the agent's tool calls (session transcripts) and
     // from ask-user Lens commands sent as messages (any conversation).
     const interactive = useMemo(
@@ -1072,7 +1127,7 @@ export function makeConversation(
     // hero is TRANSCRIPT content (the channel_intro row) — never a pinned
     // overlay, so it scrolls away with history exactly like the wire.
     return (
-      <div className="nx-main" data-testid="nexus-conversation">
+      <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
         ) : null}
@@ -1181,19 +1236,21 @@ export function makeConversation(
           ownerKey={conversationIdentity.chatId}
           elements={elements}
         >
-          <ChatPanel
-            contract={contract}
-            surfaceId={conversationIdentity.surfaceId}
-            className="nx-chat-plane"
-            // A synthetic agent-viewpoint DM has no authenticated human composer.
-            composer={mode === "dm" && viewAs ? undefined : (
-              <>
-                {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
-                <InteractiveElementDock />
-                <Composer />
-              </>
-            )}
-          />
+          <ReferenceScope value={referenceScope}>
+            <ChatPanel
+              contract={contract}
+              surfaceId={conversationIdentity.surfaceId}
+              className="nx-chat-plane"
+              // A synthetic agent-viewpoint DM has no authenticated human composer.
+              composer={mode === "dm" && viewAs ? undefined : (
+                <>
+                  {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
+                  <InteractiveElementDock />
+                  <Composer />
+                </>
+              )}
+            />
+          </ReferenceScope>
         </InteractiveElementsProvider>
       </div>
     );

@@ -41,6 +41,7 @@ import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
 import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 import { bindNexusChat } from "./interop";
+import { createNexusReferenceOwners, loadedMessagesOf } from "./nexusReferences";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -280,6 +281,14 @@ const plugin: LensPlugin = {
       "nexus",
       createProjectNexusIntegrationBinding(ui),
     );
+    // The Nexus native references (@agent, #channel, message id): declared
+    // kinds, resolved against the surface's exact Gateway or project links.
+    if (ctx.references) {
+      const owners = createNexusReferenceOwners({ store: ui.store, messages: loadedMessagesOf(ui) });
+      ctx.references.bind("agent", owners.agent);
+      ctx.references.bind("channel", owners.channel);
+      ctx.references.bind("message", owners.message);
+    }
     return bindNexusChat(ctx);
   },
   deactivate() {

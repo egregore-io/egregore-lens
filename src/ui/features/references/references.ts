@@ -66,12 +66,13 @@ export type ReferenceScope = Readonly<{
   links?: readonly ReferenceScopeLink[];
 }>;
 
-export type ReferenceScopeLink = Readonly<{ kind: string; source: string; targetId: string }>;
+/** One of the project's runtime links (C35), as stored: who stamped it, what it names, on which source. */
+export type ReferenceScopeLink = Readonly<{ kind: string; source: string | null; targetId: string; provider: string | null }>;
 
 /**
  * Host-defined token grammars a plugin kind may declare (no plugin scanner,
  * no regular expression of its own): `@name` / `#name`, or an id with a fixed
- * prefix and 32 lowercase hex digits.
+ * prefix and 16 to 64 lowercase hex digits.
  */
 export type ReferenceGrammar =
   | Readonly<{ type: "sigil-name"; sigil: "@" | "#" }>
@@ -239,7 +240,7 @@ export function registerReferenceKind(kind: ReferenceKind): () => void {
 type ScopedBehaviour = {
   grammar: ReferenceGrammar;
   provider: ScopedReferenceProvider;
-  open(params: Readonly<Record<string, unknown>>): boolean | void;
+  open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry): boolean | void;
 };
 
 const scoped = new Map<string, ScopedBehaviour>();
@@ -280,8 +281,8 @@ function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: Re
   }
   const prefix = escapeRegExp(grammar.prefix);
   return {
-    exact: new RegExp(`^${prefix}([0-9a-f]{32})$`),
-    inText: new RegExp(`(?<![\\w-])${prefix}([0-9a-f]{32})(?![\\w-])`, "g"),
+    exact: new RegExp(`^${prefix}([0-9a-f]{16,64})$`),
+    inText: new RegExp(`(?<![\\w-])${prefix}([0-9a-f]{16,64})(?![\\w-])`, "g"),
   };
 }
 
@@ -302,7 +303,7 @@ export function registerScopedReferenceKind(input: {
   id: string;
   grammar: ReferenceGrammar;
   provider: ScopedReferenceProvider;
-  open(params: Readonly<Record<string, unknown>>): boolean | void;
+  open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry): boolean | void;
 }): () => void {
   const { id, grammar, provider, open } = input;
   if (grammar.type === "sigil-name" ? grammar.sigil !== "@" && grammar.sigil !== "#" : !PREFIX.test(grammar.prefix)) {
@@ -385,7 +386,7 @@ export function openScopedReference(ref: Reference, entry: ScopedReferenceEntry,
   } catch {
     return false;
   }
-  return params ? behaviour.open(params) !== false : false;
+  return params ? behaviour.open(params, now) !== false : false;
 }
 
 // A built-in kind keeps its recognisers; only how it opens and describes itself is added.

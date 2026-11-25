@@ -225,6 +225,18 @@ describe("lane inbox read state", () => {
     expect(reads.get("a1", "s1")).toMatchObject({ since: 1_500 });
   });
 
+  it("before any Gateway is connected nothing is known yet: no first sight is taken, it is asked once connected", async () => {
+    const backend = fakeBackend();
+    const store = fakeStore(snapshot({ connected: false, gatewayUrl: null } as never, 0));
+    const reads = new LaneInboxReads({ invoke: backend.invoke, store, now: () => 7_000 });
+    reads.ensure("a1", "s1");
+    expect(reads.get("a1", "s1")).toBeNull();
+    store.set(snapshot({}, 1));
+    reads.ensure("a1", "s1");
+    await settle();
+    expect(reads.get("a1", "s1")).toMatchObject({ since: 1_500 });
+  });
+
   it("an unproved operator gets an inbox for this run that stores nothing", async () => {
     const backend = fakeBackend();
     const reads = new LaneInboxReads({

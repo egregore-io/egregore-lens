@@ -100,6 +100,9 @@ export class LaneInboxReads {
     const key = this.key(agentId, sessionId);
     if (this.entries.has(key)) return;
     const source = sourceOf(this.deps.store.getSnapshot());
+    // No Gateway connected yet (Lens is still starting): nothing is known,
+    // and no first sight is taken. Asked again once the source is in.
+    if (!source.gateway) return;
     const entry: Entry = {
       reads: null, persisted: false, gateway: source.gateway, agentId, sessionId,
       pendingRead: new Set(), pendingDismissed: new Set(),
@@ -109,7 +112,7 @@ export class LaneInboxReads {
       entry.reads = { since: this.now(), anchor: null, read: new Set(entry.pendingRead), dismissed: new Set(entry.pendingDismissed) };
       this.emit();
     };
-    if (!source.proved || !source.gateway) {
+    if (!source.proved) {
       local();
       return;
     }

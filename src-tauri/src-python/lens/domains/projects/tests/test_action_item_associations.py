@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -600,6 +602,53 @@ def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> 
     img.unlink()
     with pytest.raises(RuntimeError, match="missing"):
         _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_img.id), _FakeHandle()))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="os.mkfifo unavailable")
+def test_safe_read_document_image_refuses_fifo_without_blocking(env: dict[str, Any], tmp_path: Path) -> None:
+    from lens.domains.projects.action_item_associations import (
+        action_item_document_add_impl,
+        action_item_document_read_image_impl,
+    )
+    from lens.schemas import ActionItemDocumentAddArgs, ActionItemDocumentReadImageArgs
+
+    p1 = _project("Alpha")
+    t1 = _create("Ticket", egregoreProjectId=p1)
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    _link_folder(p1, ws)
+
+    fifo_path = ws / "pipe.png"
+    os.mkfifo(fifo_path)
+    doc_fifo = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(fifo_path)),
+            _FakeHandle(),
+        )
+    )
+
+    outcome: list[BaseException | None] = []
+
+    def _call() -> None:
+        try:
+            _run(
+                action_item_document_read_image_impl(
+                    ActionItemDocumentReadImageArgs(document_id=doc_fifo.id),
+                    _FakeHandle(),
+                )
+            )
+            outcome.append(None)
+        except BaseException as exc:  # noqa: BLE001
+            outcome.append(exc)
+
+    worker = threading.Thread(target=_call, daemon=True)
+    worker.start()
+    worker.join(timeout=1.5)
+    assert not worker.is_alive(), "action_item_document_read_image_impl blocked on FIFO"
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], RuntimeError)
+    assert "not a regular file" in str(outcome[0])
 
 
 # ---------------------------------------------------------------------------

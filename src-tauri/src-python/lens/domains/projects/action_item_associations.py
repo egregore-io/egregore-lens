@@ -46,6 +46,7 @@ ACTOR_MAX = 120
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MiB ceiling for linked image reads
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _SVG_SCRIPT_RE = re.compile(r"<\s*script\b", re.IGNORECASE)
 
 IMAGE_MIME_BY_EXT: dict[str, str] = {
@@ -650,7 +651,7 @@ async def action_item_document_read_image_impl(
 
     file_name = Path(target).name or target
     try:
-        fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+        fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC | _O_NONBLOCK)
     except FileNotFoundError as exc:
         raise RuntimeError(f"Linked image file is missing: {file_name}") from exc
     except OSError as exc:

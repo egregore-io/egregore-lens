@@ -129,3 +129,40 @@ def test_highlighted_words_that_are_gone_still_drift_and_an_intact_anchor_still_
     assert relocate("\n".join(SECTION), 3, 7, old, new, quote="keep saving it in both").state == "drifted"
     moved = ["New top.", *old]
     assert relocate(SECTION[1], 4, 4, old, moved, quote="Gateway") == Placement(5, 5, "placed")
+
+
+LIST = """## Decisions
+
+1. **Ratify the editor door?**
+   Plugins must declare it.
+   **Recommendation: Yes.**
+
+2. **Open mixed line endings read-only?**
+   Pure files stay editable.
+   **Recommendation: Yes.**
+
+3. **Keep Vim behind the switch?**
+   Menu stays on.
+   **Recommendation: Yes.**
+"""
+
+ITEM_TWO = "2. **Open mixed line endings read-only?**\n   Pure files stay editable.\n   **Recommendation: Yes.**"
+
+
+def test_a_list_item_is_found_after_an_item_is_inserted_above_it():
+    old = lines(LIST)
+    new = lines(LIST.replace("1. **Ratify", "1. **A new first item?**\n   New.\n\n1. **Ratify"))
+    assert relocate(ITEM_TWO, 7, 9, old, new) == Placement(10, 12, "placed")
+
+
+def test_a_renumbered_list_item_is_still_the_same_item():
+    old = lines(LIST)
+    renumbered = LIST.replace("3. **Keep", "4. **Keep").replace("2. **Open", "3. **Open").replace(
+        "1. **Ratify", "1. **A new first item?**\n   New.\n\n2. **Ratify")
+    assert relocate(ITEM_TWO, 7, 9, old, lines(renumbered)) == Placement(10, 12, "placed")
+
+
+def test_bullets_are_not_numbers_and_a_changed_number_inside_the_text_still_counts_as_edited():
+    old = ["- Ship in 2 weeks", "- Then review"]
+    new = ["- Ship in 3 weeks", "- Then review"]
+    assert relocate("- Ship in 2 weeks", 1, 1, old, new).state == "edited"

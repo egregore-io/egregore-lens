@@ -460,6 +460,37 @@ export function LaneInbox({
     return () => shell.removeEventListener("keydown", onKey, true);
   }, [open, close, openPanel]);
 
+  // Esc also closes when focus was left on nothing (a list replaced by an
+  // item, a removed row) or elsewhere in the inbox; the panel handles its own.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as Node | null;
+      if (panelRef.current?.contains(target)) return;
+      if (target !== document.body && !rootRef.current?.contains(target)) return;
+      event.preventDefault();
+      close();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, close]);
+
+  // A narrow lane: when an item replaces the list, focus goes to its back
+  // arrow; back on the list, to the item's row.
+  useEffect(() => {
+    if (!open || !narrow) return;
+    const frame = window.requestAnimationFrame(() => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      if (showingItem) panel.querySelector<HTMLElement>(".nx-inbox-dhead .nx-inbox-icon-btn")?.focus();
+      else (selectedId ? rowRefs.current.get(selectedId) : null)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+    // Only when the item and the list swap.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showingItem]);
+
   const select = useCallback((id: string, focus = false) => {
     setState((previous) => ({ ...previous, selectedId: id, showingItem: narrow ? true : previous.showingItem }));
     if (focus) window.requestAnimationFrame(() => rowRefs.current.get(id)?.focus());
@@ -502,6 +533,8 @@ export function LaneInbox({
   const messagesTotal = itemsOf(items, "message").length;
   const notificationsTotal = itemsOf(items, "notification").length;
   const tabLabel = inboxTabLabel(counts);
+  // The peek's notification line: the new ones, else how many there are.
+  const peekNotifications = counts.notifications || notificationsTotal;
 
   const tabContent: ReactNode = quiet ? (
     <>
@@ -575,7 +608,7 @@ export function LaneInbox({
           <div className="nx-inbox-peek-foot">
             <span className="nx-inbox-peek-n">
               <Bell aria-hidden="true" />
-              {counts.notifications ? `${counts.notifications} new notification${counts.notifications === 1 ? "" : "s"}` : `${notificationsTotal} notification${notificationsTotal === 1 ? "" : "s"}`}
+              {peekNotifications === 1 ? "1 notification" : `${peekNotifications} notifications`}
             </span>
             {counts.failed ? <span className="nx-inbox-pill" data-tone="danger">{counts.failed} not delivered</span> : null}
             <span className="nx-inbox-fill" />

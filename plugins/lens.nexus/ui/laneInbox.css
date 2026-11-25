@@ -350,6 +350,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--lens-space-1);
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
 }
 .nx-inbox-peek-n svg {
@@ -360,6 +362,9 @@
   font: var(--lens-text-micro) var(--lens-font-mono);
   color: var(--lens-text-faint);
   white-space: nowrap;
+}
+.nx-inbox[data-narrow="true"] .nx-inbox-hint {
+  display: none;
 }
 
 /* -- the open panel -------------------------------------------------------- */

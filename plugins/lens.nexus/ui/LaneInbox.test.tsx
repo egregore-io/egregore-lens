@@ -158,7 +158,7 @@ describe("the peek", () => {
     const peek = screen.getByTestId("nexus-inbox-peek");
     const rows = [...peek.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"));
     expect(rows).toEqual(["m_paul", "m_neon", "m_bob2"]);
-    expect(peek.textContent).toContain("3 new notifications");
+    expect(peek.textContent).toContain("3 notifications");
     expect(peek.textContent).toContain("1 not delivered");
     expect(onRead).not.toHaveBeenCalled();
   });

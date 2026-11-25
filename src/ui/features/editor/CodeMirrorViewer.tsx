@@ -106,12 +106,10 @@ export default function CodeMirrorViewer({
       EditorView.lineWrapping,
       language,
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (update.docChanged && !applyingExternalContentRef.current) {
           const next = serialize(update.state, fileLineBreakRef.current);
           docRef.current = next;
-          if (!applyingExternalContentRef.current) {
-            onChangeRef.current?.(next);
-          }
+          onChangeRef.current?.(next);
         }
         if (update.selectionSet || update.docChanged) {
           onCursorChangeRef.current?.(lensCursorPosition(update.view.state));
@@ -135,6 +133,7 @@ export default function CodeMirrorViewer({
       }),
     });
     viewRef.current = view;
+    docRef.current = contents;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
 
     return () => {
@@ -173,6 +172,7 @@ export default function CodeMirrorViewer({
       docRef.current = nextContents;
       return;
     }
+    if (nextContents === docRef.current) return;
     const nextLineBreak = fileLineBreakFor(nextContents, fileLineBreakRef.current);
     fileLineBreakRef.current = nextLineBreak;
     if (serialize(view.state, nextLineBreak) === nextContents) {

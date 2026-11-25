@@ -548,12 +548,11 @@ function ArtifactCards({
 // --- Tasks (wire folds with live/done krows) --------------------------------
 
 function TasksTab({ tasks }: { tasks: SessionBriefContract["tasks"] }) {
-  const emptyBody = tasks.unreported ? "Not reported." : "Nothing running.";
   return (
     <div className="lens-brief-panel">
       <div className="lens-brief-folds">
-        <TaskFold label="Subagents" rows={tasks.subagents} emptyBody={emptyBody} />
-        <TaskFold label="Background tasks" rows={tasks.background} emptyBody={emptyBody} />
+        <TaskFold label="Subagents" rows={tasks.subagents} />
+        <TaskFold label="Background tasks" rows={tasks.background} />
       </div>
     </div>
   );
@@ -613,11 +612,9 @@ function MemberRow({ member }: { member: SessionBriefMemberRow }) {
 function TaskFold({
   label,
   rows,
-  emptyBody = "Nothing running.",
 }: {
   label: string;
   rows: readonly SessionBriefTaskRow[];
-  emptyBody?: string;
 }) {
   const live = rows.filter((row) => row.live);
   const done = rows.length - live.length;
@@ -632,7 +629,7 @@ function TaskFold({
       }
     >
       {rows.length === 0 ? (
-        <EmptyState className="lens-brief-empty" body={emptyBody} />
+        <EmptyState className="lens-brief-empty" body="Nothing running." />
       ) : (
         ordered.map((row) => (
           <div

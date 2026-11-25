@@ -53,35 +53,12 @@ function usageRow(value: TokenUsageObservation) {
 function contextRow(value: ContextObservation) {
   let summary = "Context reported";
   let meter: Row["meter"];
-  // Consistent visual scale across every harness: fill represents USED context
-  // (0% empty -> 100% full, warning at >= 80%, danger at >= 90%).
-  if (value.usedPercent) {
-    meter = {
-      value: Math.max(0, value.usedPercent.value),
-      max: 100,
-      label: `Used context · ${value.usedPercent.provenance}`,
-    };
-  } else if (value.remainingPercent) {
-    meter = {
-      value: Math.max(0, 100 - value.remainingPercent.value),
-      max: 100,
-      label: `Used context · ${value.remainingPercent.provenance}`,
-    };
-  } else if (value.effectiveCapacityTokens && value.effectiveCapacityTokens.value > 0) {
-    const cap = value.effectiveCapacityTokens.value;
-    if (value.usedTokens) {
-      meter = {
-        value: Math.max(0, value.usedTokens.value),
-        max: cap,
-        label: `Used context · ${value.usedTokens.provenance} · capacity ${value.effectiveCapacityTokens.provenance}`,
-      };
-    } else if (value.remainingTokens) {
-      meter = {
-        value: Math.max(0, cap - value.remainingTokens.value),
-        max: cap,
-        label: `Used context · ${value.remainingTokens.provenance} · capacity ${value.effectiveCapacityTokens.provenance}`,
-      };
-    }
+  if (value.remainingPercent) meter = { value: value.remainingPercent.value, max: 100, label: `Remaining context · ${value.remainingPercent.provenance}` };
+  else if (value.usedPercent) meter = { value: value.usedPercent.value, max: 100, label: `Used context · ${value.usedPercent.provenance}` };
+  else if (value.effectiveCapacityTokens) {
+    const metric = value.remainingTokens ?? value.usedTokens;
+    if (metric) meter = { value: metric.value, max: value.effectiveCapacityTokens.value,
+      label: `${value.remainingTokens ? "Remaining" : "Used"} context · ${metric.provenance} · capacity ${value.effectiveCapacityTokens.provenance}` };
   }
   const priorities = [
     ["remainingPercent", "% remaining"], ["remainingTokens", " tokens remaining"],
@@ -122,42 +99,7 @@ function quotaRow(value: AccountQuotaObservation) {
     if (window.resetsAt !== undefined) detail(details, `${window.windowId} · Resets`, telemetryTimestamp(window.resetsAt));
     if (window.windowSeconds !== undefined) detail(details, `${window.windowId} · Window`, `${count(window.windowSeconds)} seconds`);
   }
-  let meter: Row["meter"];
-  const primary = value.windows[0];
-  if (primary) {
-    if (primary.usedPercent !== undefined) {
-      meter = {
-        value: Math.max(0, primary.usedPercent),
-        max: 100,
-        label: `Used allowance · ${primary.windowId}`,
-      };
-    } else if (primary.remainingPercent !== undefined) {
-      meter = {
-        value: Math.max(0, 100 - primary.remainingPercent),
-        max: 100,
-        label: `Used allowance · ${primary.windowId}`,
-      };
-    } else if (primary.limit !== undefined && primary.limit > 0) {
-      if (primary.used !== undefined) {
-        meter = {
-          value: Math.max(0, primary.used),
-          max: primary.limit,
-          label: `Used allowance · ${primary.windowId}`,
-        };
-      } else if (primary.remaining !== undefined) {
-        meter = {
-          value: Math.max(0, primary.limit - primary.remaining),
-          max: primary.limit,
-          label: `Used allowance · ${primary.windowId}`,
-        };
-      }
-    }
-  }
-  return {
-    summary: `${summaries[0]}${summaries.length > 1 ? ` · +${summaries.length - 1} window${summaries.length > 2 ? "s" : ""}` : ""}`,
-    details,
-    ...(meter ? { meter } : {}),
-  };
+  return { summary: `${summaries[0]}${summaries.length > 1 ? ` · +${summaries.length - 1} window${summaries.length > 2 ? "s" : ""}` : ""}`, details };
 }
 export function buildTelemetrySummary(
   telemetry: RuntimeTelemetry | undefined,

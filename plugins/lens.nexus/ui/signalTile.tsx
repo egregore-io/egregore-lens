@@ -9,7 +9,6 @@ import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/c
 import type { ReactNode } from "react";
 import { isDecisionDiscussion, parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
-import { unwrapPastedContent } from "./pastedContent";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
 
@@ -40,10 +39,10 @@ function parseSegments(content: string): Segment[] {
   const segments: Segment[] = [];
   let cursor = 0;
   NEXUS_BLOCK.lastIndex = 0;
-  // Envelopes around the bus blocks are framing, never text: the batch
-  // wrapper and the harness's paste envelope (whose close repeats its id).
+  // The paste envelope is removed before the row gets here (chatContract),
+  // and only when well formed; anything left is the person's own text.
   const stripWrapper = (text: string) =>
-    unwrapPastedContent(text.replace(/<\/?nexus-batch[^>]*>/g, "")).trim();
+    text.replace(/<\/?nexus-batch[^>]*>/g, "").trim();
   for (const match of content.matchAll(NEXUS_BLOCK)) {
     const index = match.index ?? 0;
     const before = stripWrapper(content.slice(cursor, index));

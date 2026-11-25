@@ -213,6 +213,9 @@
   .lens-abc-foot > * { flex: 0 0 auto; }
   .lens-abc-foot .lens-abl-own { margin-inline-start: auto; flex: 0 1 auto; min-inline-size: 0; }
   .lens-abc-foot .lens-abl-type, .lens-abc-foot .lens-abl-prio { display: inline-grid; }
+  /* A narrow column: the owner by avatar only (the name is on hover). */
+  .lens-abc-wrap { container: abc / inline-size; }
+  @container abc (max-width: 200px) { .lens-abc-foot .lens-abl-nm { display: none; } }
 
   /* ---------- the header's Group switch ---------- */
   .lens-board-group-seg { flex: 0 0 auto; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-md); }

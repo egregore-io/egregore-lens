@@ -47,6 +47,47 @@ export type ReferenceKind = {
   open?(ref: Reference, context: ReferenceOpenContext): boolean | void;
   /** A short hover line (title, status, owner), or null. */
   describe?(ref: Reference): string | null;
+  /**
+   * Its span is a whole word (a local address, a `~/` path): it is not
+   * dropped for containing a slash, as a reference inside a path would be.
+   */
+  ownsWord?: boolean;
+};
+
+/**
+ * The surface a reference appears in: the exact Gateway it reads and the
+ * project it belongs to, with that project's authorized runtime links when the
+ * surface has them. A plugin kind resolves only against this, never against
+ * the current tab, a global roster or the text alone. Null: no scope (plain).
+ */
+export type ReferenceScope = Readonly<{
+  gateway?: string;
+  projectId?: string;
+  links?: readonly ReferenceScopeLink[];
+}>;
+
+export type ReferenceScopeLink = Readonly<{ kind: string; source: string; targetId: string }>;
+
+/**
+ * Host-defined token grammars a plugin kind may declare (no plugin scanner,
+ * no regular expression of its own): `@name` / `#name`, or an id with a fixed
+ * prefix and 32 lowercase hex digits.
+ */
+export type ReferenceGrammar =
+  | Readonly<{ type: "sigil-name"; sigil: "@" | "#" }>
+  | Readonly<{ type: "prefixed-hex"; prefix: string }>;
+
+/** What an owner resolved a token to in one scope: its identity and label. */
+export type ScopedReferenceEntry = Readonly<{ id: string; label: string }>;
+
+/** The owner of a plugin kind: an index per scope, and a check before opening. */
+export type ScopedReferenceProvider = {
+  /** Token (without its sigil or prefix) -> entry, for this scope; null: nothing resolves here. */
+  index(scope: ReferenceScope): ReadonlyMap<string, ScopedReferenceEntry> | null;
+  /** On click: the same identity, still valid in this scope -> the typed params to open; null refuses. */
+  confirm(token: string, entry: ScopedReferenceEntry, scope: ReferenceScope): Readonly<Record<string, unknown>> | null;
+  /** Called when what `index` answers may have changed (members loaded, a message arrived). */
+  subscribe?(listener: () => void): () => void;
 };
 
 /**
@@ -58,42 +99,117 @@ export const REFERENCE_SCHEME = "#lens-ref:";
 
 const KIND_ID = /^[a-z][a-z0-9._/-]{0,63}$/i;
 
-const TICKET_ALIAS = /^T-[1-9]\d*$/;
-const TICKET_IN_TEXT = /(?<![\w-])T-[1-9]\d*(?![\w-])/g;
+/** A store-wide alias (`T-24`, `D-8`): the alias is the identity the store looks up on click. */
+function aliasKind(id: string, letter: string): ReferenceKind {
+  const exact = new RegExp(`^${letter}-[1-9]\\d*$`);
+  const inText = new RegExp(`(?<![\\w-])${letter}-[1-9]\\d*(?![\\w-])`, "g");
+  const ref = (text: string): Reference => ({ kind: id, text, value: text, alias: text });
+  return {
+    id,
+    exact(token) {
+      const text = token.trim();
+      return exact.test(text) ? ref(text) : null;
+    },
+    scan(text, limit) {
+      const spans: ReferenceSpan[] = [];
+      for (const match of text.matchAll(inText)) {
+        if (spans.length >= limit) break;
+        const start = match.index ?? 0;
+        spans.push({ start, end: start + match[0].length, ref: ref(match[0]) });
+      }
+      return spans;
+    },
+  };
+}
 
-const ticketKind: ReferenceKind = {
-  id: "ticket",
-  exact(token) {
-    const text = token.trim();
-    return TICKET_ALIAS.test(text) ? { kind: "ticket", text, value: text, alias: text } : null;
-  },
-  scan(text, limit) {
-    const spans: ReferenceSpan[] = [];
-    for (const match of text.matchAll(TICKET_IN_TEXT)) {
-      if (spans.length >= limit) break;
-      const start = match.index ?? 0;
-      spans.push({ start, end: start + match[0].length, ref: { kind: "ticket", text: match[0], value: match[0], alias: match[0] } });
-    }
-    return spans;
-  },
-};
+const ticketKind = aliasKind("ticket", "T");
+/** A decision (`D-24`): opens that decision in its project's Decisions tab. */
+const decisionKind = aliasKind("decision", "D");
+
+// A `~/` path, with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
+const HOME_PATH = /^~\/[^\s`<>"'[\]{}()]+$/;
+const HOME_PATH_IN_TEXT = /(?<![\w~./:-])~\/[^\s`<>"'[\]{}()]+/g;
+const HOME_LOCATION = /^(.*?)(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)?$/;
+
+function homePathReference(text: string): Reference | null {
+  if (!HOME_PATH.test(text)) return null;
+  const match = HOME_LOCATION.exec(text);
+  const path = match?.[1] ?? text;
+  const line = Number(match?.[2] ?? match?.[3] ?? 0);
+  if (path.length <= 2 || path.endsWith("/")) return null;
+  return { kind: "path", text, value: path, path, ...(line > 0 ? { line } : {}) };
+}
+
+/** Whether a path reference is under the user's home (`~/`): it opens once this runtime's home is known. */
+export function isHomePath(ref: Reference): boolean {
+  return ref.kind === "path" && ref.text.startsWith("~/");
+}
 
 const pathKind: ReferenceKind = {
   id: "path",
+  ownsWord: true,
   exact(token) {
     const text = token.trim();
+    if (text.startsWith("~/")) return homePathReference(text);
     if (!text.startsWith("/") || /\s/.test(text) || !isLinkableLocalPath(text)) return null;
     const target = parseLocalFileLink({ href: text, text });
     return target
       ? { kind: "path", text, value: target.path, path: target.path, ...(target.line ? { line: target.line } : {}) }
       : null;
   },
-  // Bare paths in prose are already linked by the Markdown renderer's path
-  // linker; its link target is the path itself, opened in a Files tab.
-  href: (ref) => ref.text,
+  // Absolute paths in prose are linked by the Markdown renderer's path
+  // linker; `~/` paths are found here (the home is resolved when drawn).
+  scan(text, limit) {
+    const spans: ReferenceSpan[] = [];
+    for (const match of text.matchAll(HOME_PATH_IN_TEXT)) {
+      if (spans.length >= limit) break;
+      const written = match[0].replace(/[),.;:!?]+$/, "");
+      const ref = homePathReference(written);
+      if (!ref) continue;
+      const start = match.index ?? 0;
+      spans.push({ start, end: start + written.length, ref });
+    }
+    return spans;
+  },
+  // An absolute path's link target is the path itself, opened in a Files tab.
+  href: (ref) => (isHomePath(ref) ? `${REFERENCE_SCHEME}path:${encodeURIComponent(ref.text)}` : ref.text),
 };
 
-const kinds = new Map<string, ReferenceKind>([[ticketKind.id, ticketKind], [pathKind.id, pathKind]]);
+// A local address without its scheme (`nexus.localhost`, `lens.localhost:1463/x`,
+// `localhost:4100`, `127.0.0.1:4100`; a bare `localhost` or IP needs its port).
+// With a scheme, an http(s) URL is already a link (opened in the in-app browser).
+const LOCAL_HOST =
+  "(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+localhost(?::\\d{1,5})?|(?:localhost|127\\.0\\.0\\.1):\\d{1,5})";
+const LOCAL_ADDRESS = new RegExp(`^${LOCAL_HOST}(?:/[^\\s<>"'\`]*)?$`, "i");
+const LOCAL_ADDRESS_IN_TEXT = new RegExp(`(?<![\\w.@/:-])${LOCAL_HOST}(?:/[^\\s<>"'\`()[\\]{}]*)?`, "gi");
+
+const addressKind: ReferenceKind = {
+  id: "address",
+  ownsWord: true,
+  exact(token) {
+    const text = token.trim();
+    return LOCAL_ADDRESS.test(text) ? { kind: "address", text, value: `http://${text}` } : null;
+  },
+  scan(text, limit) {
+    const spans: ReferenceSpan[] = [];
+    for (const match of text.matchAll(LOCAL_ADDRESS_IN_TEXT)) {
+      if (spans.length >= limit) break;
+      const written = match[0].replace(/[),.;:!?]+$/, "");
+      const start = match.index ?? 0;
+      spans.push({ start, end: start + written.length, ref: { kind: "address", text: written, value: `http://${written}` } });
+    }
+    return spans;
+  },
+  // Opened as the web link it names, in the in-app browser.
+  href: (ref) => ref.value,
+};
+
+const kinds = new Map<string, ReferenceKind>([
+  [ticketKind.id, ticketKind],
+  [decisionKind.id, decisionKind],
+  [pathKind.id, pathKind],
+  [addressKind.id, addressKind],
+]);
 const BUILT_IN = new Set(kinds.keys());
 let revision = 0;
 const listeners = new Set<() => void>();
@@ -116,6 +232,160 @@ export function registerReferenceKind(kind: ReferenceKind): () => void {
     else kinds.delete(kind.id);
     changed();
   };
+}
+
+// ---- Plugin kinds: a declared grammar, resolved per surface scope ---------
+
+type ScopedBehaviour = {
+  grammar: ReferenceGrammar;
+  provider: ScopedReferenceProvider;
+  open(params: Readonly<Record<string, unknown>>): boolean | void;
+};
+
+const scoped = new Map<string, ScopedBehaviour>();
+let scopedRevision = 0;
+const scopedListeners = new Set<() => void>();
+
+function scopedChanged() {
+  scopedRevision += 1;
+  for (const listener of scopedListeners) listener();
+}
+
+/** For a drawn plugin reference: what its owner resolves may have changed. */
+export function subscribeScopedReferences(listener: () => void): () => void {
+  scopedListeners.add(listener);
+  return () => scopedListeners.delete(listener);
+}
+
+export function scopedReferencesRevision(): number {
+  return scopedRevision;
+}
+
+const NAME = "[A-Za-z][A-Za-z0-9_-]{0,63}(?:\\.[A-Za-z0-9_-]{1,63}){0,3}";
+const PREFIX = /^[a-z]{1,8}_$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: RegExp } {
+  if (grammar.type === "sigil-name") {
+    const sigil = escapeRegExp(grammar.sigil);
+    // Not after a word, a sigil, a slash, a dot or `&` (an address, `@@x`,
+    // a URL fragment, `C#`); not followed by `@` (an e-mail's local part).
+    return {
+      exact: new RegExp(`^${sigil}(${NAME})$`),
+      inText: new RegExp(`(?<![\\w@#/.&-])${sigil}(${NAME})(?![\\w@-])`, "g"),
+    };
+  }
+  const prefix = escapeRegExp(grammar.prefix);
+  return {
+    exact: new RegExp(`^${prefix}([0-9a-f]{32})$`),
+    inText: new RegExp(`(?<![\\w-])${prefix}([0-9a-f]{32})(?![\\w-])`, "g"),
+  };
+}
+
+function sameGrammar(a: ReferenceGrammar, b: ReferenceGrammar): boolean {
+  return a.type === "sigil-name"
+    ? b.type === "sigil-name" && a.sigil === b.sigil
+    : b.type === "prefixed-hex" && a.prefix === b.prefix;
+}
+
+/**
+ * Bind a plugin's declared kind (the host does this for a manifest
+ * `contributes.referenceKinds` entry while its plugin is bound). Its tokens
+ * are found by the host grammar; whether one is a reference, and what it
+ * opens, is the owner's answer for the surface's scope, re-validated on click.
+ * Returns its unbinding (which never removes a successor).
+ */
+export function registerScopedReferenceKind(input: {
+  id: string;
+  grammar: ReferenceGrammar;
+  provider: ScopedReferenceProvider;
+  open(params: Readonly<Record<string, unknown>>): boolean | void;
+}): () => void {
+  const { id, grammar, provider, open } = input;
+  if (grammar.type === "sigil-name" ? grammar.sigil !== "@" && grammar.sigil !== "#" : !PREFIX.test(grammar.prefix)) {
+    throw new Error(`Invalid reference grammar for ${id}`);
+  }
+  for (const [other, behaviour] of scoped) {
+    if (other !== id && sameGrammar(behaviour.grammar, grammar)) {
+      throw new Error(`Reference grammar already owned by ${other}`);
+    }
+  }
+  const patterns = grammarPatterns(grammar);
+  const ref = (text: string, token: string): Reference => ({ kind: id, text, value: token });
+  const kind: ReferenceKind = {
+    id,
+    exact(token) {
+      const text = token.trim();
+      const match = patterns.exact.exec(text);
+      return match ? ref(text, match[1]) : null;
+    },
+    scan(text, limit) {
+      const spans: ReferenceSpan[] = [];
+      for (const match of text.matchAll(patterns.inText)) {
+        if (spans.length >= limit) break;
+        const start = match.index ?? 0;
+        spans.push({ start, end: start + match[0].length, ref: ref(match[0], match[1]) });
+      }
+      return spans;
+    },
+  };
+  const unregister = registerReferenceKind(kind);
+  const behaviour: ScopedBehaviour = { grammar, provider, open };
+  scoped.set(id, behaviour);
+  let unsubscribe: (() => void) | undefined;
+  try {
+    unsubscribe = provider.subscribe?.(scopedChanged);
+  } catch {
+    unsubscribe = undefined;
+  }
+  scopedChanged();
+  let bound = true;
+  return () => {
+    if (!bound) return;
+    bound = false;
+    unsubscribe?.();
+    if (scoped.get(id) === behaviour) scoped.delete(id);
+    unregister();
+    scopedChanged();
+  };
+}
+
+/** Whether a kind is a plugin kind (resolved per scope). */
+export function isScopedReferenceKind(kind: string): boolean {
+  return scoped.has(kind);
+}
+
+/** What a plugin kind's owner resolves this reference to in this scope; null: plain text. */
+export function resolveScopedReference(ref: Reference, scope: ReferenceScope | null): ScopedReferenceEntry | null {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour || !scope) return null;
+  try {
+    return behaviour.provider.index(scope)?.get(ref.value) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Open a plugin kind's reference: the token must still resolve to the SAME
+ * identity in the same scope, and the owner must confirm it; then the owner's
+ * declared surface opens with the confirmed params. Never retargeted.
+ */
+export function openScopedReference(ref: Reference, entry: ScopedReferenceEntry, scope: ReferenceScope | null): boolean {
+  const behaviour = scoped.get(ref.kind);
+  if (!behaviour || !scope) return false;
+  const now = resolveScopedReference(ref, scope);
+  if (!now || now.id !== entry.id) return false;
+  let params: Readonly<Record<string, unknown>> | null;
+  try {
+    params = behaviour.provider.confirm(ref.value, now, scope);
+  } catch {
+    return false;
+  }
+  return params ? behaviour.open(params) !== false : false;
 }
 
 // A built-in kind keeps its recognisers; only how it opens and describes itself is added.
@@ -239,7 +509,8 @@ export function scanReferences(text: string, limit = REFERENCE_LINK_LIMIT): Refe
   let at = 0;
   for (const span of spans) {
     if (kept.length >= limit || span.end > horizon) break;
-    if (span.start < at || insideWord(text, span.start, span.end)) continue;
+    if (span.start < at) continue;
+    if (!kinds.get(span.ref.kind)?.ownsWord && insideWord(text, span.start, span.end)) continue;
     kept.push(span);
     at = span.end;
   }
@@ -303,10 +574,10 @@ const WEB_URL = /^https?:\/\/[^\s<>"'`]+$/i;
 
 
 /**
- * A code span that is exactly one reference: a ticket or registered kind, an
- * absolute path (with `:line` or `#L` as the path parser reads it; no `~/`
- * shorthand: it would need a home directory per runtime),
- * or one http(s) URL. Null for anything else (other schemes, prose).
+ * A code span that is exactly one reference: a ticket, a decision or a
+ * registered kind, an absolute or `~/` path (with `:line` or `#L`; a `~/` path
+ * opens under the drawing runtime's home), a local address, or one http(s)
+ * URL. Null for anything else (other schemes, prose).
  */
 export function codeSpanReference(value: string, pathsInCode = true): { url: string; kind: string; ref: Reference | null } | null {
   const text = value.trim();

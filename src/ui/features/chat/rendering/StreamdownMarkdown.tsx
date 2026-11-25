@@ -1,8 +1,9 @@
 import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
-import { ReferenceLink } from "@/ui/features/references/ReferenceLink";
+import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
 import {
+  isHomePath,
   referenceMark,
   referenceFromHref,
   referenceKindsRevision,
@@ -49,8 +50,11 @@ function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorPr
   if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
   const reference = referenceFromHref(href);
   let link;
-  if (reference && reference.kind !== "path") link = <ReferenceLink reference={reference}>{children}</ReferenceLink>;
-  else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
+  // An absolute path or a web link keeps the anchor it was parsed as; every
+  // other reference (a `~/` path, a local address, an id) is drawn by its kind.
+  if (reference && (reference.kind !== "path" || isHomePath(reference))) {
+    link = <ReferenceAnchor reference={reference}>{children}</ReferenceAnchor>;
+  } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
 

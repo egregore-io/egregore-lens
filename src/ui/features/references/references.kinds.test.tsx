@@ -68,7 +68,8 @@ afterEach(async () => {
   await act(async () => undefined);
 });
 
-const buttons = () => screen.queryAllByRole("button").map((button) => button.textContent);
+// The references drawn as buttons (a code block's own Copy button is not one).
+const buttons = () => [...document.querySelectorAll("button[data-kind]")].map((button) => button.textContent);
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 it("a decision id is a reference in prose and in a code span, never inside a word, a file name or a path", () => {

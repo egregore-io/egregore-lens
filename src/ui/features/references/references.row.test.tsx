@@ -106,7 +106,8 @@ describe("the row is the boundary", () => {
 });
 
 describe("a code span that is exactly one reference", () => {
-  it("links a ticket, absolute paths (with :line or #L) and an http(s) URL; nothing else (no ~/ shorthand)", async () => {
+  // A ~/ path links again (Earl 2026-11-25): under this runtime's home.
+  it("links a ticket, absolute and ~/ paths (with :line or #L) and an http(s) URL; nothing else", async () => {
     const content = [
       "Ticket `T-7`.",
       "Path `/home/earl/x/plan.md`, `/home/earl/x/plan.md:12`, `/home/earl/x/plan.md#L30` and `~/notes/today.md`.",
@@ -114,17 +115,17 @@ describe("a code span that is exactly one reference", () => {
     ].join("\n\n");
     const view = render(row(content, "settled"));
 
-    await waitFor(() => expect(view.container.querySelectorAll("a code, button code").length).toBe(5));
+    await waitFor(() => expect(view.container.querySelectorAll("a code, button code").length).toBe(6));
     expect(screen.getByRole("button", { name: "T-7" }).querySelector("code")).not.toBeNull();
     const hrefs = [...view.container.querySelectorAll("a")].filter((a) => a.querySelector("code")).map((a) => a.getAttribute("href"));
     expect(hrefs).toEqual([
       "/home/earl/x/plan.md",
       "/home/earl/x/plan.md:12",
       "/home/earl/x/plan.md#L30",
+      "/home/earl/notes/today.md",
       "https://example.org/a?b=1",
     ]);
-    // No ~/ shorthand (it would need a home per runtime): it stays code.
-    for (const literal of ["~/notes/today.md", "ftp://example.org/a", "javascript:alert(1)", "see /home/earl/x/plan.md"]) {
+    for (const literal of ["ftp://example.org/a", "javascript:alert(1)", "see /home/earl/x/plan.md"]) {
       const code = [...view.container.querySelectorAll("code")].find((node) => node.textContent === literal)!;
       expect(code.closest("a, button")).toBeNull();
     }

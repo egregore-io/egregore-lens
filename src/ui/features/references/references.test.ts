@@ -18,14 +18,17 @@ describe("references", () => {
     expect(referenceFor("/home/earl/Projects/lens/src/app.ts:12")).toEqual({
       kind: "path", text: "/home/earl/Projects/lens/src/app.ts:12", value: "/home/earl/Projects/lens/src/app.ts", path: "/home/earl/Projects/lens/src/app.ts", line: 12,
     });
-    for (const other of ["T-0", "TR-3", "TH-1", "D-2", "t-24", "src/app.ts", "/api/v1/users", "/home/a b.md", "T-24x"]) {
+    // A decision (`D-2`) is its own kind since Earl's 2026-11-25 story.
+    expect(referenceFor("D-2")).toEqual({ kind: "decision", text: "D-2", value: "D-2", alias: "D-2" });
+    for (const other of ["T-0", "TR-3", "TH-1", "D-0", "t-24", "src/app.ts", "/api/v1/users", "/home/a b.md", "T-24x"]) {
       expect(referenceFor(other)).toBeNull();
     }
   });
 
   it("finds tickets in prose, not in other kinds, word parts, URLs, paths, addresses or file names", () => {
     expect(texts("See T-24, (T-7) and T-11. Blocked by T-12: waiting.")).toEqual(["T-24", "T-7", "T-11", "T-12"]);
-    expect(texts("TR-5 TH-6 D-7 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/earl/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
+    expect(texts("TR-5 TH-6 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/earl/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
+    expect(scanReferences("TR-5 D-7 xD-8 D-9.md").map((span) => span.ref.kind)).toEqual(["decision"]);
   });
 
   it("stops at its limit, whatever the kinds return, without spreading them into one call", () => {

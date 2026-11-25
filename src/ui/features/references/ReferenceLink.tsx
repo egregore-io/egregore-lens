@@ -4,21 +4,46 @@
 // reference's kind (one registry); it never replaces the view. A reference
 // whose kind cannot open it here stays plain text.
 import "./references.css";
-import { Fragment, type MouseEvent, type ReactNode } from "react";
+import {
+  createContext,
+  Fragment,
+  type MouseEvent,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
+import { getLensRuntime, useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
+import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
   REFERENCE_LINK_LIMIT,
   codeSpanReference,
   describeReference,
+  hrefForReference,
+  isHomePath,
+  isScopedReferenceKind,
   openReference,
+  openScopedReference,
   referenceKind,
+  referenceKindsRevision,
   registerReferenceKind,
+  resolveScopedReference,
   scanReferences,
+  scopedReferencesRevision,
+  subscribeReferenceKinds,
+  subscribeScopedReferences,
   type Reference,
+  type ReferenceScope as ReferenceScopeValue,
 } from "./references";
+
+type Navigator = { to(ref: ReturnType<typeof projectsDashboardViewRef>): void };
 
 // Core: a ticket opens its task in a right-panel tab of its own.
 const ticket = referenceKind("ticket");
@@ -34,8 +59,74 @@ if (ticket) {
   });
 }
 
+let landing = 0;
+
+/**
+ * A decision opens in its project's Decisions tab: the alias is looked up on
+ * click (the store's answer, never the text), and only a decision record with
+ * the same alias and a project opens; anything else opens nothing.
+ */
+async function openDecision(alias: string, navigation: Navigator): Promise<boolean> {
+  let runtime: LensRuntimeContract;
+  try {
+    runtime = getLensRuntime();
+  } catch {
+    return false;
+  }
+  try {
+    const found = await runtime.projects.lookupRef(alias);
+    const decision = found?.kind === "decision" ? found.decision : null;
+    if (!decision || decision.ref !== alias || !decision.project_id) return false;
+    const view = projectsDashboardViewRef(decision.project_id);
+    if (view.kind !== "extension-surface") return false;
+    landing += 1;
+    navigation.to({
+      ...view,
+      params: { ...view.params, tab: "decisions", decision: decision.id, decisionRef: decision.ref, landing },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const decision = referenceKind("decision");
+if (decision) {
+  registerReferenceKind({
+    ...decision,
+    open(ref, context) {
+      const navigation = context.navigation as Navigator | undefined;
+      if (!navigation) return false;
+      void openDecision(ref.value, navigation);
+      return true;
+    },
+  });
+}
+
+const ScopeContext = createContext<ReferenceScopeValue | null>(null);
+
+/**
+ * The surface a reference appears in (its exact Gateway and project). A
+ * plugin's kind resolves only inside one, against that scope; outside any, or
+ * where its owner does not know the token, it is plain text.
+ */
+export function ReferenceScope({ value, children }: { value: ReferenceScopeValue | null; children: ReactNode }) {
+  return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
+}
+
+export function useReferenceScope(): ReferenceScopeValue | null {
+  return useContext(ScopeContext);
+}
+
+/** A reference to click; plain text when its kind cannot open it here. */
 export function ReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
+  if (isScopedReferenceKind(reference.kind)) return <ScopedReferenceLink reference={reference}>{children}</ScopedReferenceLink>;
+  return <KindReferenceLink reference={reference}>{children}</KindReferenceLink>;
+}
+
+function KindReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
   const layout = useLayoutPortOptional();
+  const navigation = useNavigationOptional();
   const openable = Boolean(referenceKind(reference.kind)?.open);
   if (!openable) return <>{children}</>;
   const hint = describeReference(reference) ?? `Open ${reference.text}`;
@@ -49,7 +140,7 @@ export function ReferenceLink({ reference, children }: { reference: Reference; c
         // Inside a card or a row: the reference opens, nothing around it does.
         event.preventDefault();
         event.stopPropagation();
-        openReference(reference, layout ? { layout } : {});
+        openReference(reference, { ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}) });
       }}
     >
       {children}
@@ -57,16 +148,104 @@ export function ReferenceLink({ reference, children }: { reference: Reference; c
   );
 }
 
+/**
+ * A plugin's kind: linked only when its owner resolves the token in THIS
+ * surface's scope; a click opens what the owner confirms for the same
+ * identity then (never another one, never by name alone).
+ */
+function ScopedReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
+  const scope = useContext(ScopeContext);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const entry = resolveScopedReference(reference, scope);
+  if (!entry) return <>{children}</>;
+  return (
+    <button
+      type="button"
+      className="lens-ref-link"
+      data-kind={reference.kind}
+      title={`Open ${entry.label}`}
+      onClick={(event: MouseEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openScopedReference(reference, entry, scope);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+// The user's home, read once PER RUNTIME (a replaced runtime reads its own), for `~/` paths.
+type Home = { value: string | null | undefined; ready: Promise<void> };
+const homes = new WeakMap<object, Home>();
+
+function homeOf(runtime: LensRuntimeContract): Home {
+  let home = homes.get(runtime);
+  if (home) return home;
+  const entry: Home = { value: undefined, ready: Promise.resolve() };
+  entry.ready = (async () => {
+    try {
+      const read = runtime.workspace?.getUserHomePath;
+      const path = read ? await read() : null;
+      const clean = typeof path === "string" ? path.replace(/\/+$/, "") : "";
+      entry.value = clean.startsWith("/") ? clean : null;
+    } catch {
+      entry.value = null;
+    }
+  })();
+  homes.set(runtime, entry);
+  return entry;
+}
+
+function useHome(): string | null {
+  const runtime = useLensRuntimeOptional();
+  const home = runtime ? homeOf(runtime) : null;
+  const [, setKnown] = useState(0);
+  useEffect(() => {
+    if (!home || home.value !== undefined) return;
+    let live = true;
+    void home.ready.then(() => {
+      if (live) setKnown((value) => value + 1);
+    });
+    return () => {
+      live = false;
+    };
+  }, [home]);
+  return home?.value ?? null;
+}
+
+/** A `~/` path opens as the absolute path under this runtime's home; plain until that is known. */
+function HomePathLink({ reference, children }: { reference: Reference; children: ReactNode }) {
+  const home = useHome();
+  if (!home) return <span className="lens-ref-plain">{children}</span>;
+  const absolute = `${home}/${reference.value.slice(2)}${reference.line ? `:${reference.line}` : ""}`;
+  return <MarkdownPathLink href={absolute}>{children}</MarkdownPathLink>;
+}
+
+/**
+ * Any reference, drawn as what it opens: a path in Files, a local address in
+ * the in-app browser, every other kind through its own opener.
+ */
+export function ReferenceAnchor({ reference, children }: { reference: Reference; children: ReactNode }) {
+  if (isHomePath(reference)) return <HomePathLink reference={reference}>{children}</HomePathLink>;
+  if (reference.kind === "path" || reference.kind === "address") {
+    return <MarkdownPathLink href={hrefForReference(reference)}>{children}</MarkdownPathLink>;
+  }
+  return <ReferenceLink reference={reference}>{children}</ReferenceLink>;
+}
+
 /** Plain text with its references made clickable (everything else stays text). */
 const CODE_SPAN = /`([^`\n]+)`/g;
 
 /**
  * Plain text (a comment entry, board text) with its references clickable:
- * references in the prose, and a backticked span that is exactly one ticket,
- * absolute path or http(s) URL, shown as code. At most REFERENCE_LINK_LIMIT
- * links per text; everything else stays as written.
+ * references in the prose, and a backticked span that is exactly one
+ * reference or http(s) URL, shown as code. At most REFERENCE_LINK_LIMIT links
+ * per text; everything else stays as written.
  */
 export function ReferenceText({ text }: { text: string }) {
+  // A kind bound or unbound (a plugin activating) draws the text afresh.
+  useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
   const parts: ReactNode[] = [];
   let left = REFERENCE_LINK_LIMIT;
   const prose = (from: number, to: number) => {
@@ -74,7 +253,7 @@ export function ReferenceText({ text }: { text: string }) {
     let at = 0;
     for (const span of scanReferences(segment, left)) {
       if (span.start > at) parts.push(<Fragment key={`t${from + at}`}>{segment.slice(at, span.start)}</Fragment>);
-      parts.push(<ReferenceLink key={`r${from + span.start}`} reference={span.ref}>{span.ref.text}</ReferenceLink>);
+      parts.push(<ReferenceAnchor key={`r${from + span.start}`} reference={span.ref}>{span.ref.text}</ReferenceAnchor>);
       left -= 1;
       at = span.end;
     }
@@ -96,8 +275,8 @@ export function ReferenceText({ text }: { text: string }) {
     const code = <code>{match[1]}</code>;
     if (left <= 0) parts.push(<Fragment key={`c${start}`}>{code}</Fragment>);
     else {
-      parts.push(exact.ref && exact.ref.kind !== "path"
-        ? <ReferenceLink key={`c${start}`} reference={exact.ref}>{code}</ReferenceLink>
+      parts.push(exact.ref
+        ? <ReferenceAnchor key={`c${start}`} reference={exact.ref}>{code}</ReferenceAnchor>
         : <MarkdownPathLink key={`c${start}`} href={exact.url}>{code}</MarkdownPathLink>);
       left -= 1;
     }

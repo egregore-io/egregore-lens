@@ -210,7 +210,7 @@ class _Entries:
         self.entries = [SimpleNamespace(message_id=row[0], when=row[1]) for row in rows]
 
 
-def _timed_backend(monkeypatch, tmp_path, *, threads=None, dms=None, reads=None):
+def _timed_backend(monkeypatch, tmp_path, *, threads=None, dms=None, reads=None, scope=None):
     backend, state, _requests = _backend(monkeypatch, tmp_path)
     calls: list[tuple] = []
 
@@ -222,14 +222,19 @@ def _timed_backend(monkeypatch, tmp_path, *, threads=None, dms=None, reads=None)
         calls.append(("dm", name, me))
         return _Entries((dms or {}).get(name, []))
 
-    async def read(message_id):
-        calls.append(("read", message_id))
+    async def scope_history(me, *, limit=None, before=None):
+        calls.append(("scope", me, before))
+        rows = [row for row in (scope or []) if before is None or row[1] < before]
+        return _Entries(sorted(rows, key=lambda row: row[1])[-limit:])
+
+    async def read(message_id, me=None):
+        calls.append(("read", message_id, me))
         if message_id not in (reads or {}):
             raise RuntimeError("404")
         return SimpleNamespace(created_at=reads[message_id])
 
     client = SimpleNamespace(threads=SimpleNamespace(history=thread_history),
-                             messages=SimpleNamespace(dm_history=dm_history, read=read))
+                             messages=SimpleNamespace(dm_history=dm_history, read=read, scope_history=scope_history))
 
     async def captured(expected, mismatch=""):
         if expected != _A:
@@ -249,6 +254,17 @@ def _times(backend, items, owner="trisha"):
     return result.times
 
 
+def test_items_are_dated_from_the_agents_own_scope_first_a_page_at_a_time(monkeypatch, tmp_path):
+    scope = [(f"m_{index:04d}", 10_000 + index) for index in range(450)]
+    backend, calls = _timed_backend(monkeypatch, tmp_path, scope=scope)
+    times = _times(backend, [{"id": "m_0449", "sender": "paul"}, {"id": "m_0100", "sender": "nexus"}])
+    assert times == {"m_0449": 10_449, "m_0100": 10_100}
+    pages = [call for call in calls if call[0] == "scope"]
+    # Two pages of 200 reach m_0100; the second starts before the first's oldest.
+    assert [(call[1], call[2]) for call in pages] == [("trisha", None), ("trisha", 10_250)]
+    assert not any(call[0] in ("dm", "thread", "read") for call in calls)
+
+
 def test_items_are_dated_from_the_histories_they_came_from(monkeypatch, tmp_path):
     backend, calls = _timed_backend(monkeypatch, tmp_path,
                                     threads={"Nexus": [("m_t", 1_111), ("m_other", 5)]},
@@ -261,9 +277,10 @@ def test_items_are_dated_from_the_histories_they_came_from(monkeypatch, tmp_path
     assert not any(call[0] == "read" for call in calls)
 
 
-def test_an_item_no_history_holds_is_read_by_id_and_an_unreadable_one_stays_undated(monkeypatch, tmp_path):
+def test_an_item_no_history_holds_is_read_by_id_in_the_agents_scope_and_an_unreadable_one_stays_undated(monkeypatch, tmp_path):
     backend, calls = _timed_backend(monkeypatch, tmp_path, reads={"m_r": 4_444})
     assert _times(backend, [{"id": "m_r", "sender": "pr-watch"}, {"id": "m_x", "sender": "ghost"}]) == {"m_r": 4_444}
+    assert ("read", "m_r", "trisha") in calls
 
 
 def test_times_are_read_once_and_kept_across_a_restart(monkeypatch, tmp_path):

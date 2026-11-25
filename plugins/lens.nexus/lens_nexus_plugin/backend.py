@@ -2562,6 +2562,7 @@ class NexusBackend:
     _INBOX_TIME_SOURCES = 24
     _INBOX_TIME_PAGE = 200
     _INBOX_TIME_READS = 24
+    _INBOX_SCOPE_PAGES = 8
 
     async def inbox_times(
         self, body: NexusInboxTimesArgs, app_handle: "AppHandle"
@@ -2569,10 +2570,9 @@ class NexusBackend:
         """The Gateway's creation time of lane inbox items (card T-248). The
         transcript carries none a restart can trust (a replayed live lane is
         stamped when Lens received it), so each id is dated once from the
-        Gateway and kept beside the rail marks: from the histories the lane's
-        own items came from (a channel's, or the DM between the sender and
-        the lane's agent, as that agent sees it), else by reading the message
-        by id. An id that cannot be dated is left out, never guessed."""
+        Gateway and kept beside the rail marks: from the agent's own scope
+        history (GET /history?me=), then the histories its items came from,
+        else by reading the message by id in the agent's scope. An id that cannot be dated is left out, never guessed."""
         client, gateway, auth = await self._captured_source(
             body.expected_gateway_url, mismatch="inbox gateway no longer matches the captured gateway")
         store = rail_marks.ReadMarks(self._host.storage_dir)
@@ -2580,8 +2580,26 @@ class NexusBackend:
         times = store.inbox_times(gateway, wanted, now=_rail_now_ms())
         missing = [item for item in body.items if item.id not in times]
         found: dict[str, int] = {}
+        # Cheapest first: the agent's own scope, newest first, a page at a
+        # time (one request covers its channels, its DMs and the Nexus
+        # reports sent to it), until every wanted id is dated.
+        before: int | None = None
+        for _page in range(self._INBOX_SCOPE_PAGES):
+            if all(item.id in found for item in missing):
+                break
+            try:
+                page = await client.messages.scope_history(body.owner, limit=self._INBOX_TIME_PAGE, before=before)
+            except Exception:  # noqa: BLE001 - not served: fall back below
+                break
+            whens = [entry.when for entry in page.entries if type(entry.when) is int and entry.when > 0]
+            for entry in page.entries:
+                if entry.message_id in wanted and type(entry.when) is int and entry.when > 0:
+                    found[entry.message_id] = entry.when
+            if len(page.entries) < self._INBOX_TIME_PAGE or not whens or (before is not None and min(whens) >= before):
+                break
+            before = min(whens)
         sources: list[tuple[str, str]] = []
-        for item in missing:
+        for item in [item for item in missing if item.id not in found]:
             source = ("thread", item.thread) if item.thread else ("dm", item.sender) if item.sender else None
             if source and source not in sources:
                 sources.append(source)
@@ -2596,7 +2614,7 @@ class NexusBackend:
                     found[entry.message_id] = entry.when
         for item in [item for item in missing if item.id not in found][: self._INBOX_TIME_READS]:
             try:
-                message = await client.messages.read(item.id)
+                message = await client.messages.read(item.id, me=body.owner)
             except Exception:  # noqa: BLE001 - not readable by this operator: undated
                 continue
             if type(message.created_at) is int and message.created_at > 0:

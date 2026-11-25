@@ -28,6 +28,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentArgs,
     NexusCommandArgs,
     NexusCompactArgs,
+    NexusDmHistoryArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusInterruptArgs,
@@ -267,7 +268,7 @@ async def test_gateway_read_matrix_returns_portable_values_without_pact_or_termi
     threads = await backend.threads(NexusEmptyArgs(), app)
     thread_history = await backend.thread_history(NexusHistoryArgs(name="core"), app)
     dm_history = await backend.dm_history(
-        NexusHistoryArgs(name="a_bob", me="a_alice"), app
+        NexusDmHistoryArgs(name="a_bob", me="a_alice"), app
     )
     members = await backend.members(NexusEmptyArgs(), app)
     agent = await backend.agent_show(NexusAgentArgs(agentId="a_bob"), app)

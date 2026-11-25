@@ -72,9 +72,11 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
-  /** This row's exact sender is an agent by a roster read bound to the same
-   * Gateway, in the same source epoch, as the channel history it came from
-   * (set by the conversation; the proof list item answers need). */
+  /** Set by the conversation; the proof list item answers need. In a channel
+   * or DM: this row's exact sender is an agent by a roster read bound to the
+   * same Gateway, in the same source epoch, as the history it came from. In
+   * an agent's session lane: the row is that agent's settled message, in a
+   * lane bound to its exact session in the current source visit. */
   boundAgent?: boolean;
 };
 
@@ -257,6 +259,11 @@ export function toChatMessage(
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
             ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+            // The lane's agent's settled message, answerable item by item
+            // (no byline: the session row stays a 1:1 bubble).
+            ...(row.boundAgent === true && row.messageId
+              ? { nexusSession: { messageId: row.messageId, boundAgent: true } }
+              : {}),
           }
         : {
             author: {

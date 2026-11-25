@@ -349,6 +349,39 @@ describe("which rows may offer list item replies", () => {
     ];
     for (const row of refused) expect(listItemAnswerProof(row)).toBeNull();
   });
+
+  const sessionMessage = {
+    role: "assistant",
+    metadata: {
+      source: "nexus",
+      laneOwner: "trisha",
+      projection: "live-aggregate",
+      markdownSettled: true,
+      nexusSession: { messageId: "msg_41", boundAgent: true },
+    },
+  };
+
+  it("accepts the lane's agent's settled message in its own session lane, once the lane marks it bound", () => {
+    expect(listItemAnswerProof(sessionMessage)).toEqual({ messageId: "msg_41" });
+  });
+
+  it("refuses a session row that is not proved: unsettled, unbound, streaming, the operator's, no id, or carrying bus metadata", () => {
+    const meta = sessionMessage.metadata;
+    const refused = [
+      { ...sessionMessage, role: "user" },
+      { ...sessionMessage, streaming: true },
+      { ...sessionMessage, metadata: { ...meta, markdownSettled: undefined } },
+      { ...sessionMessage, metadata: { ...meta, projection: undefined } },
+      { ...sessionMessage, metadata: { ...meta, laneOwner: undefined } },
+      { ...sessionMessage, metadata: { ...meta, nexusSession: { messageId: "msg_41" } } },
+      { ...sessionMessage, metadata: { ...meta, nexusSession: { messageId: "", boundAgent: true } } },
+      { ...sessionMessage, metadata: { ...meta, author: agentPost.metadata.author } },
+      { ...sessionMessage, metadata: { ...meta, nexus: agentPost.metadata.nexus } },
+      { ...sessionMessage, metadata: { ...meta, recordingEvidence: {} } },
+      { ...sessionMessage, metadata: { ...meta, source: "pact" } },
+    ];
+    for (const row of refused) expect(listItemAnswerProof(row)).toBeNull();
+  });
 });
 
 describe("chip excerpt", () => {

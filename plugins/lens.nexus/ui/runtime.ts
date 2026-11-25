@@ -1072,14 +1072,15 @@ export class NexusUi {
     mode: ConversationMode,
     target: string,
     viewAs?: string,
-    /** A linked thread's captured Gateway: the read is source-fenced. */
-    threadGatewayUrl?: string,
+    /** The Gateway a thread or DM read is bound to: the read is source-fenced
+     * (a linked thread, or a conversation whose list items may be answered). */
+    gatewayUrl?: string,
   ): Promise<readonly HistoryRow[]> {
     const me = mode === "dm" && viewAs ? viewAs : this.identityName();
     if (mode === "thread" || mode === "dm") {
       const entries =
         mode === "thread"
-          ? await this.store.threadHistory(target, 200, threadGatewayUrl)
+          ? await this.store.threadHistory(target, 200, gatewayUrl)
           : (
               await this.ctx.backend.invoke<{
                 entries: HistoryEntry[];
@@ -1087,6 +1088,7 @@ export class NexusUi {
                 name: target,
                 ...(viewAs ? { me: viewAs } : {}),
                 limit: 200,
+                ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
               })
             ).entries;
       const seen = new Set<string>();
@@ -2800,9 +2802,9 @@ export class NexusUi {
    */
   async channelRoster(
     gatewayUrl: string,
-  ): Promise<readonly { name: string; kind?: string | null }[]> {
+  ): Promise<readonly { name: string; kind?: string | null; agent?: string | null }[]> {
     const result = await this.ctx.backend.invoke<{
-      members?: readonly { name: string; kind?: string | null }[];
+      members?: readonly { name: string; kind?: string | null; agent?: string | null }[];
     }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
     return Array.isArray(result?.members) ? result.members : [];
   }
@@ -3129,27 +3131,29 @@ export class NexusUi {
       clientMessageId?: string;
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
-      /** A linked thread's captured Gateway: the post is source-fenced. */
+      /** The Gateway a thread post or a DM is fenced to (a linked thread, or
+       * answers bound to the Gateway their conversation was read from). */
       gatewayUrl?: string;
     } = {},
   ): Promise<void> {
-    if (mode === "thread") {
+    if (mode === "thread" || mode === "dm") {
       const gatewayUrl = options.gatewayUrl;
-      if (gatewayUrl === undefined) {
-        await this.ctx.backend.invoke("post", { thread: target, message: body });
-      } else {
+      if (gatewayUrl !== undefined) {
         const status = this.store.getSnapshot().status;
         if (!gatewayUrl || status?.connected !== true || status.gatewayUrl !== gatewayUrl) {
-          throw new Error("This thread is linked on another Gateway; nothing was sent.");
+          throw new Error(
+            mode === "thread"
+              ? "This thread is linked on another Gateway; nothing was sent."
+              : "This direct chat was read on another Gateway; nothing was sent.",
+          );
         }
-        await this.ctx.backend.invoke("post", {
-          thread: target,
-          message: body,
-          expectedGatewayUrl: gatewayUrl,
-        });
       }
-    } else if (mode === "dm") {
-      await this.ctx.backend.invoke("dm", { name: target, message: body });
+      const fence = gatewayUrl === undefined ? {} : { expectedGatewayUrl: gatewayUrl };
+      if (mode === "thread") {
+        await this.ctx.backend.invoke("post", { thread: target, message: body, ...fence });
+      } else {
+        await this.ctx.backend.invoke("dm", { name: target, message: body, ...fence });
+      }
     } else {
       const lane = this.captureSessionMutation(
         target,

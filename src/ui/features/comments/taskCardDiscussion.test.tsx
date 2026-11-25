@@ -217,3 +217,20 @@ describe("a task card's discussion", () => {
     await waitFor(() => expect(screen.getByRole("article", { name: /^Comment thread TH-/ }).getAttribute("aria-label")).not.toBe(shown));
   });
 });
+
+describe("the open recipient picker names each agent once (hand check 2026-11-25)", () => {
+  it.each(["discussion", "card"] as const)("%s: on a thread with no recipient, each agent is one row: ticked if chosen, with its own Add", async (presentation) => {
+    const th = await savedThread();
+    const host = delivery({ projectManagerLinkId: TRISHA.linkId });
+    render(<Bridge><CommentThreads subject={subject} delivery={host} presentation={presentation} /></Bridge>);
+    await reply("TH-1", "Who has this?");
+    fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
+    const picker = await screen.findByRole("dialog", { name: "Change recipient" }).catch(() => screen.findByRole("group", { name: "Send to" }));
+    for (const name of ["trisha", "bob", "ray"]) expect(within(picker).getAllByText(name)).toHaveLength(1);
+    expect((within(picker).getByRole("checkbox", { name: "trisha" }) as HTMLInputElement).checked).toBe(true);
+    // Adding stays its own durable action, on the agent's row; it sends nothing.
+    fireEvent.click(within(picker).getByRole("button", { name: "Add bob to thread" }));
+    await waitFor(async () => expect(await members(th.id)).toEqual(["a_bob"]));
+    expect(host.send).not.toHaveBeenCalled();
+  });
+});

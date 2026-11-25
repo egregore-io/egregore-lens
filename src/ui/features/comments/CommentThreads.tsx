@@ -33,7 +33,6 @@ import {
   CommentComposer,
   CommentDeliveryNote,
   CommentKeptDraft,
-  CommentAddToThread,
   CommentMembershipChecklist,
   CommentMarksProvider,
   CommentNoticeLine,
@@ -497,20 +496,15 @@ function CommentThreadsPanel({
       />
     ) : (
       <>
+        {/* A thread with no recipient: adding someone is also its own explicit action, on that agent's row. */}
         <CommentTargetChecklist
           targets={targets}
           projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
           value={value}
           onChange={choose}
+          onAdd={entry ? (target) => addToThread(entry, target) : undefined}
+          addBusy={entry ? !entry.membershipKnown : false}
         />
-        {/* A thread with no recipient: adding someone is also its own explicit action. */}
-        {entry ? (
-          <CommentAddToThread
-            targets={targets}
-            busy={!entry.membershipKnown}
-            onAdd={(target) => addToThread(entry, target)}
-          />
-        ) : null}
       </>
     );
     const who = chosen === undefined ? "" : chosen.length ? namesOf(chosen) : SAVE_ONLY_OPTION;

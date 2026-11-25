@@ -126,6 +126,9 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     actionColumnsState: original.actionColumnsState,
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
+    useOpenTaskTabReplacing: original.useOpenTaskTabReplacing,
+    useTaskDiscussionSummaryMap: original.useTaskDiscussionSummaryMap,
+    useTaskDiscussionUnread: original.useTaskDiscussionUnread,
     refreshActionColumns: original.refreshActionColumns,
     ACTION_COLUMN_COLOURS: original.ACTION_COLUMN_COLOURS,
     ACTION_COLUMN_KIND_LABEL: original.ACTION_COLUMN_KIND_LABEL,
@@ -1064,7 +1067,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(seen.filter((entry) => entry.mode === "expanded" && entry.projectId === "project-2")).toEqual([]);
   });
 
-  it("expands a card of the Overview's Action Board panel in place; Go to Action Board then opens that task in the tab", async () => {
+  it("opens a row of the Overview's Action Board list as its selection, never in place; Go to Action Board then opens that task in the tab", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -1123,12 +1126,14 @@ describe("ProjectsDashboardSurface navigation", () => {
     );
     await screen.findByRole("heading", { level: 1, name: "Egregore" });
     const overviewTab = screen.getByRole("tab", { name: "Overview" });
-    fireEvent.click(await screen.findByRole("button", { name: "Open Ship it" }));
-    // In place: the Overview stays, the tab is not shown, nothing navigates.
+    const row = await screen.findByRole("button", { name: "Open Ship it" });
+    fireEvent.click(row);
+    // The ticket opens in the right rail (Earl 2026-11-25); the row stays a
+    // row, outlined: the Overview stays, nothing expands, nothing navigates.
     expect(overviewTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByTestId("board-view")).toBeNull();
-    expect(screen.getByRole("region", { name: "Ship it" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Close Ship it" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
+    expect(row.getAttribute("data-selected")).toBe("true");
     expect(open).not.toHaveBeenCalled();
     expect(mockTo).not.toHaveBeenCalled();
     // Go to Action Board opens the same task in the tab.
@@ -1136,9 +1141,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a2");
     expect(mockTo).not.toHaveBeenCalled();
-    // Back on the Overview the panel still shows its open task.
+    // Back on the Overview the panel still outlines its open ticket.
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
-    expect(await screen.findByRole("button", { name: "Close Ship it" })).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "Open Ship it" })).getAttribute("data-selected")).toBe("true");
   });
 
   it("shows an unknown count on the Decisions tab when decisions are unavailable", async () => {

@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 
 const storeMocks = vi.hoisted(() => ({
@@ -22,6 +22,7 @@ const hostMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./actionBoardStore", () => ({
+  backendRefusalText: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   readActionBoardItems: () => storeMocks.items,
   readActionBoardReadStatus: () => ({ state: "current" }),
   refreshActionBoardItems: storeMocks.refresh,
@@ -65,6 +66,10 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 }));
 
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
+import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
+
+// The project's columns, read (Mark done resolves the board's done column).
+beforeEach(() => __actionColumnsTest.publish(builtInColumns("project-7")));
 
 afterEach(() => {
   cleanup();
@@ -120,13 +125,14 @@ describe("Action Board project integration persistence", () => {
       />,
     );
 
-    const chip = await screen.findByRole("button", { name: "Change status of Move me: Todo" });
-    fireEvent.keyDown(chip, { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "In Review" }));
+    // The list's ring marks it done (the widget is a list only, Earl 2026-11-25).
+    fireEvent.click(await screen.findByRole("button", { name: "Mark Move me done" }));
 
-    expect(await screen.findByRole("button", { name: "Change status of Move me: Blocked" })).toBeTruthy();
+    // The store's answer wins: the row moves to the group the refresh says.
+    expect(await screen.findByRole("button", { name: "Fold Blocked" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fold Done" })).toBeNull();
     expect(storeMocks.update).toHaveBeenCalledWith("a1", {
-      status: "in_review",
+      status: "done",
     });
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
     expect(storeMocks.refresh).toHaveBeenCalledTimes(2);
@@ -150,9 +156,7 @@ describe("Action Board project integration persistence", () => {
       />,
     );
 
-    const chip = await screen.findByRole("button", { name: "Change status of Move me: Todo" });
-    fireEvent.keyDown(chip, { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Done" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Mark Move me done" }));
 
     await waitFor(() =>
       expect(hostMocks.surfaceUserActionError).toHaveBeenCalledWith(failure, {
@@ -162,7 +166,7 @@ describe("Action Board project integration persistence", () => {
         details: { actionId: "a1", projectId: "project-7", stage: "done" },
       }),
     );
-    expect(screen.getByRole("button", { name: "Change status of Move me: Todo" })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Fold Todo" })).toBeTruthy());
     expect(hostMocks.updateActionItem).not.toHaveBeenCalled();
   });
 });

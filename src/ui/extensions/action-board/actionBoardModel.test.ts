@@ -36,7 +36,8 @@ describe("action item track normalisation", () => {
     expect(trackId).toBeNull();
     expect(ref).toBeNull();
     // Adapted (board successor 3, Bob ruling (a)): a missing status stays missing (""), never an invented "todo".
-    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "" });
+    // A row from before time in status reads it from its last write (as the store does).
+    expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "", statusChangedAt: 2 });
   });
 });
 

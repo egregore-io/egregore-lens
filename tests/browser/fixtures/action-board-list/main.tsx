@@ -20,6 +20,9 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { ActionBoardProjectIntegrationView, createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { OverviewActionablesBlock, useOverviewActionables } from "@/ui/extensions/projects-dashboard/OverviewActionables";
+import type { ProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
+import "@/ui/extensions/projects-dashboard/projects-dashboard.css";
 import type { ProjectIntegrationRenderProps } from "@/ui/extensions/host";
 import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
@@ -143,14 +146,38 @@ function Page() {
       </main>
     );
   }
-  // The Overview's Action Board widget in the real bento (its header and link).
-  const contract = { ...createActionBoardProjectIntegration(), Render: (props: ProjectIntegrationRenderProps) => <ActionBoardProjectIntegrationView {...props} items={items} /> };
+  return <Widget />;
+}
+
+// The Overview's open decisions, as the dashboard's owner gives them (`?empty=1`: none, and no
+// ticket of the person's: the empty line).
+const EMPTY = query.get("empty") === "1";
+const DECISIONS = {
+  view: { state: "current", readAt: now, openTotal: EMPTY ? 0 : 1, decisions: EMPTY ? [] : [{
+    id: "d1", ref: "D-45", projectId: PROJECT, title: "Which recorder owns the rolling window, the daemon or the Gateway, once replay lands?",
+    context: "", recommendation: "", options: [{ key: "a", label: "The daemon", description: "", recommended: true }],
+    askedBy: { type: "agent", id: "trisha", label: "trisha" }, createdAt: now - 26 * HOUR, revision: 1,
+  }] },
+  retry: null, answer: null, remove: null,
+} as unknown as ProjectOpenDecisions;
+const THREADS = EMPTY ? [] : items.filter((item) => item.status === "in_progress").slice(0, 2).map((item, index) => ({
+  taskId: item.id, threadId: `th${index}`, state: "open", count: 2, createdAt: now - 6 * HOUR,
+  latest: { id: `e${index}`, preview: "Is the 4 GB window per agent, or for the whole daemon? It changes the eviction order.", author: { kind: "agent", label: "helper-agent" }, createdAt: now - (3 + index) * HOUR },
+})) as never;
+
+function Widget() {
+  // The Overview's Action Board widget in the real bento (its header and link), with the
+  // Overview's Actionables at the top of its body.
+  const shown = EMPTY ? items.map((item) => ({ ...item, assignee: { type: "user" as const, id: "neon" } })) : items;
+  const actionables = useOverviewActionables({ projectId: PROJECT, actions: shown as never, actionsUnavailable: false, decisions: DECISIONS, discussionThreads: THREADS });
+  const contract = { ...createActionBoardProjectIntegration(), Render: (props: ProjectIntegrationRenderProps) => <ActionBoardProjectIntegrationView {...props} items={shown} /> };
   return (
     <main className="lens-projects-dashboard" style={{ padding: 0 }}>
       <ProjectIntegrationBento
         state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract } as never}
         expanded projectId={PROJECT} runtimeLinks={[]} selectedId={null}
         onSelect={() => undefined} onNavigate={() => undefined} onGoTo={() => undefined}
+        bodyTop={<OverviewActionablesBlock actionables={actionables} decisions={DECISIONS} onOpenActionBoardTab={() => undefined} />}
       />
     </main>
   );

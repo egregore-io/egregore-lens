@@ -382,6 +382,70 @@ try {
       }
     }
 
+    // The Overview's Actionables (Earl 2026-11-25): at the top of the widget, every kind, longest
+    // waiting first, each row one line inside the block with its mark, who, how long and action.
+    for (const width of [360, 630, 1400]) {
+      for (const empty of [false, true]) {
+        const page = await browser.newPage({ viewport: { width, height: 900 } });
+        await page.route("**/*", async (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== ORIGIN) return route.abort();
+          try {
+            return route.fulfill({ status: 200, body: await readFile(join(out, decodeURIComponent(url.pathname))), contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+          } catch {
+            return route.fulfill({ status: 404, body: "" });
+          }
+        });
+        await page.goto(`${ORIGIN}/index.html?surface=widget${empty ? "&empty=1" : ""}`);
+        await page.locator(".lens-actionables").waitFor();
+        await page.waitForTimeout(150);
+        const seen = await page.evaluate(() => {
+          const block = document.querySelector(".lens-actionables");
+          const body = block.closest(".lens-project-integration-body");
+          const edge = block.getBoundingClientRect();
+          const rows = [...block.querySelectorAll(".lens-actionables-row")];
+          const past = [];
+          for (const node of block.querySelectorAll("*")) {
+            const rect = node.getBoundingClientRect();
+            if (rect.width && rect.height && (rect.right > edge.right + 0.5 || rect.left < edge.left - 0.5)) past.push(String(node.className));
+          }
+          return {
+            first: body.firstElementChild === block,
+            kinds: rows.map((row) => row.getAttribute("data-kind")),
+            heights: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height)))],
+            actionsWhole: rows.every((row) => { const chip = row.querySelector(".lens-actionables-action").getBoundingClientRect(); return chip.width > 0 && chip.right <= row.getBoundingClientRect().right + 0.5; }),
+            marks: rows.every((row) => row.querySelector(".lens-actionables-kind").getBoundingClientRect().width > 0),
+            count: block.querySelector(".lens-actionables-count").textContent,
+            empty: block.querySelector(".lens-actionables-empty")?.textContent ?? null,
+            past: past.slice(0, 4),
+            sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+          };
+        });
+        const at = `actionables ${width}${empty ? " empty" : ""}`;
+        check(`${at}: at the very top of the widget, inside it, nothing sideways ${JSON.stringify(seen.past)}`, () => {
+          assert.equal(seen.first, true);
+          assert.deepEqual(seen.past, []);
+          assert.equal(seen.sideways, false);
+        });
+        if (empty) {
+          check(`${at}: one quiet line ${JSON.stringify(seen)}`, () => {
+            assert.equal(seen.empty, "Nothing waiting on you");
+            assert.equal(seen.count, "0");
+          });
+        } else {
+          check(`${at}: every kind, longest waiting first, one line each ${JSON.stringify({ kinds: seen.kinds, heights: seen.heights, count: seen.count })}`, () => {
+            assert.equal(seen.kinds[0], "decision");
+            assert.ok(seen.kinds.includes("ticket") && seen.kinds.includes("discussion"));
+            assert.equal(seen.count, String(seen.kinds.length));
+            assert.ok(seen.heights.every((height) => height <= 36), seen.heights.join(","));
+            assert.ok(seen.actionsWhole && seen.marks);
+          });
+        }
+        if (shots && !empty) await page.screenshot({ path: join(shots, `chromium-actionables-${width}.png`) });
+        await page.close();
+      }
+    }
+
     for (const width of [360, 630]) {
       const page = await open(width, "widget");
       await page.waitForTimeout(100);

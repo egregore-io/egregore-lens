@@ -78,3 +78,21 @@ describe("an unavailable file offers nothing", () => {
     });
   }
 });
+
+describe("a chip shortens only when wider than the line, a file in the middle (hand check 2026-11-25)", () => {
+  // Layout is measured in Chromium (task-audit/reference-chips/truncation);
+  // here: the file label is head + tail + :line, the tail being its end.
+  it("a file label keeps its last characters whole and its line after them; other kinds draw one label", async () => {
+    const { middleSplit } = await import("./ReferenceChip");
+    expect(middleSplit("2026-11-25-pty-draft-source-diagnosis.md")).toEqual(["2026-11-25-pty-draft-source-", "diagnosis.md"]);
+    expect(middleSplit("tmux.rs")).toEqual(["tmux", ".rs"]);
+    render(<StreamdownMarkdown content={`see ${ROOT}/here.ts:7`} />);
+    await waitFor(() => expect(chip("here.ts").dataset.chipState).toBe("ready"));
+    const label = chip("here.ts").querySelector(".lens-refchip-label")!;
+    expect(label.getAttribute("data-middle")).toBe("true");
+    expect([...label.children].map((part) => [part.className, part.getAttribute("data-label")])).toEqual([
+      ["lens-refchip-head", "proj"], ["lens-refchip-tail", "/here.ts"], ["lens-refchip-suffix", ":7"],
+    ]);
+    expect(chip("here.ts").textContent).toBe(`${ROOT}/here.ts:7`);
+  });
+});

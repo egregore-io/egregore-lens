@@ -246,43 +246,6 @@ export function scanReferences(text: string, limit = REFERENCE_LINK_LIMIT): Refe
   return kept;
 }
 
-// Markdown text as its parsed text nodes can read it: backslash escapes of
-// ASCII punctuation dropped, character references decoded. Scanning this
-// finds every reference any parse of the source could link (and more).
-const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~])/g;
-const CHARACTER_REFERENCE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g;
-const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-
-function readableText(markdown: string): string {
-  return markdown
-    .replace(MARKDOWN_ESCAPE, "$1")
-    .replace(CHARACTER_REFERENCE, (whole, dec: string | undefined, hex: string | undefined, name: string | undefined) => {
-      if (name) return NAMED[name] ?? whole;
-      const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex ?? "", 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-    });
-}
-
-/**
- * An upper bound of the references one Markdown text could link, counted up
- * to `limit` (the scan stops there): every kind's matches in the readable
- * text, before any URL, path or code is set aside. When it is at most the
- * bound, no rendering of the text can link more than the bound in total.
- */
-export function referenceCandidateCount(markdown: string, limit = REFERENCE_LINK_LIMIT + 1): number {
-  if (!markdown) return 0;
-  const text = readableText(markdown);
-  // A code span that is exactly a path links in documents: count every code span opening on a path.
-  let count = Math.min(text.match(/`+\s*\//g)?.length ?? 0, limit);
-  if (count >= limit) return limit;
-  for (const kind of kinds.values()) {
-    if (!kind.scan) continue;
-    count += Math.min(kind.scan(text, limit - count).length, limit - count);
-    if (count >= limit) return limit;
-  }
-  return count;
-}
-
 export type ReferenceMarkdownOptions = {
   /** A code span that is exactly a file path becomes a link (documents); chat keeps it literal. */
   pathsInCode?: boolean;
@@ -291,7 +254,14 @@ export type ReferenceMarkdownOptions = {
 };
 
 // The parsed Markdown (mdast), as much of it as this needs.
-type MdNode = { type: string; value?: string; url?: string; title?: string | null; children?: MdNode[] };
+type MdNode = {
+  type: string;
+  value?: string;
+  url?: string;
+  title?: string | null;
+  children?: MdNode[];
+  data?: { hProperties?: Record<string, string> };
+};
 
 // Never looked into: links (inline, reference-style and autolinks, whose text
 // is the URL), images, definitions, code of every kind, math and raw HTML.
@@ -303,8 +273,55 @@ const OPAQUE = new Set([
 const RAW_OPEN = /^<(a|code|pre|kbd|samp|script|style|textarea|svg|math)(?=[\s>/])/i;
 const RAW_CLOSE = /^<\/(a|code|pre|kbd|samp|script|style|textarea|svg|math)\s*>/i;
 
+/**
+ * Marks a link this plugin made (the row's budget counts exactly these): its
+ * title, which the Markdown sanitizer keeps (a data attribute it drops). The
+ * renderer reads and removes it; it is never shown.
+ */
+// A nonce made when this module loads: an author cannot write it, so an
+// authored title is never taken as proof that a link was generated.
+const MARK_NONCE =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+export const REFERENCE_TITLE = `lens-reference:${MARK_NONCE}:`;
+
+/** The kind a marked link carries, or null for an author's own link. */
+export function referenceMark(title: unknown): string | null {
+  return typeof title === "string" && title.startsWith(REFERENCE_TITLE) ? title.slice(REFERENCE_TITLE.length) : null;
+}
+
 function linkNode(ref: Reference, children: MdNode[]): MdNode {
-  return { type: "link", url: hrefForReference(ref), title: null, children };
+  return markedLink(hrefForReference(ref), ref.kind, children);
+}
+
+function markedLink(url: string, kind: string, children: MdNode[]): MdNode {
+  return { type: "link", url, title: `${REFERENCE_TITLE}${kind}`, children };
+}
+
+const WEB_URL = /^https?:\/\/[^\s<>"'`]+$/i;
+
+
+/**
+ * A code span that is exactly one reference: a ticket or registered kind, an
+ * absolute path (with `:line` or `#L` as the path parser reads it; no `~/`
+ * shorthand: it would need a home directory per runtime),
+ * or one http(s) URL. Null for anything else (other schemes, prose).
+ */
+export function codeSpanReference(value: string, pathsInCode = true): { url: string; kind: string; ref: Reference | null } | null {
+  const text = value.trim();
+  if (!text) return null;
+  const ref = referenceFor(text);
+  if (ref && (ref.kind !== "path" || pathsInCode)) return { url: hrefForReference(ref), kind: ref.kind, ref };
+  if (WEB_URL.test(text)) {
+    try {
+      const url = new URL(text);
+      if (url.protocol === "http:" || url.protocol === "https:") return { url: text, kind: "url", ref: null };
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function linkChildren(parent: MdNode, budget: { left: number }, options: ReferenceMarkdownOptions): void {
@@ -312,7 +329,21 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
   if (!children?.length) return;
   const next: MdNode[] = [];
   let raw = 0;
+  // Link-shaped source the parser did not resolve here (a reference-style
+  // link whose definition is in another streamed block: `[label][ref]`,
+  // `[label](`): everything inside its label stays as written, whatever the
+  // nodes (text, code, emphasis), so it never acquires another action.
+  const labels = unresolvedLabels(children);
+  const inLabel = (from: number, to: number) => labels.some(([start, end]) => from >= start && to <= end);
+  let offset = 0;
   for (const child of children) {
+    const width = child.type === "text" ? (child.value ?? "").length : 1;
+    const at0 = offset;
+    offset += width;
+    if (child.type !== "text" && inLabel(at0, at0 + width)) {
+      next.push(child);
+      continue;
+    }
     if (budget.left <= 0 || raw > 0) {
       if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
       next.push(child);
@@ -321,6 +352,7 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
     if (child.type === "text" && child.value) {
       let at = 0;
       for (const span of scanReferences(child.value, budget.left)) {
+        if (inLabel(at0 + span.start, at0 + span.end)) continue;
         if (span.start > at) next.push({ type: "text", value: child.value.slice(at, span.start) });
         next.push(linkNode(span.ref, [{ type: "text", value: child.value.slice(span.start, span.end) }]));
         budget.left -= 1;
@@ -330,10 +362,11 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
       continue;
     }
     if (child.type === "inlineCode") {
-      // The intended exception: a code span that is exactly one reference is that link, still code.
-      const ref = referenceFor(child.value ?? "");
-      if (ref && (ref.kind !== "path" || options.pathsInCode !== false)) {
-        next.push(linkNode(ref, [child]));
+      // The intended exception: a code span that is exactly one reference (a
+      // ticket or kind, a path, an http(s) URL) is that link, still code.
+      const exact = codeSpanReference(child.value ?? "", options.pathsInCode !== false);
+      if (exact) {
+        next.push(markedLink(exact.url, exact.kind, [child]));
         budget.left -= 1;
       } else {
         next.push(child);
@@ -345,6 +378,22 @@ function linkChildren(parent: MdNode, budget: { left: number }, options: Referen
     next.push(child);
   }
   if (next.length !== children.length || next.some((node, index) => node !== children[index])) parent.children = next;
+}
+
+/**
+ * The label ranges of unresolved link-shaped source among sibling nodes, in a
+ * flattened view (a text node is its characters, any other node one
+ * placeholder): from `[` to the `]` directly followed by `[` or `(`.
+ */
+function unresolvedLabels(children: MdNode[]): Array<[number, number]> {
+  const flat = children.map((child) => (child.type === "text" ? child.value ?? "" : "\u0000")).join("");
+  if (!flat.includes("[")) return [];
+  const ranges: Array<[number, number]> = [];
+  for (const match of flat.matchAll(/\[[^[\]]*\](?=\s?[[(])/g)) {
+    const start = match.index ?? 0;
+    ranges.push([start, start + match[0].length]);
+  }
+  return ranges;
 }
 
 // Inline HTML arrives one tag per node: an open tag deepens, its close tag ends it.

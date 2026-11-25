@@ -118,6 +118,7 @@ export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink"
 export {
   referenceFor,
   referenceFromHref,
+  referenceMark,
   type Reference,
 } from "@/ui/features/references/references";
 export { ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";

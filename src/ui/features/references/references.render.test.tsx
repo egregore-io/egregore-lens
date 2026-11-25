@@ -4,7 +4,7 @@
 // only: URLs, autolinks, existing links (inline and reference-style), code of
 // every kind, images and raw HTML keep their source bytes. Large and streamed
 // bodies render whole; links beyond the bound stay plain text.
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceText } from "./ReferenceLink";
@@ -42,12 +42,12 @@ describe("ordinary mentions link", () => {
     expect(ticketButtons(root)).toEqual(["T-22"]);
   });
 
-  it("a document links a code span that is exactly a file path; chat keeps it literal", async () => {
+  it("a code span that is exactly a file path links, in documents and in chat (Earl: backticked paths open)", async () => {
     const doc = await rendered("Read `/home/earl/x/plan.md` first.", { referencePathsInCode: true });
-    expect(doc.querySelector("a code")?.textContent).toBe("/home/earl/x/plan.md");
+    await waitFor(() => expect(doc.querySelector("a code")?.textContent).toBe("/home/earl/x/plan.md"));
     cleanup();
     const chat = await rendered("Read `/home/earl/x/plan.md` first.");
-    expect(chat.querySelector("a code")).toBeNull();
+    await waitFor(() => expect(chat.querySelector("a code")?.textContent).toBe("/home/earl/x/plan.md"));
   });
 });
 

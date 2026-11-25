@@ -16,7 +16,7 @@ const ticket = (id: string, patch: Partial<ActionableTicket> = {}): ActionableTi
 });
 
 describe("projectActionables", () => {
-  it("lists decisions, tickets and unanswered questions, longest waiting first, each with its action", () => {
+  it("lists decisions and tickets, longest waiting first, each with its action and its reasons", () => {
     const list = projectActionables({
       projectId: "p1",
       now: NOW,
@@ -24,28 +24,58 @@ describe("projectActionables", () => {
         ticket("1", { status: "in_review", statusChangedAt: NOW - 5 * HOUR }),
         ticket("2", { status: "todo", description: "**Now:** Install Gateway package r9d", statusChangedAt: NOW - 2 * HOUR }),
         ticket("3", { status: "in_progress", statusChangedAt: NOW - 30 * 60_000 }),
-        ticket("4", { status: "backlog" }),
+        ticket("4", { status: "backlog", statusChangedAt: NOW - 20 * 60_000 }),
         ticket("5", { status: "done" }),
+        ticket("5b", { status: "cancelled" }),
         ticket("6", { assignee: { type: "user", id: "neon" } }),
         ticket("7", { egregoreProjectId: "p2" }),
       ],
       decisions: [{ id: "d1", ref: "D-45", title: "Which recorder owns the window?", askedBy: { label: "trisha" }, createdAt: NOW - 8 * HOUR }],
+      discussions: [],
+    });
+    expect(list.map((entry) => [entry.kind, entry.ref, entry.action, entry.reasons, entry.waitedMs / HOUR])).toEqual([
+      ["decision", "D-45", "decide", ["Open decision"], 8],
+      ["ticket", "T-1", "review", ["In review with you"], 5],
+      ["ticket", "T-2", "install", ["Assigned to you"], 2],
+      ["ticket", "T-3", "do", ["Assigned to you"], 0.5],
+      // Assigned and not terminal: the backlog counts too.
+      ["ticket", "T-4", "do", ["Assigned to you"], 20 / 60],
+    ]);
+    expect(list[0]!.target).toEqual({ kind: "decision", decisionId: "d1", ref: "D-45" });
+  });
+
+  // The real board, 2026-11-25: 51 rows of "trisha · Answer", each an agent's progress line
+  // moved into a ticket's discussion, none sent to the person. Only an entry addressed TO the
+  // person (one of its recipients is the person), with no reply from them since, is a question.
+  it("never counts an agent's last word that was not addressed to the person", () => {
+    const list = projectActionables({
+      projectId: "p1", now: NOW, decisions: [],
+      tickets: [ticket("6", { assignee: { type: "user", id: "neon" } })],
       discussions: [
-        { taskId: "6", threadId: "th1", state: "open", latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - 3 * HOUR } },
-        { taskId: "6", threadId: "th2", state: "open", latest: { id: "e2", preview: "Thanks", author: { kind: "user", label: "You" }, createdAt: NOW - HOUR } },
-        { taskId: "6", threadId: "th3", state: "closed", latest: { id: "e3", preview: "Done?", author: { kind: "agent", label: "neon" }, createdAt: NOW - HOUR } },
+        { taskId: "6", threadId: "th1", state: "open", latest: { id: "e1", preview: "Moved: history of T-6", author: { kind: "agent", label: "trisha" }, createdAt: NOW - 6 * HOUR } },
+        { taskId: "6", threadId: "th2", state: "open", latest: { id: "e2", preview: "Round 3 built", author: { kind: "agent", label: "neon" }, createdAt: NOW - HOUR, addressedToPerson: false } },
       ],
     });
-    expect(list.map((entry) => [entry.kind, entry.ref, entry.action, entry.askedBy, entry.waitedMs / HOUR])).toEqual([
-      ["decision", "D-45", "decide", "trisha", 8],
-      ["ticket", "T-1", "review", "trisha", 5],
-      ["discussion", "T-6", "answer", "neon", 3],
-      ["ticket", "T-2", "install", "trisha", 2],
-      ["ticket", "T-3", "do", "trisha", 0.5],
+    expect(list).toEqual([]);
+  });
+
+  it("counts a question addressed to the person, once per ticket, merged with the ticket's own reason", () => {
+    const list = projectActionables({
+      projectId: "p1", now: NOW, decisions: [],
+      tickets: [ticket("1", { status: "in_review", statusChangedAt: NOW - 5 * HOUR }), ticket("6", { assignee: { type: "user", id: "neon" } })],
+      discussions: [
+        { taskId: "1", threadId: "a", state: "open", latest: { id: "x", preview: "Ship it?", author: { kind: "agent", label: "paul" }, createdAt: NOW - 3 * HOUR, addressedToPerson: true } },
+        { taskId: "1", threadId: "b", state: "open", latest: { id: "y", preview: "And this?", author: { kind: "agent", label: "paul" }, createdAt: NOW - 2 * HOUR, addressedToPerson: true } },
+        { taskId: "6", threadId: "c", state: "open", latest: { id: "z", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - 4 * HOUR, addressedToPerson: true } },
+        // The person answered last: nothing waits.
+        { taskId: "6", threadId: "d", state: "open", latest: { id: "w", preview: "Per agent.", author: { kind: "user", label: "You" }, createdAt: NOW - HOUR, addressedToPerson: true } },
+      ],
+    });
+    expect(list.map((entry) => [entry.kind, entry.ref, entry.action, entry.reasons])).toEqual([
+      ["ticket", "T-1", "review", ["In review with you", "Asked you"]],
+      ["discussion", "T-6", "answer", ["Asked you"]],
     ]);
-    expect(list[2]!.target).toEqual({ kind: "discussion", taskId: "6", ref: "T-6", threadId: "th1" });
-    expect(list[0]!.target).toEqual({ kind: "decision", decisionId: "d1", ref: "D-45" });
-    expect(list[1]!.why).toMatch(/review/i);
+    expect(list[1]!.target).toEqual({ kind: "discussion", taskId: "6", ref: "T-6", threadId: "c" });
   });
 
   it("names no asker for a decision the person put on the board themself", () => {

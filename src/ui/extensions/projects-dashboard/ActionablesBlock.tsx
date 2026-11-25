@@ -67,6 +67,8 @@ export function ActionablesBlock({ items, onOpen, unknown = false }: {
                 <KindMark kind={item.kind} />
                 {item.ref ? <span className="lens-actionables-ref">{item.ref}</span> : null}
                 <span className="lens-actionables-text">{item.title}</span>
+                {/* Why it waits on the person, on the row itself (several when merged on one ticket). */}
+                <span className="lens-actionables-reason">{item.reasons.join(" · ")}</span>
                 {item.askedBy ? <span className="lens-actionables-who">{item.askedBy}</span> : null}
                 <span className="lens-actionables-age" title={`Waiting ${formatWaited(item.waitedMs)}`}>{formatWaited(item.waitedMs)}</span>
                 <span className="lens-actionables-action" data-action={item.action}>{ACTION_WORD[item.action]}</span>

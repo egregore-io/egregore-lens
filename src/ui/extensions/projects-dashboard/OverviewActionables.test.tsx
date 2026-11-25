@@ -35,7 +35,7 @@ const actions = [
     assignee: { type: "user", id: "neon" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR },
 ] as never;
 const threads = [{ taskId: "t2", threadId: "th1", state: "open", count: 1, createdAt: now - 4 * HOUR,
-  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: now - 3 * HOUR } }] as never;
+  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: now - 3 * HOUR, addressedToPerson: true } }] as never;
 
 afterEach(() => {
   cleanup();

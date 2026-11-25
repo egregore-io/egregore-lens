@@ -6,17 +6,25 @@
 // Kinds, and the signal each one rests on:
 // - decision: an open decision of the project's Decisions board (it awaits
 //   the person's answer by definition);
-// - ticket: an open ticket assigned to the person (not in the backlog),
-//   including one in review with them;
-// - discussion: an open comment thread on a ticket whose latest entry came
-//   from an agent (or a reply door): a question to the person, unanswered;
+// - ticket: a ticket assigned to the person whose status is not terminal
+//   (not done, not dropped), including one in review with them;
+// - discussion: an open thread on an open ticket whose latest entry was
+//   ADDRESSED TO the person (one of its recipients is the person) and that
+//   they have not answered since (it is still the latest entry). An agent's
+//   entry sent to nobody never counts: on the real board of 2026-11-25 agents
+//   move ticket history and progress lines into discussions (51 rows of
+//   "trisha · Answer", none a question). The store records no recipient for
+//   an agent's relayed entry yet, so the caller marks `addressedToPerson`
+//   only where it knows; today nothing qualifies;
 // - terminal: permission prompts and agent questions forwarded from Nexus
 //   (T-118). NOT BUILT: the slot exists, nothing fills it yet.
 // A mock-up or document awaiting the person's comments is not listed: the
 // store keeps no record of such a request.
 //
-// Each entry: its kind, title, who asks, how long it has waited, and the one
-// action it needs (decide, review, answer, install, do). Longest waiting first.
+// One entry per ticket at most: a question on a ticket that is already listed
+// adds its reason to that entry. Each entry: its kind, title, who asks, how
+// long it has waited, its reasons (shown on the row) and the one action it
+// needs (decide, review, answer, install, do). Longest waiting first.
 import { itemKind, type ActionColumnKind } from "@/stores/actionColumns/actionColumns";
 
 /**
@@ -51,7 +59,9 @@ export type Actionable = Readonly<{
   since: number;
   waitedMs: number;
   action: ActionableAction;
-  /** The hover words: why it waits on the person. */
+  /** Why it waits on the person, short, shown on the row (several when merged on one ticket). */
+  reasons: readonly string[];
+  /** The hover words: the reasons in full. */
   why: string;
   target: ActionableTarget;
 }>;
@@ -86,7 +96,14 @@ export type ActionableDiscussion = Readonly<{
   taskId: string;
   threadId: string;
   state?: string;
-  latest: Readonly<{ id: string; preview: string; author: unknown; createdAt: number }> | null;
+  latest: Readonly<{
+    id: string;
+    preview: string;
+    author: unknown;
+    createdAt: number;
+    /** One of this entry's recipients is the person (it was sent to them). Absent: not known, not counted. */
+    addressedToPerson?: boolean;
+  }> | null;
 }>;
 
 /** A terminal request forwarded from Nexus (T-118: not built; the slot only). */
@@ -111,15 +128,34 @@ function nowLine(description: string): string {
   return match ? match[1]!.replace(/\*\*|__/g, "").trim() : "";
 }
 
-function ticketAction(ticket: ActionableTicket): { action: ActionableAction; why: string } {
-  if (kindOf(ticket) === "review") return { action: "review", why: "In review with you: review this build" };
+function ticketAction(ticket: ActionableTicket): { action: ActionableAction; reason: string; why: string } {
+  if (kindOf(ticket) === "review") return { action: "review", reason: "In review with you", why: "In review with you: review this build" };
   // The ticket's own words ask for an install (the board's Now line).
-  if (/\binstall\b/i.test(nowLine(ticket.description))) return { action: "install", why: "Assigned to you: it waits for your install" };
-  return { action: "do", why: "Assigned to you" };
+  if (/\binstall\b/i.test(nowLine(ticket.description))) return { action: "install", reason: "Assigned to you", why: "Assigned to you: it waits for your install" };
+  return { action: "do", reason: "Assigned to you", why: "Assigned to you" };
 }
+
+const TERMINAL: ReadonlySet<ActionColumnKind> = new Set(["done", "dropped"]);
 
 function authorOf(entry: unknown): { kind?: string; label?: string } {
   return entry && typeof entry === "object" ? (entry as { kind?: string; label?: string }) : {};
+}
+
+/** The one ticket rule (the Overview's Actionables and the board's Needs you group): assigned to the person, not terminal. */
+export function ticketWaitsOnPerson(kind: ActionColumnKind, assigneeId: string | null | undefined): boolean {
+  return !TERMINAL.has(kind) && isPersonAssignee(assigneeId);
+}
+
+/**
+ * The one question rule: an open thread whose latest entry was addressed TO
+ * the person (one of its recipients is the person) by someone else, so they
+ * have not answered since. Not known (`addressedToPerson` absent) never counts.
+ */
+export function entryAsksPerson(
+  state: string | null | undefined,
+  latest: Readonly<{ author: unknown; addressedToPerson?: boolean }> | null | undefined,
+): boolean {
+  return state !== "closed" && latest?.addressedToPerson === true && authorOf(latest.author).kind !== "user";
 }
 
 export function projectActionables(input: ActionablesInput): Actionable[] {
@@ -131,7 +167,7 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
 
   for (const decision of input.decisions) {
     add({
-      key: `decision:${decision.id}`, kind: "decision", ref: decision.ref, title: decision.title,
+      key: `decision:${decision.id}`, kind: "decision", ref: decision.ref, title: decision.title, reasons: ["Open decision"],
       // A decision the person put on the board themself names no asker.
       askedBy: decision.askedBy?.type === "user" ? null : decision.askedBy?.label || decision.askedBy?.id || null,
       since: decision.createdAt,
@@ -139,11 +175,13 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
       target: { kind: "decision", decisionId: decision.id, ref: decision.ref },
     });
   }
+  const perTicket = new Map<string, number>();
   for (const ticket of mine) {
-    if (!OPEN.has(kindOf(ticket)) || ticket.status === "backlog" || !isPersonAssignee(ticket.assignee.id)) continue;
-    const { action, why } = ticketAction(ticket);
+    if (!ticketWaitsOnPerson(kindOf(ticket), ticket.assignee.id)) continue;
+    const { action, reason, why } = ticketAction(ticket);
+    perTicket.set(ticket.id, out.length);
     add({
-      key: `ticket:${ticket.id}`, kind: "ticket", ref: ticket.ref ?? null, title: ticket.title,
+      key: `ticket:${ticket.id}`, kind: "ticket", ref: ticket.ref ?? null, title: ticket.title, reasons: [reason],
       askedBy: ticket.origin?.id && !isPersonAssignee(ticket.origin.id) ? ticket.origin.id : null,
       since: ticket.statusChangedAt ?? ticket.completedAt ?? ticket.updatedAt,
       action, why, target: { kind: "ticket", taskId: ticket.id, ref: ticket.ref ?? null },
@@ -152,18 +190,28 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
   for (const thread of input.discussions) {
     const ticket = byId.get(thread.taskId);
     const author = authorOf(thread.latest?.author);
-    if (!ticket || !thread.latest || thread.state === "closed" || !OPEN.has(kindOf(ticket))) continue;
-    if (author.kind !== "agent" && author.kind !== "reply_door") continue;
+    if (!ticket || !thread.latest || !OPEN.has(kindOf(ticket))) continue;
+    // Sent TO the person, by someone else, and still the last word (no answer from them since).
+    if (!entryAsksPerson(thread.state, thread.latest)) continue;
+    const asked = `${author.label || "An agent"} asked: ${thread.latest.preview}`;
+    const at = perTicket.get(ticket.id);
+    if (at !== undefined) {
+      // One entry per ticket: the question joins the ticket's reasons (once).
+      const entry = out[at]!;
+      if (!entry.reasons.includes("Asked you")) out[at] = { ...entry, reasons: [...entry.reasons, "Asked you"], why: `${entry.why}. ${asked}` };
+      continue;
+    }
+    perTicket.set(ticket.id, out.length);
     add({
-      key: `discussion:${thread.threadId}`, kind: "discussion", ref: ticket.ref ?? null, title: ticket.title,
+      key: `discussion:${thread.threadId}`, kind: "discussion", ref: ticket.ref ?? null, title: ticket.title, reasons: ["Asked you"],
       askedBy: author.label || null, since: thread.latest.createdAt,
-      action: "answer", why: `${author.label || "An agent"} asked: ${thread.latest.preview}`,
+      action: "answer", why: asked,
       target: { kind: "discussion", taskId: ticket.id, ref: ticket.ref ?? null, threadId: thread.threadId },
     });
   }
   for (const request of input.terminalRequests ?? []) {
     add({
-      key: `terminal:${request.id}`, kind: "terminal", ref: null, title: request.title, askedBy: request.askedBy,
+      key: `terminal:${request.id}`, kind: "terminal", ref: null, title: request.title, askedBy: request.askedBy, reasons: ["Terminal asks"],
       since: request.createdAt, action: "answer", why: "A terminal asks you",
       target: { kind: "terminal", requestId: request.id },
     });

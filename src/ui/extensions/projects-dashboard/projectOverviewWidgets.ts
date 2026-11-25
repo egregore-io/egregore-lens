@@ -15,10 +15,13 @@ export const PROJECT_OVERVIEW_WIDGETS = Object.freeze([
   { id: "action-board", title: "Action Board", slot: "main" },
   { id: "trackers", title: "Trackers", slot: "below" },
   { id: "activity", title: "Activity", slot: "below" },
-  { id: "needs-you", title: "Needs you", slot: "rail" },
+  // One "needs you" (Earl 2026-11-25): open decisions are Actionables rows at
+  // the top of the Action Board widget, so this panel is off the Overview by
+  // default (the Decisions tab keeps it; the Add widget tray brings it back).
+  { id: "needs-you", title: "Open decisions", slot: "rail", hiddenByDefault: true },
   // Lives in the Projects bar (under Fleet) since 2026-11-23; still in the
   // Add widget tray, hidden unless a person adds it back.
-  { id: "agents", title: "Agents and channels", slot: "rail", hiddenByDefault: true },
+  { id: "agents", title: "Agents and channels", slot: "rail", hiddenByDefault: true, inProjectsBar: true },
   // Folders, repos and media: the widget id stays "repos" (stored layouts use it).
   { id: "repos", title: "Folders", slot: "rail" },
   { id: "metrics", title: "Metrics", slot: "rail" },
@@ -29,6 +32,10 @@ export type ProjectOverviewWidget = (typeof PROJECT_OVERVIEW_WIDGETS)[number];
 /** Widgets shown only once a person adds them (stored as "shown", not "hidden"). */
 export function isHiddenByDefault(id: string): boolean {
   return PROJECT_OVERVIEW_WIDGETS.some((widget) => widget.id === id && "hiddenByDefault" in widget);
+}
+/** Widgets that live in the Projects bar: a narrow page, where that bar is squeezed, still shows them. */
+export function isInProjectsBar(id: string): boolean {
+  return PROJECT_OVERVIEW_WIDGETS.some((widget) => widget.id === id && "inProjectsBar" in widget);
 }
 export type ProjectOverviewWidgetId = ProjectOverviewWidget["id"];
 export type ProjectOverviewSlot = ProjectOverviewWidget["slot"];

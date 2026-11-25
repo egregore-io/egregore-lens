@@ -2698,11 +2698,13 @@
   .lens-actionables-kind[data-kind="discussion"] { color: var(--lens-warning); background: color-mix(in srgb, var(--lens-warning) 14%, transparent); }
   .lens-actionables-ref { flex: 0 0 auto; font-family: var(--lens-font-mono); font-size: 13px; color: var(--lens-text-muted); }
   .lens-actionables-text { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lens-text-primary); }
+  .lens-actionables-reason { flex: 0 1 auto; max-inline-size: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--lens-text-muted); }
   .lens-actionables-who { flex: 0 1 auto; max-inline-size: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--lens-text-muted); }
   .lens-actionables-age { flex: 0 0 auto; font-family: var(--lens-font-mono); font-size: 12.5px; color: var(--lens-text-muted); }
   .lens-actionables-action { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; background: var(--lens-text-primary); color: var(--lens-bg-primary); font-size: 12px; font-weight: 650; }
   @container project-widget (width < 28rem) {
     .lens-actionables-who { display: none; }
+    .lens-actionables-reason { max-inline-size: 6.5rem; }
     .lens-actionables-row { gap: 6px; padding-inline: 8px; }
   }
   .lens-actionables-popup-layer { position: fixed; z-index: 60; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding: 44px 16px 24px; background: rgba(0, 0, 0, .58); }

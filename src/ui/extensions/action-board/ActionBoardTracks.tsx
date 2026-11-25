@@ -132,7 +132,7 @@ export function ActionBoardTrackBar({
           { id: "overview", label: "Overview" },
           ...visible.map((track) => ({
             id: track.id,
-            label: track.state === "archived" ? `${track.name} (archived)` : track.name,
+            label: <span className="lens-board-track-label">{track.state === "archived" ? `${track.name} (archived)` : track.name}</span>,
             // The full name (a long one is cut on the tab) after its alias.
             title: track.ref ? `${track.ref}: ${track.name}` : track.name,
           })),

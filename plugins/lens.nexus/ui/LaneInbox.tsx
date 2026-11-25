@@ -49,6 +49,7 @@ import {
   itemTime,
   displayTime,
   freshIds,
+  inboxCountsKnown,
   itemsOf,
   needsYou,
   peekItems,
@@ -401,10 +402,10 @@ export function LaneInbox({
   const [pulse, setPulse] = useState(0);
   const lastMessages = useRef<number | null>(null);
   useEffect(() => {
-    if (reads === null) return;
+    if (!inboxCountsKnown(items, reads)) return;
     if (lastMessages.current !== null && counts.messages > lastMessages.current) setPulse((value) => value + 1);
     lastMessages.current = counts.messages;
-  }, [counts.messages, reads]);
+  }, [counts.messages, items, reads]);
 
   const { open, tab, selectedId, traced, showingItem } = state;
   const list = useMemo(() => groupItems(items, tab, reads, owner, traced), [items, tab, reads, owner, traced]);
@@ -573,7 +574,7 @@ export function LaneInbox({
   const notificationsTotal = itemsOf(items, "notification").length;
   // Until the viewer's read state is known no count is shown at all: every
   // item would otherwise read as new.
-  const loading = reads === null;
+  const loading = !inboxCountsKnown(items, reads);
   const tabLabel = loading ? "Inbox, loading" : inboxTabLabel(counts);
   // The peek's notification line: the new ones, else how many there are.
   const peekNotifications = counts.notifications || notificationsTotal;

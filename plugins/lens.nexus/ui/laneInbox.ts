@@ -277,6 +277,16 @@ export function freshIds(items: readonly InboxItem[], reads: InboxReads | null):
   return fresh;
 }
 
+/** Whether the counts can be told: the read state is known, and if its
+ * anchor is not among the loaded items, every item has been dated (or found
+ * undatable). Until then the tab shows no number. */
+export function inboxCountsKnown(items: readonly InboxItem[], reads: InboxReads | null): boolean {
+  if (!reads) return false;
+  if (!reads.anchor) return true;
+  if (items.some((item) => item.id === reads.anchor)) return true;
+  return !items.some((item) => item.delivery !== "held" && item.created === undefined);
+}
+
 /** The anchor to place at the inbox's first sight: the newest item it has. */
 export function anchorFor(items: readonly InboxItem[]): string | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {

@@ -18,6 +18,7 @@ import {
   inboxTabLabel,
   freshIds,
   anchorFor,
+  inboxCountsKnown,
   mergeHeld,
   needsYou,
   parseDeliveryFailure,
@@ -274,6 +275,16 @@ describe("counts and read state", () => {
     const reads: InboxReads = { since: 5_000, anchor: "m_not_loaded_yet", read: new Set(), dismissed: new Set() };
     expect([...freshIds(list, reads)]).toEqual(["m_rem1"]);
     expect(inboxCounts(list, reads)).toMatchObject({ messages: 0, notifications: 1 });
+  });
+
+  it("the count is not known while the anchor is not among the items and some are not yet dated", () => {
+    const list = inboxItemsFromRows([row(batch(DM, THREAD), { key: "a", when: 9_000_000 })]);
+    const reads: InboxReads = { since: 5_000, anchor: "m_elsewhere", read: new Set(), dismissed: new Set() };
+    expect(inboxCountsKnown(list, null)).toBe(false);
+    expect(inboxCountsKnown(list, reads)).toBe(false);
+    expect(inboxCountsKnown(list.map((item) => ({ ...item, created: null })), reads)).toBe(true);
+    expect(inboxCountsKnown(list, { ...reads, anchor: "m_dm1" })).toBe(true);
+    expect(inboxCountsKnown(list, { ...reads, anchor: null })).toBe(true);
   });
 
   it("the anchor placed at first sight is the newest delivered item", () => {

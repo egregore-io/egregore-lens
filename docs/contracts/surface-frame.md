@@ -56,8 +56,9 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    link for this surface"); its row icon is not drawn.
 3. **No dock.** No action, label or control is a dock. A popped-out
    surface only closes, and closing (or Esc) puts it back in the region it
-   came from. A surface reaches the rail by opening there or by "Move to
-   main" in reverse; dragging is a later step.
+   came from: into the right rail as a tab of the rail again, into main or
+   bottom beside the active tile. A surface reaches the rail by opening
+   there; dragging is a later step.
 4. **Hidden at rest.** The general controls are transparent at rest and
    keep their space (opacity only); shown while the pointer is over the
    pane or the row, while a control in the row has keyboard focus
@@ -68,9 +69,11 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    at rest.
 6. **Folding by the row's own width**, not the window's: ≤520 the crumb
    goes; ≤440 the row icons fold into ⋯, which is then always shown (a
-   rail tab keeps its close on the tab); ≤400 words become marks and items
-   with `fold: 3` leave; ≤330 items with `fold: 4` leave. Folded items are
-   listed first in ⋯. The mark never goes; the title shortens last.
+   rail tab keeps its close on the tab); ≤400 words become marks. An item
+   leaves the row at the level its `fold` names (1: ≤520, 2: ≤440, 3: ≤400,
+   4: ≤330) and is listed first in ⋯. A placement with no menu (popped out,
+   window) folds nothing. The mark never goes; the identity shortens last,
+   after an item marked `grow` (a ticket's title) has given up its room.
 7. **Shortcuts** (registered once, from the same table, for the ACTIVE
    surface, in `useSurfaceFrameHotkeys` mounted by `WorkbenchShell`):
    Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
@@ -90,7 +93,7 @@ useSurfaceHeader({
   items?: [{ id, label, icon?, state?, tone?, kind?: "item" | "tool",
              display?: "chip" | "text" | "icon", onSelect?, pressed?,
              options?: [{ id, label, icon?, selected, onSelect, disabled? }],
-             disabled?: reason, fold?: 1 | 3 | 4, content? }],
+             disabled?: reason, fold?: 1 | 2 | 3 | 4, grow?, content? }],
   link?,       // what Copy link copies
   popOut?,     // the surface's own pop-up, still drawn by the frame
   keepOpen?,   // { kept, onToggle } for a replaceable tab

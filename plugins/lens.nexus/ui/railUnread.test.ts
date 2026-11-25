@@ -364,3 +364,50 @@ describe("rail unread marks", () => {
     expect(h.tracker.mark(A, NEXUS)).toBeNull();
   });
 });
+
+// Earl 2026-11-25 flicker report: the conversation on screen never shows a
+// mark, so it is not asked about (each ask re-read the channel list and its
+// newest page on every message), and a rail view re-tracking the same
+// conversations in one commit keeps their marks instead of dropping them.
+describe("rail unread marks without redraws", () => {
+  it("does not ask about the conversation that is on screen", async () => {
+    const h = harness({ attended: true });
+    h.tracker.track(A, [NEXUS, TEAM]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [] });
+    await settle();
+    const release = h.tracker.looking(A, NEXUS);
+    h.setSnapshot({ ...h.snapshot, conversationRevisions: { "thread:Nexus": 1 } });
+    await settle();
+    h.setSnapshot({
+      ...h.snapshot,
+      threads: [{ name: "Nexus", members: [], lastAt: 11 }, { name: "nexus-team", members: [], lastAt: 20 }] as NexusThread[],
+    });
+    await settle();
+    expect(unreadCalls(h.invoke)).toHaveLength(1);
+    // Other conversations are still asked about as before.
+    h.setSnapshot({ ...h.snapshot, conversationRevisions: { "thread:Nexus": 1, "thread:nexus-team": 1 } });
+    await settle();
+    expect(unreadCalls(h.invoke)[1]).toEqual({ expectedGatewayUrl: A, threads: ["nexus-team"], agents: [] });
+    release();
+  });
+
+  it("keeps marks when a rail view re-tracks the same conversations in one commit", async () => {
+    const h = harness();
+    const untrack = h.tracker.track(A, [NEXUS, TEAM]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 3 }] });
+    await settle();
+    h.changes.mockClear();
+    // React runs the old effect's cleanup and the new effect back to back.
+    untrack();
+    h.tracker.track(A, [NEXUS, TEAM, TRISHA]);
+    expect(h.tracker.mark(A, NEXUS)).toEqual({ kind: "count", count: 3 });
+    await settle();
+    expect(h.tracker.mark(A, NEXUS)).toEqual({ kind: "count", count: 3 });
+    // Only the newly tracked conversation is asked about.
+    expect(unreadCalls(h.invoke)[1]).toEqual({
+      expectedGatewayUrl: A, threads: [], agents: [{ agentId: "a_trisha", sessionId: "s_1" }],
+    });
+  });
+});

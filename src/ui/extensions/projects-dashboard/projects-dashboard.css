@@ -2677,4 +2677,36 @@
       border-bottom: 1px solid var(--lens-border-subtle);
     }
   }
+
+  /* ---- Actionables (Earl 2026-11-25): the top of the Overview's Action Board widget ---- */
+  .lens-actionables { margin-block-end: var(--lens-space-3); border: 1px solid color-mix(in srgb, var(--lens-text-primary) 38%, transparent); border-radius: var(--lens-radius-md); background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent); min-inline-size: 0; }
+  .lens-actionables[data-empty] { border-color: var(--lens-border-default); background: none; }
+  .lens-actionables-head { display: flex; align-items: center; gap: 8px; block-size: 34px; padding: 0 12px; border-block-end: 1px solid var(--lens-border-default); }
+  .lens-actionables[data-empty] .lens-actionables-head { border-block-end: 0; }
+  .lens-actionables-title { margin: 0; font-size: 14px; font-weight: 650; color: var(--lens-text-primary); }
+  .lens-actionables-count { font-family: var(--lens-font-mono); font-size: 13px; color: var(--lens-text-muted); font-variant-numeric: tabular-nums; }
+  .lens-actionables-empty { margin: 0; padding: 0 12px 10px; margin-block-start: -6px; font-size: 13px; color: var(--lens-text-faint); }
+  .lens-actionables-list { margin: 0; padding: 0; list-style: none; }
+  .lens-actionables-list > li + li { border-block-start: 1px solid color-mix(in srgb, var(--lens-border-default) 70%, transparent); }
+  .lens-actionables-row { display: flex; align-items: center; gap: 8px; inline-size: 100%; min-block-size: 34px; padding: 4px 12px; border: 0; background: none; color: var(--lens-text-secondary); font: inherit; font-size: 14px; text-align: start; cursor: pointer; min-inline-size: 0; }
+  .lens-actionables-row:hover { background: var(--lens-bg-hover); }
+  .lens-actionables-row:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--lens-border-focus); }
+  .lens-actionables-kind { display: grid; place-items: center; flex: 0 0 auto; inline-size: 20px; block-size: 20px; border-radius: 50%; color: var(--lens-text-muted); }
+  .lens-actionables-kind svg { inline-size: 13px; block-size: 13px; }
+  .lens-actionables-kind[data-kind="decision"] { color: var(--lens-project-pink, var(--lens-accent)); background: color-mix(in srgb, var(--lens-project-pink, var(--lens-accent)) 14%, transparent); }
+  .lens-actionables-kind[data-kind="ticket"] { color: var(--lens-accent-hover); background: color-mix(in srgb, var(--lens-accent) 14%, transparent); }
+  .lens-actionables-kind[data-kind="discussion"] { color: var(--lens-warning); background: color-mix(in srgb, var(--lens-warning) 14%, transparent); }
+  .lens-actionables-ref { flex: 0 0 auto; font-family: var(--lens-font-mono); font-size: 13px; color: var(--lens-text-muted); }
+  .lens-actionables-text { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lens-text-primary); }
+  .lens-actionables-who { flex: 0 1 auto; max-inline-size: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--lens-text-muted); }
+  .lens-actionables-age { flex: 0 0 auto; font-family: var(--lens-font-mono); font-size: 12.5px; color: var(--lens-text-muted); }
+  .lens-actionables-action { flex: 0 0 auto; padding: 1px 7px; border-radius: 999px; background: var(--lens-text-primary); color: var(--lens-bg-primary); font-size: 12px; font-weight: 650; }
+  @container project-widget (width < 28rem) {
+    .lens-actionables-who { display: none; }
+    .lens-actionables-row { gap: 6px; padding-inline: 8px; }
+  }
+  .lens-actionables-popup-layer { position: fixed; z-index: 60; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding: 44px 16px 24px; background: rgba(0, 0, 0, .58); }
+  .lens-actionables-popup { position: relative; inline-size: min(640px, 100%); max-block-size: calc(100vh - 68px); overflow: auto; padding: 12px; border: 1px solid var(--lens-border-strong); border-radius: 14px; background: var(--lens-bg-secondary); box-shadow: var(--lens-shadow-popover); }
+  .lens-actionables-popup-close { position: absolute; z-index: 1; inset-block-start: 8px; inset-inline-end: 8px; }
+  .lens-actionables-popup-note { margin: 0; padding: 16px; color: var(--lens-text-muted); }
 }

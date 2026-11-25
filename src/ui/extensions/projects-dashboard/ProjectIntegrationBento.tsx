@@ -34,6 +34,8 @@ export type ProjectIntegrationBentoProps = {
   onToggle?(): void;
   /** Host controls at the end of the header (the Overview's edit mode: remove). */
   headerEnd?: ReactNode;
+  /** Host-drawn content at the very top of the body, above the integration (the Overview's Actionables). */
+  bodyTop?: ReactNode;
   onNavigate(target: ProjectIntegrationOpenTarget): void;
   /**
    * The project page's own place for this integration (its tab). When given,
@@ -72,6 +74,7 @@ export function ProjectIntegrationBento({
   onNavigate,
   onGoTo,
   headerEnd,
+  bodyTop,
 }: ProjectIntegrationBentoProps) {
   const { projectManager } = useProjectWidgetSlots();
   const expandRef = useRef<HTMLButtonElement | null>(null);
@@ -190,6 +193,7 @@ export function ProjectIntegrationBento({
         {headerEnd}
       </header>
       <div className="lens-project-integration-body">
+        {state.status === "ready" ? bodyTop ?? null : null}
         {state.status === "ready" ? (
           <RegionErrorBoundary
             label={`${title} integration`}

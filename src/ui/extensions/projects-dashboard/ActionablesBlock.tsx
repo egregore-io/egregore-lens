@@ -1,0 +1,80 @@
+// The Overview's Actionables (Earl 2026-11-25: "In overview, we should have
+// actionables, so that I can see at a glance tickets that have been passed
+// to me"; "actionables are decisions, tickets or anything that requires
+// me"). At the very top of the Action Board widget, never folded and never
+// filtered: every kind of thing waiting on the person (the host's one
+// actionables source), longest waiting first. Each row: its kind mark, its
+// title, who asks, how long it has waited and the one action it needs; the
+// hover says why. A click opens it where it lives (the caller decides:
+// ticket in the rail, decision as a pop-up card, discussion at its comment).
+import { useId } from "react";
+import { CircleDot, Diamond, MessageCircle, SquareTerminal } from "lucide-react";
+import { formatWaited, type Actionable, type ActionableAction, type ActionableKind } from "@/ui/extensions/host";
+
+const ACTION_WORD: Record<ActionableAction, string> = {
+  decide: "Decide",
+  review: "Review",
+  answer: "Answer",
+  install: "Install",
+  do: "Do",
+};
+
+const KIND_WORD: Record<ActionableKind, string> = {
+  decision: "Decision",
+  ticket: "Ticket",
+  discussion: "Question",
+  terminal: "Terminal",
+};
+
+function KindMark({ kind }: { kind: ActionableKind }) {
+  const Icon = kind === "decision" ? Diamond : kind === "discussion" ? MessageCircle : kind === "terminal" ? SquareTerminal : CircleDot;
+  return (
+    <span className="lens-actionables-kind" data-kind={kind} title={KIND_WORD[kind]}>
+      <Icon aria-hidden="true" />
+    </span>
+  );
+}
+
+export function ActionablesBlock({ items, onOpen, unknown = false }: {
+  items: readonly Actionable[];
+  onOpen(item: Actionable): void;
+  /** Part of the sources could not be read: the count is a lower bound. */
+  unknown?: boolean;
+}) {
+  const headingId = useId();
+  return (
+    <section className="lens-actionables" aria-labelledby={headingId} data-empty={items.length === 0 || undefined}>
+      <header className="lens-actionables-head">
+        <h3 id={headingId} className="lens-actionables-title">Actionables</h3>
+        <span className="lens-actionables-count" title={unknown ? "Some sources could not be read: at least this many" : undefined}>
+          {items.length}{unknown ? "+" : ""}
+        </span>
+      </header>
+      {items.length === 0 ? (
+        <p className="lens-actionables-empty">Nothing waiting on you</p>
+      ) : (
+        <ul className="lens-actionables-list">
+          {items.map((item) => (
+            <li key={item.key}>
+              <button
+                type="button"
+                className="lens-actionables-row"
+                data-kind={item.kind}
+                aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${item.title}: ${ACTION_WORD[item.action].toLowerCase()}`}
+                title={item.why}
+                onClick={() => onOpen(item)}
+              >
+                <KindMark kind={item.kind} />
+                {item.ref ? <span className="lens-actionables-ref">{item.ref}</span> : null}
+                <span className="lens-actionables-text">{item.title}</span>
+                {item.askedBy ? <span className="lens-actionables-who">{item.askedBy}</span> : null}
+                <span className="lens-actionables-age" title={`Waiting ${formatWaited(item.waitedMs)}`}>{formatWaited(item.waitedMs)}</span>
+                <span className="lens-actionables-action" data-action={item.action}>{ACTION_WORD[item.action]}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

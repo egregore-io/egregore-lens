@@ -774,6 +774,7 @@ export function ProjectsDashboardSurface({
                 actionsUnavailable={actionsUnavailable}
                 session={contract.capabilities.session}
                 decisions={openDecisions}
+                discussionThreads={commentsUnavailable ? null : discussions.threads}
                 integrations={projectIntegrations}
                 visit={projectGeneration}
                 currentVisit={currentProjectGeneration}

@@ -4300,7 +4300,7 @@ describe("session inspect claims (thread lane)", () => {
         .openSurface,
     ).toHaveBeenCalledWith(
       "nexus-thread-brief",
-      { target: "core-leads" },
+      { target: "core-leads", gatewayUrl: "http://g" },
       { title: "#core-leads" },
     );
   });

@@ -2312,8 +2312,8 @@ export class NexusUi {
         "Queue dismissal does not match the captured runtime session",
       );
     const selector = this.queueDismissalSelector(command);
-    // What the click acknowledged, captured with the row: an Unconfirmed row
-    // is dismissed as unconfirmed, so real evidence later shows again.
+    // What the row showed when clicked, recorded for diagnostics only: the
+    // dismissal is final whatever evidence arrives later.
     const evidence = UNCONFIRMED_DELIVERY.has(command.deliveryEvidence ?? "")
       ? "unconfirmed"
       : "other";
@@ -4072,7 +4072,7 @@ function makeClientMessageId(target: string): string {
     .slice(2, 10)}`;
 }
 
-/** Delivery evidence shown as Unconfirmed (a dismissal of such a row acknowledges just that). */
+/** Delivery evidence shown as Unconfirmed (recorded on a dismissal for diagnostics). */
 const UNCONFIRMED_DELIVERY: ReadonlySet<string> = new Set([
   "reconciling",
   "ack_pending_uncertain",

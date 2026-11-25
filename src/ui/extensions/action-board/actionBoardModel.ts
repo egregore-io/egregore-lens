@@ -1,4 +1,5 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
+import { descriptionPreviewText } from "./taskDescriptionText";
 import type { ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
 import { columnOf, isDone, itemKind, type ActionColumnKind } from "./actionBoardColumns";
@@ -365,14 +366,18 @@ function cleanActionTitle(value: string): string {
   return title;
 }
 
+/**
+ * An untitled task's title: the description's first line with text, as clean
+ * text (no Markdown marks; the folded card's own preview) and past a leading
+ * "Now:" label, which names the part, not the task.
+ */
 function firstMeaningfulLine(value: string): string {
-  return (
-    value
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean)
-      ?.slice(0, 80) ?? ""
-  );
+  for (const line of value.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const text = descriptionPreviewText(line).replace(/^now:\s*/i, "").trim();
+    if (text) return text.slice(0, 80);
+  }
+  return "";
 }
 
 export function normalizeEnum<T extends string>(

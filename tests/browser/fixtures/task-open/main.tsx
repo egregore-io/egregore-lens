@@ -34,6 +34,26 @@ const DESCRIPTION = [
   "C2 is T-208 (disk space notice), filed in the Lens project; the board does not allow a subtask in another project. C5 (T-212) depends on it.",
   "Trace: /home/user/.local/state/nexus/recordings/2026-11-25/hooks-producer-consumer/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
 ].join("\n");
+// `?description=fourpart`: the board's four-part Markdown shape, a ticket and
+// an unbreakable path inside list items. `?description=wall`: a long
+// description written as one unformatted run (the old T-111).
+const FOUR_PART = [
+  "**Now:** Round 2 (0b8ce48a) closed paul's three earlier findings but is held on a new one: with dimmed wide characters in the terminal's history an empty, ready input line can be rejected forever. neon builds round 3, after T-156.",
+  "",
+  "**Left:**",
+  "- round 3 fixes the line-count mismatch between the two screen readings",
+  "- a refused message is retried (deferred), never replayed after a paste may have happened",
+  "- built together with T-245 (same screen-read-before-paste path)",
+  "",
+  "**What it is:** Seen live 2026-11-25 on r4. The daemon tries to clear the terminal's input line before pasting, fails, and returns a plain error that is never retried. Cause (neon): agy draws the `>` of its empty prompt dimmed; \"the filter that hides dimmed text blanked it\".",
+  "",
+  "**Evidence:**",
+  "- c41b7476 on `fix/agy-empty-draft-false-positive-20261125` (round 1, held)",
+  "- /home/user/Projects/egregore-project/egregore-nexus/.git/internal-docs/reviews/2026-11-25-t242-c41b7476-paul-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.md",
+].join("\n");
+const WALL = "Design at revision 7 (2026-11-22). paul found no remaining Core or Gateway blocker at revision 6; revision 7 applies Bob's Lens rulings and waits for his confirmation. Six decisions (D-32 to D-37 on the Decisions board (D-34 replaced by D-48)) still wait on Earl. Not approved to build; nothing implemented. Audit 2026-11-25: design only, specs/2026-11-22-agent-api-design-v7-trisha.md plus specs/2026-11-23-harness-hooks-as-acp-shapes-design-v2-trisha.md; paul's last review is of v6; no code. Blocked: six design decisions wait on Earl (D-32 to D-37 on the Decisions board). D-33 decided 2026-11-25: # looks up both. To do: verify Codex's native # meaning from the real program. D-32 decided 2026-11-25: new names follow the ACP convention (web-address style); existing names unchanged. Design text to update. Design omission found by Earl 2026-11-25: agy (Antigravity) is not covered anywhere in the v7 design; needs its own source and translation table. D-35 and D-37 withdrawn as premature 2026-11-25; design defaults stand (permission modes shown as not available; existing access checks kept). Remaining open for T-111: D-48 (programs covered, agy added), D-36 (skills found on disk). 2026-11-25: no 'first release' framing; we build and try it ourselves. Order by use: agy and Claude, then Codex, then OpenCode.";
+const VARIANT = new URLSearchParams(window.location.search).get("description");
+const STORY_DESCRIPTION = VARIANT === "fourpart" ? FOUR_PART : VARIANT === "wall" ? WALL : DESCRIPTION;
 // An owner name longer than a narrow card is wide.
 const LONG_OWNER = "release-coordination-agent-for-the-nexus-daemon-and-gateway-night-shift";
 const CRITERIA = [
@@ -68,7 +88,7 @@ const items = [
   ticket(220, "Gateway: bring database access back behind one storage layer so the store can be swapped", "backlog"),
   ticket(109, "First real message path with hooks", "backlog", { assignee: { type: "profile", id: "trisha" } }),
   ticket(209, TITLE, "todo", {
-    description: DESCRIPTION, acceptance_criteria: CRITERIA, labels: ["type:feature", "nexus"],
+    description: STORY_DESCRIPTION, acceptance_criteria: CRITERIA, labels: ["type:feature", "nexus"],
     priority: "high", assignee: { type: "profile", id: LONG_OWNER },
   }),
   ticket(230, "Loops: schedule reminders", "todo"),

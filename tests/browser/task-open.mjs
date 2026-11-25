@@ -17,8 +17,14 @@
 // - Edit shares its line with the age (never alone on a line);
 // - a long owner name stays inside the meta line, cut with an ellipsis.
 //
+// Then the same story with a Markdown description in the board's four-part
+// shape (bold labels, lists, code, a ticket and an unbreakable path in list
+// items) and with a long unformatted one: nothing extends past the card, the
+// labels are bold and the lists real, references in list items are links,
+// and a full line of the description holds about 70 characters.
+//
 // Run: timeout 300s node tests/browser/task-open.mjs
-// LENS_SHOT=/dir also writes <dir>/<surface>-<view>-<width>[-nested].png
+// LENS_SHOT=/dir also writes <dir>/<surface>-<view>-<width>[-nested|-fourpart|-wall].png
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -98,6 +104,35 @@ function measure() {
       return { inside: chip.right <= meta.right + 0.5 && chip.left >= meta.left - 0.5, cut: name.scrollWidth > name.clientWidth, ellipsis: getComputedStyle(name).textOverflow };
     })(),
     subtasks: card.querySelectorAll(".lens-task-subtasks > li").length,
+    labels: text ? [...text.querySelectorAll("strong")].map((node) => node.textContent) : [],
+    listItems: text ? text.querySelectorAll("ul > li").length : 0,
+    listLinks: text ? text.querySelectorAll("li button.lens-ref-link, li a[href^='/home/']").length : 0,
+    marks: text ? /\*\*|^- /m.test(text.innerText) : false,
+    // Characters on a full rendered line of the description's prose (each
+    // block's last line left out): the average, which is the measure.
+    lineChars: (() => {
+      if (!text) return 0;
+      const full = [];
+      for (const block of text.querySelectorAll("p, li")) {
+        const perLine = new Map();
+        const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.parentElement.closest("ul, ol") !== block.closest("ul, ol")) continue;
+          for (let at = 0; at < node.length; at += 1) {
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + 1);
+            const rect = range.getBoundingClientRect();
+            if (!rect.height) continue;
+            const line = Math.round(rect.top);
+            perLine.set(line, (perLine.get(line) ?? 0) + 1);
+          }
+        }
+        const lines = [...perLine.entries()].sort((a, b) => a[0] - b[0]).map(([, count]) => count);
+        full.push(...lines.slice(0, -1));
+      }
+      return full.length ? Math.round(full.reduce((sum, count) => sum + count, 0) / full.length) : 0;
+    })(),
     depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
   };
 }
@@ -200,6 +235,62 @@ try {
         check(`${at}: cards nest two deep in place (${nested.depths})`, () => assert.equal(nested.depths, "0,1,2"));
         await snap("-nested");
         await page.close();
+      }
+    }
+
+    // A Markdown description, and a long unformatted one.
+    for (const variant of ["fourpart", "wall"]) {
+      for (const surface of ["widget", "tab"]) {
+        for (const [width, view] of [[360, "list"], [630, "list"], [1400, "list"], [630, "board"]]) {
+          const at = `${surface} ${view} ${width}px ${variant}`;
+          const page = await browser.newPage({ viewport: { width, height: 900 } });
+          page.setDefaultTimeout(8_000);
+          const errors = [];
+          page.on("pageerror", (error) => errors.push(error.message));
+          await page.route("**/*", async (route) => {
+            const url = new URL(route.request().url());
+            if (url.origin !== ORIGIN) return route.abort();
+            try {
+              const body = await readFile(join(out, decodeURIComponent(url.pathname)));
+              return route.fulfill({ status: 200, body, contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+            } catch {
+              return route.fulfill({ status: 404, body: "" });
+            }
+          });
+          await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}&description=${variant}`);
+          let opened = true;
+          try {
+            await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
+            await page.locator(".lens-task-open .lens-task-text p").first().waitFor({ state: "visible" });
+          } catch {
+            opened = false;
+          }
+          check(`${at}: the task opens ${errors.join(" | ")}`, () => assert.ok(opened));
+          if (!opened) {
+            await page.close();
+            continue;
+          }
+          await page.waitForTimeout(400);
+          const seen = await page.evaluate(measure);
+          check(`${at}: nothing extends past the open card ${JSON.stringify(seen.past)}`, () => assert.deepEqual(seen.past, []));
+          check(`${at}: the card is inside the panel`, () => assert.ok(seen.cardInPanel));
+          check(`${at}: the page does not scroll sideways`, () => assert.equal(seen.sideways, false));
+          check(`${at}: a full line holds about 70 characters or fewer (${seen.lineChars})`, () => assert.ok(seen.lineChars <= 74));
+          if (width === 1400 && variant === "wall") check(`${at}: a wide card sets about 70 characters to a line (${seen.lineChars})`, () => assert.ok(seen.lineChars >= 64));
+          if (variant === "fourpart") {
+            check(`${at}: the labels are bold ${JSON.stringify(seen.labels)}`, () => assert.deepEqual(seen.labels, ["Now:", "Left:", "What it is:", "Evidence:"]));
+            check(`${at}: the lists are real lists (${seen.listItems})`, () => assert.equal(seen.listItems, 5));
+            check(`${at}: the ticket and the path in list items are links (${seen.listLinks})`, () => assert.equal(seen.listLinks, 2));
+            check(`${at}: no Markdown marks are shown`, () => assert.equal(seen.marks, false));
+          }
+          if (shot) {
+            const tall = await page.evaluate(() => document.documentElement.scrollHeight);
+            await page.setViewportSize({ width, height: Math.max(900, tall) });
+            await page.waitForTimeout(120);
+            await page.screenshot({ path: `${shot}/${surface}-${view}-${width}-${variant}.png` });
+          }
+          await page.close();
+        }
       }
     }
   } finally {

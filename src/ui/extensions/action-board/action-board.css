@@ -2946,10 +2946,10 @@
     }
   }
 
-  /* The description at the row's reading size, a paragraph per authored line. */
+  /* The description at the row's reading size, in the body ink: Markdown
+     blocks (a paragraph per authored line, lists, short headings, quotes)
+     a little further apart than its lines, list items a little less. */
   .lens-task-text {
-    display: grid;
-    gap: var(--lens-space-2);
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
     line-height: var(--lens-line-normal);
@@ -2957,8 +2957,107 @@
     overflow-wrap: anywhere;
   }
 
-  .lens-task-text p {
+  /* A comfortable measure, about 70 characters, however wide the card. */
+  .lens-task-open:not([data-editing]) > .u-stack > .lens-board-detail-body > .lens-task-text {
+    max-inline-size: min(46rem, 58ch);
+  }
+
+  .lens-task-text :is(p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6) {
     margin: 0;
+  }
+
+  .lens-task-text :is(p, ul, ol, blockquote, pre, hr, h1, h2, h3, h4, h5, h6) + :is(p, ul, ol, blockquote, pre, hr, h1, h2, h3, h4, h5, h6) {
+    margin-top: var(--lens-space-3);
+  }
+
+  /* A label line ("Left:") stays with the list it introduces. */
+  .lens-task-text p + :is(ul, ol) {
+    margin-top: var(--lens-space-1);
+  }
+
+  /* Labels, short headings: the stronger ink, at the text's own size. */
+  .lens-task-text :is(strong, h1, h2, h3, h4, h5, h6) {
+    color: var(--lens-text-normal);
+    font-weight: 600;
+  }
+
+  .lens-task-text :is(h1, h2, h3, h4, h5, h6) {
+    font-size: inherit;
+    line-height: inherit;
+    letter-spacing: normal;
+  }
+
+  .lens-task-text :is(ul, ol) {
+    padding-inline-start: 1.25em;
+  }
+
+  .lens-task-text ul {
+    list-style: disc outside;
+  }
+
+  .lens-task-text ol {
+    list-style: decimal outside;
+    padding-inline-start: 1.75em;
+  }
+
+  .lens-task-text li + li,
+  .lens-task-text li > :is(ul, ol),
+  .lens-task-text li > p + p {
+    margin-top: var(--lens-space-1);
+  }
+
+  .lens-task-text li :is(ul, ol) {
+    list-style-type: circle;
+  }
+
+  .lens-task-text li::marker {
+    color: var(--lens-text-muted);
+  }
+
+  /* A path, an address or an authored link reads like the card's other references. */
+  .lens-task-text a {
+    color: var(--lens-accent);
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+  }
+
+  .lens-task-text a:hover {
+    text-decoration-style: solid;
+  }
+
+  .lens-task-text blockquote {
+    border-inline-start: 2px solid var(--lens-border-strong);
+    padding-inline-start: var(--lens-space-3);
+  }
+
+  .lens-task-text hr {
+    border: 0;
+    border-top: 1px solid var(--lens-border-default);
+  }
+
+  /* Inline code in the chat's code look. */
+  .lens-task-text code:not(pre code) {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-xs);
+    background: var(--lens-surface-raised);
+    color: var(--lens-md-code);
+    font-family: var(--lens-font-code);
+    font-size: 0.8667em;
+    font-weight: 500;
+    padding: 0 var(--lens-space-1);
+    white-space: break-spaces;
+  }
+
+  /* A fenced block wraps inside the card; it never widens it. */
+  .lens-task-text pre {
+    max-inline-size: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-task-text-image {
+    color: var(--lens-text-muted);
+    font-style: italic;
   }
 
   .lens-task-open[data-placement="card"] .lens-task-text {

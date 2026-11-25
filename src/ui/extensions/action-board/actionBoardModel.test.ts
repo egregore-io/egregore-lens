@@ -74,6 +74,16 @@ describe("action board display labels", () => {
       "Untitled action",
     );
   });
+
+  it("takes an untitled task's title from its description as clean text, past a leading Now: label", () => {
+    const fourPart = "**Now:** The references open in the Control Center; not started.\n\n**Left:**\n- wire the links\n\n**What it is:** a check.";
+    expect(actionDisplayTitle(action({ title: "Untitled action", description: fourPart })))
+      .toBe("The references open in the Control Center; not started.");
+    expect(actionDisplayTitle(action({ title: "", description: "- `lens_thread.py` reads **one** [thread](https://x.example)" })))
+      .toBe("lens_thread.py reads one thread");
+    expect(actionDisplayTitle(action({ title: "", description: "Now: start with the daemon" }))).toBe("start with the daemon");
+    expect(actionDisplayTitle(action({ title: "", description: "**Now:**\nThe second line" }))).toBe("The second line");
+  });
 });
 
 function action(patch: Partial<ActionItem> = {}): ActionItem {

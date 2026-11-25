@@ -4,25 +4,35 @@ import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ReferenceText, TaskDiscussionMark } from "@/ui/extensions/host";
 import {
-  PRIORITY_LABEL, actionDisplayTitle,
+  PRIORITY_LABEL, actionDisplayTitle, storyProgress,
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
-import { ActionStatusChip, CopyAlias, PriorityGlyph } from "./ActionBoardShared";
+import { ActionStatusChip, CopyAlias, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
 
 type TaskMetaProps = {
   item: ActionItem;
+  /** A story's subtasks: shown as one small done/total mark (the closed row of the task card mock-up). */
+  subtasks?: readonly ActionItem[];
   ownerLabelId?: string;
   ageLabelId?: string;
 };
 
-export function ActionItemMeta({ item, ownerLabelId, ageLabelId }: TaskMetaProps) {
+export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks }: TaskMetaProps) {
   const assignee = item.assignee.id;
+  const progress = subtasks ? storyProgress(subtasks) : null;
   return (
     <>
       <TaskTypeGlyph item={item} />
+      {progress && !progress.allDropped ? (
+        <span className="lens-task-submark" role="img" aria-label={`${progress.done} of ${progress.total} subtasks done`}
+          title={`${progress.done} of ${progress.total} subtasks done`}>
+          <StatusRing status={progress.done === progress.total ? "done" : "todo"} />
+          <span aria-hidden="true">{progress.done}/{progress.total}</span>
+        </span>
+      ) : null}
       {assignee && (
         <span className="lens-project-action-avatar" title={assignee}>
           <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
@@ -44,7 +54,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId }: TaskMetaProps
 }
 
 export function ActionCardFace({
-  item, onMove, toggleProps, ownerLabelId, ageLabelId, titleId, dragProps,
+  item, onMove, toggleProps, ownerLabelId, ageLabelId, titleId, dragProps, subtasks,
 }: TaskMetaProps & {
   /** A pick from the card's status menu, with the intent taken when that menu opened. */
   onMove: (status: ActionStatus, opened: BoardIntent) => void;
@@ -66,7 +76,7 @@ export function ActionCardFace({
       </div>
       {preview && <div className="lens-board-kanban-card-desc"><ReferenceText text={preview} /></div>}
       <div className="lens-project-action-card-meta">
-        <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} />
+        <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} subtasks={subtasks} />
       </div>
     </div>
   );

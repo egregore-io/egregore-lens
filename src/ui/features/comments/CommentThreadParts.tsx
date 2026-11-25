@@ -1180,6 +1180,145 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
   },
 );
 
+/**
+ * One comment on a task card: avatar, name ("You" for the user's own), age,
+ * then the text, cut at four lines with "Show all" (the task card mock-up,
+ * screen 05). The provenance icon stays beside the name: who wrote a comment
+ * is never shown more certain than the record says. The comment's alias is
+ * the age's hover text.
+ */
+export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView; delivery?: ReactNode }) {
+  const { author } = entry;
+  const text = useRef<HTMLParagraphElement>(null);
+  const [long, setLong] = useState(false);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    const node = text.current;
+    if (!node || all) return;
+    const measure = () => setLong(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [entry.body, all]);
+  const name = author.kind === "user" ? "You" : authorName(author);
+  return (
+    <li className="lens-comments-card-entry" data-author={author.kind} aria-label={`Comment ${entry.alias}`}>
+      <CommentAuthorAvatar author={author} />
+      <div className="lens-comments-card-entry-body">
+        <div className="lens-comments-card-entry-head">
+          <span className="lens-comments-author">{name}</span>
+          <CommentProvenanceMark author={author} provenance={entry.provenance} />
+          <time className="lens-comments-time" dateTime={isoTime(entry.createdAt)} title={`${fullTime(entry.createdAt)} · ${entry.alias}`}>
+            {formatRelativeTime(entry.createdAt)}
+          </time>
+        </div>
+        <p ref={text} className="lens-comments-card-text" data-cut={all ? undefined : "true"}>
+          <ReferenceText text={entry.body} />
+        </p>
+        {long && !all ? (
+          <button type="button" className="lens-comments-card-link" onClick={() => setAll(true)}>Show all</button>
+        ) : null}
+        {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
+      </div>
+    </li>
+  );
+}
+
+export type CommentReplyLineProps = {
+  label: string;
+  /** The send's accessible name: who it goes to, and whether it adds them to the thread. */
+  sendLabel: string;
+  sendTitle?: string;
+  /** The send also adds the recipient to the thread: said on the action itself (ruling 1). */
+  adds: boolean;
+  /** No one to send to: the action saves the comment here only. */
+  saves: boolean;
+  placeholder: string;
+  value: string;
+  busy: boolean;
+  acknowledgement: string | null;
+  onChange: (text: string) => void;
+  onSend: () => void;
+  onCancel?: () => void;
+  /** The recipient control (who it goes to; opens the picker). */
+  target?: ReactNode;
+  /** A quiet line under the row (why there is no agent to send to). */
+  note?: string | null;
+  onSaveOnly?: () => void;
+  saveOnlyBusy?: boolean;
+};
+
+/**
+ * The task card's reply line: ONE row, the field, who it goes to and Send
+ * (the task card mock-up). The field gets taller with its text. Ctrl+Enter sends.
+ * What is sent and to whom is decided by the panel exactly as for the other
+ * composers; this only draws it. A send that also adds the agent to the
+ * thread says so on the action ("Add & send", its full name "Add <name> to
+ * thread and send"); a send that only saves says "Save".
+ */
+export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLineProps>(
+  function CommentReplyLine(
+    { label, sendLabel, sendTitle, adds, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, onSaveOnly, saveOnlyBusy = false },
+    ref,
+  ) {
+    const canSend = Boolean(value.trim()) && !busy;
+    const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      if (canSend) onSend();
+    };
+    return (
+      <div className="lens-comments-reply">
+        <div className="lens-comments-reply-row">
+          <Textarea
+            ref={ref}
+            className="lens-comments-input lens-comments-reply-input"
+            aria-label={label}
+            placeholder={placeholder}
+            rows={1}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={onKeyDown}
+          />
+          {target}
+          {onSaveOnly ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="lens-comments-save-only"
+              disabled={!value.trim() || saveOnlyBusy}
+              title={NOT_SENT_TOOLTIP}
+              onClick={onSaveOnly}
+            >
+              {SAVE_ONLY_OPTION}
+            </Button>
+          ) : null}
+          {onCancel ? <Button variant="ghost" size="xs" onClick={onCancel}>Cancel</Button> : null}
+          <Button
+            size={adds || saves ? "xs" : "icon-sm"}
+            variant="primary"
+            className="lens-comments-send"
+            data-adds={adds || undefined}
+            disabled={!canSend}
+            aria-label={sendLabel}
+            title={sendTitle ?? sendLabel}
+            onClick={onSend}
+          >
+            {adds ? <UserPlus aria-hidden="true" className="lens-comments-mark-icon" /> : null}
+            {saves ? null : <Send aria-hidden="true" className="lens-comments-mark-icon" />}
+            {adds ? <span>Add &amp; send</span> : saves ? <span>Save</span> : null}
+          </Button>
+        </div>
+        {note ? <p className="lens-comments-hint">{note}</p> : null}
+        {/* The saved comment shows in the thread; this line is spoken, not drawn. */}
+        <p className="lens-comments-ack lens-comments-sr-only" role="status" aria-live="polite">{acknowledgement ?? ""}</p>
+      </div>
+    );
+  },
+);
+
 export function CommentEntryList({
   entries,
   entryDelivery,

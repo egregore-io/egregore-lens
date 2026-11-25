@@ -59,6 +59,7 @@ function renderDetail({ bridge = true }: { bridge?: boolean } = {}) {
 
 async function editTab(name: string) {
   fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
   fireEvent.click(screen.getByRole("tab", { name }));
 }
 

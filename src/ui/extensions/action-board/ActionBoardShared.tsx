@@ -131,7 +131,9 @@ const KIND_STAGE: Record<ActionColumnKind, string> = {
 };
 
 /** The status menu offers the ticket's own board's columns (its scope's), in board order. */
-export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange }: {
+export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange, ring = false }: {
+  /** The open task's meta line: the status ring (the task card mock-up) in place of the dot. */
+  ring?: boolean;
   status: ActionStatus;
   /** The ticket's project id ("" for none): whose columns to offer. */
   scope?: string;
@@ -159,7 +161,9 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
     <DropdownMenu onOpenChange={(open) => setOpened(open ? captureBoardIntent(scope, target) : null)}>
       <DropdownMenuTrigger asChild>
         <button type="button" className="lens-board-status-chip" disabled={disabled} aria-label={name} title={name}>
-          <span className="lens-project-action-dot" data-stage={statusStage(status, scope)} data-colour={column?.colour || undefined} aria-hidden="true" />
+          {ring ? <StatusRing status={status} scope={scope} /> : (
+            <span className="lens-project-action-dot" data-stage={statusStage(status, scope)} data-colour={column?.colour || undefined} aria-hidden="true" />
+          )}
           {!cardTitle && label}
         </button>
       </DropdownMenuTrigger>

@@ -6,13 +6,13 @@
 // acceptance criteria and subtasks when present. The discussion follows it
 // in `ActionDetail`. A subtask is a ticket like any other: it opens in place
 // as the same card, and its own subtasks open in turn.
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
-  ArrowUpRight, Bug, ChevronDown, ChevronRight, Clock, CornerLeftUp, Pencil, Sparkles, Tag, TrendingUp, Wrench,
+  ArrowUpRight, Bug, ChevronDown, ChevronRight, Clock, CornerLeftUp, Pencil, Plus, Sparkles, Tag, TrendingUp, Wrench,
   type LucideIcon,
 } from "lucide-react";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon, Input,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/extensions/host";
@@ -20,12 +20,14 @@ import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
-import { isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
+import { boardIntentCurrent, captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { authoredLineBreaks } from "./taskDescriptionText";
 
 /** Subtasks shown before "Show more". */
 export const SUBTASKS_SHOWN = 6;
+/** Subtasks shown before "Show more" in a Board card (the mock-up's pick: four). */
+export const CARD_SUBTASKS_SHOWN = 4;
 /** The deepest card that opens in place when a task can open in a tab of its own instead. */
 export const NESTED_DEPTH_CAP = 2;
 
@@ -70,7 +72,7 @@ export type TaskOwnerControl = {
 
 /** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
 export function TaskMetaLine({
-  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn,
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions,
 }: {
   item: ActionItem;
   /** The status shown (the stored one). */
@@ -87,6 +89,8 @@ export function TaskMetaLine({
   onEdit: () => void;
   /** A nested card: open it in a tab of its own. */
   onOpenOwn?: (() => void) | null;
+  /** Editing in place: Save, Cancel and More fields stand where Edit was. */
+  editActions?: ReactNode;
 }) {
   const type = typeMark(item);
   const ownerId = item.assignee.id;
@@ -100,7 +104,7 @@ export function TaskMetaLine({
   return (
     <div className="lens-task-meta" role="group" aria-label="Task details">
       {showStatus ? (
-        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} />
+        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} ring />
       ) : null}
       {type ? (
         <span className="lens-task-chip" title={`Type: ${type.label}`}>
@@ -122,6 +126,7 @@ export function TaskMetaLine({
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
+            <div className="lens-task-menu-head" role="presentation">Assign to</div>
             {owner.candidates.map((name) => (
               <DropdownMenuItem key={name} onSelect={() => owner.assign(name)}>
                 <Identicon seed={name} className="lens-task-owner-mark" />
@@ -145,9 +150,11 @@ export function TaskMetaLine({
             <ArrowUpRight className="lens-board-rail-heading-glyph" />
           </IconButton>
         ) : null}
-        <IconButton className="lens-task-icon lens-board-detail-edit" title="Edit" aria-label="Edit" size="icon-xs" variant="ghost" disabled={editBusy} onClick={onEdit}>
-          <Pencil className="lens-board-rail-heading-glyph" />
-        </IconButton>
+        {editActions ?? (
+          <IconButton className="lens-task-icon lens-board-detail-edit" title="Edit" aria-label="Edit" size="icon-xs" variant="ghost" disabled={editBusy} onClick={onEdit}>
+            <Pencil className="lens-board-rail-heading-glyph" />
+          </IconButton>
+        )}
       </span>
     </div>
   );
@@ -211,7 +218,12 @@ export function TaskCriteria({ text }: { text: string }) {
 }
 
 /** The tickets above a task that stands on its own, root first: each opens. */
-export function TaskPath({ path, onOpen }: { path: readonly ActionItem[]; onOpen: (item: ActionItem) => void }) {
+export function TaskPath({ path, onOpen, progress = null }: {
+  path: readonly ActionItem[];
+  onOpen: (item: ActionItem) => void;
+  /** The story's own subtasks done out of total, at the end of the line (the mock-up, screen 10). */
+  progress?: { done: number; total: number } | null;
+}) {
   if (!path.length) return null;
   return (
     <nav className="lens-task-path" aria-label="Parent tasks">
@@ -226,6 +238,12 @@ export function TaskPath({ path, onOpen }: { path: readonly ActionItem[]; onOpen
           </button>
         );
       })}
+      {progress ? (
+        <span className="lens-task-path-progress" title={`${progress.done} of ${progress.total} subtasks done`}>
+          <StatusRing status={progress.done === progress.total ? "done" : "todo"} />
+          {progress.done}/{progress.total}
+        </span>
+      ) : null}
     </nav>
   );
 }
@@ -239,7 +257,7 @@ export function TaskPath({ path, onOpen }: { path: readonly ActionItem[]; onOpen
  * in a tab of its own (`onOpenOwn`).
  */
 export function TaskSubtasks({
-  story, subtasks, depth, renderOpen, onOpenOwn,
+  story, subtasks, depth, renderOpen, onOpenOwn, shownCount = SUBTASKS_SHOWN, onAdd,
 }: {
   story: ActionItem;
   subtasks: readonly ActionItem[];
@@ -247,8 +265,32 @@ export function TaskSubtasks({
   renderOpen: (item: ActionItem) => ReactNode;
   /** Open a ticket on its own, when the workbench has task tabs; else null. */
   onOpenOwn: ((item: ActionItem) => void) | null;
+  /** How many show before "Show N more" (four in a Board card). */
+  shownCount?: number;
+  /**
+   * Add a subtask (the quiet + at the end of the head), with the intent taken
+   * when + was pressed (its visit, project and story); absent where the board
+   * cannot add one (a subtask of a subtask).
+   */
+  onAdd?: ((title: string, intent: BoardIntent) => Promise<void>) | null;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  // The field carries the intent taken when it OPENED; shown only while that visit stands.
+  const [addingWith, setAddingWith] = useState<BoardIntent | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const adding = Boolean(addingWith && boardIntentCurrent(addingWith) && addingWith.scope === (story.egregoreProjectId || ""));
+  const submit = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") setAddingWith(null);
+    if (event.key !== "Enter" || !onAdd || !addingWith) return;
+    const field = event.currentTarget;
+    const title = field.value.trim();
+    if (!title) return;
+    setAddError(null);
+    onAdd(title, addingWith).then(
+      () => setAddingWith(null),
+      (error: unknown) => setAddError(`Not added: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  };
   const [all, setAll] = useState(false);
   const [finished, setFinished] = useState(false);
   const progress = storyProgress(subtasks);
@@ -257,7 +299,7 @@ export function TaskSubtasks({
   const closed = subtasks.filter((item) => !live.includes(item));
   // The open ticket stays listed whatever is folded.
   const keep = (item: ActionItem) => item.id === openId;
-  const shownLive = all ? live : live.filter((item, index) => index < SUBTASKS_SHOWN || keep(item));
+  const shownLive = all ? live : live.filter((item, index) => index < shownCount || keep(item));
   const shown = [...shownLive, ...(finished ? closed : closed.filter(keep))];
   const hidden = live.length - shownLive.length;
   const name = story.ref || actionDisplayTitle(story);
@@ -275,7 +317,22 @@ export function TaskSubtasks({
           <span style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : "0%" }} />
         </span>
         <span className="lens-task-count">{progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}</span>
+        {onAdd ? (
+          <IconButton className="lens-task-icon lens-task-section-add" title="Add subtask" aria-label={`Add subtask to ${name}`}
+            size="icon-xs" variant="ghost"
+            onClick={() => {
+              setAddError(null);
+              setAddingWith(captureBoardIntent(story.egregoreProjectId || "", story.id));
+            }}>
+            <Plus className="lens-board-rail-heading-glyph" />
+          </IconButton>
+        ) : null}
       </SectionHead>
+      {adding ? (
+        <Input autoFocus aria-label="Subtask title" placeholder="Subtask title" className="lens-task-subtask-field"
+          onKeyDown={submit} onBlur={() => { if (!addError) setAddingWith(null); }} />
+      ) : null}
+      {addError ? <p className="lens-board-detail-error" role="alert">{addError}</p> : null}
       <ul className="lens-task-subtasks" aria-label={`Subtasks of ${name}`}>
         {shown.map((item) => {
           const title = actionDisplayTitle(item);
@@ -315,10 +372,107 @@ export function TaskSubtasks({
       {closed.length && !finished ? (
         <button type="button" className="lens-task-more" aria-label={`Show ${closed.length} finished ${closed.length === 1 ? "subtask" : "subtasks"}`} onClick={() => setFinished(true)}>
           <StatusRing status="done" />
-          {closed.length} finished
+          {closed.length} done
           <ChevronRight aria-hidden="true" className="lens-project-action-glyph" />
         </button>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Long text in a tight place (a Board card, a nested subtask), cut after six
+ * lines with "Show all" (the task card mock-up, notes.md "Narrow and wide").
+ * It wraps what it cuts and never changes how that is drawn.
+ */
+export function TaskCut({ cut, children }: { cut: boolean; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [long, setLong] = useState(false);
+  const [all, setAll] = useState(false);
+  const clamped = cut && !all;
+  useEffect(() => {
+    const node = box.current;
+    if (!node || !clamped) return;
+    const measure = () => setLong(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [clamped, children]);
+  if (!cut) return <>{children}</>;
+  return (
+    <div className="lens-task-cut-wrap">
+      <div ref={box} className="lens-task-cut" data-cut={clamped ? "true" : undefined} data-long={clamped && long ? "true" : undefined}>
+        {children}
+      </div>
+      {clamped && long ? (
+        <button type="button" className="lens-task-show-all" onClick={() => setAll(true)}>Show all</button>
+      ) : null}
+    </div>
+  );
+}
+
+/** Editing in place: Enter in a line, Ctrl+Enter or Ctrl+S saves; Escape cancels. */
+function editKeys(onSave: () => void, onCancel: () => void, line: boolean) {
+  return (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+      return;
+    }
+    const mod = event.ctrlKey || event.metaKey;
+    if ((mod && (event.key === "s" || event.key === "S" || event.key === "Enter")) || (line && event.key === "Enter")) {
+      event.preventDefault();
+      onSave();
+    }
+  };
+}
+
+/** The title, editable where it stands while the card is edited in place. */
+export function TaskTitleField({ value, onChange, onSave, onCancel, autoFocus }: {
+  value: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  autoFocus?: boolean;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (autoFocus) field.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
+  return (
+    <Input
+      ref={field}
+      className="lens-task-title-field"
+      aria-label="Title"
+      placeholder="New action"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={editKeys(onSave, onCancel, true)}
+    />
+  );
+}
+
+/** A text field of the card (description, acceptance criteria), edited where it is drawn, as raw text. */
+export function TaskTextField({ label, placeholder, value, onChange, onSave, onCancel }: {
+  label: string;
+  placeholder: string;
+  value: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <textarea
+      className="lens-task-text-field"
+      aria-label={label}
+      placeholder={placeholder}
+      value={value}
+      rows={2}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={editKeys(onSave, onCancel, false)}
+    />
   );
 }

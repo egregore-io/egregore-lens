@@ -105,7 +105,21 @@ describe("A task open in the Overview panel", () => {
   it("sets the description at the row's text size, as paragraphs, within a readable line", () => {
     expect(cssRule(".lens-task-text")).toContain("font-size: var(--lens-text-sm)");
     expect(cssRule(".lens-task-text")).toMatch(/white-space:\s*normal/);
-    expect(cssRule(".lens-task-open:not([data-editing]) > .u-stack > .lens-board-detail-body > *")).toMatch(/max-inline-size:/);
+    // The read card stays one layout while edited in place; only the full form differs.
+    expect(cssRule('.lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > *')).toMatch(/max-inline-size:/);
+  });
+
+  it("puts the subtasks beside the text when the row is wide (the mock-up's direction B)", () => {
+    expect(css).toMatch(/@container task-row \(width >= 62rem\)\s*\{[^@]*grid-template-areas:\s*"text side" "disc side"/);
+  });
+
+  it("cuts long text after six lines in a Board card or a nested subtask", () => {
+    expect(cssRule(".lens-task-cut[data-cut]")).toMatch(/max-block-size:\s*6lh/);
+    expect(cssRule(".lens-task-cut[data-cut]")).toMatch(/overflow:\s*hidden/);
+  });
+
+  it("shows type and priority as glyphs in a nested subtask", () => {
+    expect(cssRule('.lens-task-open[data-placement="nested"] .lens-task-chip-word')).toMatch(/display:\s*none/);
   });
 
   it("keeps the card inside its panel: every part can shrink and long words break", () => {

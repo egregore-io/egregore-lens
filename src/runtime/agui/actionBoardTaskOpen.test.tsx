@@ -277,3 +277,151 @@ describe("the same card on every surface", () => {
     expect(screen.getByRole("heading", { name: TITLE })).toBeTruthy();
   });
 });
+
+describe("the card as designed (task card mock-ups, 2026-11-25)", () => {
+  it("draws an empty discussion as one reply row: field, recipient and send on one line, no heading", async () => {
+    const region = await openInPanel("Only a title");
+    const comments = within(region).getByRole("region", { name: "Task comments" });
+    // No visible heading: only the spoken one (where focus returns on recovery).
+    expect(comments.querySelector(".lens-comments-card-head")).toBeNull();
+    expect(within(comments).getByRole("heading", { name: "Discuss" }).className).toContain("lens-comments-sr-only");
+    const rows = comments.querySelectorAll(".lens-comments-reply-row");
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0] as HTMLElement).getByRole("textbox", { name: "Start a comment thread" })).toBeTruthy();
+    expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Save comment" })).toBeTruthy();
+  });
+
+  it("shows four subtasks in a Board card before the rest", async () => {
+    for (let n = 0; n < 8; n += 1) backend.table.set(`m${n}`, item(`m${n}`, { ref: `T-${20 + n}`, title: `More ${n}`, parent_id: "bare" }));
+    window.localStorage.setItem(PANEL_VIEW, "kanban");
+    const region = await openInPanel("Only a title");
+    const list = within(region).getByRole("list", { name: "Subtasks of T-7" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    fireEvent.click(within(region).getByRole("button", { name: "Show 4 more subtasks" }));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(8);
+  });
+
+  it("names finished subtasks as done", async () => {
+    const region = await openInPanel(TITLE);
+    expect(within(region).getByRole("button", { name: "Show 1 finished subtask" }).textContent).toBe("1 done");
+  });
+});
+
+describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it does not load another look)", () => {
+  async function editStory() {
+    const region = await openInPanel(TITLE);
+    const open = card(region);
+    fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
+    return { region, open };
+  }
+
+  it("keeps the card: its meta line, subtasks and discussion stay, the title and description become editable where they stand", async () => {
+    const { region, open } = await editStory();
+    expect(card(region)).toBe(open);
+    expect(open.getAttribute("data-editing")).toBe("inline");
+    expect(within(open).getAllByRole("group", { name: "Task details" }).length).toBeGreaterThan(0);
+    expect(within(open).getByRole("list", { name: "Subtasks of T-1" })).toBeTruthy();
+    expect(within(open).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect((within(open).getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe(TITLE);
+    expect((within(open).getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
+      .toBe("Hard rule: Nexus is a broker.\nDesign: specs/design.md");
+    expect((within(open).getByRole("textbox", { name: "Acceptance criteria" }) as HTMLTextAreaElement).value)
+      .toBe("- [x] Writes first\n- [ ] Never stalls");
+    expect(within(open).queryByRole("tab")).toBeNull();
+    const actions = within(within(open).getByRole("group", { name: "Edit in place" }));
+    expect((actions.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(actions.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(actions.getByRole("button", { name: "More fields" })).toBeTruthy();
+  });
+
+  it("saves through the board's item update, then reads again", async () => {
+    const { open } = await editStory();
+    fireEvent.change(within(open).getByRole("textbox", { name: "Title" }), { target: { value: "Hooks redesign, shorter" } });
+    fireEvent.change(within(open).getByRole("textbox", { name: "Description" }), { target: { value: "One line now" } });
+    const before = backend.state.updateCalls.length;
+    fireEvent.click(within(open).getByRole("button", { name: "Save" }));
+    await flush();
+    expect(backend.state.updateCalls.length).toBe(before + 1);
+    expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "s", patch: { title: "Hooks redesign, shorter", description: "One line now" } });
+    expect(backend.table.get("s")!.title).toBe("Hooks redesign, shorter");
+    expect(within(open).queryByRole("textbox", { name: "Description" })).toBeNull();
+    expect([...open.querySelectorAll(".lens-board-detail-description p")].map((p) => p.textContent)).toEqual(["One line now"]);
+  });
+
+  it("saves with Ctrl+S from a field", async () => {
+    const { open } = await editStory();
+    const field = within(open).getByRole("textbox", { name: "Description" });
+    fireEvent.change(field, { target: { value: "Saved by key" } });
+    fireEvent.keyDown(field, { key: "s", ctrlKey: true });
+    await flush();
+    expect(backend.table.get("s")!.description).toBe("Saved by key");
+  });
+
+  it("Cancel, or Escape in a field, restores the card as it was and writes nothing", async () => {
+    const { region, open } = await editStory();
+    const before = backend.state.updateCalls.length;
+    fireEvent.change(within(open).getByRole("textbox", { name: "Description" }), { target: { value: "Thrown away" } });
+    fireEvent.click(within(open).getByRole("button", { name: "Cancel" }));
+    expect(within(open).queryByRole("textbox", { name: "Description" })).toBeNull();
+    expect([...open.querySelectorAll(".lens-board-detail-description p")].map((p) => p.textContent))
+      .toEqual(["Hard rule: Nexus is a broker.", "Design: specs/design.md"]);
+    fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
+    fireEvent.change(within(open).getByRole("textbox", { name: "Title" }), { target: { value: "Also thrown away" } });
+    fireEvent.keyDown(within(open).getByRole("textbox", { name: "Title" }), { key: "Escape" });
+    expect(within(open).queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(region.closest(".lens-project-action-item")!.querySelector(".lens-project-action-title")!.textContent).toBe(TITLE);
+    await flush();
+    expect(backend.state.updateCalls.length).toBe(before);
+    expect(backend.table.get("s")!.description).toBe("Hard rule: Nexus is a broker.\nDesign: specs/design.md");
+  });
+
+  it("keeps the rarely used fields one click away, in the full form", async () => {
+    const { open } = await editStory();
+    fireEvent.click(within(open).getByRole("button", { name: "More fields" }));
+    expect(within(open).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Details", "Planning", "Links", "More"]);
+  });
+});
+
+describe("the rest of the design", () => {
+  it("adds a subtask from the quiet + at the end of the Subtasks head", async () => {
+    const region = await openInPanel(TITLE);
+    fireEvent.click(within(region).getByRole("button", { name: "Add subtask to T-1" }));
+    const field = within(region).getByRole("textbox", { name: "Subtask title" });
+    fireEvent.change(field, { target: { value: "Write the cursor file" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await flush();
+    const added = [...backend.table.values()].find((row) => row.title === "Write the cursor file");
+    expect(added?.parent_id).toBe("s");
+    expect(within(region).queryByRole("textbox", { name: "Subtask title" })).toBeNull();
+  });
+
+  it("offers no + on a subtask (the board stores one level)", async () => {
+    const region = await openInPanel(TITLE);
+    fireEvent.click(within(region).getByRole("button", { name: "Open Child one" }));
+    await flush();
+    const child = region.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    expect(within(child).queryByRole("button", { name: /^Add subtask/ })).toBeNull();
+  });
+
+  it("marks a closed story's row with its subtasks done out of total", async () => {
+    render(<Bridge><Panel /></Bridge>);
+    const row = await screen.findByRole("button", { name: `Open ${TITLE}` });
+    expect(within(row).getByRole("img", { name: "1 of 2 subtasks done" }).textContent).toBe("1/2");
+  });
+
+  it("draws the status as its ring on the meta line", async () => {
+    const region = await openInPanel(TITLE);
+    const chip = within(region).getByRole("button", { name: "Change status: Todo" });
+    expect(chip.querySelector("svg.lens-board-status-ring")).toBeTruthy();
+  });
+
+  it("on its own, shows the story first, with its subtasks done out of total", async () => {
+    globalActionBoardSelection.write("c1");
+    render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+    await flush();
+    const path = screen.getByRole("navigation", { name: "Parent tasks" });
+    expect(path.querySelector(".lens-task-path-progress")!.textContent).toBe("1/2");
+    const heading = screen.getByRole("heading", { name: "Child one" });
+    expect(path.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

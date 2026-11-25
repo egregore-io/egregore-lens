@@ -2787,14 +2787,222 @@
     font-size: var(--lens-text-sm);
   }
 
-  .lens-task-open:not([data-editing]) > .u-stack > .lens-board-detail-body {
+  .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body {
     gap: var(--lens-space-3);
   }
 
+  /* The read card (also while edited in place): its parts lay out as the body's own. */
+  .lens-task-read:not([hidden]) {
+    display: contents;
+  }
+
   /* A readable line, however wide the surface. */
-  .lens-task-open:not([data-editing]) > .u-stack > .lens-board-detail-body > * {
+  .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > *,
+  .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > * {
     min-width: 0;
     max-inline-size: 46rem;
+  }
+
+  /* Text, subtasks, discussion: one column; wide (the List view and the
+     widget from about 1000 px), the subtasks sit beside the text and the
+     discussion under it (the mock-up's direction B, the designer's pick). */
+  .lens-task-cols,
+  .lens-task-col-text,
+  .lens-task-col-side,
+  .lens-task-col-discussion {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--lens-space-3);
+    min-width: 0;
+  }
+
+  .lens-task-col-text:empty {
+    display: none;
+  }
+
+  /* The description keeps its own reading measure inside the text column
+     (the same measure the description sets for itself as a direct child). */
+  .lens-task-open:not([data-editing="form"]) .lens-task-col-text > :is(.lens-task-text, .lens-task-cut-wrap) {
+    max-inline-size: min(46rem, 58ch);
+  }
+
+  @container task-row (width >= 62rem) {
+    .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > .lens-task-cols[data-wide]:has(> .lens-task-col-side) {
+      max-inline-size: calc(46rem + 30rem + var(--lens-space-6));
+      grid-template-columns: minmax(0, 46rem) minmax(18rem, 30rem);
+      grid-template-rows: auto 1fr;
+      grid-template-areas: "text side" "disc side";
+      column-gap: var(--lens-space-6);
+    }
+
+    .lens-task-cols[data-wide]:has(> .lens-task-col-side) > .lens-task-col-text {
+      grid-area: text;
+    }
+
+    .lens-task-cols[data-wide]:has(> .lens-task-col-side) > .lens-task-col-side {
+      grid-area: side;
+    }
+
+    .lens-task-cols[data-wide]:has(> .lens-task-col-side) > .lens-task-col-discussion {
+      grid-area: disc;
+    }
+
+    .lens-task-cols[data-wide] > .lens-task-col-side > .lens-task-section {
+      border-top: 0;
+      padding-top: 0;
+    }
+  }
+
+  /* Long text in a Board card or a nested subtask: six lines, then "Show all". */
+  .lens-task-cut-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-task-cut {
+    min-width: 0;
+    line-height: var(--lens-line-normal);
+  }
+
+  .lens-task-open[data-placement="card"] .lens-task-cut {
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-cut[data-cut] {
+    max-block-size: 6lh;
+    overflow: hidden;
+  }
+
+  .lens-task-cut[data-long] {
+    mask-image: linear-gradient(to bottom, var(--lens-text-primary) calc(100% - 1lh), transparent);
+  }
+
+  .lens-task-show-all {
+    justify-self: start;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+
+  .lens-task-show-all:is(:hover, :focus-visible) {
+    color: var(--lens-text-primary);
+  }
+
+  /* Edit in place: the card keeps its look; its title and text become
+     editable where they stand, Save and Cancel take Edit's place. */
+  .lens-task-title-field {
+    min-width: 0;
+    font-weight: 600;
+  }
+
+  .lens-task-text-field {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 4.5rem;
+    max-height: 32rem;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: var(--lens-text-sm);
+    line-height: var(--lens-line-normal);
+    field-sizing: content;
+    resize: vertical;
+  }
+
+  .lens-task-text-field:focus-visible,
+  .lens-task-title-field:focus-visible {
+    border-color: var(--lens-border-focus);
+    outline: none;
+  }
+
+  .lens-task-open[data-placement="card"] .lens-task-text-field {
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-edit-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  /* The row's own title steps aside while the title field takes its place. */
+  .lens-project-action-item[data-open="true"]:has(.lens-task-open[data-depth="0"][data-editing="inline"]) > .lens-project-action-row .lens-project-action-title,
+  .lens-board-triage-item[data-open="true"]:has(.lens-task-open[data-depth="0"][data-editing="inline"]) > .lens-board-triage-row > .lens-board-triage-title,
+  :is(.lens-board-kanban-card, .lens-project-action-column-cards > article)[data-open="true"]:has(.lens-task-open[data-depth="0"][data-editing="inline"]) .lens-board-kanban-card-title,
+  .lens-task-subtask[data-open="true"]:has(> .lens-task-open[data-editing="inline"]) > .lens-task-subtask-row > .lens-task-subtask-title {
+    display: none;
+  }
+
+  .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"])[data-editing="inline"] .lens-task-title-field {
+    margin-block-start: calc(-1 * (1.75rem + var(--lens-space-1)));
+  }
+
+  /* Expanded and edited in place: the title field rises into its row's line, so nothing may clip it. */
+  .lens-project-action-expand[data-open="true"] > .lens-project-action-expand-inner:has(.lens-task-open[data-depth="0"][data-editing="inline"]) {
+    overflow: visible;
+  }
+
+  .lens-task-menu-head {
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .lens-task-section-add {
+    margin-inline-start: auto;
+  }
+
+  /* A closed story's subtasks, one small mark in its row: done out of total. */
+  .lens-task-submark {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .lens-task-subtask-field {
+    min-width: 0;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-path-progress {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-inline-start: auto;
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* On its own: the story line sits above the title row. */
+  .lens-board-detail-header > .lens-task-path {
+    flex-wrap: nowrap;
+    margin-block-end: var(--lens-space-2);
+  }
+
+  .lens-board-detail-header > .lens-task-path > .lens-task-path-step {
+    min-width: 0;
   }
 
   /* Under a row, the text column starts under the row's title: the gutter
@@ -2940,10 +3148,8 @@
     display: none;
   }
 
-  @container task-row (width < 34rem) {
-    .lens-task-open[data-placement="nested"] .lens-task-chip-word {
-      display: none;
-    }
+  .lens-task-open[data-placement="nested"] .lens-task-chip-word {
+    display: none;
   }
 
   /* The description at the row's reading size, in the body ink: Markdown

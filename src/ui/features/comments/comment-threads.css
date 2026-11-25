@@ -877,4 +877,246 @@
   .lens-comments-decision-count[data-state="unknown"] {
     color: var(--lens-text-muted);
   }
+
+  /* A task card's discussion (the task card mock-up, screen 05): one quiet
+     head line, the latest two comments in full, the earlier ones one click
+     away, then one reply row with who it goes to and Send. An empty
+     discussion is that one row. */
+  .lens-comments[data-presentation="card"] {
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments[data-presentation="card"] > h3.lens-comments-sr-only:focus {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+    clip-path: none;
+  }
+
+  .lens-comments-card-thread {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-comments-card-head {
+    display: flex;
+    min-height: 1.5rem;
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-card-label {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .lens-comments-card-count {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-comments-card-actions {
+    display: inline-flex;
+    gap: 2px;
+    margin-inline-start: auto;
+  }
+
+  .lens-comments-card-actions > button {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-card-earlier {
+    display: inline-flex;
+    min-height: 1.625rem;
+    align-items: center;
+    justify-self: start;
+    gap: var(--lens-space-2);
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    cursor: pointer;
+  }
+
+  .lens-comments-card-earlier:is(:hover, :focus-visible) {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-comments-card-entries,
+  .lens-comments-card-others {
+    display: grid;
+    gap: var(--lens-space-3);
+    margin: 0;
+    padding: var(--lens-space-1) 0;
+    list-style: none;
+  }
+
+  .lens-comments-card-others {
+    gap: 0;
+    padding: 0;
+  }
+
+  .lens-comments-card-entry {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-card-entry > .lens-comments-avatar {
+    width: 1.375rem;
+    height: 1.375rem;
+    margin-top: 1px;
+  }
+
+  .lens-comments-card-entry-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  .lens-comments-card-entry-head {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-card-entry-head > .lens-comments-author {
+    font-weight: 600;
+  }
+
+  .lens-comments-card-entry-head > .lens-comments-time {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+  }
+
+  .lens-comments-card-text {
+    margin: 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-comments-card-text[data-cut="true"] {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+
+  .lens-comments-card-link {
+    justify-self: start;
+    margin-top: 2px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+
+  .lens-comments-card-link:is(:hover, :focus-visible) {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-comments-reply {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-comments-reply-row {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-comments-reply-row > .lens-comments-reply-input {
+    flex: 1 1 8rem;
+    min-width: 0;
+    min-height: 2rem;
+    max-height: 12rem;
+    padding-block: calc((2rem - 2px - 1.5 * var(--lens-text-xs)) / 2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.5;
+    field-sizing: content;
+    resize: none;
+  }
+
+  /* Empty, the field is one row: a long hint is cut, never wrapped. */
+  .lens-comments-reply-row > .lens-comments-reply-input:placeholder-shown {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-comments-reply-row > :is(button, .lens-comments-suggestion) {
+    flex: 0 0 auto;
+  }
+
+  .lens-comments-reply-row > .lens-comments-recipient-control {
+    min-width: 0;
+    height: 2rem;
+    flex: 0 1 auto;
+    border: 1px solid var(--lens-border-default);
+    padding-inline: var(--lens-space-2);
+  }
+
+  .lens-comments-reply-row .lens-comments-recipient-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-comments-reply-row > .lens-comments-send {
+    min-width: 2rem;
+    height: 2rem;
+  }
+
+  .lens-comments-reply > .lens-comments-hint {
+    margin: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  /* A Board card: the reply hint is one word, the recipient its avatar. */
+  .lens-comments[data-tight] .lens-comments-recipient-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .lens-comments[data-tight] .lens-comments-reply-row > .lens-comments-reply-input {
+    flex-basis: 4rem;
+  }
+
+  .lens-comments[data-tight] .lens-comments-reply-row {
+    flex-wrap: wrap;
+  }
 }

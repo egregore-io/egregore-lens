@@ -46,7 +46,12 @@ export type DecisionNoteSender = {
   ready: boolean;
   /** Who `send` delivers to ("Send to trisha"); null when nobody (then it saves only). */
   recipientLabel: string | null;
-  /** The identity of that recipient (its link), for a caller to hold from a click; null when nobody. */
+  /**
+   * An opaque key of who `send` delivers to AND whether it adds them to the
+   * thread (the recipient's link, and send or add), for a caller to hold from
+   * a click; null when nobody. Equal keys mean the same agent, told the same
+   * way the click said ("Send to bob" never becomes "Add bob to thread and send").
+   */
   recipientKey: string | null;
   /**
    * Sending also adds the recipient to the thread (the panel's "Add <name>
@@ -64,6 +69,11 @@ export type DecisionNoteSender = {
 
 function words(notice: CommentNotice): string {
   return notice.detail ? `${notice.message} ${notice.detail}` : notice.message;
+}
+
+/** Who is told and how: the default's link, and whether the send also adds them to the thread. */
+function recipientKeyOf(target: CommentDeliveryTarget | null, registers: boolean): string | null {
+  return target ? `${registers ? "add" : "send"}:${target.linkId}` : null;
 }
 
 /** `TH-<n>` from a comment's `TH-<n>#<m>`. */
@@ -97,6 +107,8 @@ export function useDecisionNoteSender({
     && !state.unavailable && !searching;
   const ready = settled && decision.targets !== undefined;
   const target = ready ? decision.targets![0] ?? null : null;
+  const registers = Boolean(target && decision.registers);
+  const recipientKey = recipientKeyOf(target, registers);
   const note = state.storeUnavailable?.reason
     ?? (state.unavailable ? "This decision is no longer available." : null)
     ?? (state.loadError ? words(state.loadError) : null)
@@ -111,17 +123,20 @@ export function useDecisionNoteSender({
   }), []);
 
   // What the person sees now: a call captures it, as a click does.
-  const shownRef = useRef({ threads, ready, target, usable, delivery, open, note, projectId, decisionRef });
-  shownRef.current = { threads, ready, target, usable, delivery, open, note, projectId, decisionRef };
+  const shownRef = useRef({ threads, ready, target, recipientKey, usable, delivery, open, note, projectId, decisionRef });
+  shownRef.current = { threads, ready, target, recipientKey, usable, delivery, open, note, projectId, decisionRef };
   const sending = useRef(false);
 
   const send = useMemo(() => async (
     text: string,
     expected?: { recipientKey: string | null },
   ): Promise<DecisionNoteSendResult> => {
+    // One snapshot for the whole call: the key compared here is the target and
+    // registration the intent below is built from. After this, the store
+    // refuses a changed link or membership itself (expected links and membership).
     const shown = shownRef.current;
     if (!text.trim()) return { ok: false, saved: false, message: "Not saved: the note is empty." };
-    if (expected && (shown.target?.linkId ?? null) !== expected.recipientKey) {
+    if (expected && shown.recipientKey !== expected.recipientKey) {
       return { ok: false, saved: false, message: "Not sent: who this goes to changed after you clicked. Nothing was written." };
     }
     if (!shown.ready) {
@@ -176,5 +191,5 @@ export function useDecisionNoteSender({
     }
   }, [roster]);
 
-  return { ready, recipientLabel: target?.label ?? null, recipientKey: target?.linkId ?? null, registers: Boolean(target && decision.registers), note, send };
+  return { ready, recipientLabel: target?.label ?? null, recipientKey, registers, note, send };
 }

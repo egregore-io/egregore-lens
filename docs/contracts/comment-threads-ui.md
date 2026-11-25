@@ -862,8 +862,16 @@ this window.", "No agent is linked to this project yet."
   projectId, delivery})` (`useDecisionNoteSender.ts`, exported from
   `@/ui/features/comments` with `DecisionNoteSender`,
   `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
-  recipientLabel, registers, note, send(text)}` for a host with its own note
-  box. It is the panel's first comment and Send on the panel's own owner
+  recipientLabel, recipientKey, registers, note, send(text, expected?)}` for
+  a host with its own note box. `recipientKey` is opaque: the default's link
+  AND whether the send adds them (`send:<link>` or `add:<link>`), null for
+  nobody. A host holds it from the click and passes `{recipientKey}`: when the
+  key at the call differs (another agent, someone where there was nobody, or
+  the same agent now to be added), `send` returns "Not sent: who this goes to
+  changed after you clicked. Nothing was written." before any thread, append,
+  registration or delivery; the target compared is the one the call then
+  uses, and the store's expected links and membership refuse any later
+  change. It is the panel's first comment and Send on the panel's own owner
   (`useCommentThreads` for the decision subject): the default is the shared
   `defaultDecision` (`recipientDecision.ts`, which the panel's composers
   use when nobody chose) on the decision's most recent open thread (older

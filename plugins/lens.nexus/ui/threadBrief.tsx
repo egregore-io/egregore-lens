@@ -95,12 +95,10 @@ export function ThreadBrief({
       channelOwnerKey(name, ui.store.getSnapshot().status, gatewayUrl)
         ?.ownerKey === capturedOwnerKey;
 
+    // On a known Gateway the brief reads the channel's lane, shared with an
+    // open channel pane: only newer messages are asked for (T-200).
     const request = expectedGatewayUrl
-      ? ui.store.threadHistory(
-          name,
-          THREAD_BRIEF_HISTORY_LIMIT,
-          expectedGatewayUrl,
-        )
+      ? ui.channelEntries(name, expectedGatewayUrl)
       : ui.store.threadHistory(name, THREAD_BRIEF_HISTORY_LIMIT);
 
     void request.then(
@@ -113,7 +111,7 @@ export function ThreadBrief({
             messageId: entry.messageId ?? null,
             from: entry.from,
             when: entry.when,
-            summary: entry.summary,
+            summary: entry.summary ?? null,
             body: entry.body,
           })),
         });

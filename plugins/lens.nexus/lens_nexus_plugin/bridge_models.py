@@ -143,6 +143,13 @@ class NexusHistoryEntry(_Camel):
 
 class NexusHistoryResult(_Camel):
     entries: list[NexusHistoryEntry]
+    #: Kept channel reads only (T-200): the Gateway read, and whether entries
+    #: are only messages newer than the anchor (``append``) or the channel's
+    #: whole newest window (``replace``).
+    gateway_url: str | None = Field(default=None, alias="gatewayUrl")
+    mode: Literal["append", "replace"] | None = None
+    stored: bool | None = None
+    has_before: bool | None = Field(default=None, alias="hasBefore")
 
 
 class NexusMember(_Camel):
@@ -400,10 +407,34 @@ class NexusRailSeenResult(_Camel):
     reason: StrictStr | None = None
 
 
+class NexusChannelAnchor(_Camel):
+    """One message the renderer holds: the newest (sync) or oldest (scroll
+    back). The Gateway's forward/backward cursor is made from it."""
+
+    message_id: StrictStr = Field(alias="messageId", min_length=1)
+    when: int
+
+
 class NexusThreadHistoryArgs(NexusHistoryArgs, _GatewaySelectorArgs):
     """Thread history. DM history has its own args, NexusDmHistoryArgs; the
     shared NexusHistoryArgs carries no selector, so a selector is never
     silently ignored by a route that does not honour it."""
+
+    #: Lens's kept channel (T-200), with ``expectedGatewayUrl`` only: bring
+    #: the copy up to date. With ``anchor`` only newer messages are asked for.
+    keep: bool = False
+    anchor: NexusChannelAnchor | None = None
+    #: Read the newest window whole once, to reconcile edits and removals.
+    verify: bool = False
+    #: One older page before this message (scrolling back).
+    before_anchor: NexusChannelAnchor | None = Field(default=None, alias="beforeAnchor")
+
+
+class NexusThreadHistoryCachedArgs(NexusHistoryArgs, _GatewaySelectorArgs):
+    """Lens's kept copy of a channel (T-200): never contacts the Gateway.
+    Only for a captured Gateway: the copy is keyed by it."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
 
 
 class NexusPostArgs(_GatewaySelectorArgs):

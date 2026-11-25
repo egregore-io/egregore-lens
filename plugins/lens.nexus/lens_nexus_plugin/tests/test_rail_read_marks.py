@@ -659,3 +659,30 @@ def test_the_args_are_bounded():
     with pytest.raises(Exception):
         NexusRailSeenArgs(expectedGatewayUrl=_A, kind="thread", name="Nexus", messageId="m", when=3, atHead=True)
     assert json.loads(thread_key("a")) == ["thread", "a"]
+
+
+def test_a_channel_lens_keeps_up_to_date_is_marked_from_its_copy_without_a_read(monkeypatch, tmp_path):
+    """T-200: an open channel's kept copy already holds the list's latest
+    message, so its mark is worked out from the copy, not a history read."""
+    from lens_nexus_plugin.channel_history import ChannelHistoryStore, channel_viewer
+
+    backend, _state, requests = _backend(monkeypatch, tmp_path)
+    ChannelHistoryStore(tmp_path).reconcile_window(
+        channel_viewer(_A, _ME, "default"), "Nexus", [_message(index) for index in range(1, 8)], limit=200)
+    _seen_thread(backend, "Nexus", 4)
+    [mark] = _marks(backend)
+    assert {key: mark[key] for key in ("state", "count")} == {"state": "unread", "count": 3}
+    assert sum(1 for request in requests if request.url.path.endswith("/history")) == 0
+
+
+def test_a_kept_copy_behind_the_channel_list_is_not_trusted(monkeypatch, tmp_path):
+    from lens_nexus_plugin.channel_history import ChannelHistoryStore, channel_viewer
+
+    backend, _state, requests = _backend(monkeypatch, tmp_path)
+    # The copy stops at message 5; the list says the latest is message 7.
+    ChannelHistoryStore(tmp_path).reconcile_window(
+        channel_viewer(_A, _ME, "default"), "Nexus", [_message(index) for index in range(1, 6)], limit=200)
+    _seen_thread(backend, "Nexus", 4)
+    [mark] = _marks(backend)
+    assert {key: mark[key] for key in ("state", "count")} == {"state": "unread", "count": 3}
+    assert sum(1 for request in requests if request.url.path.endswith("/history")) == 1

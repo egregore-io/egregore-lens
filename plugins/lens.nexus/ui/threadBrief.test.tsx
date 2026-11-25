@@ -43,6 +43,9 @@ function makeUi(overrides: {
     store,
     openConversation,
     openAgentBrief,
+    // The runtime reads a known Gateway's channel through its lane; here it
+    // is the history double, so calls are asserted on one function.
+    channelEntries: (name: string, gateway: string) => (threadHistory as unknown as (...args: unknown[]) => Promise<unknown>)(name, 200, gateway),
   } as unknown as NexusUi;
   const notify = () => {
     for (const listener of listeners) listener();

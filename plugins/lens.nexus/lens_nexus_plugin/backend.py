@@ -33,6 +33,9 @@ from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.errors import NexusAuthError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
+from lens_nexus_plugin.channel_history import (
+    CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
+)
 from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
@@ -136,6 +139,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusThreadMetadataArgs,
     NexusThreadMetadataResult,
     NexusThreadHistoryArgs,
+    NexusThreadHistoryCachedArgs,
     NexusThreadsArgs,
     NexusChannelRosterArgs,
     NexusThreadsResult,
@@ -1374,6 +1378,160 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
 
+    def _channel_history_viewer(self, gateway: str) -> str | None:
+        """Opaque viewer key for Lens's kept channel copy: this Gateway and
+        the PROVED local operator, as the rail's read marks (`_read_viewer`).
+        Explicit credentials or an unproved operator keep no copy."""
+        scope = getattr(self, "_control_scope", None)
+        if (
+            self._has_explicit_credentials()
+            or scope is None
+            or scope.gateway != gateway
+            or scope.generation != self._session_source_generation
+        ):
+            return None
+        identity = self._control_auth.identity(scope)
+        if identity is None:
+            return None
+        return channel_viewer(gateway, identity[0], identity[1])
+
+    def _channel_history_current(
+        self, gateway: str, auth: NexusAuth, generation: str, viewer: str
+    ):
+        """The in-transaction check for a kept-copy write: the same Gateway
+        and credentials, source generation and proved operator as the read."""
+        def current() -> bool:
+            if generation != self._session_source_generation:
+                return False
+            portable = getattr(self, "_portable_scope", None)
+            if portable != (gateway, auth.bearer, auth.human_cookie, auth.csrf_token):
+                return False
+            return self._channel_history_viewer(gateway) == viewer
+        return current
+
+    def _kept_newest_page(
+        self, gateway: str, name: str, last_at: int | None, limit: int
+    ) -> list[dict[str, Any]] | None:
+        """The newest ``limit`` messages of Lens's kept copy of a channel, only
+        when the copy already holds the channel list's latest message (an
+        open channel's copy is kept up to date as messages arrive); else None
+        and the caller reads the Gateway (T-200)."""
+        viewer = self._channel_history_viewer(gateway)
+        if viewer is None or not isinstance(last_at, int):
+            return None
+        try:
+            rows = ChannelHistoryStore(self._host.storage_dir).read(viewer, name, limit=limit)
+        except Exception:  # noqa: BLE001 — an unreadable copy is no copy
+            return None
+        if not rows or max(int(row.get("when", 0)) for row in rows) < last_at:
+            return None
+        return rows
+
+    async def thread_history_cached(
+        self, body: NexusThreadHistoryCachedArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
+        """Lens's kept copy of a channel on the captured Gateway, for the
+        proved operator (T-200). Never contacts the Gateway; empty when the
+        operator is unproved or nothing is kept."""
+        _client, gateway, _auth = await self._captured_source(body.expected_gateway_url)
+        viewer = self._channel_history_viewer(gateway)
+        if viewer is None:
+            return NexusHistoryResult(entries=[])
+        limit = body.limit or CHANNEL_HISTORY_LIMIT
+        try:
+            rows = ChannelHistoryStore(self._host.storage_dir).read(viewer, body.name, limit=limit)
+        except Exception:  # noqa: BLE001 — an unreadable copy is no copy
+            logger.exception("channel history copy read failed for %s", body.name)
+            return NexusHistoryResult(entries=[])
+        return NexusHistoryResult.model_validate({"entries": rows})
+
+    async def _captured_thread(self, name: str, expected_gateway_url: str, app_handle: "AppHandle"):
+        """The captured client for a channel read, with its push topic
+        subscribed on that Gateway (the push says when to ask for more)."""
+        client, gateway, auth = await self._captured_source(expected_gateway_url)
+        try:
+            self._ensure_captured_topic(f"sys.message.thread.{name}", gateway, auth, app_handle)
+        except Exception:  # noqa: BLE001 — bounded read still serves history
+            logger.exception("thread push subscription failed for %s", name)
+        return client, gateway, auth
+
+    async def _thread_history_sync(
+        self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
+        """Bring Lens's copy of a channel up to date (T-200).
+
+        With an ``anchor`` (the newest message the renderer holds) only what
+        is NEWER is asked for, by the Gateway's exact forward cursor, and is
+        answered as ``append``. The answer is a whole newest window
+        (``replace``) only when the incremental answer cannot be appended: the
+        anchor is gone upstream (the Gateway answers its newest page instead),
+        or a full page came back (more may be missing between). Without an
+        anchor, or with ``verify`` (a once-per-run check that reconciles edits
+        and removals), the newest window is read and reconciled. For the
+        proved operator the result is also kept in ``channel-history.sqlite3``
+        keyed by Gateway and operator."""
+        assert body.expected_gateway_url is not None
+        client, gateway, auth = await self._captured_thread(
+            body.name, body.expected_gateway_url, app_handle)
+        generation = self._session_source_generation
+        limit = max(1, min(int(body.limit or CHANNEL_HISTORY_LIMIT), CHANNEL_HISTORY_LIMIT))
+        anchor = body.anchor
+        mode = "replace"
+        entries: list[dict[str, Any]]
+        if anchor is not None and not body.verify:
+            page = await client.threads.history(
+                body.name, limit=limit, after=encode_cursor(anchor.when, anchor.message_id))
+            entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+            if all(is_after(entry, anchor.when, anchor.message_id) for entry in entries):
+                if len(entries) < limit:
+                    mode = "append"
+                else:
+                    # A full page newer than the anchor: the newest window
+                    # may be newer still and is read whole instead.
+                    page = await client.threads.history(body.name, limit=limit)
+                    entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+            # else: the anchor is gone upstream and the Gateway answered its
+            # newest page, which replaces the copy.
+        else:
+            page = await client.threads.history(body.name, limit=limit)
+            entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+        viewer = self._channel_history_viewer(gateway)
+        stored = False
+        if viewer is not None:
+            current = self._channel_history_current(gateway, auth, generation, viewer)
+            try:
+                store = ChannelHistoryStore(self._host.storage_dir)
+                stored = (
+                    store.merge_after(viewer, body.name, entries, current=current)
+                    if mode == "append"
+                    else store.reconcile_window(viewer, body.name, entries, limit=limit, current=current)
+                )
+            except Exception:  # noqa: BLE001 — keeping a copy never fails the read
+                logger.exception("channel history copy write failed for %s", body.name)
+        return NexusHistoryResult.model_validate({
+            "gatewayUrl": gateway, "mode": mode, "entries": entries, "stored": stored,
+        })
+
+    async def _thread_history_before(
+        self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
+        """One older page of a channel, before the oldest message shown
+        (scrolling back). Not kept: the copy is bounded to the newest window."""
+        assert body.expected_gateway_url is not None and body.before_anchor is not None
+        anchor = body.before_anchor
+        client, gateway, _auth = await self._captured_thread(
+            body.name, body.expected_gateway_url, app_handle)
+        limit = max(1, min(int(body.limit or 50), CHANNEL_HISTORY_LIMIT))
+        page = await client.threads.history(
+            body.name, limit=limit, before=encode_cursor(anchor.when, anchor.message_id))
+        entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+        older = [entry for entry in entries
+                 if not is_after(entry, anchor.when, anchor.message_id)
+                 and entry.get("messageId") != anchor.message_id]
+        return NexusHistoryResult.model_validate({
+            "gatewayUrl": gateway, "entries": older, "hasBefore": len(entries) >= limit,
+        })
+
     async def thread_history(
         self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
@@ -1381,7 +1539,15 @@ class NexusBackend:
         the selector is checked BEFORE the push topic is touched; the topic is
         then recorded for that Gateway only and the reader uses the captured
         URL and auth, and the read itself is fenced (`_source_client`).
-        Without it: the legacy ambient path, unchanged."""
+        Without it: the legacy ambient path, unchanged.
+
+        Lens's kept channel (T-200), on a captured Gateway only: ``keep``
+        brings the copy up to date (`_thread_history_sync`: only what is newer
+        than ``anchor``), ``beforeAnchor`` reads one older page."""
+        if body.expected_gateway_url is not None and body.before_anchor is not None:
+            return await self._thread_history_before(body, app_handle)
+        if body.expected_gateway_url is not None and body.keep:
+            return await self._thread_history_sync(body, app_handle)
         topic = f"sys.message.thread.{body.name}"
         if body.expected_gateway_url is None:
             try:
@@ -2435,8 +2601,11 @@ class NexusBackend:
                 mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
                 if mark is None:
                     try:
-                        page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
-                        entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+                        entries = self._kept_newest_page(gateway, name, listed[name],
+                                                         rail_marks.THREAD_PAGE_LIMIT)
+                        if entries is None:
+                            page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
+                            entries = [entry.model_dump(by_alias=True) for entry in page.entries]
                         if anchor is None:
                             anchor = first_sight("thread", key, rail_marks.thread_baseline(entries, since))
                         mark = rail_marks.thread_unread(entries, anchor, operator,
@@ -3226,6 +3395,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_gateway_url)
     host.command(backend.threads)
     host.command(backend.thread_history)
+    host.command(backend.thread_history_cached)
     host.command(backend.members)
     host.command(backend.channel_roster)
     host.command(backend.agent_show)

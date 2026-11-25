@@ -26,6 +26,14 @@ import {
 } from "./sessionStreamStore";
 import { isLivePresence, type NexusMember } from "./model";
 import {
+  CHANNEL_WINDOW,
+  ChannelLanes,
+  type ChannelBeforeAnswer,
+  type ChannelEntry,
+  type ChannelLaneIo,
+  type ChannelSyncAnswer,
+} from "./channelHistoryLane";
+import {
   EMPTY_SESSION_MODEL_SNAPSHOT,
   NexusSessionModelState,
   parseTerminalCommandReceipt,
@@ -324,6 +332,9 @@ export class NexusUi {
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: number | null = null;
   private sessionSourceEpoch = {};
+  /** Every channel's history as Lens holds it, per (Gateway, channel). */
+  readonly channelLanes = new ChannelLanes(this.channelLaneIo());
+  private readonly channelRowCache = new WeakMap<ChannelEntry, HistoryRow>();
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
@@ -381,6 +392,9 @@ export class NexusUi {
         if (this.sessionSourceGeneration !== null) {
           this.historySourceEpoch = {};
           this.scheduleGatewayHistoryPoll();
+          // Another source generation: nothing a lane holds belongs to it.
+          // (The first generation learned is not a change.)
+          this.channelLanes.clear();
         }
         this.sessionStream.invalidateCallerCorrelations();
         this.sessionModels.invalidateCallerCorrelations();
@@ -707,6 +721,7 @@ export class NexusUi {
   }
 
   private notifyIdentity(): void {
+    this.channelLanes.clear();
     // Another operator identity is another source authority: the store
     // advances its source epoch (list item answers of the old one retire).
     this.store.noteAuthorityChange();
@@ -1041,6 +1056,7 @@ export class NexusUi {
   ): Promise<string | null> {
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
+    this.channelLanes.clear();
     const epoch = this.sessionSourceEpoch;
     this.sessionSourceGeneration = null;
     this.sessionStream.invalidateCallerCorrelations();
@@ -1076,6 +1092,144 @@ export class NexusUi {
   }
 
   // -- conversations ----------------------------------------------------------
+  private mapHistoryEntries(
+    entries: readonly HistoryEntry[],
+    me: string,
+  ): readonly HistoryRow[] {
+    const seen = new Set<string>();
+    return entries.flatMap((entry) => {
+      const key = historyEntryKey(entry);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [
+        {
+          key,
+          messageId: entry.messageId ?? null,
+          author: entry.from,
+          authorKind: this.kindForAgent(entry.from),
+          sessionId: this.sessionForAgent(entry.from),
+          mine: entry.from === me,
+          when: entry.when,
+          summary: entry.summary ?? null,
+          body: entry.body,
+          presence: this.memberForAgent(entry.from)?.presence ?? null,
+          currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+          model: null,
+          replies: normalizeReplies(entry),
+        },
+      ];
+    });
+  }
+
+  /** Channel rows for what a lane holds. A row object is rebuilt only when
+   * its message or its sender's roster facts changed, so a pane re-rendered
+   * for an appended message keeps every existing row (T-200). */
+  channelRows(entries: readonly ChannelEntry[]): readonly HistoryRow[] {
+    const me = this.identityName();
+    const seen = new Set<string>();
+    const rows: HistoryRow[] = [];
+    for (const entry of entries) {
+      const key = historyEntryKey(entry as HistoryEntry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const member = this.memberForAgent(entry.from);
+      const authorKind = this.kindForAgent(entry.from);
+      const sessionId = this.sessionForAgent(entry.from);
+      const presence = member?.presence ?? null;
+      const currentWork = member?.currentWork ?? null;
+      const mine = entry.from === me;
+      const held = this.channelRowCache.get(entry);
+      if (
+        held && held.key === key && held.mine === mine && held.authorKind === authorKind &&
+        held.sessionId === sessionId && (held.presence ?? null) === presence &&
+        (held.currentWork ?? null) === currentWork
+      ) {
+        rows.push(held);
+        continue;
+      }
+      const row: HistoryRow = {
+        key,
+        messageId: entry.messageId ?? null,
+        author: entry.from,
+        authorKind,
+        sessionId,
+        mine,
+        when: entry.when,
+        summary: entry.summary ?? null,
+        body: entry.body,
+        presence,
+        currentWork,
+        model: null,
+        replies: normalizeReplies(entry as HistoryEntry),
+      };
+      this.channelRowCache.set(entry, row);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  /** Open (or refresh) a channel's lane on `gatewayUrl`: shows what Lens
+   * holds, then asks the Gateway only for newer messages (T-200). */
+  async syncChannel(target: string, gatewayUrl: string): Promise<void> {
+    const lane = this.channelLanes.lane(gatewayUrl, target);
+    await lane.open();
+    // Cleared meanwhile (another operator or source): read once for the new one.
+    if (lane.isDisposed) await this.channelLanes.lane(gatewayUrl, target).open();
+  }
+
+  /** A channel's held entries on `gatewayUrl` after bringing them up to date. */
+  async channelEntries(target: string, gatewayUrl: string): Promise<readonly ChannelEntry[]> {
+    await this.syncChannel(target, gatewayUrl);
+    return this.channelLanes.peek(gatewayUrl, target)?.entries ?? [];
+  }
+
+  private channelLaneIo(): ChannelLaneIo {
+    // Resolved at call time: lanes are made before the constructor body runs.
+    const invoke = <T,>(verb: string, args: Record<string, unknown>) =>
+      this.ctx.backend.invoke<T>(verb, args);
+    return {
+      cached: async (name, gateway) =>
+        (await invoke<{ entries?: ChannelEntry[] }>("thread_history_cached", {
+          name,
+          limit: CHANNEL_WINDOW,
+          expectedGatewayUrl: gateway,
+        })).entries ?? [],
+      // One history route: `keep` asks only for what is newer than `anchor`
+      // (an older backend, or a test double, answers the whole window, which
+      // the lane takes as a replace).
+      sync: async (name, gateway, anchor, verify) => {
+        const answer = await invoke<Partial<ChannelSyncAnswer> & { entries?: ChannelEntry[] }>("thread_history", {
+          name,
+          limit: CHANNEL_WINDOW,
+          expectedGatewayUrl: gateway,
+          keep: true,
+          ...(anchor ? { anchor } : {}),
+          ...(verify ? { verify: true } : {}),
+        });
+        return {
+          gatewayUrl: answer.gatewayUrl ?? gateway,
+          mode: answer.mode === "append" ? "append" : "replace",
+          entries: answer.entries ?? [],
+        };
+      },
+      before: async (name, gateway, anchor) => {
+        const answer = await invoke<Partial<ChannelBeforeAnswer> & { entries?: ChannelEntry[] }>("thread_history", {
+          name,
+          limit: 50,
+          expectedGatewayUrl: gateway,
+          beforeAnchor: anchor,
+        });
+        return {
+          gatewayUrl: answer.gatewayUrl ?? gateway,
+          entries: answer.entries ?? [],
+          hasBefore: answer.hasBefore === true,
+        };
+      },
+      revision: (name) => this.store.getSnapshot().conversationRevisions[`thread:${name}`] ?? 0,
+      entryKey: (entry) => historyEntryKey(entry as HistoryEntry),
+    };
+  }
+
   async conversationRows(
     mode: ConversationMode,
     target: string,
@@ -1099,29 +1253,7 @@ export class NexusUi {
                 ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
               })
             ).entries;
-      const seen = new Set<string>();
-      return entries.flatMap((entry) => {
-        const key = historyEntryKey(entry);
-        if (seen.has(key)) return [];
-        seen.add(key);
-        return [
-          {
-            key,
-            messageId: entry.messageId ?? null,
-            author: entry.from,
-            authorKind: this.kindForAgent(entry.from),
-            sessionId: this.sessionForAgent(entry.from),
-            mine: entry.from === me,
-            when: entry.when,
-            summary: entry.summary ?? null,
-            body: entry.body,
-            presence: this.memberForAgent(entry.from)?.presence ?? null,
-            currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-            model: null,
-            replies: normalizeReplies(entry),
-          },
-        ];
-      });
+      return this.mapHistoryEntries(entries, me);
     }
     await this.bootstrapSession(target);
     return this.sessionConversationRows(target, me);

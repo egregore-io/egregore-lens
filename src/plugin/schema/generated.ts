@@ -328,6 +328,7 @@ export const PLUGIN_CAPABILITIES = [
   "network:internet",
   "sidecar",
   "kernel:chat-plane",
+  "kernel:editor-plane",
   "kernel:sessions:read",
   "kernel:terminal"
 ] as const;

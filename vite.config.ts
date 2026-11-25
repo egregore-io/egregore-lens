@@ -57,8 +57,12 @@ export default defineConfig(async () => ({
       "@codemirror/view",
       "@codemirror/language",
       "@codemirror/commands",
+      "@codemirror/search",
+      "@codemirror/lang-markdown",
       "@lezer/common",
       "@lezer/highlight",
+      "@lezer/markdown",
+      "@lezer/lr",
     ],
     alias: {
       "@": path.resolve(__dirname, "./src"),

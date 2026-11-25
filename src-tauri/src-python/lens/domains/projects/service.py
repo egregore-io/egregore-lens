@@ -48,6 +48,8 @@ from lens.schemas import (
     CreateProjectArgs,
     GetProjectArgs,
     Project,
+    ProjectActivityListArgs,
+    ProjectActivityListResult,
     ProjectDashboardLayoutArgs,
     ProjectDashboardLayoutResult,
     ProjectDashboardLayoutWriteArgs,
@@ -498,3 +500,11 @@ class ProjectsService(CommandService):
         """wire: projects.ref_lookup"""
         from lens.domains.projects.refs import ref_lookup_impl
         return await ref_lookup_impl(body, app_handle)
+
+    @register_command
+    async def project_activity_list(
+        self, body: ProjectActivityListArgs, app_handle: "AppHandle"
+    ) -> ProjectActivityListResult:
+        """wire: projects.project_activity_list"""
+        from lens.domains.projects.project_activity import project_activity_list_impl
+        return await project_activity_list_impl(body, app_handle)

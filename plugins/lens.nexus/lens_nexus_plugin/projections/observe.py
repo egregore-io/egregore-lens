@@ -42,10 +42,9 @@ _HEARTBEAT_S = 15.0
 # 100-turn default; later reconnects resume strictly after the durable cursor.
 _INITIAL_HISTORY_TURNS = 20
 _SEEN_EVENT_LIMIT = 8192
-# A real input sits a few stream ids before the agent's first event of its
-# turn; a re-emitted old input sits hundreds or thousands below it.
+# Slack for frames of one boot that arrive slightly out of order; a re-emitted
+# old input sits hundreds or thousands below what the reader already showed.
 _REPLAY_WINDOW = 64
-_REPLAY_HOLD_LIMIT = 16384
 _SETTLED_ID_LIMIT = 2048
 _SEMANTIC_REPLAY_LIMIT = 2048
 _PENDING_INPUT_LIMIT = 128
@@ -818,7 +817,6 @@ class ObserveReader:
                 protocols=self._protocols,
             ) as ws:
                 self.live = True
-                self._begin_connection()
                 # Fresh socket -> fresh subscribe: hydration must be
                 # re-proven before queue.err becomes recoverable.
                 self._queue_hydrated = False
@@ -846,7 +844,6 @@ class ObserveReader:
                             raise error
                 finally:
                     self.live = False
-                    self._end_connection()
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
@@ -2331,83 +2328,45 @@ class ObserveReader:
                 return
         self._project_event(event, event_key)
 
-    def _begin_connection(self) -> None:
-        """A socket opened: what it sends before its first real (non-user)
-        event may be a re-emission of old user inputs, so hold it until then.
-        A burst still held from a dropped socket stays held."""
-        with self._lock:
-            if getattr(self, "_replay_held", None) is None:
-                self._replay_held = []
-
-    def _end_connection(self) -> None:
-        """A socket closed (1013 storms included): a held burst is neither
-        released nor appended; the next socket's first real event decides."""
-
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
-        """True when ``event`` was held or dropped as a replay of old input.
+        """True when ``event`` belongs to a re-emitted old user input: drop it.
 
-        Trisha's socket (2026-11-25) opened with one RUN_STARTED and 2278 of
-        her old user inputs as NEW frames (ids 1..2278, current boot) while
-        the real stream stood near 9700. Lens drew them as live rows above
-        the next real turn. Rules, by stream position, never by content (a
-        new message may repeat old text; saved records carry no event time):
+        Trisha's socket (2026-11-25) re-sent 2278 of her old user inputs as
+        NEW frames (ids 1..2278 in the current boot) while the reader had
+        already shown that boot's stream up to ~9700; Lens drew them as live
+        rows above the next real turn. Within one daemon boot (a non-empty
+        epoch), stream ids only grow, so a NEW input whose id is well below
+        an id this reader already accepted in the same boot can only be a
+        re-emission: that is positive, never a guess from content or timing.
 
-        - after connect, user-input frames are held until the first real
-          event of the stream (run starts still project: turn state is not a row); then only held frames just below
-          it (within _REPLAY_WINDOW ids, same boot) are released, in order;
-          the rest are dropped;
-        - later, a user input whose id is more than _REPLAY_WINDOW below the
-          highest real id seen in its boot is dropped.
+        Everything else is shown: no epoch, a new boot, a first connection
+        that has seen nothing yet, an id near the newest. A real new input is
+        never held or dropped (a rare old duplicate beats a lost message).
+        The decision is made once per message, at its START, and its CONTENT
+        and END frames follow it (END may carry no stream id at all).
         """
         kind = str(event.get("type", ""))
         stream_id = _parse_positive_int_seq(event.get("streamEventId"))
-        epoch = event.get("epoch") if isinstance(event.get("epoch"), str) else None
+        epoch = event.get("epoch") if isinstance(event.get("epoch"), str) and event.get("epoch") else None
         message_id = event.get("messageId") or event.get("message_id")
-        user_ids = getattr(self, "_replay_user_ids", None)
-        if user_ids is None:
-            user_ids = self._replay_user_ids = {}
         dropped = getattr(self, "_replay_dropped_ids", None)
         if dropped is None:
             dropped = self._replay_dropped_ids = set()
-        if kind.startswith("TEXT_MESSAGE") and isinstance(message_id, str):
-            if message_id in dropped:
-                return True
-            if kind == "TEXT_MESSAGE_START" and (event.get("role") == "user" or "input" in kind.lower()):
-                user_ids[message_id] = True
-                while len(user_ids) > _SETTLED_ID_LIMIT:
-                    user_ids.pop(next(iter(user_ids)))
-        user_frame = kind.startswith("TEXT_MESSAGE") and isinstance(message_id, str) and message_id in user_ids
         high = getattr(self, "_replay_high_water", None)
         if high is None:
             high = self._replay_high_water = {}
-        held = getattr(self, "_replay_held", None)
-        if held is not None:
-            if kind == "RUN_STARTED":
-                return False  # turn state is not a row; never delay it
-            if user_frame:
-                if len(held) < _REPLAY_HOLD_LIMIT:
-                    held.append((event, event_key))
-                return True
-            if stream_id is None:
-                return False  # a bracket without position decides nothing
-            self._replay_held = None
-            for frame, frame_key in held:
-                frame_id = _parse_positive_int_seq(frame.get("streamEventId"))
-                current = (frame_id is not None and frame.get("epoch") == epoch
-                           and stream_id - _REPLAY_WINDOW <= frame_id < stream_id)
-                if current:
-                    self._project_event(frame, frame_key)
-                else:
-                    frame_message = frame.get("messageId") or frame.get("message_id")
-                    if isinstance(frame_message, str):
-                        _bounded_add(dropped, frame_message, _SETTLED_ID_LIMIT)
-        if user_frame and kind == "TEXT_MESSAGE_START" and stream_id is not None:
+        if kind.startswith("TEXT_MESSAGE") and isinstance(message_id, str) and message_id in dropped:
+            return True
+        if (kind == "TEXT_MESSAGE_START" and event.get("role") == "user" and isinstance(message_id, str)
+                and stream_id is not None and epoch is not None):
             top = high.get(epoch)
             if top is not None and stream_id < top - _REPLAY_WINDOW:
                 _bounded_add(dropped, message_id, _SETTLED_ID_LIMIT)
                 return True
-        if not user_frame and stream_id is not None:
+        if stream_id is not None and epoch is not None:
             high[epoch] = max(high.get(epoch, 0), stream_id)
+            while len(high) > 8:
+                high.pop(next(iter(high)))
         return False
 
     def _project_event(self, event: Any, event_key: str | None) -> None:

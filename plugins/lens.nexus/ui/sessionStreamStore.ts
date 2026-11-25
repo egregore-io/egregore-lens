@@ -542,6 +542,8 @@ export class NexusSessionStreamStore {
     this.commit(session, {
       ...current,
       runtimeSessionId,
+      // A new runtime session is not following the old one's saved history.
+      followingHistory: false,
       observation: undefined,
       hasBefore: false,
       hasAfter: false,

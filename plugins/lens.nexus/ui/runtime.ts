@@ -505,6 +505,7 @@ export class NexusUi {
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;
     this.submissionRecovery.dispose();
+    this.historyBehindSince.clear();
     for (const watch of this.submissionRecoveryWatches.values())
       watch.unsubscribe();
     this.submissionRecoveryWatches.clear();
@@ -854,6 +855,8 @@ export class NexusUi {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        // A released lane keeps no follow state: reopened, its grace period starts over.
+        this.stopFollowingSavedHistory(this.sessionLaneKey(pending.target, pending.authority));
         this.discardSessionModelBinding(
           pending.target,
           pending.sessionId,
@@ -1268,6 +1271,9 @@ export class NexusUi {
         ) {
           return;
         }
+        // A failed history read (which pauses polling) ends following: the
+        // lane never keeps drawing, or marking, history it can no longer read.
+        if (pactResult.status === "rejected") this.stopFollowingSavedHistory(key);
         if (
           pactResult.status === "rejected" &&
           observeResult.status === "rejected"
@@ -1522,8 +1528,18 @@ export class NexusUi {
     return this.hydrateLatestSessionPage(target, authority);
   }
 
-  /** Per lane: since when its live stream has been behind the saved history. */
-  private readonly historyBehindSince = new Map<string, number>();
+  /**
+   * Per mounted lane: since when its live stream has been behind the saved
+   * history, for which runtime session. Cleared when the lane is released,
+   * on dispose, on a failed history read, and on a runtime session rollover.
+   */
+  private readonly historyBehindSince = new Map<string, { since: number; runtimeSessionId: string | null }>();
+
+  /** The lane stops following its saved history; its grace period starts over. */
+  private stopFollowingSavedHistory(key: string): void {
+    this.historyBehindSince.delete(key);
+    this.sessionStream.setFollowingHistory(key, false);
+  }
 
   /**
    * Stopgap (2026-11-25): a lane whose live observe stream is stuck behind its
@@ -1559,19 +1575,19 @@ export class NexusUi {
     const behind = newest !== null && !liveTools.has(newest.id);
     const lagging = newest !== null ? behind && (down || !liveAgent) : down;
     const now = Date.now();
+    const recorded = this.historyBehindSince.get(key);
+    // Another runtime session's clock never counts for this one.
+    const current = recorded?.runtimeSessionId === state.runtimeSessionId ? recorded : undefined;
     if (!lagging) this.historyBehindSince.delete(key);
-    else if (!this.historyBehindSince.has(key)) this.historyBehindSince.set(key, now);
+    else if (!current) this.historyBehindSince.set(key, { since: now, runtimeSessionId: state.runtimeSessionId });
     if (!this.sessionStream.followingHistory(key)) {
-      const since = this.historyBehindSince.get(key);
+      const since = this.historyBehindSince.get(key)?.since;
       if (since !== undefined && now - since >= HISTORY_FOLLOW_AFTER_MS)
         this.sessionStream.setFollowingHistory(key, true);
       return;
     }
     const caughtUp = newest !== null ? !behind && !down : live === true;
-    if (caughtUp) {
-      this.historyBehindSince.delete(key);
-      this.sessionStream.setFollowingHistory(key, false);
-    }
+    if (caughtUp) this.stopFollowingSavedHistory(key);
   }
 
   /** Whether the lane is drawing its saved history (its live stream is stuck). */
@@ -1624,7 +1640,7 @@ export class NexusUi {
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         const existing = tools.get(data.id);
         const previous = existing?.tool;
-        const input = data.input === undefined ? undefined
+        const input = data.input == null ? undefined
           : typeof data.input === "string" ? data.input : JSON.stringify(data.input);
         const tool = {
           id: data.id,

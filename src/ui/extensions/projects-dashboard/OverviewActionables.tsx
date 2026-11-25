@@ -10,6 +10,7 @@ import { X } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import {
+  openTicketAnywhere,
   projectActionables,
   useOpenTaskTabOptional,
   type Actionable,
@@ -63,10 +64,12 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
 }) {
   const openTaskTab = useOpenTaskTabOptional();
   const [decisionId, setDecisionId] = useState<string | null>(null);
-  const open = (item: Actionable) => {
+  const open = (item: Actionable, from: Element | null) => {
     const target = item.target;
     if (target.kind === "ticket") {
-      // The ticket's own rail tab, as everywhere; without a rail, the Action Board tab.
+      // The board's own action, like the list, the board and the widget: the rail (reopened when
+      // closed), swapping its ticket tab. No board to take it: the rail through the layout.
+      if (openTicketAnywhere(target.taskId, "rail", from) !== "fallback") return;
       if (target.ref && openTaskTab) openTaskTab(target.ref);
       else onOpenActionBoardTab(target.taskId);
     } else if (target.kind === "decision") {

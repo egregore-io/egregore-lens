@@ -22,6 +22,7 @@ import {
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
+import { openTaskTab, openTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -4932,6 +4933,34 @@ describe("plugin ctx.nav", () => {
       expect(screen.getByRole("textbox", { name: "main draft" })).toBe(draft);
       expect((draft as HTMLInputElement).value).toBe("still working");
       expect(to).not.toHaveBeenCalled();
+    } finally {
+      await board.dispose();
+    }
+  });
+  // Hand check 2026-11-25: with the right rail CLOSED, a ticket must still open in the rail
+  // (reopening it), through every door: a new task tab, a known one, and the swap in place.
+  it("opens a ticket in the rail when the rail is closed, through every door", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const rail = () => probe.layout.state.regions.right;
+      const shown = () => probe.layout.state.surfaces[rail().activeSurfaceId ?? ""]?.params?.taskRef;
+      act(() => probe.layout.closeRegion("right"));
+      expect(rail().mode).not.toBe("open");
+      act(() => openTaskTab(probe.layout, "T-12"));
+      expect([rail().mode, shown()]).toEqual(["open", "T-12"]);
+      const first = rail().activeSurfaceId!;
+      act(() => probe.layout.closeRegion("right"));
+      act(() => openTaskTab(probe.layout, "T-12"));
+      expect([rail().mode, shown()]).toEqual(["open", "T-12"]);
+      act(() => probe.layout.collapseRegion("right"));
+      let swapped: string | null = null;
+      act(() => { swapped = openTaskTabReplacing(probe.layout, "T-13", first); });
+      expect([rail().mode, shown(), rail().activeSurfaceId]).toEqual(["open", "T-13", swapped]);
+      act(() => probe.layout.closeRegion("right"));
+      act(() => { openTaskTabReplacing(probe.layout, "T-14", swapped); });
+      expect([rail().mode, shown()]).toEqual(["open", "T-14"]);
     } finally {
       await board.dispose();
     }

@@ -2,8 +2,9 @@ import type { Extension } from "@codemirror/state";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
+import type { EditorLanguage } from "./types";
 
-export type EditorLanguage = "markdown" | "typescript" | "javascript" | "python" | "plain";
+export type { EditorLanguage };
 
 export function languageForPath(path: string): EditorLanguage {
   if (/\.(md|markdown|mdx)$/i.test(path)) return "markdown";

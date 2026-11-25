@@ -47,6 +47,9 @@ function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.length > 0) : [];
 }
 
+/** How long one dating request may take before its items count as undatable. */
+export const INBOX_TIMES_TIMEOUT_MS = 20_000;
+
 export class LaneInboxReads {
   private readonly listeners = new Set<() => void>();
   private readonly entries = new Map<string, Entry>();
@@ -206,10 +209,19 @@ export class LaneInboxReads {
     const askedUnder = this.sourceKey;
     for (const entry of batch) this.asking.add(entry.key);
     this.timeInFlight = true;
-    void this.deps.invoke<unknown>("inbox_times", {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answered = this.deps.invoke<unknown>("inbox_times", {
       expectedGatewayUrl: source.gateway, owner,
       items: batch.map(({ item }) => ({ id: item.id, ...(item.sender ? { sender: item.sender } : {}), ...(item.thread ? { thread: item.thread } : {}) })),
-    }).then((answer) => {
+    });
+    // A request that never answers is given up: the items count as undatable.
+    const bounded = Promise.race([
+      answered,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("inbox_times timed out")), INBOX_TIMES_TIMEOUT_MS);
+      }),
+    ]);
+    void bounded.then((answer) => {
       const value = (answer ?? {}) as { gatewayUrl?: unknown; times?: Record<string, unknown> };
       if (this.sourceKey !== askedUnder || value.gatewayUrl !== source.gateway) return;
       for (const { item } of batch) {
@@ -219,8 +231,15 @@ export class LaneInboxReads {
       this.timesVersion += 1;
       this.emit();
     }).catch(() => {
-      // Unanswered: asked again on the next change, never guessed.
+      // Refused or failed: these items are undatable for this run (shown with
+      // no time, never guessed), and the lane is told, so nothing waits on
+      // them forever.
+      if (this.sourceKey !== askedUnder) return;
+      for (const { item } of batch) this.times.set(this.timeKey(item.id), null);
+      this.timesVersion += 1;
+      this.emit();
     }).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
       for (const entry of batch) this.asking.delete(entry.key);
       this.timeInFlight = false;
       this.pumpTimes();

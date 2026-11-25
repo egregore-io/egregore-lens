@@ -4,7 +4,7 @@
 // viewer opened survives a restart. An unproved operator gets an inbox that
 // works for this run and stores nothing.
 import { describe, expect, it, vi } from "vitest";
-import { LaneInboxReads } from "./laneInboxReads";
+import { INBOX_TIMES_TIMEOUT_MS, LaneInboxReads } from "./laneInboxReads";
 import type { NexusSnapshot } from "./store";
 
 const A = "http://localhost:19999";
@@ -166,6 +166,35 @@ describe("lane inbox read state", () => {
     await settle();
     expect(asked).toHaveLength(3);
     expect(asked.flat()).toHaveLength(600);
+  });
+
+  it("a failed dating request marks its items undatable and tells the lane, so nothing waits on it forever", async () => {
+    const invoke = vi.fn(async (command: string) => {
+      if (command === "inbox_times") throw new Error("IPC refused");
+      return {};
+    });
+    const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
+    const listener = vi.fn();
+    reads.subscribe(listener);
+    const before = reads.timesVersion;
+    reads.resolveTimes("trisha", [{ id: "m_1", sender: "paul", thread: null }]);
+    await settle();
+    expect(reads.timeOf("m_1")).toBeNull();
+    expect(reads.timesVersion).toBeGreaterThan(before);
+    expect(listener).toHaveBeenCalled();
+  });
+
+  it("a dating request that never answers is given up after a bounded wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn((command: string) => (command === "inbox_times" ? new Promise(() => {}) : Promise.resolve({})));
+      const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
+      reads.resolveTimes("trisha", [{ id: "m_1", sender: "paul", thread: null }]);
+      await vi.advanceTimersByTimeAsync(INBOX_TIMES_TIMEOUT_MS + 10);
+      expect(reads.timeOf("m_1")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens made before the stored state arrives are kept and stored", async () => {

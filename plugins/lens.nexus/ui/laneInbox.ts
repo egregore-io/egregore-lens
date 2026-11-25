@@ -277,6 +277,11 @@ export function freshIds(items: readonly InboxItem[], reads: InboxReads | null):
   return fresh;
 }
 
+/** A Gateway bus message id ("m_…"), the only kind the Gateway can date. */
+export function isGatewayMessageId(id: string): boolean {
+  return /^m_[0-9A-Za-z]+$/.test(id);
+}
+
 /** Whether the counts can be told: the read state is known, and if its
  * anchor is not among the loaded items, every item has been dated (or found
  * undatable). Until then the tab shows no number. */
@@ -286,7 +291,9 @@ export function inboxCountsKnown(items: readonly InboxItem[], reads: InboxReads 
   if (items.some((item) => item.id === reads.anchor)) return true;
   // No items loaded yet (the lane's rows are still arriving): not known.
   const delivered = items.filter((item) => item.delivery !== "held");
-  return delivered.length > 0 && !delivered.some((item) => item.created === undefined);
+  // Only an item with a Gateway message id can be dated: one without (a key
+  // made from its turn) never waits on a time that cannot come.
+  return delivered.length > 0 && !delivered.some((item) => item.created === undefined && isGatewayMessageId(item.id));
 }
 
 /** The anchor to place at the inbox's first sight: the newest item it has. */

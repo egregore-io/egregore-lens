@@ -60,7 +60,7 @@ import {
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
-import { anchorFor, inboxItemsFromRows, type InboxItem } from "../laneInbox";
+import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
 
 /** How long a lane's rows must stay unchanged before the inbox's first sight
  * places its anchor (a live lane replays its history when it attaches). */
@@ -941,7 +941,7 @@ export function makeConversation(
     useEffect(() => {
       // Dated after the read state is in: the count comes first.
       if (mode !== "session" || !displayTarget || inboxReads === null) return;
-      const undated = inboxItems.filter((item) => item.created === undefined && /^m_/.test(item.id));
+      const undated = inboxItems.filter((item) => item.created === undefined && isGatewayMessageId(item.id));
       if (undated.length) {
         ui.inbox.resolveTimes(displayTarget, undated.map((item) => ({ id: item.id, sender: item.from, thread: item.thread })));
       }

@@ -287,6 +287,10 @@ describe("counts and read state", () => {
     expect(inboxCountsKnown(list, { ...reads, anchor: null })).toBe(true);
     // The lane's rows not loaded yet: not "nothing new", not known.
     expect(inboxCountsKnown([], reads)).toBe(false);
+    // Review of 3530d068: an item without a Gateway id (a key made from its
+    // turn) can never be dated; it must not hold the count unknown forever.
+    const synthetic = list.map((item, index) => ({ ...item, id: `r1#${index}`, created: undefined }));
+    expect(inboxCountsKnown(synthetic, reads)).toBe(true);
   });
 
   it("the anchor placed at first sight is the newest delivered item", () => {

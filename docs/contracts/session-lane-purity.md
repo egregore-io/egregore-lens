@@ -35,12 +35,15 @@ tool chip, instead we put it in something like an inbox". This supersedes
   merely mentions a tag (prose, a code block, a quote, the agent's own text),
   is not one and stays whole as written. One classification
   (`sessionDelivery`) feeds both the conversation and the inbox. A delivered
-  turn is no longer drawn as a D5 signal tile. Its items move to
-  the lane inbox, and the conversation keeps one thin TRACE row where they
-  arrived (the plugin render kind `nexus_inbox_trace`; deliveries with
-  nothing between them share one trace). Text typed after a paste stays the
-  person's own row. The transcript's messages keep the turn as it came; only
-  its drawing changes.
+  turn is no longer drawn as a D5 signal tile, nor as any row: no pill,
+  icon or line in the conversation (Earl, 2026-11-25). Where it arrived is
+  a quiet mark in the gutter right of the conversation column, level with
+  the message row that follows it (the sender's 14 px avatar, a tiny count
+  when more than one): an overlay of the inbox that adds no height to the
+  rows, hidden when the gutter has no room; hover peeks inside the gutter,
+  click opens the inbox at that item, and the inbox item can show its place
+  in the conversation (a brief mark). Text typed after a paste stays the
+  person's own row. The transcript's messages keep the turn as it came.
 - The inbox floats over the conversation as an OVERLAY (the chat panel's
   `overlays` slot), never lane chrome and never a composer add-on, so I2
   stands: `addOns.custom` stays empty. It takes no width, never covers the
@@ -64,11 +67,12 @@ tool chip, instead we put it in something like an inbox". This supersedes
 
 Pins: /home/user/Projects/egregore-project/egregore-lens-inbox/plugins/lens.nexus/ui/laneInbox.test.ts
 (classification, counts, read state, held and failed),
-laneInboxTrace.test.tsx (a delivery no longer renders in the conversation;
-the trace), LaneInbox.test.tsx (tab, peek, panel, focus, narrow),
+laneInboxLandings.test.ts (a delivery draws no row; where it arrived),
+LaneInbox.test.tsx (tab, peek, panel, focus, narrow, the gutter mark),
 laneInboxReads.test.ts and lens_nexus_plugin/tests/test_lane_inbox_read_marks.py
 (persistence), tests/browser/lane-inbox.mjs (Chromium: nothing overlaps the
-composer or the scroll bar at narrow and wide lane widths).
+composer or the scroll bar at narrow and wide lane widths; marks sit in the
+gutter and add no height; the failed-delivery dot; a folded builder's report).
 
 ## 0. Decision — what owns this seam
 

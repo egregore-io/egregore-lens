@@ -1,0 +1,50 @@
+// Where a Nexus delivery arrived (T-248). A delivery draws no row in an
+// agent's conversation; the contract build records the drawn message row it
+// arrived at, for the inbox's quiet gutter mark and its "show in
+// conversation".
+import { describe, expect, it } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
+
+const ME = "s_trisha";
+const dm = (id: string) => `<nexus from="paul" kind="agent" scope="dm" id="${id}" target="dm:${ME}">hi</nexus>`;
+const row = (key: string, body: string, extra: Partial<NexusConversationRow> = {}): NexusConversationRow =>
+  ({ key, author: "Earl Tan", authorKind: "human", sessionId: ME, mine: true, when: 1, body, ...extra });
+const said = (key: string) => row(key, "I am on it.", { mine: false, author: "trisha", authorKind: "claude" });
+const tool = (key: string) => row(key, "", { mine: false, author: "trisha", authorKind: "claude", tool: { id: key, name: "Bash", status: "done", args: "{}", result: "" } });
+
+function landings(rows: NexusConversationRow[]) {
+  const found = new Map<string, string>();
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl Tan",
+    rows, inFlight: false, onSubmit: async () => {}, landings: found,
+  });
+  return { found, drawn: contract.core.transcript.rows.map((candidate) => candidate.id) };
+}
+
+describe("where a delivery arrived", () => {
+  it("draws nothing for the delivery and lands it on the next message row (past a tool group)", () => {
+    const { found, drawn } = landings([said("a"), row("d1", dm("m_1")), row("d2", dm("m_2")), tool("t1"), said("b")]);
+    expect(drawn).not.toContain("d1");
+    expect(drawn).not.toContain("d2");
+    expect(found.get("d1")).toBe("b");
+    expect(found.get("d2")).toBe("b");
+  });
+
+  it("at the end of the lane, lands on the last message row before it", () => {
+    expect(landings([said("a"), tool("t1"), row("d1", dm("m_1"))]).found.get("d1")).toBe("a");
+  });
+
+  it("with the person's own text after it, lands on that text", () => {
+    expect(landings([row("d1", `${dm("m_1")}\ncan you look?`), said("b")]).found.get("d1")).toBe("d1:typed");
+  });
+
+  it("only in an agent's session lane", () => {
+    const found = new Map<string, string>();
+    buildNexusChatContract({
+      chatPlane: createChatPlaneContract(), mode: "thread", target: "Nexus", operatorName: "Earl Tan",
+      rows: [row("d1", dm("m_1"))], inFlight: false, onSubmit: async () => {}, landings: found,
+    });
+    expect(found.size).toBe(0);
+  });
+});

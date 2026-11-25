@@ -11,7 +11,6 @@ import { quoteFromRow } from "@/ui/features/chat/quotes/chatQuotes";
 import { buildNexusChatContract } from "./chatContract";
 import plugin from "./index";
 import { rowInboxItems } from "./laneInbox";
-import { NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 import type { PluginContext } from "./plugin-api";
 import type { ConversationMode } from "./runtime";
 
@@ -110,8 +109,7 @@ describe("Action Board decision discussion messages", () => {
       mode: "session", target: "pat", chatPlane: createChatPlaneContract(), operatorName: "User",
       rows: [row], inFlight: false, onSubmit: async () => {},
     });
-    expect(chat.core.transcript.rows.map((candidate) => candidate.kind === "message" ? candidate.renderKind : candidate.kind))
-      .toEqual([NEXUS_INBOX_TRACE_KIND]);
+    expect(chat.core.transcript.rows).toEqual([]);
   });
 
   it("quotes a decision comment from its comment thread, as a task's", () => {

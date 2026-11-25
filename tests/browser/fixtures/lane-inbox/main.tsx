@@ -16,11 +16,9 @@ import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRender
 import { buildNexusChatContract, type NexusConversationRow } from "../../../../plugins/lens.nexus/ui/chatContract";
 import { inboxItemsFromRows, type InboxReads } from "../../../../plugins/lens.nexus/ui/laneInbox";
 import { LaneInbox, useLaneInboxState } from "../../../../plugins/lens.nexus/ui/LaneInbox";
-import { InboxTraceTurn, LaneInboxContext, NEXUS_INBOX_TRACE_KIND } from "../../../../plugins/lens.nexus/ui/laneInboxTrace";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "../../../../plugins/lens.nexus/ui/harnessNotice";
 import { QUEUED_AGENT_MESSAGE_TURN } from "../../../../plugins/lens.nexus/ui/pastedContentFixtures";
 
-registerChatRowRenderer(NEXUS_INBOX_TRACE_KIND, InboxTraceTurn);
 registerChatRowRenderer(NEXUS_HARNESS_NOTICE_KIND, HarnessNoticeTurn);
 
 const query = new URLSearchParams(window.location.search);
@@ -69,15 +67,15 @@ const READS: InboxReads = { since: at(45), read: new Set(), dismissed: new Set()
 function Lane() {
   // Dated as the Gateway would date them (here: the fixture rows' times).
   const items = useMemo(() => inboxItemsFromRows(rows).map((item) => ({ ...item, created: item.when })), []);
-  const inbox = useLaneInboxState(items);
+  const inbox = useLaneInboxState();
   const [reads, setReads] = useState(READS);
+  const landings = useMemo(() => new Map<string, string>(), []);
   const contract = useMemo(() => buildNexusChatContract({
     chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl Tan",
-    rows, inFlight: false, onSubmit: async () => {},
-  }), []);
+    rows, inFlight: false, onSubmit: async () => {}, landings,
+  }), [landings]);
   return (
     <div className="nx-main" data-testid="lane" style={{ width, height: 780, position: "relative", border: "1px solid #222" }}>
-      <LaneInboxContext.Provider value={inbox.controller}>
         <ChatPanel
           contract={contract}
           surfaceId="lane-inbox-fixture"
@@ -95,11 +93,11 @@ function Lane() {
               onOpen={() => undefined}
               onOpenLane={() => undefined}
               now={() => at(62)}
+              landings={landings}
             />
           }
           composer={<Composer />}
         />
-      </LaneInboxContext.Provider>
     </div>
   );
 }

@@ -8,7 +8,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaneInbox, useLaneInboxState } from "./LaneInbox";
 import type { InboxItem, InboxReads } from "./laneInbox";
-import { InboxTraceTurn, LaneInboxContext } from "./laneInboxTrace";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
@@ -53,18 +52,19 @@ type HarnessProps = {
   reads?: InboxReads | null;
   width?: number;
   children?: ReactNode;
+  landings?: ReadonlyMap<string, string>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  handlers?: Partial<Record<"onRead" | "onDismiss" | "onReply" | "onOpen" | "onOpenLane", (...args: any[]) => void>>;
+  handlers?: Partial<Record<"onRead" | "onDismiss" | "onReply" | "onOpen" | "onOpenLane" | "onShow", (...args: any[]) => void>>;
 };
 
-function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: HarnessProps) {
-  const { state, setState, controller } = useLaneInboxState(items);
+function Harness({ items = ITEMS, reads = READS, children, handlers = {}, landings }: HarnessProps) {
+  const { state, setState } = useLaneInboxState();
   const [current, setCurrent] = useState(reads);
   useEffect(() => setCurrent(reads), [reads]);
   return (
     <div className="lens-chat-shell-root" data-testid="shell">
       <div className="lens-chat-shell-occlusion-top" />
-      <LaneInboxContext.Provider value={controller}>
+      <>
         {children}
         <textarea aria-label="Prompt" />
         <input aria-label="Field" />
@@ -84,9 +84,11 @@ function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: Harn
           onReply={handlers.onReply ?? vi.fn()}
           onOpen={handlers.onOpen ?? vi.fn()}
           onOpenLane={handlers.onOpenLane ?? vi.fn()}
+          landings={landings}
+          onShowInConversation={handlers.onShow}
           now={() => T0 + 62 * minute}
         />
-      </LaneInboxContext.Provider>
+      </>
       <div className="lens-chat-shell-bottom-chrome"><div className="lens-chat-shell-bottom-chrome-inner"><textarea aria-label="Composer" /></div></div>
     </div>
   );
@@ -96,6 +98,9 @@ let width = 900;
 beforeEach(() => {
   width = 900;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains("fake-row")) {
+      return { x: 100, y: 300, top: 300, left: 100, right: 600, bottom: 340, width: 500, height: 40, toJSON: () => ({}) } as DOMRect;
+    }
     const isShell = this.classList.contains("lens-chat-shell-root");
     return { x: 0, y: 0, top: 0, left: 0, bottom: isShell ? 800 : 0, right: isShell ? width : 0,
       width: isShell ? width : 0, height: isShell ? 800 : 0, toJSON: () => ({}) } as DOMRect;
@@ -390,23 +395,57 @@ describe("a narrow lane", () => {
   });
 });
 
-describe("a trace in the conversation", () => {
-  it("opens the inbox on exactly its items, outlined first", () => {
-    const when = T0 + 55 * minute;
-    const items = ITEMS.map((item) => (item.id === "m_neon" ? { ...item, created: when } : item));
-    render(
-      <Harness items={items}>
-        <InboxTraceTurn role="system" content="" timestamp={when}
-          metadata={{ laneOwner: "trisha", inboxTrace: { when, items: [
-            { id: "m_neon", from: "neon", category: "message" }, { id: "m_bob2", from: "Bob", category: "message" },
-          ] } }} />
-      </Harness>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /trisha received 2 messages here/ }));
-    const group = screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector(".nx-inbox-group[data-tone='highlight']")!;
-    expect([...group.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"))).toEqual(["m_neon", "m_bob2"]);
-    expect(group.textContent).toMatch(/trisha received these at/);
+describe("the quiet mark beside the conversation", () => {
+  // A drawn message row (its marker has no box; its child is measured).
+  function Row() {
+    return <div className="lens-chat-row" data-chat-row-id="row_b"><div className="fake-row">I am on it.</div></div>;
+  }
+  const landings = new Map([["r_m_neon", "row_b"], ["r_m_bob2", "row_b"]]);
+
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+      return (this.classList.contains("fake-row") ? [{}] : []) as unknown as DOMRectList;
+    });
+  });
+
+  it("sits in the gutter right of the row it arrived at, adds no row, and shows a tiny count for more than one", () => {
+    render(<Harness landings={landings}><Row /></Harness>);
+    const mark = screen.getByTestId("nexus-inbox-mark");
+    expect(mark.getAttribute("aria-label")).toBe("trisha received 2 messages here. Open in the inbox.");
+    expect(parseFloat(mark.style.left)).toBeGreaterThanOrEqual(600);
+    expect(parseFloat(mark.style.left)).toBeLessThan(900 - 12);
+    expect(parseFloat(mark.style.top)).toBeGreaterThanOrEqual(300);
+    expect(mark.querySelector(".nx-inbox-mark-n")!.textContent).toBe("2");
+    expect(mark.textContent).not.toMatch(/PM|AM/);
+    // An overlay of the inbox, never a conversation row.
+    expect(mark.closest("[data-chat-row-id]")).toBeNull();
+  });
+
+  it("hover peeks inside the gutter, never over the text beside it; a click opens the inbox at that item", () => {
+    render(<Harness landings={landings}><Row /></Harness>);
+    const mark = screen.getByTestId("nexus-inbox-mark");
+    fireEvent.mouseEnter(mark);
+    const peek = screen.getByRole("tooltip");
+    expect(parseFloat(peek.style.left)).toBeGreaterThanOrEqual(600);
+    expect(parseFloat(peek.style.left) + parseFloat(peek.style.width)).toBeLessThanOrEqual(900 - 12);
+    expect(peek.textContent).toContain("neon");
+    expect(peek.textContent).toContain("Never received the review request");
+    fireEvent.click(mark);
     expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");
-    expect(screen.getByTestId("nexus-inbox-trace").dataset.on).toBe("true");
+  });
+
+  it("is hidden in a lane with no gutter for it", () => {
+    width = 610;
+    render(<Harness landings={landings}><Row /></Harness>);
+    expect(screen.queryByTestId("nexus-inbox-mark")).toBeNull();
+  });
+
+  it("the selected item can show where it arrived in the conversation", () => {
+    const onShow = vi.fn();
+    render(<Harness landings={landings} handlers={{ onShow }}><Row /></Harness>);
+    fireEvent.click(tab());
+    fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_neon']")!);
+    fireEvent.click(screen.getByRole("button", { name: "Show in conversation" }));
+    expect(onShow).toHaveBeenCalledWith(expect.objectContaining({ id: "m_neon" }));
   });
 });

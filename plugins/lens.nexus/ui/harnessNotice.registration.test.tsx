@@ -11,7 +11,6 @@ import {
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import plugin from "./index";
 import { rowInboxItems } from "./laneInbox";
-import { NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
 import type { PluginContext } from "./plugin-api";
 
@@ -156,8 +155,8 @@ describe("Action Board discussion messages", () => {
       inFlight: false, onSubmit: async () => {},
     });
     const rows = chat.core.transcript.rows.filter((candidate) => candidate.kind === "message");
-    expect(rows.map((candidate) => candidate.renderKind ?? null)).toEqual([NEXUS_INBOX_TRACE_KIND, null]);
-    const typed = rows[1]!;
+    expect(rows.map((candidate) => candidate.renderKind ?? null)).toEqual([null]);
+    const typed = rows[0]!;
     const { container } = render(<ChatTurn role={typed.role} content={typed.content} metadata={typed.metadata} timestamp={1} onEdit={async () => {}} />);
     expect(await screen.findByText("After the comment")).toBeTruthy();
     expect(container.textContent).not.toMatch(/message-thread|payload|python3|lens_thread|<\/nexus>/);

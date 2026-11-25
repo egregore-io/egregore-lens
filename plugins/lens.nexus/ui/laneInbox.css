@@ -695,88 +695,76 @@
   height: 80%;
 }
 
-/* -- the trace in the conversation ------------------------------------------ */
-.nx-inbox-trace {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--lens-space-3);
-  width: 100%;
-  color: var(--lens-text-muted);
-}
-.nx-inbox-trace-line {
-  flex: 1;
-  height: var(--lens-border-width);
-  background: var(--lens-border-default);
-}
-.nx-inbox-trace-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lens-space-2);
-  height: var(--lens-space-6);
-  padding: 0 var(--lens-space-2);
-  border: var(--lens-border-width) solid transparent;
-  border-radius: var(--lens-radius-full);
-  background: none;
-  font: var(--lens-text-micro) var(--lens-font-mono);
-  color: var(--lens-text-muted);
-  cursor: pointer;
-}
-.nx-inbox-trace-chip:hover,
-.nx-inbox-trace[data-on="true"] .nx-inbox-trace-chip {
-  border-color: var(--lens-border-focus);
-  background: var(--lens-bg-tertiary);
-  color: var(--lens-text-primary);
-}
-.nx-inbox-trace-glyph {
-  width: var(--lens-space-3);
-  height: var(--lens-space-3);
-}
-.nx-inbox-trace-avatars {
-  display: inline-flex;
-}
-.nx-inbox-trace-avatar.nx-identicon {
-  width: var(--lens-space-4);
-  height: var(--lens-space-4);
-  border-radius: var(--lens-radius-xs);
-  box-shadow: 0 0 0 1.5px var(--lens-bg-primary);
-}
-.nx-inbox-trace-avatars .nx-identicon + .nx-identicon {
-  margin-left: calc(var(--lens-space-1) * -0.75);
-}
-.nx-inbox-trace-count {
-  font-weight: 600;
-  color: var(--lens-text-secondary);
-}
-.nx-inbox-trace-tip {
+/* -- the quiet marks beside the conversation -------------------------------- */
+/* In the gutter right of the conversation column, level with the row where
+   deliveries arrived: an overlay, so it adds nothing to the row flow. */
+.nx-inbox-mark {
   position: absolute;
-  top: calc(var(--lens-space-6) + var(--lens-space-1));
-  left: 50%;
-  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--lens-space-1) * 0.5);
+  height: 0.875rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+}
+.nx-inbox-mark:hover,
+.nx-inbox-mark:focus-visible {
+  opacity: 1;
+}
+.nx-inbox-mark:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--lens-radius-xs);
+}
+.nx-inbox-mark-avatar.nx-identicon {
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: var(--lens-radius-xs);
+}
+.nx-inbox-mark-n {
+  font: 600 calc(var(--lens-text-micro) * 0.85) / 1 var(--lens-font-mono);
+  color: var(--lens-text-muted);
+}
+.nx-inbox-mark-peek {
+  position: absolute;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: var(--lens-space-1);
-  padding: var(--lens-space-2) var(--lens-space-3);
+  padding: var(--lens-space-2);
   border: var(--lens-border-width) solid var(--lens-border-strong);
   border-radius: var(--lens-radius-lg);
   background: var(--lens-bg-tertiary);
   box-shadow: var(--lens-shadow-popover);
-  font: var(--lens-text-micro) var(--lens-font-ui);
+  font-size: var(--lens-text-micro);
   color: var(--lens-text-secondary);
-  transform: translateX(-50%);
-  white-space: nowrap;
   pointer-events: none;
 }
-.nx-inbox-trace-tip-who {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--lens-space-3);
-  font-family: var(--lens-font-mono);
+.nx-inbox-mark-peek-head {
   color: var(--lens-text-muted);
 }
-.nx-inbox-trace-tip-sender {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lens-space-1);
+.nx-inbox-mark-peek-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--lens-space-1);
+  min-width: 0;
+}
+.nx-inbox-mark-peek-who {
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--lens-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nx-inbox-mark-peek-snip {
+  flex-basis: 100%;
+  overflow: hidden;
+  color: var(--lens-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

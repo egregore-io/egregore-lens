@@ -1,0 +1,427 @@
+// @vitest-environment jsdom
+/**
+ * The ONE surface frame (docs/contracts/surface-frame.md): the general header
+ * is the same in every placement by policy, hidden at rest and shown on hover
+ * or keyboard focus; the individual items a surface declares render in every
+ * placement; a popped-out surface closes back to where it came from; no dock
+ * control exists; the left rail is not framed.
+ *
+ * jsdom cannot compute :hover, so the reveal rules are pinned on the shipped
+ * stylesheet; tests/browser/surface-frame-layout.mjs proves them in Chromium.
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import postcss, { type Rule } from "postcss";
+import { useMemo } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { LayoutPort } from "@/ports";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  floatSurface,
+  openSurface,
+  restoreRegion,
+  splitSurface,
+  type WorkbenchLayoutState,
+} from "@/ui/workbench/protocol";
+import { DEFAULT_HEADER_CHROME, buildChromeContract } from "@/ui/workbench/contracts";
+import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
+import { MaximizedSurfaceLayer } from "@/ui/workbench/layout/MaximizedSurfaceLayer";
+import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
+import { RailRegion } from "@/ui/workbench/layout/RailRegion";
+import { SurfaceFrame } from "../SurfaceFrame";
+import { SurfaceFrameHeaderSeat } from "../SurfaceFrameHeaderSeat";
+import {
+  resetSurfaceHeadersForTest,
+  useSurfaceHeader,
+  type SurfaceHeaderDeclaration,
+} from "../surfaceHeader";
+
+afterEach(() => {
+  cleanup();
+  resetSurfaceHeadersForTest();
+});
+
+function mockPort(state: WorkbenchLayoutState): LayoutPort {
+  const noop = () => {};
+  return {
+    state,
+    focusSurface: vi.fn(),
+    restoreLayout: noop,
+    openSurface: () => "",
+    updateSurfaceParams: noop,
+    convertSurface: () => "",
+    replaceRegionSurface: () => "",
+    splitSurface: vi.fn(() => ""),
+    closeSurface: vi.fn(),
+    moveSurface: vi.fn(),
+    resizeSplit: noop,
+    maximizeSurface: vi.fn(),
+    restoreMaximizedSurface: vi.fn(),
+    openRegion: noop,
+    closeRegion: noop,
+    cleanTransientRegions: noop,
+    collapseRegion: noop,
+    restoreRegion: noop,
+    resizeRegion: noop,
+    floatSurface: vi.fn(),
+    focusFloatingSurface: noop,
+    moveFloatingOverlay: noop,
+    closeFloatingSurface: vi.fn(),
+    dockFloatingSurface: vi.fn(),
+    openNativeSurfaceWindow: vi.fn(async () => {}),
+  };
+}
+
+const renderContext = (regionId: "main" | "right") => ({
+  frame: "tile" as const,
+  header: DEFAULT_HEADER_CHROME,
+  regionId,
+  safeAreaClassName: "",
+});
+
+/** A surface that declares its own items through the API. */
+function DeclaringSurface({ id }: { id: string }) {
+  const decl = useMemo<SurfaceHeaderDeclaration>(
+    () => ({
+      identity: { title: `Declared ${id}` },
+      items: [
+        { id: "state", label: "working", state: "2m", tone: "positive" },
+        { id: "edit", label: "Edit", kind: "tool", display: "icon", onSelect: () => {} },
+      ],
+      link: `link-${id}`,
+    }),
+    [id],
+  );
+  useSurfaceHeader(decl);
+  return <div data-body={id}>body {id}</div>;
+}
+
+function layoutWith(): { state: WorkbenchLayoutState; ids: ReturnType<typeof createIdFactory> } {
+  const ids = createIdFactory();
+  return { state: createDefaultLayout(ids), ids };
+}
+
+function general(row: HTMLElement) {
+  return row.querySelector<HTMLElement>("[data-frame-general]");
+}
+
+function generalLabels(row: HTMLElement): string[] {
+  const zone = general(row);
+  return zone ? [...zone.querySelectorAll("button")].map((b) => b.getAttribute("data-frame-action") ?? "") : [];
+}
+
+describe("the general header: same controls in every placement, by policy", () => {
+  it("a split pane in main draws its own row: expand, more, close", () => {
+    const { ids } = layoutWith();
+    let { state } = layoutWith();
+    state = splitSurface(state, state.activeSurfaceId, "row", { kind: "chat", sessionId: "s2", title: "Second" }, ids).state;
+    const port = mockPort(state);
+    render(
+      <TiledRegion
+        renderContext={renderContext("main")}
+        node={state.regions.main.tree!}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+        activeSurfaceId={state.activeSurfaceId}
+      />,
+    );
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-surface-frame-row="split"]')];
+    expect(rows).toHaveLength(2);
+    // The root chat is locked (close greyed in the menu, not drawn); its copy closes.
+    expect(rows.map(generalLabels)).toEqual([["expand", "more"], ["expand", "more", "close"]]);
+  });
+
+  it("alone in main, the tile draws no row: the app header seat draws it", () => {
+    const { state } = layoutWith();
+    const port = mockPort(state);
+    const { container } = render(
+      <TiledRegion
+        renderContext={renderContext("main")}
+        node={state.regions.main.tree!}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+        activeSurfaceId={state.activeSurfaceId}
+      />,
+    );
+    expect(container.querySelector("[data-surface-frame-row]")).toBeNull();
+    expect(container.querySelector('[data-frame-seat="header"]')).not.toBeNull();
+    const surface = state.surfaces[state.activeSurfaceId]!;
+    render(<SurfaceFrameHeaderSeat surface={surface} port={port} />);
+    const seat = document.querySelector<HTMLElement>('[data-seat="header"]')!;
+    expect(seat.dataset.surfaceFrameRow).toBe("main");
+    // The main lane is locked: close is not drawn; the menu greys it.
+    expect(generalLabels(seat)).toEqual(["expand", "more"]);
+  });
+
+  it("a right-rail tab draws pop out, expand, more, close", () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+    state = restoreRegion(state, "right", ids);
+    const port = mockPort(state);
+    render(
+      <TiledRegion
+        renderContext={renderContext("right")}
+        node={state.regions.right.tree!}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+        activeSurfaceId={state.regions.right.activeSurfaceId}
+      />,
+    );
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="rail"]')!;
+    expect(generalLabels(row)).toEqual(["pop-out", "expand", "more", "close"]);
+  });
+
+  it("expanded, the same frame offers Restore", () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+    state = restoreRegion(state, "right", ids);
+    const filesId = state.regions.right.activeSurfaceId!;
+    state = { ...state, maximized: { surfaceId: filesId, regionId: "right", restore: null } as never };
+    const port = mockPort(state);
+    render(<MaximizedSurfaceLayer port={port} renderSurface={(s) => <DeclaringSurface id={s.id} />} />);
+    const restore = screen.getByRole("button", { name: "Restore" });
+    fireEvent.click(restore);
+    expect(port.restoreMaximizedSurface).toHaveBeenCalled();
+  });
+
+  it("popped out: only close, and closing (or Esc) puts it back where it came from", () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+    state = restoreRegion(state, "right", ids);
+    const filesId = state.regions.right.activeSurfaceId!;
+    state = floatSurface(state, filesId, ids);
+    const overlay = state.floating[0]!;
+    const port = mockPort(state);
+    render(
+      <FloatingSurfaceLayer
+        chrome={buildChromeContract({ layout: state })}
+        port={port}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />}
+      />,
+    );
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
+    expect(generalLabels(row)).toEqual(["close"]);
+    expect(row.dataset.generalVisible).toBe("true");
+    fireEvent.click(within(row).getByRole("button", { name: /close/i }));
+    expect(port.dockFloatingSurface).toHaveBeenCalledWith(overlay.id, "right");
+    fireEvent.keyDown(screen.getByText(`body ${filesId}`), { key: "Escape" });
+    expect(port.dockFloatingSurface).toHaveBeenCalledTimes(2);
+    expect(port.closeFloatingSurface).not.toHaveBeenCalled();
+  });
+
+  it("its own window: identity and items, no general controls", () => {
+    render(
+      <SurfaceFrame frameKey="w1" placement="window" title="T-156" policy={() => ({ placement: "window", title: "T-156", handlers: {} })}>
+        <DeclaringSurface id="w1" />
+      </SurfaceFrame>,
+    );
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="window"]')!;
+    expect(general(row)).toBeNull();
+    expect(within(row).getByText("Declared w1")).toBeTruthy();
+  });
+
+  it("no control anywhere is a dock", () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+    state = restoreRegion(state, "right", ids);
+    const port = mockPort(state);
+    render(
+      <>
+        <TiledRegion
+          renderContext={renderContext("right")}
+          node={state.regions.right.tree!}
+          port={port}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />}
+          activeSurfaceId={state.regions.right.activeSurfaceId}
+        />
+        <FloatingSurfaceLayer
+          chrome={buildChromeContract({ layout: floatSurface(state, state.regions.right.activeSurfaceId!, ids) })}
+          port={mockPort(floatSurface(state, state.regions.right.activeSurfaceId!, ids))}
+          renderSurface={(s) => <DeclaringSurface id={`${s.id}-float`} />}
+        />
+      </>,
+    );
+    for (const button of document.querySelectorAll("button")) {
+      expect(`${button.getAttribute("aria-label") ?? ""} ${button.title}`).not.toMatch(/dock/i);
+    }
+  });
+});
+
+describe("the individual part: declared items render in every placement", () => {
+  it("in a split pane, a rail tab, an overlay and a window", () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+    state = restoreRegion(state, "right", ids);
+    const railId = state.regions.right.activeSurfaceId!;
+    let split = splitSurface(state, state.regions.main.activeSurfaceId!, "row", { kind: "chat", sessionId: "s2", title: "Second" }, ids).state;
+    const floated = floatSurface(split, railId, ids);
+    render(
+      <>
+        <TiledRegion renderContext={renderContext("main")} node={split.regions.main.tree!} port={mockPort(split)}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={split.activeSurfaceId} />
+        <TiledRegion renderContext={renderContext("right")} node={state.regions.right.tree!} port={mockPort(state)}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={railId} />
+        <FloatingSurfaceLayer chrome={buildChromeContract({ layout: floated })} port={mockPort(floated)}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />} />
+        <SurfaceFrame frameKey="win" placement="window" title="Win" policy={() => ({ placement: "window", title: "Win", handlers: {} })}>
+          <DeclaringSurface id="win" />
+        </SurfaceFrame>
+      </>,
+    );
+    split = split;
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-surface-frame-row]")];
+    const placements = new Set(rows.map((row) => row.dataset.surfaceFrameRow));
+    expect(placements).toEqual(new Set(["split", "rail", "overlay", "window"]));
+    for (const row of rows) {
+      const state = row.querySelector<HTMLElement>('[data-frame-item="state"]');
+      expect(state, row.dataset.surfaceFrameRow).not.toBeNull();
+      expect(state!.textContent).toContain("working");
+      expect(row.querySelector('[data-frame-item="edit"][data-kind="tool"]')).not.toBeNull();
+      expect(row.querySelector("[data-frame-title]")!.textContent).toMatch(/^Declared /);
+    }
+  });
+
+  it("the app header seat draws the same declaration as the tile would", () => {
+    const { state } = layoutWith();
+    const port = mockPort(state);
+    const surface = state.surfaces[state.activeSurfaceId]!;
+    render(
+      <>
+        <TiledRegion renderContext={renderContext("main")} node={state.regions.main.tree!} port={port}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={state.activeSurfaceId} />
+        <SurfaceFrameHeaderSeat surface={surface} port={port} identityFallback={<span>fallback</span>} />
+      </>,
+    );
+    const seat = document.querySelector<HTMLElement>('[data-seat="header"]')!;
+    expect(within(seat).getByText(`Declared ${surface.id}`)).toBeTruthy();
+    expect(within(seat).queryByText("fallback")).toBeNull();
+    expect(seat.querySelector('[data-frame-item="state"]')).not.toBeNull();
+  });
+
+  it("without a declaration the seat keeps the existing title seat and right-zone controls", () => {
+    const { state } = layoutWith();
+    const surface = state.surfaces[state.activeSurfaceId]!;
+    render(
+      <SurfaceFrameHeaderSeat surface={surface} port={mockPort(state)}
+        identityFallback={<span>legacy title</span>} extraTools={<span>legacy controls</span>} />,
+    );
+    expect(screen.getByText("legacy title")).toBeTruthy();
+    expect(screen.getByText("legacy controls")).toBeTruthy();
+  });
+});
+
+describe("keyboard reachability", () => {
+  it("general controls are real buttons with names, and the menu lists every key", async () => {
+    const ids = createIdFactory();
+    let state = createDefaultLayout(ids);
+    state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
+    state = restoreRegion(state, "right", ids);
+    render(
+      <TiledRegion renderContext={renderContext("right")} node={state.regions.right.tree!} port={mockPort(state)}
+        renderSurface={(s) => <DeclaringSurface id={s.id} />} activeSurfaceId={state.regions.right.activeSurfaceId} />,
+    );
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="rail"]')!;
+    for (const button of general(row)!.querySelectorAll("button")) {
+      expect(button.tabIndex).not.toBe(-1);
+      expect(button.getAttribute("aria-label")).toBeTruthy();
+    }
+    expect(within(row).getByRole("button", { name: "Expand" }).title).toContain("Ctrl+K Ctrl+M");
+    const more = within(row).getByRole("button", { name: /^More for/ });
+    fireEvent.keyDown(more, { key: "Enter" });
+    const menu = await screen.findByRole("menu");
+    const text = menu.textContent ?? "";
+    for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K T", "Ctrl+K F", "Ctrl+K O", "Ctrl+K L", "Ctrl+W"]) {
+      expect(text, key).toContain(key);
+    }
+    expect(text).toMatch(/in the right rail/i);
+    expect(text).not.toMatch(/dock/i);
+  });
+});
+
+describe("the left rail is not framed", () => {
+  it("rail panes render with no frame row and no general controls", () => {
+    const { container } = render(
+      <RailRegion
+        contract={{
+          id: "left-rail",
+          chrome: { safeAreaClassName: "", controls: "none", region: { styleVars: {} } },
+          composition: { kind: "single", pane: { id: "projects", contributionId: "projects" }, paneChrome: "none" },
+        } as never}
+        renderPane={() => <div>left rail</div>}
+      />,
+    );
+    expect(container.textContent).toContain("left rail");
+    expect(container.querySelector("[data-surface-frame-row]")).toBeNull();
+    expect(container.querySelector("[data-frame-general]")).toBeNull();
+  });
+});
+
+// --- The stylesheet: hidden at rest, shown on hover or keyboard focus -------
+
+const css = readFileSync(resolve(__dirname, "../surfaceFrame.css"), "utf8");
+const root = postcss.parse(css);
+type FoundRule = { selectors: string[]; decls: Map<string, string>; media: string | null };
+function rules(): FoundRule[] {
+  const found: FoundRule[] = [];
+  root.walkRules((rule: Rule) => {
+    const parent = rule.parent as { type?: string; name?: string; params?: string } | undefined;
+    const media = parent?.type === "atrule" && parent.name === "media" ? String(parent.params) : null;
+    const decls = new Map<string, string>();
+    rule.walkDecls((decl) => void decls.set(decl.prop, decl.value));
+    found.push({ selectors: rule.selectors.map((s) => s.replace(/\s+/g, " ").trim()), decls, media });
+  });
+  return found;
+}
+const GENERAL = ".lens-surface-frame-general";
+const reveal = (media: RegExp | null = null) =>
+  rules()
+    .filter((r) => (media ? r.media !== null && media.test(r.media) : r.media === null))
+    .filter((r) => r.decls.get("opacity") === "1")
+    .flatMap((r) => r.selectors)
+    .filter((s) => s.includes(GENERAL));
+
+describe("general controls: hidden at rest, shown on hover or keyboard focus", () => {
+  it("transparent at rest, fading in about 120ms, keeping their space (opacity only)", () => {
+    const base = rules().find((r) => r.media === null && r.selectors.includes(GENERAL))!;
+    expect(base.decls.get("opacity")).toBe("0");
+    const fade = [...base.decls.entries()].find(([prop]) => prop.startsWith("trans"))?.[1] ?? "";
+    expect(fade).toMatch(/opacity\s+120ms/);
+    for (const r of rules()) {
+      if (!r.selectors.some((s) => s.endsWith(GENERAL))) continue;
+      expect(r.decls.get("display") ?? "").not.toBe("none");
+      expect(r.decls.get("visibility")).toBeUndefined();
+    }
+  });
+
+  it("revealed on hover over the pane or the row, and on keyboard focus inside the row", () => {
+    const selectors = reveal();
+    expect(selectors).toContain(".lens-surface-frame:hover > .lens-surface-frame-row > .lens-surface-frame-general");
+    expect(selectors).toContain(".lens-surface-frame-row:hover > .lens-surface-frame-general");
+    expect(selectors).toContain(".lens-surface-frame-row:has(:focus-visible) > .lens-surface-frame-general");
+    expect(selectors).toContain('.lens-surface-frame-general[data-menu-open="true"]');
+    // The seat in the app header follows the main pane's hover.
+    expect(selectors).toContain('.lens-surface-frame-row[data-pane-hover="true"] > .lens-surface-frame-general');
+  });
+
+  it("never revealed just because the pane is active", () => {
+    for (const selector of reveal()) expect(selector).not.toMatch(/active/);
+  });
+
+  it("always shown on touch", () => {
+    expect(reveal(/hover:\s*none|pointer:\s*coarse/)).toContain(GENERAL);
+  });
+
+  it("the surface's own items are not hidden at rest (always shown, muted)", () => {
+    for (const r of rules()) {
+      if (!r.selectors.some((s) => /\.lens-surface-frame-item\b|\.lens-surface-frame-switch\b/.test(s))) continue;
+      expect(r.decls.get("opacity") ?? "1", r.selectors.join(",")).not.toBe("0");
+    }
+  });
+});

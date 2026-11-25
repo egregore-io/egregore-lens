@@ -1,0 +1,246 @@
+/**
+ * ONE action list for the general header (docs/contracts/surface-frame.md).
+ * The hover buttons, the "more" (⋯) menu, the tab's right-click menu and the
+ * keyboard shortcuts all come from `surfaceFrameActions`. Placements differ
+ * only by policy: which rows are offered, which show as an icon in the row,
+ * and which are greyed with a one-line reason. There is no dock: a popped-out
+ * surface only closes, and closing returns it to where it came from.
+ */
+import type { LucideIcon } from "lucide-react";
+import {
+  ArrowUpToLine,
+  Columns2,
+  ExternalLink,
+  Link2,
+  Maximize2,
+  Minimize2,
+  Pin,
+  PictureInPicture2,
+  Rows2,
+  X,
+} from "lucide-react";
+import type { SurfacePlacement } from "./surfaceHeader";
+
+export type SurfaceFrameActionId =
+  | "expand"
+  | "split-right"
+  | "split-down"
+  | "move-to-main"
+  | "pop-out"
+  | "pop-out-window"
+  | "copy-link"
+  | "keep-open"
+  | "close"
+  | "close-others";
+
+/** The keys, shown in every menu row and tooltip; registered from the same table. */
+export const SURFACE_FRAME_SHORTCUTS: Readonly<Partial<Record<SurfaceFrameActionId, string>>> = {
+  expand: "Ctrl+K Ctrl+M",
+  "split-right": "Ctrl+\\",
+  "split-down": "Ctrl+Shift+\\",
+  "move-to-main": "Ctrl+K T",
+  "pop-out": "Ctrl+K F",
+  "pop-out-window": "Ctrl+K O",
+  "copy-link": "Ctrl+K L",
+  "keep-open": "double-click tab",
+  close: "Ctrl+W",
+};
+
+export type SurfaceFrameAction = Readonly<{
+  id: SurfaceFrameActionId;
+  label: string;
+  icon: LucideIcon;
+  shortcut?: string;
+  enabled: boolean;
+  /** Why it cannot apply here (shown in place of the key). */
+  reason?: string;
+  /** Drawn as an icon in the row (on hover or focus), besides the menu row. */
+  inRow: boolean;
+  /** Menu group (separators between groups). */
+  group: 0 | 1 | 2 | 3;
+  run: () => void;
+}>;
+
+export type SurfaceFrameHandlers = Readonly<Partial<Record<SurfaceFrameActionId, () => void>>>;
+
+export type SurfaceFramePolicyInput = Readonly<{
+  placement: SurfacePlacement;
+  title: string;
+  /** closePolicy "locked" (the main lane). */
+  locked?: boolean;
+  /** Holds an exclusive region claim (the ticket in the rail): no split. */
+  exclusive?: boolean;
+  /** May open in its own OS window. */
+  detachable?: boolean;
+  /** The session/agent brief: never pops out (Earl 2026-07-05). */
+  inspector?: boolean;
+  /** Expanded now (the row offers Restore). */
+  expanded?: boolean;
+  /** Other tabs or tiles exist beside it (Close others). */
+  hasSiblings?: boolean;
+  link?: string | null;
+  keepOpen?: Readonly<{ kept: boolean }> | null;
+  handlers: SurfaceFrameHandlers;
+}>;
+
+/** Which rows each placement offers, and which of them sit in the row as icons. */
+const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
+  menu: readonly SurfaceFrameActionId[];
+  row: readonly SurfaceFrameActionId[];
+}>>> = {
+  main: {
+    menu: ["expand", "split-right", "split-down", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
+    row: ["expand", "close"],
+  },
+  split: {
+    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
+    row: ["expand", "close"],
+  },
+  rail: {
+    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "keep-open", "close", "close-others"],
+    row: ["pop-out", "expand", "close"],
+  },
+  // Popped out: close, nothing else; closing puts it back.
+  overlay: { menu: [], row: ["close"] },
+  // Its own window: the OS bar closes it; no extra controls.
+  window: { menu: [], row: [] },
+};
+
+export function surfaceFramePolicy(placement: SurfacePlacement) {
+  return POLICY[placement];
+}
+
+const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>> = {
+  expand: 0,
+  "split-right": 1,
+  "split-down": 1,
+  "move-to-main": 1,
+  "pop-out": 1,
+  "pop-out-window": 1,
+  "copy-link": 2,
+  "keep-open": 2,
+  close: 3,
+  "close-others": 3,
+};
+
+function describe(
+  id: SurfaceFrameActionId,
+  input: SurfaceFramePolicyInput,
+): { label: string; icon: LucideIcon; reason?: string } {
+  const { placement } = input;
+  switch (id) {
+    case "expand":
+      return input.expanded
+        ? { label: "Restore", icon: Minimize2 }
+        : { label: "Expand", icon: Maximize2 };
+    case "split-right":
+      return {
+        label: "Split right",
+        icon: Columns2,
+        ...(input.exclusive ? { reason: placement === "rail" ? "one ticket per rail" : "this surface holds its region" } : {}),
+      };
+    case "split-down":
+      return {
+        label: "Split down",
+        icon: Rows2,
+        ...(input.exclusive ? { reason: placement === "rail" ? "one ticket per rail" : "this surface holds its region" } : {}),
+      };
+    case "move-to-main":
+      return {
+        label: "Move to main",
+        icon: ArrowUpToLine,
+        ...(input.locked ? { reason: "locked here" } : {}),
+      };
+    case "pop-out":
+      return {
+        label: "Pop out",
+        icon: PictureInPicture2,
+        ...(input.inspector
+          ? { reason: "the brief stays in the rail" }
+          : input.locked
+            ? { reason: "main lane stays open" }
+            : {}),
+      };
+    case "pop-out-window":
+      return {
+        label: "Pop out to its own window",
+        icon: ExternalLink,
+        ...(input.inspector
+          ? { reason: "the brief stays in the rail" }
+          : !input.detachable
+            ? { reason: "no window for this surface" }
+            : {}),
+      };
+    case "copy-link":
+      return {
+        label: "Copy link",
+        icon: Link2,
+        ...(input.link ? {} : { reason: "no link for this surface" }),
+      };
+    case "keep-open":
+      return {
+        label: input.keepOpen?.kept ? "Tab kept open" : "Keep tab open",
+        icon: Pin,
+        ...(input.keepOpen ? (input.keepOpen.kept ? { reason: "already kept" } : {}) : { reason: "this tab stays open" }),
+      };
+    case "close":
+      return {
+        label: placement === "overlay" ? "Close (puts it back)" : "Close",
+        icon: X,
+        ...(input.locked ? { reason: "main lane stays open" } : {}),
+      };
+    case "close-others":
+      return {
+        label: "Close others",
+        icon: X,
+        ...(input.hasSiblings ? {} : { reason: "nothing else open here" }),
+      };
+  }
+}
+
+/** Every general action for this surface in this placement, from one table. */
+export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
+  const policy = POLICY[input.placement];
+  const ids = [...new Set([...policy.menu, ...policy.row])];
+  return ids.map((id) => {
+    const { label, icon, reason } = describe(id, input);
+    const handler = input.handlers[id];
+    const missing = !handler && !reason ? "not available here" : undefined;
+    const why = reason ?? missing;
+    return {
+      id,
+      label,
+      icon,
+      ...(SURFACE_FRAME_SHORTCUTS[id] ? { shortcut: SURFACE_FRAME_SHORTCUTS[id] } : {}),
+      enabled: why === undefined,
+      ...(why !== undefined ? { reason: why } : {}),
+      // A row icon that cannot apply is not drawn (the menu keeps it, greyed).
+      inRow: policy.row.includes(id) && why === undefined,
+      group: GROUP[id],
+      run: () => {
+        if (why === undefined) handler?.();
+      },
+    };
+  });
+}
+
+/** The rows of the "more" menu (the row icons are also listed there). */
+export function surfaceFrameMenuActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
+  const policy = POLICY[input.placement];
+  return surfaceFrameActions(input).filter((action) => policy.menu.includes(action.id));
+}
+
+export function placementLabel(placement: SurfacePlacement): string {
+  switch (placement) {
+    case "main":
+      return "in main";
+    case "split":
+      return "in a split";
+    case "rail":
+      return "in the right rail";
+    case "overlay":
+      return "popped out";
+    case "window":
+      return "in its own window";
+  }
+}

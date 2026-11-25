@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { useRailShellHotkey } from "./useRailShellHotkey";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -157,6 +158,8 @@ function WorkbenchShellFrame({
   // inside both the layout and window providers.
   useCommandPaletteHotkey();
   useRailShellHotkey();
+  // The surface frame's shortcuts, from the frame's one action list.
+  useSurfaceFrameHotkeys(layout);
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
   useFleetChatWindowRequests(setFloatingChatTarget);

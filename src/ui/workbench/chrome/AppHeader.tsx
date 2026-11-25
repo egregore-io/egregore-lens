@@ -36,7 +36,9 @@ import {
   useLayoutCommands,
 } from "@/ui/workbench/contracts";
 import {
+  type SurfaceInstance,
   type WorkbenchPane,
+  isTileLeaf,
   paneContributionIdForPane,
   resolvePaneContribution,
   surfaceIdsInTree,
@@ -46,6 +48,9 @@ import {
   requestSurfaceParamsUpdate,
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
+import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
+import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import type { LayoutPort } from "@/ports";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
@@ -90,7 +95,6 @@ export function AppHeader() {
   );
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
-  const sideIsMaximized = layout.state.maximized?.regionId === "right";
 
   // THE header contract: title + right-zone items follow the active MAIN
   // surface's contribution. Settings/picker/etc. declare nothing, so the
@@ -197,11 +201,6 @@ export function AppHeader() {
       return;
     }
     setSlotOpen("right", false);
-  };
-  const onToggleSideMaximized = () => {
-    if (layout.state.maximized) layout.restoreMaximizedSurface();
-    else if (rightRegion.activeSurfaceId)
-      layout.maximizeSurface(rightRegion.activeSurfaceId);
   };
   const onToggleRail = () => setSlotOpen("left", !railOpen);
   const activeSessionIdentity = activeSessionId ?? activeSessionMeta?.id ?? null;
@@ -393,6 +392,8 @@ export function AppHeader() {
         panes={rightPaneSurfaces.map((surface) =>
           surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
         )}
+        surfaces={rightPaneSurfaces}
+        port={layout}
       />
     ) : null;
 
@@ -476,6 +477,90 @@ export function AppHeader() {
     );
   }
 
+  // Alone in main, the surface's frame row is seated here; in a split each
+  // pane draws its own row, so the title slot stays empty.
+  const mainTree = mainRegion.tree;
+  const mainSplit = mainTree != null && !isTileLeaf(mainTree);
+  const mainSeated = mainSurface != null && mainTree != null && !mainSplit;
+  const mainTitleSeat = (
+    <>
+      {headerContract.title.kind === "contribution" &&
+          mainPane &&
+          MainHeaderControls ? (
+            <MainHeaderControls
+              active={mainPane.active}
+              contract={mainSurfaceContract ?? undefined}
+              pane={mainPane}
+              paneId={mainPane.id}
+              slot={mainPane.slot}
+              // These controls belong to a TILED surface (pane.id is the
+              // surface id); params must flow through the layout store,
+              // not the legacy window-pane state.
+              updatePaneParams={requestSurfaceParamsUpdate}
+            />
+          ) : headerContract.title.kind === "chat" ? (
+            <>
+              <span
+                className="lens-header-title-text u-truncate"
+                title={
+                  headerContract.title.cycle != null
+                    ? `${headerContract.title.sessionTitle} · cycle ${headerContract.title.cycle}`
+                    : headerContract.title.sessionTitle
+                }
+              >
+                {headerContract.title.sessionTitle}
+              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    type="button"
+                    title="Conversation menu"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="lens-header-button"
+                  >
+                    <MoreHorizontal className="lens-shell-glyph-sm" />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem disabled>
+                    <Download className="lens-shell-menu-glyph" />
+                    Export conversation
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={!inspectAvailable}
+                    onSelect={inspectSession}
+                  >
+                    <Info className="lens-shell-menu-glyph" />
+                    Session brief
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
+                  <DropdownMenuItem disabled>Archive</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          ) : headerContract.title.kind === "plain" ? (
+            <span className="lens-header-title-text u-truncate">
+              {headerContract.title.text}
+            </span>
+          ) : null}
+    </>
+  );
+  const mainRightControls =
+    headerContract.rightZone.contribution && MainHeaderRightControls && mainPane ? (
+      <MainHeaderRightControls
+        active={!headerContract.hidden.conversationChrome}
+        contract={mainSurfaceContract ?? undefined}
+        pane={mainPane}
+        paneId={mainPane.id}
+        slot="main"
+        // mainPane mirrors the main-region tiled surface; route param
+        // writes through the layout store.
+        updatePaneParams={requestSurfaceParamsUpdate}
+      />
+    ) : null;
+
   return (
     <>
       <div
@@ -509,77 +594,37 @@ export function AppHeader() {
         </div>
 
         <div className="lens-header-main-strip">
-          <div
-            className="lens-header-title-layer"
-            data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
-          >
-            <div className="lens-header-title-pill">
-              {headerContract.title.kind === "contribution" &&
-              mainPane &&
-              MainHeaderControls ? (
-                <MainHeaderControls
-                  active={mainPane.active}
-                  contract={mainSurfaceContract ?? undefined}
-                  pane={mainPane}
-                  paneId={mainPane.id}
-                  slot={mainPane.slot}
-                  // These controls belong to a TILED surface (pane.id is the
-                  // surface id); params must flow through the layout store,
-                  // not the legacy window-pane state.
-                  updatePaneParams={requestSurfaceParamsUpdate}
-                />
-              ) : headerContract.title.kind === "chat" ? (
-                <>
-                  <span
-                    className="lens-header-title-text u-truncate"
-                    title={
-                      headerContract.title.cycle != null
-                        ? `${headerContract.title.sessionTitle} · cycle ${headerContract.title.cycle}`
-                        : headerContract.title.sessionTitle
-                    }
-                  >
-                    {headerContract.title.sessionTitle}
-                  </span>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <IconButton
-                        type="button"
-                        title="Conversation menu"
-                        variant="ghost"
-                        size="icon-xs"
-                        className="lens-header-button"
-                      >
-                        <MoreHorizontal className="lens-shell-glyph-sm" />
-                      </IconButton>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
-                      <DropdownMenuItem disabled>
-                        <Download className="lens-shell-menu-glyph" />
-                        Export conversation
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        disabled={!inspectAvailable}
-                        onSelect={inspectSession}
-                      >
-                        <Info className="lens-shell-menu-glyph" />
-                        Session brief
-                      </DropdownMenuItem>
-                      <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
-                      <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </>
-              ) : headerContract.title.kind === "plain" ? (
-                <span className="lens-header-title-text u-truncate">
-                  {headerContract.title.text}
-                </span>
-              ) : null}
+          {mainSeated && mainSurface ? (
+            <div
+              className="lens-header-frame-seat"
+              data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
+            >
+              {/* The surface frame's row, seated in the title slot: the
+                  surface's identity and items plus the general controls. The
+                  H0 title seat and right-zone controls stay its fallbacks. */}
+              <SurfaceFrameHeaderSeat
+                surface={mainSurface}
+                port={layout}
+                identityFallback={
+                  <div className="lens-header-title-pill">
+                    {mainTitleSeat}
+                  </div>
+                }
+                extraTools={mainRightControls}
+              />
             </div>
-          </div>
+          ) : mainSplit ? null : (
+            <div
+              className="lens-header-title-layer"
+              data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
+            >
+              <div className="lens-header-title-pill">{mainTitleSeat}</div>
+            </div>
+          )}
 
           <div
             className="lens-header-right-zone"
+            data-seated={mainSeated ? "true" : undefined}
             data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
           >
             {headerContract.rightZone.house.map((item) =>
@@ -598,20 +643,8 @@ export function AppHeader() {
               ),
             )}
 
-            {headerContract.rightZone.contribution &&
-            MainHeaderRightControls &&
-            mainPane ? (
-              <MainHeaderRightControls
-                active={!headerContract.hidden.conversationChrome}
-                contract={mainSurfaceContract ?? undefined}
-                pane={mainPane}
-                paneId={mainPane.id}
-                slot="main"
-                // mainPane mirrors the main-region tiled surface; route param
-                // writes through the layout store.
-                updatePaneParams={requestSurfaceParamsUpdate}
-              />
-            ) : null}
+
+            {mainSeated || mainSplit ? null : mainRightControls}
           </div>
         </div>
 
@@ -623,14 +656,12 @@ export function AppHeader() {
             freezeSideHeader={false}
             isSideHeaderClosing={false}
             onToggleSide={onToggleSide}
-            onToggleSideMaximized={onToggleSideMaximized}
             sideHeaderMinWidth={
               sideOpen
                 ? "min(var(--lens-header-side-width), 16rem)"
                 : "var(--lens-header-side-closed-width)"
             }
             sideHeaderWidth="var(--lens-header-side-width)"
-            sideIsMaximized={sideIsMaximized}
             sideOpen={sideOpen}
           >
             {rightPaneTabs}
@@ -651,7 +682,12 @@ function HeaderEditorTabs({
   panes,
   sessionActive = false,
   sessionAvailable = false,
+  surfaces = [],
+  port,
 }: {
+  /** The rail's surfaces, for each tab's right-click menu (the frame's ⋯ rows). */
+  surfaces?: readonly SurfaceInstance[];
+  port?: LayoutPort;
   activeId: string | null;
   /** The region is held by an exclusive surface: window chrome, not tabs. */
   exclusive?: boolean;
@@ -692,17 +728,28 @@ function HeaderEditorTabs({
           <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
         </span>
       </Button>
-      {panes.map((pane) => (
-        <Button
-          aria-selected={exclusive ? undefined : pane.id === activeId}
-          key={pane.id}
-          onClick={() => onSelect(pane.id)}
-          role={exclusive ? undefined : "tab"}
-          variant={pane.id === activeId ? "primary" : "ghost"}
-        >
-          <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
-        </Button>
-      ))}
+      {panes.map((pane) => {
+        const tab = (
+          <Button
+            aria-selected={exclusive ? undefined : pane.id === activeId}
+            key={pane.id}
+            onClick={() => onSelect(pane.id)}
+            role={exclusive ? undefined : "tab"}
+            variant={pane.id === activeId ? "primary" : "ghost"}
+          >
+            <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
+          </Button>
+        );
+        const surface = surfaces.find((candidate) => candidate.id === (pane.surfaceId ?? pane.id));
+        // Right-click: the same rows as the frame's ⋯ (one list, two doors).
+        return surface && port ? (
+          <SurfaceTabMenu key={pane.id} surface={surface} port={port}>
+            {tab}
+          </SurfaceTabMenu>
+        ) : (
+          tab
+        );
+      })}
       {exclusive ? null : (
         <IconButton
           aria-label="New pane"

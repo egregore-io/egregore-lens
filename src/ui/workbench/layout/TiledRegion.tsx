@@ -1,19 +1,17 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
-import {
-  buildWindowPlacementContract,
-  type RegionChromeContract,
-  type SurfaceContract,
-  type WorkbenchHeaderChrome,
+import type {
+  RegionChromeContract,
+  SurfaceContract,
+  WorkbenchHeaderChrome,
 } from "@/ui/workbench/contracts";
 import {
   isTileLeaf,
-  surfaceOpenInputFromInstance,
   type RegionId,
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
-import { applyWindowPlacement } from "../protocol/applyWindowPlacement";
+import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
@@ -32,27 +30,22 @@ export type RenderSurface = (
   context: SurfaceRenderContext,
 ) => ReactNode;
 
-/** The surface's current on-screen size, so a detached window opens at the
- *  same w x h the tile had. DOM-measured at click time; undefined when the
- *  frame isn't mounted (the native window then uses its default size). */
-function measureSurfaceBounds(
-  surfaceId: string,
-): { width: number; height: number } | undefined {
-  const el = document.querySelector(
-    `[data-surface-id="${CSS.escape(surfaceId)}"]`,
-  );
-  const box = el?.getBoundingClientRect();
-  return box && box.width > 0 ? { width: box.width, height: box.height } : undefined;
-}
-
 function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
   if (!node.tabSurfaceIds?.length) return [node.surfaceId];
   return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
 }
 
+/** The frame placement of a leaf: main alone, a pane of a split, or a rail tab. */
+function placementFor(regionId: RegionId, isRoot: boolean): SurfacePlacement {
+  if (regionId === "right") return "rail";
+  if (regionId === "main" && isRoot) return "main";
+  return "split";
+}
+
 // Recursive renderer for a region's tile tree. It mounts leaves through
 // TileFrame and splits through two panes plus a SplitHandle. All structural
-// commands route to LayoutPort; this component imports NO feature components.
+// commands route to LayoutPort (through the frame's one action list); this
+// component imports NO feature components.
 export function TiledRegion({
   chrome,
   renderContext,
@@ -60,7 +53,7 @@ export function TiledRegion({
   port,
   renderSurface,
   activeSurfaceId,
-  compactChrome = false,
+  isRoot = true,
 }: {
   chrome?: RegionChromeContract;
   renderContext: SurfaceRenderContext;
@@ -68,6 +61,9 @@ export function TiledRegion({
   port: LayoutPort;
   renderSurface: RenderSurface;
   activeSurfaceId: string | null;
+  /** The region's root node (a lone leaf in main seats its row in the app header). */
+  isRoot?: boolean;
+  /** @deprecated kept for callers; the frame row always shows identity now. */
   compactChrome?: boolean;
 }) {
   if (isTileLeaf(node)) {
@@ -78,57 +74,18 @@ export function TiledRegion({
         : node.surfaceId;
     const surface = port.state.surfaces[visibleSurfaceId];
     if (!surface) return null;
+    const placement = placementFor(renderContext.regionId, isRoot);
     return (
       <TileFrame
         chrome={chrome}
         surface={surface}
         active={surface.id === activeSurfaceId}
         regionId={renderContext.regionId}
-        compactChrome={compactChrome}
+        placement={placement}
+        port={port}
+        // Alone in main, the row is seated in the app header's title slot.
+        seat={placement === "main" ? "header" : "tile"}
         onFocus={() => port.focusSurface(surface.id)}
-        onClose={() => port.closeSurface(surface.id)}
-        onDetach={
-          surface.detachable && surface.presentation !== "inspector"
-            ? () => {
-                const placement = buildWindowPlacementContract({
-                  requested: "detached-window",
-                  detachable: surface.detachable ?? false,
-                  regionId: renderContext.regionId as Exclude<RegionId, "left">,
-                  title: surface.title,
-                  bounds: measureSurfaceBounds(surface.id),
-                });
-                applyWindowPlacement(placement, surface.id, port);
-              }
-            : undefined
-        }
-        onFloat={
-          // Inspector surfaces (session/agent brief) are rail-anchored: they
-          // must NEVER become floating windows (Earl 2026-07-05).
-          surface.presentation !== "inspector"
-            ? () => {
-                const placement = buildWindowPlacementContract({
-                  requested: "overlay",
-                  detachable: surface.detachable ?? false,
-                  regionId: renderContext.regionId as Exclude<RegionId, "left">,
-                  title: surface.title,
-                });
-                applyWindowPlacement(placement, surface.id, port);
-              }
-            : undefined
-        }
-        // Splitting inside an exclusively-claimed region would break the
-        // claim; the affordance disappears with it.
-        onSplit={
-          surface.regionClaim === "exclusive"
-            ? undefined
-            : (direction) =>
-                port.splitSurface(
-                  surface.id,
-                  direction,
-                  surfaceOpenInputFromInstance(surface),
-                )
-        }
-        onMaximize={() => port.maximizeSurface(surface.id)}
       >
         {renderSurface(surface, renderContext)}
       </TileFrame>
@@ -154,7 +111,7 @@ export function TiledRegion({
           port={port}
           renderSurface={renderSurface}
           activeSurfaceId={activeSurfaceId}
-          compactChrome={compactChrome}
+          isRoot={false}
         />
       </div>
       <SplitHandle
@@ -169,7 +126,7 @@ export function TiledRegion({
           port={port}
           renderSurface={renderSurface}
           activeSurfaceId={activeSurfaceId}
-          compactChrome={compactChrome}
+          isRoot={false}
         />
       </div>
     </div>

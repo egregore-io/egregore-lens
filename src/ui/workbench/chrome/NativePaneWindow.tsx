@@ -28,6 +28,8 @@ import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import { SurfaceTitleBar } from "@/ui/workbench/layout/SurfaceTitleBar";
 import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
 import { parseNativeSurfaceStateFragment } from "@/ui/workbench/contracts/nativeSurfaceState";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 
 export function NativePaneWindow() {
   const [handoff] = useState(() => {
@@ -159,7 +161,20 @@ function NativePaneContent({ pane, surface }: { pane: WorkbenchPane; surface: Su
     header: DEFAULT_HEADER_CHROME,
     instanceState,
   });
-  return resolvePane(pane, undefined, contract);
+  // The same frame as every placement: the surface's identity and its own
+  // items; no general controls (the window's own bar closes it).
+  return (
+    <SurfaceFrame
+      frameKey={surface.id}
+      placement="window"
+      title={surface.title}
+      defaultMark={<SurfaceMark surface={surface} />}
+      policy={() => ({ placement: "window", title: surface.title, handlers: {} })}
+      data-surface-id={surface.id}
+    >
+      {resolvePane(pane, undefined, contract)}
+    </SurfaceFrame>
+  );
 }
 
 function WindowButton({

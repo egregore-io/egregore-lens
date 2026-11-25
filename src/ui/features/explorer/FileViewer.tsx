@@ -250,7 +250,22 @@ export function FileViewer({
       </div>
     );
   } else if (error) {
-    mainContent = <EmptyState title="Could not open file" body={error} />;
+    // A failed read says so and offers the same read again (never a spinner).
+    const retryPath = activePath;
+    mainContent = (
+      <EmptyState title="Could not open file" body={error}>
+        {retryPath && onOpenPath ? (
+          <Button
+            className="file-preview-retry"
+            onClick={() => onOpenPath(retryPath)}
+            size="xs"
+            variant="secondary"
+          >
+            Try again
+          </Button>
+        ) : null}
+      </EmptyState>
+    );
   } else if (versionPreview && !versionPreview.result.exists) {
     mainContent = (
       <EmptyState

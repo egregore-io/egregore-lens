@@ -199,6 +199,13 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     return () => {
       paneAliveRef.current = false;
       fileVisitRef.current += 1;
+      // The retired read no longer counts as one under way. React can attach
+      // this same pane again with its state kept (StrictMode mounts, unmounts
+      // and mounts every new pane in development): the rehydration below then
+      // reads the active path anew. Left set, it waited on a read whose result
+      // was just retired, and the pane showed loading for good (a file opened
+      // from chat into a Files pane the click itself mounted).
+      hydrationRequestedRef.current = null;
     };
   }, []);
   const readSelected = useCallback(
@@ -385,10 +392,14 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   contextOpenPathsRef.current = contextOpenPaths;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  const instanceStateRef = useRef(binding.instanceState);
+  instanceStateRef.current = binding.instanceState;
 
   // Pane remounts intentionally discard file bytes while retaining the
   // path-backed tab state. Rehydrate only the active payload; the tabs can
-  // render immediately from openPaths while this read is pending.
+  // render immediately from openPaths while this read is pending. A selection
+  // whose own read was retired before it landed (the pane was attached again)
+  // finishes here, so its file joins the tabs as a direct selection's does.
   useEffect(() => {
     if (sessionChanged || newFileTabActive || !activePath) return;
     const available = fileByPath.get(activePath);
@@ -416,6 +427,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         if (!owns()) return;
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         setActiveFile(file);
+        addOpenPath(instanceStateRef.current, file.path);
       })
       .catch((error) => {
         if (!owns()) return;

@@ -31,6 +31,23 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByRole("status").getAttribute("aria-label")).toBe("Loading file");
   });
 
+  it("shows a failed read with a way to read it again, not a skeleton", () => {
+    const onOpenPath = vi.fn();
+    render(
+      <FileViewer
+        {...baseProps}
+        activePath="/repo/missing.md"
+        error="No such file: /repo/missing.md"
+        onOpenPath={onOpenPath}
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("Could not open file")).toBeTruthy();
+    expect(screen.getByText("No such file: /repo/missing.md")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onOpenPath).toHaveBeenCalledWith("/repo/missing.md");
+  });
+
   it("does not show skeleton when not loading", () => {
     render(<FileViewer {...baseProps} loading={false} />);
     expect(screen.queryByRole("status")).toBeNull();

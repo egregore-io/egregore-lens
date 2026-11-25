@@ -1,0 +1,332 @@
+// The Nexus native references (Earl 2026-11-25): `@agent`, `#channel` and a
+// message id in any chat or document. They are this plugin's declared
+// reference kinds (lens-plugin.json contributes.referenceKinds): the host
+// finds the tokens with its own grammar; this module answers, for ONE
+// surface's scope, which of them name something, and confirms the same
+// identity again on click. It reads only the store's projection of the
+// CONNECTED Gateway (and, in a document, the project's own Nexus links); a
+// token it cannot name exactly is plain text.
+import type {
+  ReferenceScope,
+  ReferenceScopeLink,
+  ScopedReferenceEntry,
+  ScopedReferenceProvider,
+} from "@/ui/features/references/references";
+import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIntegrationPort";
+import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
+import { resolveNexusLink } from "./ProjectNexusIntegration";
+import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
+import type { NexusSnapshot } from "./store";
+
+type StoreView = {
+  getSnapshot(): NexusSnapshot;
+  subscribe(listener: () => void): () => void;
+};
+
+type LoadedMessage = Readonly<{ messageId: string; mode: "thread" | "dm"; target: string }>;
+
+// At most this many loaded messages per mounted conversation are linkable.
+const LOADED_PER_SURFACE = 500;
+const MESSAGE_PREFIX = "m_";
+
+/**
+ * The messages mounted conversations have loaded, per Gateway: a message id
+ * resolves only while a conversation on the same Gateway shows it.
+ */
+export class NexusLoadedMessages {
+  private readonly surfaces = new Map<object, { gateway: string; rows: ReadonlyMap<string, LoadedMessage> }>();
+  private readonly listeners = new Set<() => void>();
+  private revision = 0;
+  private views = new Map<string, ReadonlyMap<string, LoadedMessage>>();
+
+  publish(owner: object, gateway: string, rows: readonly LoadedMessage[]): void {
+    const next = new Map<string, LoadedMessage>();
+    for (const row of rows.slice(-LOADED_PER_SURFACE)) {
+      if (row.messageId.startsWith(MESSAGE_PREFIX)) next.set(row.messageId, row);
+    }
+    const current = this.surfaces.get(owner);
+    if (current && current.gateway === gateway && sameRows(current.rows, next)) return;
+    this.surfaces.set(owner, { gateway, rows: next });
+    this.changed();
+  }
+
+  release(owner: object): void {
+    if (this.surfaces.delete(owner)) this.changed();
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** id -> where it is loaded, for one Gateway; an id loaded in two different places names neither. */
+  forGateway(gateway: string): ReadonlyMap<string, LoadedMessage> {
+    const cached = this.views.get(gateway);
+    if (cached) return cached;
+    const found = new Map<string, LoadedMessage | null>();
+    for (const surface of this.surfaces.values()) {
+      if (surface.gateway !== gateway) continue;
+      for (const [id, row] of surface.rows) {
+        const seen = found.get(id);
+        if (seen === undefined) found.set(id, row);
+        else if (seen && (seen.mode !== row.mode || seen.target !== row.target)) found.set(id, null);
+      }
+    }
+    const view = new Map<string, LoadedMessage>();
+    for (const [id, row] of found) if (row) view.set(id, row);
+    this.views.set(gateway, view);
+    return view;
+  }
+
+  get version(): number {
+    return this.revision;
+  }
+
+  private changed(): void {
+    this.revision += 1;
+    this.views = new Map();
+    for (const listener of this.listeners) listener();
+  }
+}
+
+// One registry per activation (its UI object): a new activation starts empty.
+const registries = new WeakMap<object, NexusLoadedMessages>();
+
+export function loadedMessagesOf(ui: object): NexusLoadedMessages {
+  let registry = registries.get(ui);
+  if (!registry) {
+    registry = new NexusLoadedMessages();
+    registries.set(ui, registry);
+  }
+  return registry;
+}
+
+function sameRows(a: ReadonlyMap<string, LoadedMessage>, b: ReadonlyMap<string, LoadedMessage>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, row] of b) {
+    const other = a.get(id);
+    if (!other || other.mode !== row.mode || other.target !== row.target) return false;
+  }
+  return true;
+}
+
+/** The scope a Nexus conversation gives the references in it: its captured Gateway, else the connected one. */
+export function conversationReferenceScope(input: {
+  mode: string;
+  gatewayUrl?: unknown;
+  projectId?: unknown;
+  status: Pick<NexusStatus, "connected" | "gatewayUrl"> | null;
+}): ReferenceScope | null {
+  if (input.status?.connected !== true) return null;
+  const captured =
+    (input.mode === "session" || input.mode === "thread") &&
+    typeof input.gatewayUrl === "string" &&
+    input.gatewayUrl.trim()
+      ? input.gatewayUrl
+      : null;
+  const gateway = captured ?? input.status.gatewayUrl ?? null;
+  if (!gateway) return null;
+  const projectId = typeof input.projectId === "string" && input.projectId.trim() ? input.projectId : null;
+  return { gateway, ...(projectId ? { projectId } : {}) };
+}
+
+/** The connected Gateway whose roster this source has read, or null. */
+function readGateway(snapshot: NexusSnapshot): string | null {
+  const status = snapshot.status;
+  if (status?.connected !== true || !status.gatewayUrl) return null;
+  if (snapshot.rosterEpoch == null || snapshot.rosterEpoch !== (snapshot.sourceEpoch ?? 0)) return null;
+  return status.gatewayUrl;
+}
+
+function asRuntimeLink(link: ReferenceScopeLink, projectId: string): ProjectIntegrationRuntimeLink {
+  return {
+    id: `${link.kind}:${link.targetId}`,
+    project_id: projectId,
+    kind: link.kind,
+    source: link.source,
+    target_id: link.targetId,
+    role: "",
+    created_at: 0,
+    updated_at: 0,
+    metadata: {},
+    provider_id: link.provider,
+    integration_id: null,
+  };
+}
+
+type Built = Readonly<{ gateway: string; entries: ReadonlyMap<string, ScopedReferenceEntry> }>;
+
+/** Names that occur once keep their entry; a name two identities share names neither. */
+function uniqueBy<T>(items: readonly T[], name: (item: T) => string, identity: (item: T) => string, label: (item: T) => string) {
+  const byName = new Map<string, { item: T; id: string } | null>();
+  for (const item of items) {
+    const key = name(item);
+    const id = identity(item);
+    const seen = byName.get(key);
+    if (seen === undefined) byName.set(key, { item, id });
+    else if (seen && seen.id !== id) byName.set(key, null);
+  }
+  const entries = new Map<string, ScopedReferenceEntry>();
+  for (const [key, hit] of byName) if (hit) entries.set(key, { id: hit.id, label: label(hit.item) });
+  return entries;
+}
+
+/** A person, not an agent: "human" or a namespaced human kind ("local.human", "remote.human"). */
+function isHumanKind(kind: string | null | undefined): boolean {
+  return kind === "human" || (typeof kind === "string" && kind.endsWith(".human"));
+}
+
+function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; members: NexusMember[] } | null {
+  const gateway = readGateway(snapshot);
+  if (!gateway) return null;
+  if (scope.gateway !== undefined) {
+    if (scope.gateway !== gateway) return null;
+    return {
+      gateway,
+      members: visibleMembers(snapshot.members).filter(
+        (member) => member.agent !== "human" && !isHumanKind(member.kind) && Boolean(member.agentId && member.sessionId?.trim() && member.name.trim()),
+      ),
+    };
+  }
+  if (!scope.projectId || !scope.links) return null;
+  const members: NexusMember[] = [];
+  for (const link of scope.links) {
+    if (link.kind !== NEXUS_AGENT_LINK_KIND) continue;
+    const resolution = resolveNexusLink(asRuntimeLink(link, scope.projectId), snapshot);
+    if (
+      resolution.state === "resolved" &&
+      resolution.kind === NEXUS_AGENT_LINK_KIND &&
+      resolution.member.agent !== "human" &&
+      !isHumanKind(resolution.member.kind)
+    ) {
+      members.push(resolution.member);
+    }
+  }
+  return { gateway, members };
+}
+
+function channelsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; names: string[] } | null {
+  const gateway = readGateway(snapshot);
+  if (!gateway) return null;
+  if (scope.gateway !== undefined) {
+    if (scope.gateway !== gateway) return null;
+    return { gateway, names: snapshot.threads.map((thread) => thread.name).filter(Boolean) };
+  }
+  if (!scope.projectId || !scope.links) return null;
+  const names: string[] = [];
+  for (const link of scope.links) {
+    if (link.kind !== NEXUS_THREAD_LINK_KIND) continue;
+    const resolution = resolveNexusLink(asRuntimeLink(link, scope.projectId), snapshot);
+    if (resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND) names.push(resolution.thread.name);
+  }
+  return { gateway, names };
+}
+
+function scopeKey(scope: ReferenceScope): string {
+  return JSON.stringify([
+    scope.gateway ?? null,
+    scope.projectId ?? null,
+    (scope.links ?? []).map((link) => [link.kind, link.source, link.targetId]),
+  ]);
+}
+
+const title = (mode: "thread" | "dm", target: string) => (mode === "thread" ? `# ${target}` : `✉ ${target}`);
+
+/** The three owners this plugin binds (ctx.references.bind). */
+export function createNexusReferenceOwners(deps: {
+  store: StoreView;
+  messages: NexusLoadedMessages;
+}): { agent: ScopedReferenceProvider; channel: ScopedReferenceProvider; message: ScopedReferenceProvider } {
+  const { store, messages } = deps;
+  // One answer per snapshot and scope: drawing many references costs one build.
+  const memo = new WeakMap<object, Map<string, Built | null>>();
+  const cached = (kind: string, scope: ReferenceScope, build: (snapshot: NexusSnapshot) => Built | null): Built | null => {
+    const snapshot = store.getSnapshot();
+    let bySnapshot = memo.get(snapshot);
+    if (!bySnapshot) {
+      bySnapshot = new Map();
+      memo.set(snapshot, bySnapshot);
+    }
+    const key = `${kind}:${kind === "message" ? messages.version : ""}:${scopeKey(scope)}`;
+    if (!bySnapshot.has(key)) bySnapshot.set(key, build(snapshot));
+    return bySnapshot.get(key) ?? null;
+  };
+  const subscribeAll = (listener: () => void) => {
+    const offStore = store.subscribe(listener);
+    const offMessages = messages.subscribe(listener);
+    return () => {
+      offStore();
+      offMessages();
+    };
+  };
+
+  const agents = (scope: ReferenceScope) =>
+    cached("agent", scope, (snapshot) => {
+      const found = agentsFor(snapshot, scope);
+      if (!found) return null;
+      const entries = uniqueBy(
+        found.members,
+        (member) => member.name,
+        (member) => `${found.gateway}\n${member.agentId}\n${member.sessionId}`,
+        (member) => member.name,
+      );
+      return { gateway: found.gateway, entries };
+    });
+  const agent: ScopedReferenceProvider = {
+    index: (scope) => agents(scope)?.entries ?? null,
+    confirm(token, entry, scope) {
+      const built = agents(scope);
+      const now = built?.entries.get(token);
+      if (!built || !now || now.id !== entry.id) return null;
+      const [, agentId, sessionId] = now.id.split("\n");
+      if (!agentId || !sessionId) return null;
+      return { mode: "session", target: token, agentId, sessionId, gatewayUrl: built.gateway };
+    },
+    subscribe: subscribeAll,
+  };
+
+  const channels = (scope: ReferenceScope) =>
+    cached("channel", scope, (snapshot) => {
+      const found = channelsFor(snapshot, scope);
+      if (!found) return null;
+      const entries = uniqueBy(found.names, (name) => name, (name) => `${found.gateway}\n#${name}`, (name) => title("thread", name));
+      return { gateway: found.gateway, entries };
+    });
+  const channel: ScopedReferenceProvider = {
+    index: (scope) => channels(scope)?.entries ?? null,
+    confirm(token, entry, scope) {
+      const now = channels(scope)?.entries.get(token);
+      if (!now || now.id !== entry.id) return null;
+      return { mode: "thread", target: token };
+    },
+    subscribe: subscribeAll,
+  };
+
+  let landing = 0;
+  const loaded = (scope: ReferenceScope) =>
+    cached("message", scope, (snapshot) => {
+      const gateway = readGateway(snapshot);
+      // Only inside a conversation of the connected Gateway, never by project alone.
+      if (!gateway || scope.gateway !== gateway) return null;
+      const entries = new Map<string, ScopedReferenceEntry>();
+      for (const [id, row] of messages.forGateway(gateway)) {
+        entries.set(id.slice(MESSAGE_PREFIX.length), { id, label: title(row.mode, row.target) });
+      }
+      return { gateway, entries };
+    });
+  const message: ScopedReferenceProvider = {
+    index: (scope) => loaded(scope)?.entries ?? null,
+    confirm(token, entry, scope) {
+      const built = loaded(scope);
+      const now = built?.entries.get(token);
+      if (!built || !now || now.id !== entry.id) return null;
+      const row = messages.forGateway(built.gateway).get(now.id);
+      if (!row) return null;
+      landing += 1;
+      return { mode: row.mode, target: row.target, focusMessage: row.messageId, focusLanding: landing };
+    },
+    subscribe: subscribeAll,
+  };
+
+  return { agent, channel, message };
+}

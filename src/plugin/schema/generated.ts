@@ -388,7 +388,8 @@ const CONTRIBUTES_FIELDS = [
   "projectIntegrations",
   "agentTools",
   "settings",
-  "panePicker"
+  "panePicker",
+  "referenceKinds"
 ] as const;
 const SURFACE_FIELDS = [
   "id",
@@ -459,6 +460,20 @@ const PANE_PICKER_FIELDS = [
   "requiresContext",
   "paneContext"
 ] as const;
+const REFERENCE_KIND_FIELDS = [
+  "id",
+  "title",
+  "grammar",
+  "prefix",
+  "surface"
+] as const;
+export const REFERENCE_KIND_GRAMMARS = [
+  "at-name",
+  "hash-name",
+  "prefixed-hex"
+] as const;
+const REFERENCE_KIND_ID_PATTERN = new RegExp("^[a-z][a-z0-9-]{0,31}$");
+const REFERENCE_KIND_PREFIX_PATTERN = new RegExp("^[a-z]{1,8}_$");
 const SETTING_FIELDS = [
   "id",
   "title",
@@ -627,6 +642,33 @@ const GATE_FIXES = {
     "fix": "Add the manifest-declared surface id to open"
   },
   "panePickerSurfaceUnknown": {
+    "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "referenceKindObject": {
+    "violation": "reference kind must be an object",
+    "fix": "Declare { id, title, grammar, surface }"
+  },
+  "referenceKindIdInvalid": {
+    "violation": "reference kind id must be a lowercase letter, then letters, digits or dashes (at most 32)",
+    "fix": "Use an id such as \"agent\""
+  },
+  "referenceKindDuplicate": {
+    "violation": "two reference kinds share an id or a grammar",
+    "fix": "Give each reference kind its own id and its own grammar"
+  },
+  "referenceKindTitleMissing": {
+    "violation": "missing title",
+    "fix": "Add a reference kind title"
+  },
+  "referenceKindGrammarInvalid": {
+    "violation": "grammar must be one of at-name, hash-name, prefixed-hex",
+    "fix": "Use a host grammar; a plugin declares no pattern of its own"
+  },
+  "referenceKindPrefixInvalid": {
+    "violation": "a prefixed-hex kind needs a prefix of 1 to 8 lowercase letters and an underscore; other grammars take none",
+    "fix": "Give prefixed-hex a prefix such as \"m_\", and no other grammar a prefix"
+  },
+  "referenceKindSurfaceUnknown": {
     "fix": "Reference a surface declared under contributes.surfaces"
   },
   "panePickerRegionInvalid": {
@@ -931,6 +973,19 @@ export interface PluginSettingContribution {
   dataBoundary: "plugin";
 }
 
+export type PluginReferenceKindGrammar = "at-name" | "hash-name" | "prefixed-hex";
+
+/** A kind of reference this plugin resolves in text it does not own (presentation only). */
+export interface PluginReferenceKindContribution {
+  id: string;
+  title: string;
+  grammar: PluginReferenceKindGrammar;
+  /** prefixed-hex only: the id's fixed prefix (`m_`). */
+  prefix?: string;
+  /** The surface of THIS plugin a reference opens. */
+  surface: string;
+}
+
 export type PluginPanePickerRegion = "main" | "right" | "floating";
 export type PluginPanePickerPlacement = "tab" | "split";
 
@@ -989,6 +1044,7 @@ export interface PluginContributes {
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
+  referenceKinds?: readonly PluginReferenceKindContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -1039,6 +1095,7 @@ export interface RawPluginManifest {
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
+    referenceKinds?: PluginReferenceKindContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -1439,6 +1496,45 @@ export function validateRawPluginManifest(
           folder,
           `${locus}.capabilities`,
           "panePickerCapabilitiesInvalid",
+        );
+      }
+    }
+
+    const seenReferenceKindIds = new Set<string>();
+    const seenReferenceGrammars = new Set<string>();
+    for (const [index, kind] of ((raw.contributes.referenceKinds ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.referenceKinds[${index}]`;
+      if (!isRecord(kind)) return fail(folder, locus, "referenceKindObject");
+      const extra = firstExtraKey(kind, REFERENCE_KIND_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (typeof kind.id !== "string" || !REFERENCE_KIND_ID_PATTERN.test(kind.id)) {
+        return fail(folder, `${locus}.id`, "referenceKindIdInvalid");
+      }
+      if (!stringValue(kind.title)) return fail(folder, `${locus}.title`, "referenceKindTitleMissing");
+      if (typeof kind.grammar !== "string" || !(REFERENCE_KIND_GRAMMARS as readonly string[]).includes(kind.grammar)) {
+        return fail(folder, `${locus}.grammar`, "referenceKindGrammarInvalid");
+      }
+      const prefixed = kind.grammar === "prefixed-hex";
+      if (
+        prefixed
+          ? typeof kind.prefix !== "string" || !REFERENCE_KIND_PREFIX_PATTERN.test(kind.prefix)
+          : kind.prefix !== undefined
+      ) {
+        return fail(folder, `${locus}.prefix`, "referenceKindPrefixInvalid");
+      }
+      const grammarKey = prefixed ? `prefixed-hex:${kind.prefix}` : kind.grammar;
+      if (seenReferenceKindIds.has(kind.id) || seenReferenceGrammars.has(grammarKey)) {
+        return fail(folder, locus, "referenceKindDuplicate");
+      }
+      seenReferenceKindIds.add(kind.id);
+      seenReferenceGrammars.add(grammarKey);
+      const kindSurface = stringValue(kind.surface);
+      if (!kindSurface || !seenSurfaceIds.has(kindSurface)) {
+        return fail(
+          folder,
+          `${locus}.surface`,
+          "referenceKindSurfaceUnknown",
+          `unknown surface "${String(kind.surface ?? "")}"`,
         );
       }
     }

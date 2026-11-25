@@ -522,6 +522,7 @@ export function AssistantMarkdown({
   layoutWidth: _layoutWidth,
   mode,
   parseIncompleteMarkdown,
+  referencePathsInCode,
 }: {
   /** Wraps each rendered section (list item replies read which section an item is in). */
   BlockComponent?: StreamdownMarkdownProps["BlockComponent"];
@@ -530,6 +531,8 @@ export function AssistantMarkdown({
   layoutWidth?: number;
   mode?: "static" | "streaming";
   parseIncompleteMarkdown?: boolean;
+  /** A code span that is exactly a file path links (documents). */
+  referencePathsInCode?: boolean;
 }) {
   return (
     <Suspense fallback={content}>
@@ -537,6 +540,7 @@ export function AssistantMarkdown({
         {...(BlockComponent ? { BlockComponent } : {})}
         components={components}
         content={content}
+        referencePathsInCode={referencePathsInCode}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined
           ? {}

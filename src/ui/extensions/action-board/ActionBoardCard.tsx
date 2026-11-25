@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, HTMLAttributes } from "react";
 import { Clock } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { TaskDiscussionMark } from "@/ui/extensions/host";
+import { ReferenceText, TaskDiscussionMark } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle,
   type ActionItem, type ActionStatus,
@@ -59,7 +59,7 @@ export function ActionCardFace({
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </div>
-      {item.description && <div className="lens-board-kanban-card-desc">{item.description}</div>}
+      {item.description && <div className="lens-board-kanban-card-desc"><ReferenceText text={item.description} /></div>}
       <div className="lens-project-action-card-meta">
         <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} />
       </div>

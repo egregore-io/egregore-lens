@@ -285,6 +285,8 @@ describe("counts and read state", () => {
     expect(inboxCountsKnown(list.map((item) => ({ ...item, created: null })), reads)).toBe(true);
     expect(inboxCountsKnown(list, { ...reads, anchor: "m_dm1" })).toBe(true);
     expect(inboxCountsKnown(list, { ...reads, anchor: null })).toBe(true);
+    // The lane's rows not loaded yet: not "nothing new", not known.
+    expect(inboxCountsKnown([], reads)).toBe(false);
   });
 
   it("the anchor placed at first sight is the newest delivered item", () => {

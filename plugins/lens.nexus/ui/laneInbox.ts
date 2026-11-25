@@ -284,7 +284,9 @@ export function inboxCountsKnown(items: readonly InboxItem[], reads: InboxReads 
   if (!reads) return false;
   if (!reads.anchor) return true;
   if (items.some((item) => item.id === reads.anchor)) return true;
-  return !items.some((item) => item.delivery !== "held" && item.created === undefined);
+  // No items loaded yet (the lane's rows are still arriving): not known.
+  const delivered = items.filter((item) => item.delivery !== "held");
+  return delivered.length > 0 && !delivered.some((item) => item.created === undefined);
 }
 
 /** The anchor to place at the inbox's first sight: the newest item it has. */

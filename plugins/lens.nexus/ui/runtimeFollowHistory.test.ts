@@ -1,0 +1,105 @@
+// @vitest-environment jsdom
+// Live fault 2026-11-25: trisha's lane showed none of her replies. Her live
+// observe stream loops on 1013 backpressure closes (the Gateway replays
+// only her session's user inputs and closes before any agent output), while
+// the Gateway REST history holds her text and tool calls. Stopgap: when the
+// live stream is stuck behind the history, the lane draws the history's
+// records itself (text, tool calls, user inputs, in order), says it is
+// following saved history, and returns to live once the stream passes the
+// history's position. Fixture: a real capture (redacted) of her history page
+// and of the lane reader's stuck tail (tests/support/stuck_lane_fixture.py).
+import { afterEach, expect, it, vi } from "vitest";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import fixture from "../tests/fixtures/stuck-lane.json";
+
+type Hook = { kind: string; data: Record<string, unknown> };
+const authority = { agentId: fixture.binding.agentId, sessionId: fixture.binding.sessionId };
+const gateway = "http://127.0.0.1:4100";
+const instances: NexusUi[] = [];
+afterEach(() => { instances.splice(0).forEach((ui) => ui.dispose()); vi.useRealTimers(); });
+
+/** The hook documents of the fixture page, in record order. */
+function hooks(): Hook[] {
+  return fixture.transcript.events.map((event) => {
+    const record = event.evidence.entry.record as { payload: { event: { document: Hook } } };
+    return record.payload.event.document;
+  });
+}
+
+function setup() {
+  let tail: unknown = fixture.stuckTail;
+  const invoke = vi.fn(async (verb: string): Promise<unknown> => {
+    if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
+    if (verb === "members") return { members: [{ name: "trisha", ...authority, agent: "claude", presence: "online" }] };
+    if (verb === "threads") return { threads: [] };
+    if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
+    if (verb === "observe_tail") return tail;
+    if (verb === "session_transcript") return fixture.transcript;
+    if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
+    return {};
+  });
+  const ctx = { backend: { invoke }, events: { on: () => () => {} },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  instances.push(ui);
+  return { ui, setTail: (value: unknown) => { tail = value; } };
+}
+
+const following = (ui: NexusUi, key: string) =>
+  (ui as unknown as { sessionFollowingHistory?: (key: string) => boolean }).sessionFollowingHistory?.(key) ?? false;
+
+async function stuckLane() {
+  vi.useFakeTimers();
+  const { ui, setTail } = setup();
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+  return { ui, setTail, key, release };
+}
+
+it("does not claim the lane is behind before the stream has had its chance", async () => {
+  const { ui, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(following(ui, key)).toBe(false);
+  release();
+});
+
+it("draws the history's text, tool calls and user inputs in order once the live stream is stuck", async () => {
+  const { ui, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  // No saved-evidence rows and none of the stuck stream's replayed user rows.
+  expect(rows.filter((row) => row.evidence)).toEqual([]);
+  expect(rows.some((row) => row.body.startsWith("[live "))).toBe(false);
+  const documents = hooks();
+  const texts = documents.filter((doc) => doc.kind === "text").map((doc) => doc.data.text);
+  const inputs = documents.filter((doc) => doc.kind === "user_input").map((doc) => doc.data.text);
+  expect(rows.filter((row) => !row.mine && !row.tool).map((row) => row.body)).toEqual(texts);
+  expect(rows.filter((row) => row.mine).map((row) => row.body)).toEqual(inputs);
+  // One row per tool call, the start and the completion merged.
+  const toolIds = [...new Set(documents.filter((doc) => doc.kind === "tool_call").map((doc) => doc.data.id))];
+  expect(rows.filter((row) => row.tool).map((row) => row.tool!.id)).toEqual(toolIds);
+  expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+  release();
+});
+
+it("returns to the live stream once it passes the history's newest record", async () => {
+  const { ui, setTail, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  const newest = [...hooks()].reverse().find((doc) => doc.kind === "tool_call")!.data.id as string;
+  setTail({ live: true, turnActive: false, events: [
+    { id: `tool:${newest}`, role: "tool", when: 5, text: "", tool: { id: newest, name: "Bash", status: "completed", args: "", result: "" } },
+    { id: "live-reply", role: "agent", when: 6, text: "Live again" },
+  ] });
+  await vi.advanceTimersByTimeAsync(2_200);
+  expect(following(ui, key)).toBe(false);
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.some((row) => row.body === "Live again")).toBe(true);
+  // The history is back to saved evidence (drawn collapsed), never doubled.
+  expect(rows.filter((row) => row.tool?.id === newest)).toHaveLength(1);
+  release();
+});

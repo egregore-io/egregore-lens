@@ -263,6 +263,8 @@ export type NexusInputResult = {
 
 export type NexusSessionStreamState = {
   observation?: NexusTurnObservation;
+  /** Set while the lane draws its saved history (its live stream is stuck behind it). */
+  followingHistory?: boolean;
   runtimeSessionId: string | null;
   rows: ReadonlyMap<string, NexusStreamRow>;
   hasBefore: boolean;
@@ -383,6 +385,20 @@ export class NexusSessionStreamStore {
   /** Read saved evidence, not a newer live overlay or another lane's notice. */
   hasRecordingGap(session: string): boolean {
     return this.recordingGapIdentities(session).length > 0;
+  }
+
+  /**
+   * The lane draws its saved Gateway history itself while its live stream is
+   * stuck behind that history (stopgap, 2026-11-25). Never a claim of live.
+   */
+  followingHistory(session: string): boolean {
+    return this.currentState(session).followingHistory === true;
+  }
+
+  setFollowingHistory(session: string, following: boolean): void {
+    const current = this.currentState(session);
+    if ((current.followingHistory === true) === following) return;
+    this.commit(session, { ...current, followingHistory: following });
   }
 
   /** Stable fact identities from the bounded saved window; never display row ids. */

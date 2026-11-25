@@ -1251,6 +1251,7 @@ export class NexusUi {
           events: NexusStreamRow[];
           turnActive?: boolean;
           queue?: unknown;
+          live?: boolean;
         }>("observe_tail", observeArgs)
       : Promise.reject(
           new Error("Live session read requires the exact selected agent and runtime session"),
@@ -1339,6 +1340,13 @@ export class NexusUi {
             laneKey: key,
             observationReadCurrent: observationCurrent,
           });
+        // Stopgap (2026-11-25): a live stream stuck behind the saved history.
+        if (gatewayHistory && pactResult.status === "fulfilled") {
+          this.followSavedHistory(
+            key,
+            observeResult.status === "fulfilled" ? observeResult.value.live : false,
+          );
+        }
         // Live observation is usable even when durable history is unavailable,
         // but it is not a successful history read. Keep the retained viewport
         // above and let the visible caller surface this lane's PACT failure.
@@ -1514,6 +1522,129 @@ export class NexusUi {
     return this.hydrateLatestSessionPage(target, authority);
   }
 
+  /** Per lane: since when its live stream has been behind the saved history. */
+  private readonly historyBehindSince = new Map<string, number>();
+
+  /**
+   * Stopgap (2026-11-25): a lane whose live observe stream is stuck behind its
+   * saved Gateway history draws that history itself, and returns to live once
+   * the stream has passed the history's position.
+   *
+   * Position: the newest saved tool call (its id is the live toolCallId).
+   * Behind: the live rows do not show it, and the stream is down or has shown
+   * no agent row at all; without a saved tool call, only a down stream counts.
+   * Following starts after HISTORY_FOLLOW_AFTER_MS behind. It ends only when
+   * the stream shows the newest saved tool call and is not down (without one,
+   * only an explicitly live stream counts): never a claim of live unproved.
+   */
+  private followSavedHistory(key: string, live: boolean | undefined): void {
+    const state = this.sessionStream.getSnapshot(key);
+    let newest: { id: string; revision: number; ordinal: number } | null = null;
+    const liveTools = new Set<string>();
+    let liveAgent = false;
+    for (const row of state.rows.values()) {
+      if (!row.evidence) {
+        if (row.tool?.id) liveTools.add(row.tool.id);
+        if (row.role !== "operator") liveAgent = true;
+        continue;
+      }
+      const document = savedHookDocument(row);
+      const id = document?.kind === "tool_call" ? document.data.id : undefined;
+      if (typeof id !== "string" || !id) continue;
+      const { revision, ordinal } = row.evidence.entry;
+      if (!newest || revision > newest.revision || (revision === newest.revision && ordinal > newest.ordinal))
+        newest = { id, revision, ordinal };
+    }
+    const down = live === false;
+    const behind = newest !== null && !liveTools.has(newest.id);
+    const lagging = newest !== null ? behind && (down || !liveAgent) : down;
+    const now = Date.now();
+    if (!lagging) this.historyBehindSince.delete(key);
+    else if (!this.historyBehindSince.has(key)) this.historyBehindSince.set(key, now);
+    if (!this.sessionStream.followingHistory(key)) {
+      const since = this.historyBehindSince.get(key);
+      if (since !== undefined && now - since >= HISTORY_FOLLOW_AFTER_MS)
+        this.sessionStream.setFollowingHistory(key, true);
+      return;
+    }
+    const caughtUp = newest !== null ? !behind && !down : live === true;
+    if (caughtUp) {
+      this.historyBehindSince.delete(key);
+      this.sessionStream.setFollowingHistory(key, false);
+    }
+  }
+
+  /** Whether the lane is drawing its saved history (its live stream is stuck). */
+  sessionFollowingHistory(key: string): boolean {
+    return this.sessionStream.followingHistory(key);
+  }
+
+  /**
+   * The saved history drawn as the lane's rows while it is followed: agent
+   * text, tool calls (start and completion merged into one row per tool call,
+   * keyed by its first record) and user inputs, in record order. Turn ends and
+   * other saved records draw nothing; the stuck live rows are not drawn, so no
+   * row appears twice.
+   */
+  private historyFollowRows(
+    target: string,
+    me: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    events: readonly NexusStreamRow[],
+  ): HistoryRow[] {
+    const member = this.memberForAgent(target, authority);
+    const sessionId = this.sessionForAgent(target, authority);
+    const rows: HistoryRow[] = [];
+    const tools = new Map<string, HistoryRow>();
+    for (const event of events) {
+      if (!event.evidence) continue;
+      const document = savedHookDocument(event);
+      if (!document) continue;
+      const { kind, data } = document;
+      const base = {
+        key: observeEventKey(event),
+        messageId: null,
+        sessionId,
+        when: event.when,
+        summary: null,
+        model: null,
+      };
+      const agentFields = {
+        author: member?.name ?? target,
+        authorKind: member?.agent ?? "other",
+        mine: false,
+        presence: member?.presence ?? null,
+        currentWork: member?.currentWork ?? null,
+      };
+      if (kind === "text" && typeof data.text === "string") {
+        rows.push({ ...base, ...agentFields, body: data.text, tool: null });
+      } else if (kind === "user_input" && typeof data.text === "string") {
+        rows.push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
+          currentWork: null, body: data.text, tool: null });
+      } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
+        const existing = tools.get(data.id);
+        const previous = existing?.tool;
+        const input = data.input === undefined ? undefined
+          : typeof data.input === "string" ? data.input : JSON.stringify(data.input);
+        const tool = {
+          id: data.id,
+          name: typeof data.tool === "string" && data.tool ? data.tool : previous?.name ?? "tool",
+          status: typeof data.status === "string" ? data.status : previous?.status ?? "unknown",
+          args: input ?? previous?.args ?? "",
+          result: typeof data.content === "string" ? data.content : previous?.result ?? "",
+        };
+        if (existing) {
+          existing.tool = tool;
+          continue;
+        }
+        const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
+        tools.set(data.id, row);
+        rows.push(row);
+      }
+    }
+    return rows;
+  }
+
   sessionConversationRows(
     target: string,
     me = this.identityName(),
@@ -1522,6 +1653,7 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
     const events = [...state.rows.values()];
+    if (state.followingHistory) return this.historyFollowRows(target, me, authority, events);
     const member = this.memberForAgent(target, authority);
     return events.map((event) => ({
       key: observeEventKey(event),
@@ -3864,6 +3996,23 @@ function sessionPageMovesBefore(
     return false;
   }
   return true;
+}
+
+/** How long a live stream may stay behind its saved history before the lane follows the history. */
+const HISTORY_FOLLOW_AFTER_MS = 10_000;
+
+/** The agent-hook document a saved Gateway record carries, if it is one. */
+function savedHookDocument(
+  row: NexusStreamRow,
+): { kind: string; data: Record<string, unknown> } | null {
+  const entry = row.evidence?.entry;
+  if (!entry || entry.record.schema !== "nexus.recording.hook.v1") return null;
+  const payload = entry.record.payload as { event?: unknown } | undefined;
+  const event = (payload?.event ?? entry.hook) as { document?: unknown } | undefined;
+  const document = event?.document as { kind?: unknown; data?: unknown } | undefined;
+  if (!document || typeof document.kind !== "string" || !document.data
+      || typeof document.data !== "object" || Array.isArray(document.data)) return null;
+  return { kind: document.kind, data: document.data as Record<string, unknown> };
 }
 
 function reconcilePactAndLiveRows(

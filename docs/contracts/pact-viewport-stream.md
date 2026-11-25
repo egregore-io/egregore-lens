@@ -164,6 +164,29 @@ The pending older-read promise owns its loading flag. Completion releases that
 flag even after same-lane authentication rotation, but a superseded request may
 neither mutate the new generation nor clear a successor's loading flag.
 
+**Stuck live stream: the lane follows its saved history (stopgap, 2026-11-25).**
+A Nexus fault (with neon) can leave a session's live observe stream stuck: the
+Gateway replays only the session's user inputs and closes with 1013
+`session.bp` before any agent output, and every resume lands in the same
+prefix. The saved history still holds the agent's records. Then:
+- Position is the newest saved hook `tool_call` record; its id is the live
+  `toolCallId`, so the two sources compare on it.
+- The lane is behind when its live rows do not show that tool call and the
+  stream is down (`observe_tail` `live: false`) or has shown no agent row at
+  all; with no saved tool call, only a down stream counts. Unknown `live` is
+  not down.
+- Behind for 10 s, the lane follows the history: it draws the saved hook
+  records itself (agent text, tool calls with the start and completion merged
+  into one row per tool call, user inputs), in native revision/ordinal order,
+  keyed by the record identity; turn ends and other saved records draw
+  nothing, and the stuck live rows are not drawn, so no row appears twice. A
+  small status pill says "Saved history · not live". The existing 2-second
+  history poll keeps it current.
+- It returns to live only when the stream shows the newest saved tool call and
+  is not down (with no saved tool call, only an explicitly live stream): the
+  lane never claims live unproved. The history then draws as saved evidence
+  again, as above.
+
 Mounted Gateway history polling pauses after a failed read for that exact
 lane/source generation. It does not keep producing failure notifications every
 two seconds. The verified window, inline error, live subscription and controls

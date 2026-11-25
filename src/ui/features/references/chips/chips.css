@@ -6,10 +6,10 @@
 
 /* ---- shared geometry: shorter than the line box, so a line with chips is
    exactly as tall as a line without ---- */
-.lens-chip {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
-  --lens-chip-ink: var(--lens-text-primary);
-  --lens-chip-mark: currentColor;
+.lens-refchip {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
+  --lens-refchip-ink: var(--lens-text-primary);
+  --lens-refchip-mark: currentColor;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -21,8 +21,8 @@
   vertical-align: -0.22em;
   border: 1px solid transparent;
   border-radius: var(--lens-radius-sm);
-  background: var(--lens-chip-fill);
-  color: var(--lens-chip-ink);
+  background: var(--lens-refchip-fill);
+  color: var(--lens-refchip-ink);
   font: inherit;
   font-size: 0.8667em;
   font-weight: inherit;
@@ -38,28 +38,28 @@
   appearance: none;
 }
 
-.lens-chip:hover,
-.lens-chip[data-state="open"] {
+.lens-refchip:hover,
+.lens-refchip[data-state="open"] {
   filter: brightness(1.35);
 }
 
-:root[data-theme="light"] .lens-chip:hover,
-:root[data-theme="light"] .lens-chip[data-state="open"] {
+:root[data-theme="light"] .lens-refchip:hover,
+:root[data-theme="light"] .lens-refchip[data-state="open"] {
   filter: brightness(0.94);
 }
 
-.lens-chip:focus-visible {
+.lens-refchip:focus-visible {
   outline: 2px solid var(--lens-border-focus);
   outline-offset: 1px;
 }
 
-span.lens-chip {
+span.lens-refchip {
   cursor: default;
 }
 
 /* What was written: the chip's text for copying and for assistive
    technology, not shown (the label below is). */
-.lens-chip-written {
+.lens-refchip-written {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -72,27 +72,27 @@ span.lens-chip {
   white-space: nowrap;
 }
 
-.lens-chip-mark {
+.lens-refchip-mark {
   display: inline-flex;
   flex: none;
   align-items: center;
-  color: var(--lens-chip-mark);
+  color: var(--lens-refchip-mark);
 }
 
-.lens-chip-mark svg,
-.lens-chip-mark .lens-board-status-ring {
+.lens-refchip-mark svg,
+.lens-refchip-mark .lens-board-status-ring {
   width: 12px;
   height: 12px;
   flex: none;
 }
 
-.lens-chip-label {
+.lens-refchip-label {
   min-width: 0;
   overflow: hidden;
 }
 
-.lens-chip-label::after,
-.lens-chip-suffix::after {
+.lens-refchip-label::after,
+.lens-refchip-suffix::after {
   content: attr(data-label);
   display: block;
   overflow: hidden;
@@ -100,7 +100,7 @@ span.lens-chip {
   white-space: nowrap;
 }
 
-.lens-chip-suffix {
+.lens-refchip-suffix {
   flex: none;
   color: var(--lens-text-faint);
   font-family: var(--lens-font-mono);
@@ -109,130 +109,130 @@ span.lens-chip {
 
 /* ---- kinds: square with mono text (ticket, decision, file, ids), pills in
    the UI font (channel, agent) ---- */
-.lens-chip--ticket .lens-chip-label,
-.lens-chip--decision .lens-chip-label,
-.lens-chip--file .lens-chip-label,
-.lens-chip--link .lens-chip-label {
+.lens-refchip--ticket .lens-refchip-label,
+.lens-refchip--decision .lens-refchip-label,
+.lens-refchip--file .lens-refchip-label,
+.lens-refchip--link .lens-refchip-label {
   flex-shrink: 0;
   font-family: var(--lens-font-mono);
   font-size: 0.95em;
   font-weight: 500;
 }
 
-.lens-chip--file .lens-chip-label {
+.lens-refchip--file .lens-refchip-label {
   flex-shrink: 1;
   max-width: 15em;
 }
 
-.lens-chip--channel,
-.lens-chip--agent {
+.lens-refchip--channel,
+.lens-refchip--agent {
   border-radius: var(--lens-radius-full);
   font-weight: 500;
   vertical-align: -0.17em;
 }
 
-.lens-chip--agent {
+.lens-refchip--agent {
   gap: 5px;
   padding-left: 2px;
 }
 
-.lens-chip-avatar {
+.lens-refchip-avatar {
   display: block;
   width: 1.05em;
   height: 1.05em;
   border-radius: var(--lens-radius-full);
 }
 
-.lens-chip-mark .lens-chip-avatar {
+.lens-refchip-mark .lens-refchip-avatar {
   width: 1.05em;
   height: 1.05em;
 }
 
-.lens-chip--channel {
+.lens-refchip--channel {
   gap: 3px;
 }
 
-.lens-chip-amp::before {
+.lens-refchip-amp::before {
   content: "&";
   font-family: var(--lens-font-mono);
   font-weight: 700;
   line-height: 1;
 }
 
-.lens-chip--decision {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-project-pink) 16%, transparent);
-  --lens-chip-ink: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
-  --lens-chip-mark: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
+.lens-refchip--decision {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-project-pink) 16%, transparent);
+  --lens-refchip-ink: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
+  --lens-refchip-mark: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
 }
 
-.lens-chip--channel {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-tool-nexus) 22%, transparent);
-  --lens-chip-ink: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
-  --lens-chip-mark: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
+.lens-refchip--channel {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-tool-nexus) 22%, transparent);
+  --lens-refchip-ink: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
+  --lens-refchip-mark: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
 }
 
-.lens-chip--file {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-md-code) 12%, transparent);
-  --lens-chip-ink: var(--lens-md-code);
+.lens-refchip--file {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-md-code) 12%, transparent);
+  --lens-refchip-ink: var(--lens-md-code);
 }
 
-.lens-chip--link {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
-  --lens-chip-ink: var(--lens-text-muted);
-  --lens-chip-mark: var(--lens-text-faint);
+.lens-refchip--link {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+  --lens-refchip-ink: var(--lens-text-muted);
+  --lens-refchip-mark: var(--lens-text-faint);
   vertical-align: -0.17em;
 }
 
-:root[data-theme="light"] .lens-chip--decision {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-project-pink) 12%, transparent);
-  --lens-chip-ink: color-mix(in srgb, var(--lens-project-pink) 78%, var(--lens-text-primary));
-  --lens-chip-mark: var(--lens-project-pink);
+:root[data-theme="light"] .lens-refchip--decision {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-project-pink) 12%, transparent);
+  --lens-refchip-ink: color-mix(in srgb, var(--lens-project-pink) 78%, var(--lens-text-primary));
+  --lens-refchip-mark: var(--lens-project-pink);
 }
 
-:root[data-theme="light"] .lens-chip--channel {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-tool-nexus) 13%, transparent);
-  --lens-chip-ink: color-mix(in srgb, var(--lens-tool-nexus) 80%, var(--lens-text-primary));
-  --lens-chip-mark: var(--lens-tool-nexus);
+:root[data-theme="light"] .lens-refchip--channel {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-tool-nexus) 13%, transparent);
+  --lens-refchip-ink: color-mix(in srgb, var(--lens-tool-nexus) 80%, var(--lens-text-primary));
+  --lens-refchip-mark: var(--lens-tool-nexus);
 }
 
-:root[data-theme="light"] .lens-chip--file {
-  --lens-chip-fill: color-mix(in srgb, var(--lens-md-code) 11%, transparent);
+:root[data-theme="light"] .lens-refchip--file {
+  --lens-refchip-fill: color-mix(in srgb, var(--lens-md-code) 11%, transparent);
 }
 
 /* ---- states ---- */
-.lens-chip.is-done {
+.lens-refchip.is-done {
   opacity: 0.55;
 }
 
-.lens-chip.is-cancelled,
-.lens-chip.is-withdrawn {
+.lens-refchip.is-cancelled,
+.lens-refchip.is-withdrawn {
   opacity: 0.55;
 }
 
-.lens-chip.is-cancelled .lens-chip-label::after,
-.lens-chip.is-withdrawn .lens-chip-label::after {
+.lens-refchip.is-cancelled .lens-refchip-label::after,
+.lens-refchip.is-withdrawn .lens-refchip-label::after {
   text-decoration: line-through;
   text-decoration-thickness: 1px;
 }
 
 /* Missing (not struck: struck means cancelled): a dashed red outline, the name faint and italic. */
-.lens-chip.is-missing {
+.lens-refchip.is-missing {
   border: 1px dashed color-mix(in srgb, var(--lens-danger) 45%, transparent);
   background: transparent;
 }
 
-.lens-chip.is-missing .lens-chip-label {
+.lens-refchip.is-missing .lens-refchip-label {
   color: var(--lens-text-faint);
   font-style: italic;
 }
 
-.lens-chip.is-missing .lens-chip-mark {
+.lens-refchip.is-missing .lens-refchip-mark {
   color: var(--lens-danger);
 }
 
 /* ---- inside a longer code span: no chip inside the code box; the kind's
    mark and a dotted underline only, the text as written, and it still peeks ---- */
-code .lens-chip {
+code .lens-refchip {
   display: inline;
   height: auto;
   margin: 0;
@@ -249,33 +249,33 @@ code .lens-chip {
   filter: none;
 }
 
-code .lens-chip.is-done,
-code .lens-chip.is-cancelled,
-code .lens-chip.is-withdrawn {
+code .lens-refchip.is-done,
+code .lens-refchip.is-cancelled,
+code .lens-refchip.is-withdrawn {
   opacity: 1;
 }
 
-code .lens-chip--ticket {
+code .lens-refchip--ticket {
   text-decoration-color: var(--lens-text-muted);
 }
 
-code .lens-chip--channel {
+code .lens-refchip--channel {
   color: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
 }
 
-code .lens-chip--agent {
+code .lens-refchip--agent {
   color: var(--lens-text-primary);
 }
 
-code .lens-chip--decision {
+code .lens-refchip--decision {
   color: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
 }
 
-code .lens-chip--file {
+code .lens-refchip--file {
   color: var(--lens-md-code);
 }
 
-code .lens-chip .lens-chip-written {
+code .lens-refchip .lens-refchip-written {
   position: static;
   width: auto;
   height: auto;
@@ -286,21 +286,21 @@ code .lens-chip .lens-chip-written {
   white-space: inherit;
 }
 
-code .lens-chip .lens-chip-label,
-code .lens-chip .lens-chip-suffix,
-code .lens-chip--channel .lens-chip-mark {
+code .lens-refchip .lens-refchip-label,
+code .lens-refchip .lens-refchip-suffix,
+code .lens-refchip--channel .lens-refchip-mark {
   display: none;
 }
 
-code .lens-chip .lens-chip-mark {
+code .lens-refchip .lens-refchip-mark {
   display: inline-block;
   margin-right: 2px;
   vertical-align: -1px;
 }
 
-code .lens-chip .lens-chip-mark svg,
-code .lens-chip .lens-chip-mark .lens-board-status-ring,
-code .lens-chip .lens-chip-avatar {
+code .lens-refchip .lens-refchip-mark svg,
+code .lens-refchip .lens-refchip-mark .lens-board-status-ring,
+code .lens-refchip .lens-refchip-avatar {
   display: inline-block;
   width: 11px;
   height: 11px;
@@ -369,7 +369,7 @@ code .lens-chip .lens-chip-avatar {
   height: 16px;
 }
 
-.lens-peek-lead .lens-chip-amp {
+.lens-peek-lead .lens-refchip-amp {
   color: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
   font-size: 16px;
 }
@@ -495,8 +495,8 @@ code .lens-chip .lens-chip-avatar {
   font-size: 12.5px;
 }
 
-.lens-peek-meta .lens-chip,
-.lens-peek-answer .lens-chip {
+.lens-peek-meta .lens-refchip,
+.lens-peek-answer .lens-refchip {
   font-size: 12px;
 }
 
@@ -542,7 +542,7 @@ code .lens-chip .lens-chip-avatar {
   margin: 0;
 }
 
-.lens-peek-desc .lens-chip {
+.lens-peek-desc .lens-refchip {
   font-size: 12px;
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Star, X } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { PeekFor } from "@/ui/extensions/host";
 import {
   fullTime,
   isoTime,
@@ -246,9 +247,11 @@ export function DecisionAnswerCard({
   return (
     <article className="lens-decision-card" aria-labelledby={`${refId} ${titleId}`}>
       <header className="lens-decision-card-head">
-        <span id={refId} className="lens-projects-decision-ref">
-          {decision.ref}
-        </span>
+        <PeekFor decision={decision.ref}>
+          <span id={refId} className="lens-projects-decision-ref">
+            {decision.ref}
+          </span>
+        </PeekFor>
         <h3 id={titleId} className="lens-decision-card-title">
           {decision.title}
         </h3>

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
+import { PeekFor } from "@/ui/extensions/host";
 import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
 import {
   builtInColumns,
@@ -79,7 +80,7 @@ export function CopyAlias({
     const handle = window.setTimeout(() => setCopied(null), 1500);
     return () => window.clearTimeout(handle);
   }, [copied]);
-  return (
+  const control = (
     <button
       type="button"
       className={cn("lens-board-alias", className)}
@@ -103,6 +104,11 @@ export function CopyAlias({
       {alias}
     </button>
   );
+  // Hovering the alias shows the ticket's or decision's peek (Earl: "hover
+  // should work for every chip"); its click still copies.
+  if (/^T-[1-9]\d*$/.test(alias)) return <PeekFor ticket={alias}>{control}</PeekFor>;
+  if (/^D-[1-9]\d*$/.test(alias)) return <PeekFor decision={alias}>{control}</PeekFor>;
+  return control;
 }
 
 /** The column header supplies the visible label for a card's status. */

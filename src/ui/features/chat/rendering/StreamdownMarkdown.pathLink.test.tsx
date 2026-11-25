@@ -99,7 +99,7 @@ describe("StreamdownMarkdown local file links", () => {
     );
 
     const chip = screen.getByRole("link");
-    expect(chip.classList.contains("lens-chip--file")).toBe(true);
+    expect(chip.classList.contains("lens-refchip--file")).toBe(true);
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
 

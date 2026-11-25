@@ -1,5 +1,5 @@
 /* A reference in text (ticket, registered kind): reads as a link, opens in a tab. */
-.lens-ref-link:not(.lens-chip) {
+.lens-ref-link:not(.lens-refchip) {
   display: inline;
   padding: 0;
   border: 0;
@@ -11,11 +11,11 @@
   text-underline-offset: 2px;
 }
 
-.lens-ref-link:not(.lens-chip):hover {
+.lens-ref-link:not(.lens-refchip):hover {
   text-decoration-style: solid;
 }
 
-.lens-ref-link:not(.lens-chip):focus-visible {
+.lens-ref-link:not(.lens-refchip):focus-visible {
   outline: 2px solid var(--lens-border-focus);
   outline-offset: 1px;
   border-radius: var(--lens-radius-xs, 4px);

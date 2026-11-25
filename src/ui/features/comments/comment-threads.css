@@ -622,6 +622,12 @@
     align-self: flex-start;
   }
 
+  /* A recipient chip wrapped so it can carry its peek. */
+  .lens-comments-recipient-peek {
+    display: inline-flex;
+    min-width: 0;
+  }
+
   .lens-comments-recipients {
     display: flex;
     flex-wrap: wrap;

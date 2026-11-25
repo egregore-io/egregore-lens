@@ -106,9 +106,9 @@ afterEach(async () => {
 });
 
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-const chips = (root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(".lens-chip")];
-const chip = (kind: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`.lens-chip--${kind}`)!;
-const shown = (element: Element) => element.querySelector(".lens-chip-label")?.getAttribute("data-label");
+const chips = (root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(".lens-refchip")];
+const chip = (kind: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`.lens-refchip--${kind}`)!;
+const shown = (element: Element) => element.querySelector(".lens-refchip-label")?.getAttribute("data-label");
 
 function hover(element: Element) {
   fireEvent.pointerEnter(element, { pointerType: "mouse" });
@@ -156,7 +156,7 @@ describe("every prefix form parses; nothing else does", () => {
   it("channels with & and the old #, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
     nexusKinds();
     render(<Scoped><ReferenceText text="plan in &Nexus (was #Nexus), ask @neon; not &Other or @nobody" /></Scoped>);
-    const drawn = chips().map((element) => [element.dataset.chip, element.querySelector(".lens-chip-written")?.textContent, shown(element)]);
+    const drawn = chips().map((element) => [element.dataset.chip, element.querySelector(".lens-refchip-written")?.textContent, shown(element)]);
     expect(drawn).toEqual([["channel", "&Nexus", "Nexus"], ["channel", "#Nexus", "Nexus"], ["agent", "@neon", "neon"]]);
   });
 
@@ -176,8 +176,8 @@ describe("each kind and state draws its chip", () => {
     render(<ReferenceText text="!T-242, T-244, T-243 and T-999" />);
     await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "done", "cancelled", "missing"]));
     const [review, done, cancelled, missing] = chips();
-    expect(review.classList.contains("lens-chip--ticket")).toBe(true);
-    expect(review.querySelector(".lens-chip-written")?.textContent).toBe("!T-242");
+    expect(review.classList.contains("lens-refchip--ticket")).toBe(true);
+    expect(review.querySelector(".lens-refchip-written")?.textContent).toBe("!T-242");
     expect(shown(review)).toBe("T-242");
     expect(review.querySelector("svg.lens-board-status-ring")).not.toBeNull();
     expect(review.getAttribute("aria-description")).toBe("In Review");
@@ -192,7 +192,7 @@ describe("each kind and state draws its chip", () => {
     render(<ReferenceText text="D-45, !D-12 and D-99" />);
     await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "withdrawn", "missing"]));
     expect(chips().every((element) => element.dataset.chip === "decision")).toBe(true);
-    expect(chips()[1].querySelector(".lens-chip-written")?.textContent).toBe("!D-12");
+    expect(chips()[1].querySelector(".lens-refchip-written")?.textContent).toBe("!D-12");
   });
 
   it("a file: its telling folder and name, the line; a missing file dashed; an image its own mark", async () => {
@@ -202,7 +202,7 @@ describe("each kind and state draws its chip", () => {
     await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "missing", "ready"]));
     const [code, missing, image] = chips();
     expect(shown(code)).toBe("nexus-pty/tmux.rs");
-    expect(code.querySelector(".lens-chip-suffix")?.getAttribute("data-label")).toBe(":104");
+    expect(code.querySelector(".lens-refchip-suffix")?.getAttribute("data-label")).toBe(":104");
     expect(code.textContent).toBe("/home/u/nexus/core/crates/nexus-pty/src/tmux.rs:104");
     expect(missing.classList.contains("is-missing")).toBe(true);
     expect(shown(image)).toBe("shots/today.jpg");
@@ -220,7 +220,7 @@ describe("each kind and state draws its chip", () => {
     expect(chip("agent").querySelector("svg")).not.toBeNull();
     expect(shown(chip("link"))).toBe("m_abababab");
     const web = screen.getByRole("link", { name: "https://docs.rs/vt100" });
-    expect(web.classList.contains("lens-chip")).toBe(false);
+    expect(web.classList.contains("lens-refchip")).toBe(false);
   });
 });
 

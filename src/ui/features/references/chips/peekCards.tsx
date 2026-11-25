@@ -8,7 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import type { RefObject } from "react";
+import { useSyncExternalStore, type RefObject } from "react";
 import { ArrowRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -17,7 +17,15 @@ import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpe
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import { toast } from "@/stores/toasts";
 import { ReferenceText } from "../ReferenceLink";
-import type { ReferencePeekData, ReferencePeekMessage } from "../references";
+import {
+  resolveScopedName,
+  scopedReferencesRevision,
+  subscribeScopedReferences,
+  type ReferencePeekData,
+  type ReferencePeekMessage,
+  type ReferenceScope,
+} from "../references";
+import { useProjectReferenceScope } from "../useProjectReferenceScope";
 import { useReferenceData } from "./referenceData";
 import {
   aliasKey,
@@ -46,7 +54,7 @@ export default function PeekCard(props: CardProps) {
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
   if (target.kind === "file") return <FilePeekCard {...props} path={target.path} line={target.line} />;
-  if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} />;
+  if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} projectId={target.projectId ?? null} scope={target.scope ?? null} />;
   return <ScopedPeek {...props} />;
 }
 
@@ -468,7 +476,18 @@ function ScopedPeek(props: CardProps) {
 
 // ---- a person or agent named without a Nexus identity here -------------------
 
-function PersonPeek({ name, role, ...props }: CardProps & { name: string; role?: string }) {
+/**
+ * A person or agent named on a card or row: read (only now, the peek being
+ * open) as the project's or surface's Nexus agent when an owner knows the
+ * name there, so the peek shows its state and work; else who it is here.
+ */
+function PersonPeek({ name, role, projectId, scope, ...props }: CardProps & { name: string; role?: string; projectId: string | null; scope: ReferenceScope | null }) {
+  const projectScope = useProjectReferenceScope(scope ? null : projectId);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const known = resolveScopedName("agent", name, scope ?? projectScope);
+  if (known) {
+    return <ScopedPeek {...props} target={{ kind: "scoped", style: "agent", reference: known.reference, entry: known.entry, scope: scope ?? projectScope }} />;
+  }
   return (
     <>
       <div className="lens-peek-row">

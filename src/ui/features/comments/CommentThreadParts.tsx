@@ -84,6 +84,7 @@ import {
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { PeekFor } from "@/ui/features/references/chips/kindChips";
 
 /**
  * Marks density (a narrow side panel): words that repeat what an icon,
@@ -108,7 +109,9 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
   if (subject.kind === "task") {
     return (
       <div className="lens-comments-subject" data-kind="task" aria-label="Comment subject">
-        <span className="lens-comments-subject-alias">{subject.alias || "Task"}</span>
+        <PeekFor {...(/^T-[1-9]\d*$/.test(subject.alias ?? "") ? { ticket: subject.alias ?? "" } : {})}>
+          <span className="lens-comments-subject-alias">{subject.alias || "Task"}</span>
+        </PeekFor>
         <span className="lens-comments-subject-title">{subject.title || "Untitled task"}</span>
       </div>
     );
@@ -116,7 +119,9 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
   if (subject.kind === "decision") {
     return (
       <div className="lens-comments-subject" data-kind="decision" aria-label="Comment subject">
-        <span className="lens-comments-subject-alias">{subject.alias || "Decision"}</span>
+        <PeekFor {...(/^D-[1-9]\d*$/.test(subject.alias ?? "") ? { decision: subject.alias ?? "" } : {})}>
+          <span className="lens-comments-subject-alias">{subject.alias || "Decision"}</span>
+        </PeekFor>
         <span className="lens-comments-subject-title">{subject.title || "Untitled decision"}</span>
       </div>
     );
@@ -126,9 +131,11 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
     return (
       <div className="lens-comments-subject" data-kind="file" aria-label="Comment subject">
         <div className="lens-comments-subject-line">
-          <span className="lens-comments-subject-path" title={subject.path}>
-            {subject.path}
-          </span>
+          <PeekFor file={{ path: subject.path, ...(placement?.startLine ? { line: placement.startLine } : {}) }}>
+            <span className="lens-comments-subject-path">
+              {subject.path}
+            </span>
+          </PeekFor>
           {placement ? (
             <span className="lens-comments-subject-range">
               {lineRangeLabel({ startLine: placement.startLine, endLine: placement.endLine })}
@@ -144,9 +151,11 @@ export function CommentSubjectChip({ subject }: { subject: CommentSubjectInput }
   return (
     <div className="lens-comments-subject" data-kind="file_range" aria-label="Comment subject">
       <div className="lens-comments-subject-line">
-        <span className="lens-comments-subject-path" title={subject.path}>
-          {subject.path}
-        </span>
+        <PeekFor file={{ path: subject.path, ...(subject.range?.startLine ? { line: subject.range.startLine } : {}) }}>
+          <span className="lens-comments-subject-path">
+            {subject.path}
+          </span>
+        </PeekFor>
         <span className="lens-comments-subject-range">{lineRangeLabel(subject.range)}</span>
       </div>
       <blockquote className="lens-comments-subject-quote">{subject.quote}</blockquote>
@@ -390,7 +399,7 @@ export function CommentAuthorAvatar({
   title?: string;
 }) {
   if (author.kind === "agent" || author.kind === "reply_door") {
-    return (
+    const avatar = (
       <span
         className="lens-comments-avatar"
         data-avatar="identicon"
@@ -401,6 +410,10 @@ export function CommentAuthorAvatar({
         <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
       </span>
     );
+    // An agent's avatar peeks at that agent on hover (Earl: every chip peeks).
+    return author.kind === "agent" && author.label
+      ? <PeekFor person={{ name: author.label, role: "Wrote this comment" }}>{avatar}</PeekFor>
+      : avatar;
   }
   const user = author.kind === "user";
   const Glyph = user ? UserRound : CircleHelp;
@@ -1064,10 +1077,15 @@ export function CommentRecipientSelection({
   return (
     <div className="lens-comments-recipients" role="group" aria-label="Selected recipients">
       {recipients.map((recipient) => (
-        <Chip key={recipient.id} title={recipient.targetId}>
-          <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
-          {recipient.label}
-        </Chip>
+        // A recipient chip peeks at who it reaches (the chip itself has no click).
+        <PeekFor key={recipient.id} person={{ name: recipient.label, role: "Receives this reply" }}>
+          <span className="lens-comments-recipient-peek">
+            <Chip title={recipient.targetId}>
+              <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
+              {recipient.label}
+            </Chip>
+          </span>
+        </PeekFor>
       ))}
     </div>
   );

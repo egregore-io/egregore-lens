@@ -10,11 +10,11 @@ describe("Markdown local-path link theme", () => {
   // and the chip takes the file kind's gold tint from --lens-md-code.
   it("keeps the old outline off chips; a file chip is tinted by the file kind's token", () => {
     const rule = css.match(
-      /\.markdown-body a\[data-lens-local-path-link="true"\]:not\(\.lens-chip\),[\s\S]*?\{([^}]*)\}/,
+      /\.markdown-body a\[data-lens-local-path-link="true"\]:not\(\.lens-refchip\),[\s\S]*?\{([^}]*)\}/,
     )?.[1];
     expect(rule).toContain("var(--lens-md-link) 38%");
-    const file = chips.match(/\.lens-chip--file \{([^}]*)\}/)?.[1];
+    const file = chips.match(/\.lens-refchip--file \{([^}]*)\}/)?.[1];
     expect(file).toContain("var(--lens-md-code) 12%");
-    expect(file).toContain("--lens-chip-ink: var(--lens-md-code)");
+    expect(file).toContain("--lens-refchip-ink: var(--lens-md-code)");
   });
 });

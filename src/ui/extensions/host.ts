@@ -122,6 +122,14 @@ export {
   type Reference,
 } from "@/ui/features/references/references";
 export { ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";
+// Every chip that names a ticket, decision, file, agent or channel peeks on hover (Earl 2026-11-25).
+export {
+  DecisionChip,
+  FileChip,
+  PeekFor,
+  PersonChip,
+  TicketChip,
+} from "@/ui/features/references/chips/kindChips";
 // Open a task (T-24) in a right-panel tab of its own.
 export { useOpenTaskTab, useOpenTaskTabOptional } from "@/plugin/taskDiscussionSideOpen";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";

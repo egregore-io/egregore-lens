@@ -47,10 +47,10 @@ describe("ordinary mentions link", () => {
 
   it("a code span that is exactly a file path links, in documents and in chat (Earl: backticked paths open)", async () => {
     const doc = await rendered("Read `/home/earl/x/plan.md` first.", { referencePathsInCode: true });
-    await waitFor(() => expect(doc.querySelector("a.lens-chip--file")?.textContent).toBe("/home/earl/x/plan.md"));
+    await waitFor(() => expect(doc.querySelector("a.lens-refchip--file")?.textContent).toBe("/home/earl/x/plan.md"));
     cleanup();
     const chat = await rendered("Read `/home/earl/x/plan.md` first.");
-    await waitFor(() => expect(chat.querySelector("a.lens-chip--file")?.textContent).toBe("/home/earl/x/plan.md"));
+    await waitFor(() => expect(chat.querySelector("a.lens-refchip--file")?.textContent).toBe("/home/earl/x/plan.md"));
   });
 });
 

@@ -8,6 +8,7 @@
 // line; there are no DMs).
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEventHandler,
@@ -27,6 +28,8 @@ import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import { NewAgentModal } from "./NewAgentModal";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
+import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import type { NexusUi } from "../runtime";
 import {
   DEFAULT_AGENT_RAIL_FILTER,
@@ -74,6 +77,9 @@ type DeleteState = {
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
+    // Rows peek at their agent or channel on the connected Gateway (Earl: every chip peeks).
+    const peekGateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
+    const peekScope = useMemo<ReferenceScopeValue | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
     const [modalOpen, setModalOpen] = useState(false);
     const [launchOpen, setLaunchOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
@@ -279,6 +285,7 @@ export function makeRailSection(ui: NexusUi) {
                   <ChannelRow
                     key={thread.name}
                     name={thread.name}
+                    peekScope={peekScope}
                     memberCount={thread.members.length}
                     renaming={renaming}
                     onOpen={() => ui.openConversation("thread", thread.name)}
@@ -378,6 +385,7 @@ export function makeRailSection(ui: NexusUi) {
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
+                peekScope={peekScope}
                 renaming={agentRenaming}
                 onOpen={() =>
                   ui.openAgentSession(member.name, {
@@ -712,6 +720,7 @@ function EditChannelModal({
 
 function AgentRow({
   member,
+  peekScope = null,
   renaming,
   onOpen,
   onRename,
@@ -722,6 +731,8 @@ function AgentRow({
   onRenameBlur,
 }: {
   member: NexusMember;
+  /** The connected Gateway, so the row's peek reads this agent there. */
+  peekScope?: ReferenceScopeValue | null;
   renaming: AgentRenameState;
   onOpen: () => void;
   onRename: () => void;
@@ -763,11 +774,13 @@ function AgentRow({
   return (
     <div className="nx-sess-row">
       <ContextMenu>
+        {/* Hovering an agent peeks at it (state, current work); click and the menu are unchanged. */}
+        <PeekFor person={{ name: member.name }} scope={peekScope}>
         <ContextMenuTrigger asChild>
           <button
             type="button"
             className="nx-sess-open nx-agent-card-row"
-            title={`${member.name} · ${member.agent} · ${member.sessionId}`}
+            title={peekScope ? undefined : `${member.name} · ${member.agent} · ${member.sessionId}`}
             onClick={onOpen}
           >
             <span className="nx-agent-ident">
@@ -788,6 +801,7 @@ function AgentRow({
             </span>
           </button>
         </ContextMenuTrigger>
+        </PeekFor>
         <ContextMenuContent>
           <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
           <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
@@ -838,6 +852,7 @@ function AgentLifecycleDialog({
 
 function ChannelRow({
   name,
+  peekScope = null,
   memberCount,
   renaming,
   onOpen,
@@ -847,6 +862,8 @@ function ChannelRow({
   onRenameBlur,
 }: {
   name: string;
+  /** The connected Gateway, so the row's peek reads this channel there. */
+  peekScope?: ReferenceScopeValue | null;
   memberCount: number;
   renaming: RenameState;
   onOpen: () => void;
@@ -877,18 +894,21 @@ function ChannelRow({
       </div>
     );
   }
+  // Hovering a channel peeks at its latest messages (Earl: every chip peeks); click still opens it.
   return (
-    <button
-      type="button"
-      className="nx-chan-row"
-      data-nxv-ch={name}
-      onClick={onOpen}
-      onContextMenu={onContextMenu}
-    >
-      <span className="nx-hash">#</span>
-      <span className="nx-name">{name}</span>
-      <span className="nx-rail-count">{memberCount}</span>
-    </button>
+    <PeekFor channel={name} scope={peekScope}>
+      <button
+        type="button"
+        className="nx-chan-row"
+        data-nxv-ch={name}
+        onClick={onOpen}
+        onContextMenu={onContextMenu}
+      >
+        <span className="nx-hash">#</span>
+        <span className="nx-name">{name}</span>
+        <span className="nx-rail-count">{memberCount}</span>
+      </button>
+    </PeekFor>
   );
 }
 

@@ -57,16 +57,16 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
   const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
   const body = (
     <>
-      <span className="lens-chip-mark" aria-hidden="true">{mark}</span>
-      <span className="lens-chip-written">{written}</span>
-      <span className="lens-chip-label" aria-hidden="true" data-label={label} />
-      {suffix ? <span className="lens-chip-suffix" aria-hidden="true" data-label={suffix} /> : null}
+      <span className="lens-refchip-mark" aria-hidden="true">{mark}</span>
+      <span className="lens-refchip-written">{written}</span>
+      <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
+      {suffix ? <span className="lens-refchip-suffix" aria-hidden="true" data-label={suffix} /> : null}
     </>
   );
   const shared = {
     ...rest,
     ref: ref as never,
-    className: cn("lens-chip", `lens-chip--${kind}`, state ? `is-${state}` : null, className),
+    className: cn("lens-refchip", `lens-refchip--${kind}`, state ? `is-${state}` : null, className),
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
@@ -90,7 +90,7 @@ export function TicketMark({ status, scope }: { status: string | null; scope?: s
 export function DecisionMark({ state }: { state: string | null }) {
   if (state === "decided") {
     return (
-      <svg className="lens-chip-icon" viewBox="0 0 14 14" aria-hidden="true">
+      <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
         <path d="M7 1.2l5.8 5.8L7 12.8 1.2 7z" fill="currentColor" />
         <path d="M4.6 7.1l1.7 1.7 3-3.3" fill="none" stroke="var(--lens-bg-primary)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
@@ -98,13 +98,13 @@ export function DecisionMark({ state }: { state: string | null }) {
   }
   if (state === "withdrawn") {
     return (
-      <svg className="lens-chip-icon" viewBox="0 0 14 14" aria-hidden="true">
+      <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
         <path d="M7 1.6l5.4 5.4L7 12.4 1.6 7z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" />
       </svg>
     );
   }
   return (
-    <svg className="lens-chip-icon" viewBox="0 0 14 14" aria-hidden="true">
+    <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
       <path d="M7 1.6l5.4 5.4L7 12.4 1.6 7z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
       <circle cx="7" cy="7" r="1.7" fill="currentColor" />
     </svg>
@@ -113,23 +113,23 @@ export function DecisionMark({ state }: { state: string | null }) {
 
 /** The channel mark: the `&` (drawn by CSS, never part of the text). */
 export function ChannelMark() {
-  return <span className="lens-chip-amp" />;
+  return <span className="lens-refchip-amp" />;
 }
 
 /** A person or agent: the identicon the rail and board draw for the same name. */
 export function AgentMark({ name }: { name: string }) {
-  return <Identicon seed={name} className="lens-chip-avatar" />;
+  return <Identicon seed={name} className="lens-refchip-avatar" />;
 }
 
 export type FileMarkType = "code" | "text" | "image" | "missing" | "folder";
 
 export function FileMark({ type }: { type: FileMarkType }) {
   const Icon = type === "image" ? FileImage : type === "text" ? FileText : type === "missing" ? FileX2 : type === "folder" ? Folder : FileCode2;
-  return <Icon className="lens-chip-icon" aria-hidden="true" strokeWidth={1.75} />;
+  return <Icon className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} />;
 }
 
 export function MessageMark() {
-  return <MessageSquare className="lens-chip-icon" aria-hidden="true" strokeWidth={1.75} />;
+  return <MessageSquare className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} />;
 }
 
 // ---- file names ----------------------------------------------------------

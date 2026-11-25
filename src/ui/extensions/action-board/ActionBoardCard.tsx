@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, HTMLAttributes } from "react";
 import { Clock } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ReferenceText, TaskDiscussionMark } from "@/ui/extensions/host";
+import { PeekFor, ReferenceText, TaskDiscussionMark } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle, storyProgress,
   type ActionItem, type ActionStatus,
@@ -34,10 +34,12 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks }: Tas
         </span>
       ) : null}
       {assignee && (
-        <span className="lens-project-action-avatar" title={assignee}>
-          <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
-          <span id={ownerLabelId} className="lens-project-action-sr">{assignee}</span>
-        </span>
+        <PeekFor person={{ name: assignee, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
+          <span className="lens-project-action-avatar" title={assignee}>
+            <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
+            <span id={ownerLabelId} className="lens-project-action-sr">{assignee}</span>
+          </span>
+        </PeekFor>
       )}
       {item.priority !== "medium" && item.priority !== "none" && (
         <span role="img" title={PRIORITY_LABEL[item.priority]} aria-label={`${PRIORITY_LABEL[item.priority]} priority`}>

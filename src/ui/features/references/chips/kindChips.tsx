@@ -255,13 +255,17 @@ export function PeekFor({
   decision,
   file,
   person,
+  channel,
   scope = null,
   children,
 }: {
   ticket?: string;
   decision?: string;
   file?: { path: string; line?: number };
-  person?: { name: string; role?: string };
+  /** `projectId`: the project whose Nexus agents may know this name (read when the peek opens). */
+  person?: { name: string; role?: string; projectId?: string | null };
+  /** A channel by name, read as a plugin's channel in `scope` (its latest messages). */
+  channel?: string;
   scope?: ReferenceScope | null;
   children: ReactElement;
 }) {
@@ -289,6 +293,19 @@ export function PeekFor({
       </ReferencePeek>
     );
   }
+  if (channel) {
+    const known = resolveScopedName("channel", channel, scope);
+    if (!known) return children;
+    return (
+      <ReferencePeek
+        target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope }}
+        actions={{ place: `&${channel}`, open: () => void openScopedReference(known.reference, known.entry, scope), copy: `&${channel}` }}
+        label={`&${channel} preview`}
+      >
+        {children}
+      </ReferencePeek>
+    );
+  }
   if (person) {
     const known = resolveScopedName("agent", person.name, scope);
     if (known) {
@@ -303,7 +320,11 @@ export function PeekFor({
       );
     }
     return (
-      <ReferencePeek target={{ kind: "person", name: person.name, ...(person.role ? { role: person.role } : {}) }} actions={{ place: person.role ?? person.name, copy: person.name }} label={`${person.name} preview`}>
+      <ReferencePeek
+        target={{ kind: "person", name: person.name, ...(person.role ? { role: person.role } : {}), projectId: person.projectId ?? null, scope }}
+        actions={{ place: person.role ?? person.name, copy: person.name }}
+        label={`${person.name} preview`}
+      >
         {children}
       </ReferencePeek>
     );

@@ -258,6 +258,9 @@ export type ReadMessage = (id: string) => Promise<{
   createdAt?: number | null;
 } | null>;
 
+/** At most this many messages read by id are kept (per activation). */
+export const READ_BY_ID_MAX = 200;
+
 /** A full Gateway message id (`m_` and 32 hex digits) names a message wherever it is written. */
 const FULL_MESSAGE_ID = /^[0-9a-f]{32}$/;
 
@@ -279,9 +282,14 @@ export function createNexusReferenceOwners(deps: {
     const key = `${gateway}\n${id}`;
     if (!readMessage || readById.has(key) || reading.has(key)) return;
     reading.add(key);
+    const keep = (value: ReadOne | null) => {
+      readById.set(key, value);
+      // Bounded: the oldest answers go first (a message read again is read once more).
+      while (readById.size > READ_BY_ID_MAX) readById.delete(readById.keys().next().value as string);
+    };
     void readMessage(id)
-      .then((message) => readById.set(key, message && typeof message.body === "string" ? message : null))
-      .catch(() => readById.set(key, null))
+      .then((message) => keep(message && typeof message.body === "string" ? message : null))
+      .catch(() => keep(null))
       .finally(() => {
         reading.delete(key);
         readVersion += 1;

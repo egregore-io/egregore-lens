@@ -205,3 +205,26 @@ describe("a full message id written anywhere (hand check 2026-11-25)", () => {
     expect(message.index({ gateway: "http://other" })).toBeNull();
   });
 });
+
+describe("messages read by id are kept bounded (reviewer P2)", () => {
+  it("keeps at most READ_BY_ID_MAX answers, the oldest evicted and read again when drawn", async () => {
+    const reads: string[] = [];
+    const store = { getSnapshot: () => snapshotOf(), subscribe: () => () => undefined };
+    const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner };
+    const message = create({ store, messages: new api.NexusLoadedMessages(), readMessage: async (asked: string) => {
+      reads.push(asked);
+      return { from: "paul", scope: "thread", thread: "lens", body: "x", createdAt: 1 };
+    } }).message;
+    const max = (nexus as unknown as { READ_BY_ID_MAX: number }).READ_BY_ID_MAX;
+    const token = (n: number) => n.toString(16).padStart(32, "0");
+    for (let n = 1; n <= max + 5; n += 1) message.index({ gateway: G })?.get(token(n));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toHaveLength(max + 5);
+    // The first ones were evicted: drawing them reads again; a recent one does not.
+    message.index({ gateway: G })?.get(token(1));
+    message.index({ gateway: G })?.get(token(max + 5));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toHaveLength(max + 6);
+    expect(reads.at(-1)).toBe(`m_${token(1)}`);
+  });
+});

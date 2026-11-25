@@ -1,11 +1,13 @@
 """A live stream that re-emits old user inputs is history, not live (2026-11-25).
 
 Fixture: a read-only capture of trisha's live socket (gateway_user_replay.ndjson,
-trimmed): right after connect the Gateway sends one RUN_STARTED and her old
-user inputs as new frames, streamEventId 1..2278, in the current boot's
-cursor space, then closes 1013. Their newest four are the stale rows Earl
-saw above an 18:10 reply (the "Board and records lane" notice and his three
-13:55-13:57 channel messages). The real stream was at ~9700 at the time.
+trimmed): on connect the Gateway sends one RUN_STARTED and her old user
+inputs as new frames, streamEventId 1..2278, in the current boot's cursor
+space, then closes 1013. Their newest four are the stale rows Earl saw
+above an 18:10 reply. His reader had already shown that boot up to ~9700.
+
+Governing rule (Lens review of 6ba726d7): a real new input is never held or
+dropped; only a positively identified re-emission is.
 """
 
 from __future__ import annotations
@@ -24,25 +26,30 @@ def _replay_frames() -> list[dict]:
     return [frame for frame in frames if "type" in frame]
 
 
-def _frame(kind: str, stream_id: int, **fields) -> dict:
-    return {"type": kind, "streamEventId": stream_id, "epoch": EPOCH, **fields}
+def _frame(kind: str, stream_id: int | None, epoch: str | None = EPOCH, **fields) -> dict:
+    frame = {"type": kind, **fields}
+    if stream_id is not None:
+        frame["streamEventId"] = stream_id
+    if epoch is not None:
+        frame["epoch"] = epoch
+    return frame
 
 
-def _user(stream_id: int, text: str) -> list[dict]:
-    message = f"s_trisha:stream:{stream_id}:user:1"
+def _user(stream_id: int, text: str, epoch: str | None = EPOCH, end_id: bool = True) -> list[dict]:
+    message = f"s_trisha:stream:{stream_id}:user:{epoch}"
     return [
-        _frame("TEXT_MESSAGE_START", stream_id, messageId=message, role="user"),
-        _frame("TEXT_MESSAGE_CONTENT", stream_id, messageId=message, delta=text),
-        _frame("TEXT_MESSAGE_END", stream_id, messageId=message),
+        _frame("TEXT_MESSAGE_START", stream_id, epoch, messageId=message, role="user"),
+        _frame("TEXT_MESSAGE_CONTENT", stream_id, epoch, messageId=message, delta=text),
+        _frame("TEXT_MESSAGE_END", stream_id if end_id else None, epoch, messageId=message),
     ]
 
 
-def _agent(stream_id: int, text: str) -> list[dict]:
-    message = f"s_trisha:stream:{stream_id}:text:1"
+def _agent(stream_id: int, text: str, epoch: str | None = EPOCH) -> list[dict]:
+    message = f"s_trisha:stream:{stream_id}:text:{epoch}"
     return [
-        _frame("TEXT_MESSAGE_START", stream_id, messageId=message, role="assistant"),
-        _frame("TEXT_MESSAGE_CONTENT", stream_id, messageId=message, delta=text),
-        _frame("TEXT_MESSAGE_END", stream_id, messageId=message),
+        _frame("TEXT_MESSAGE_START", stream_id, epoch, messageId=message, role="assistant"),
+        _frame("TEXT_MESSAGE_CONTENT", stream_id, epoch, messageId=message, delta=text),
+        _frame("TEXT_MESSAGE_END", stream_id, epoch, messageId=message),
     ]
 
 
@@ -53,8 +60,14 @@ def _tool(stream_id: int, tool_id: str) -> list[dict]:
     ]
 
 
-def _connect(reader, frames: list[dict]) -> None:
-    reader._begin_connection()  # what _run_ws_once does once the socket is open
+def _connect(reader) -> None:
+    """A socket opened. 6ba726d7 held inputs from here; nothing may be held now."""
+    hook = getattr(reader, "_begin_connection", None)
+    if hook is not None:
+        hook()
+
+
+def _send(reader, frames: list[dict]) -> None:
     for frame in frames:
         _feed(reader, frame)
 
@@ -63,60 +76,97 @@ def _texts(reader) -> list[str]:
     return [row.get("text") or (row.get("tool") or {}).get("name") for row in reader.tail(limit=5000)]
 
 
-def _upserted_texts(mutations: list[dict]) -> list[str]:
+def _upserted(mutations: list[dict]) -> list[str]:
     return [m["row"].get("text", "") for m in mutations if m.get("op") == "upsert" and m.get("row")]
 
 
-def test_the_replay_after_connect_never_becomes_live_rows():
+def _stale(text: str) -> bool:
+    return "nexus-batch" in text or "task-notification" in text
+
+
+def test_a_replay_after_the_reader_showed_its_boot_never_becomes_rows():
     mutations: list[dict] = []
     reader = _reader(mutations)
+    _connect(reader)
+    _send(reader, _agent(9700, "earlier reply"))
     replay = _replay_frames()
     assert sum(1 for f in replay if f["type"] == "TEXT_MESSAGE_START") == 23
-    _connect(reader, replay)
-    # The real run continues: a tool call and the reply from Earl's screenshot.
-    _connect(reader, _tool(9727, "toolu_live") + _agent(9729, "**quill:** you are right"))
-    assert _texts(reader) == ["Bash", "**quill:** you are right"]
-    assert not any("nexus-batch" in text or "task-notification" in text for text in _upserted_texts(mutations))
+    _send(reader, replay)
+    _send(reader, _tool(9727, "toolu_live") + _agent(9729, "**quill:** you are right"))
+    assert _texts(reader) == ["earlier reply", "Bash", "**quill:** you are right"]
+    assert not any(_stale(text) for text in _upserted(mutations))
 
 
 def test_a_reconnect_storm_does_not_multiply_rows():
-    mutations: list[dict] = []
-    reader = _reader(mutations)
+    reader = _reader([])
+    _connect(reader)
+    _send(reader, _agent(9729, "live reply"))
     for _ in range(4):  # the socket closes 1013 after each replay
-        _connect(reader, _replay_frames())
-        reader._end_connection()
-    _connect(reader, _agent(9729, "live reply"))
-    _connect(reader, _replay_frames())
-    reader._end_connection()
+        _send(reader, _replay_frames())
     assert _texts(reader) == ["live reply"]
 
 
-def test_real_inputs_right_before_the_first_real_event_are_kept_in_order():
+def test_the_first_input_on_a_new_connection_shows_at_once():
     reader = _reader([])
-    frames = [_frame("RUN_STARTED", 9739)] + _user(9739, "first input") + _user(9740, "second input")
-    _connect(reader, frames + _tool(9742, "toolu_a") + _agent(9744, "answer"))
-    assert _texts(reader) == ["first input", "second input", "Bash", "answer"]
+    _connect(reader)
+    _send(reader, [_frame("RUN_STARTED", 3)] + _user(3, "hello, are you there?"))
+    assert _texts(reader) == ["hello, are you there?"]
 
 
-def test_a_replay_burst_is_dropped_but_a_real_input_in_the_same_connect_is_kept():
+def test_a_daemon_restart_without_epochs_never_drops_new_inputs():
+    # Reviewer probe P1: ids restart from 1 after a restart; frames carry no epoch.
     reader = _reader([])
-    burst = [_frame("RUN_STARTED", 1)] + _user(1, "old one") + _user(2, "old two")
-    real = [_frame("RUN_STARTED", 9800)] + _user(9800, "new input") + _agent(9802, "reply")
-    _connect(reader, burst + real)
-    assert _texts(reader) == ["new input", "reply"]
+    _connect(reader)
+    _send(reader, _agent(500, "before the restart", epoch=None))
+    for stream_id in (3, 120, 435):
+        _send(reader, _user(stream_id, f"after the restart {stream_id}", epoch=None))
+    assert _texts(reader)[1:] == ["after the restart 3", "after the restart 120", "after the restart 435"]
+
+
+def test_a_new_boot_starts_its_own_count():
+    reader = _reader([])
+    _send(reader, _agent(9700, "old boot reply"))
+    _send(reader, _user(4, "first input of the new boot", epoch="boot_new"))
+    assert _texts(reader) == ["old boot reply", "first input of the new boot"]
+
+
+def test_an_end_frame_without_a_stream_id_still_completes_its_message():
+    # Reviewer probe P1: TEXT_MESSAGE_END legitimately omits streamEventId.
+    reader = _reader([])
+    _send(reader, _agent(9700, "reply"))
+    _connect(reader)  # a reconnect: the next frames open the new socket
+    _send(reader, _user(9701, "next question", end_id=False) + _agent(9702, "answer"))
+    assert _texts(reader) == ["reply", "next question", "answer"]
+    assert not reader._open_messages
+
+
+def test_an_input_sharing_its_id_with_the_next_event_is_kept():
+    # Reviewer probe P2: a user frame and the first non-user event share an id.
+    reader = _reader([])
+    _send(reader, _agent(9700, "reply"))
+    _connect(reader)  # a reconnect: the next frames open the new socket
+    _send(reader, _user(9720, "same id input") + _tool(9720, "toolu_same"))
+    assert _texts(reader) == ["reply", "same id input", "Bash"]
+
+
+def test_run_errors_and_finishes_without_ids_lose_nothing():
+    reader = _reader([])
+    _connect(reader)
+    _send(reader, _user(9800, "my question") + [_frame("RUN_ERROR", None), _frame("RUN_FINISHED", None)])
+    assert _texts(reader) == ["my question"]
 
 
 def test_a_new_message_that_repeats_old_text_is_shown():
     reader = _reader([])
     old_text = "I think you have a subagent working right?"
-    _connect(reader, [_frame("RUN_STARTED", 1)] + _user(1, old_text) + _agent(9700, "earlier reply"))
-    _connect(reader, _user(9710, old_text) + _agent(9712, "yes"))
+    _send(reader, _agent(9700, "earlier reply"))
+    _send(reader, _user(9710, old_text) + _agent(9712, "yes"))
     assert _texts(reader) == ["earlier reply", old_text, "yes"]
 
 
-def test_an_old_input_re_emitted_mid_stream_is_dropped():
+def test_an_old_input_re_emitted_mid_stream_is_dropped_with_all_its_frames():
     reader = _reader([])
-    _connect(reader, _agent(9700, "reply"))
-    for frame in _user(12, "an input from hours ago") + _agent(9701, "next reply"):
-        _feed(reader, frame)
+    _send(reader, _agent(9700, "reply"))
+    _send(reader, _user(12, "an input from hours ago", end_id=False) + _agent(9701, "next reply"))
     assert _texts(reader) == ["reply", "next reply"]
+    assert not reader._open_messages

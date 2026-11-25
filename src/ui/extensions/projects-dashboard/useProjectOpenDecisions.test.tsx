@@ -344,6 +344,23 @@ describe("useProjectOpenDecisions", () => {
       expect(w.reopen).toHaveBeenCalledWith("d0", 7);
     });
 
+    it("F4B: a notice stays with the project it was made in and never shows in another", async () => {
+      const w = writer({ listDecided: vi.fn(async () => page([])) });
+      host.writer = w;
+      const source = scriptedSource((owner) => ({
+        owner, state: "current", openTotal: 1, readAt: 1,
+        decisions: [{ ...openRow, project_id: owner.scope.kind === "project" ? owner.scope.projectId : null }],
+      }));
+      register(source);
+      const view = render(<Probe scope={p1} />);
+      act(() => seen.at(-1)!.setNotice({ tone: "done", text: "D-3 removed from the board.", undo: { id: "d1", ref: "D-3", revision: 5 } }));
+      expect(seen.at(-1)?.notice?.text).toBe("D-3 removed from the board.");
+      view.rerender(<Probe scope={p2} />);
+      expect(seen.at(-1)?.notice).toBeNull();
+      view.rerender(<Probe scope={p1} />);
+      expect(seen.at(-1)?.notice).toBeNull();
+    });
+
     it("removes at the id and revision shown and returns the revision the store left it at", async () => {
       const w = writer();
       const source = mounted(w);

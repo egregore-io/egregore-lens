@@ -4,9 +4,18 @@
 // accessible names, detail behind a closed disclosure, and NO write
 // affordance of any kind. Counts are the backend's: confirmed zero, unknown
 // and not-current never look alike.
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
-import type { AdmittedDecision, DecidedDecision, DecidedView, DecisionNoteSender, NeedsYouView } from "./projectDecisions";
+import { useState } from "react";
+import type {
+  AdmittedDecision,
+  DecidedDecision,
+  DecidedView,
+  DecisionNoteSender,
+  DecisionNotice,
+  NeedsYouView,
+  UseDecisionNoteSender,
+} from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 
@@ -37,13 +46,21 @@ function current(decisions: AdmittedDecision[], openTotal = decisions.length): N
 
 const NO_DECIDED: DecidedView = Object.freeze({ state: "unavailable" as const });
 
+type Base = Omit<ProjectOpenDecisions, "notice" | "setNotice">;
+
+/** The panel with the hook's notice state held as the hook holds it. */
+function Harness({ base, useNoteSender }: { base: Base; useNoteSender?: UseDecisionNoteSender }) {
+  const [notice, setNotice] = useState<DecisionNotice | null>(null);
+  return <ProjectNeedsYouPanel decisions={{ ...base, notice, setNotice }} useNoteSender={useNoteSender} />;
+}
+
 function panel(
   view: NeedsYouView,
   retry: (() => void) | null = null,
   more: Partial<ProjectOpenDecisions> = {},
 ) {
   return render(
-    <ProjectNeedsYouPanel decisions={{ view, retry, answer: null, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null, ...more }} />,
+    <Harness base={{ view, retry, answer: null, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null, ...more }} />,
   );
 }
 
@@ -200,9 +217,16 @@ describe("ProjectNeedsYouPanel", () => {
 
   describe("answering", () => {
     type Sent = Awaited<ReturnType<DecisionNoteSender["send"]>>;
-    type TestSender = { recipientLabel: string | null; adds?: boolean; reason?: string | null; send: Mock<(text: string) => Promise<Sent>> };
+    type TestSender = {
+      recipientLabel: string | null;
+      recipientKey?: string | null;
+      adds?: boolean;
+      reason?: string | null;
+      send: Mock<(text: string, expected?: { recipientKey: string | null }) => Promise<Sent>>;
+    };
     const sender = (over: Partial<TestSender> = {}): TestSender => ({
       recipientLabel: "trisha",
+      recipientKey: "link-trisha",
       send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" })),
       ...over,
     });
@@ -215,8 +239,8 @@ describe("ProjectNeedsYouPanel", () => {
     ) {
       const useNoteSender = () => given;
       render(
-        <ProjectNeedsYouPanel
-          decisions={{ view: current([shown]), retry: null, answer, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null, ...more }}
+        <Harness
+          base={{ view: current([shown]), retry: null, answer, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null, ...more }}
           useNoteSender={useNoteSender}
         />,
       );
@@ -247,7 +271,7 @@ describe("ProjectNeedsYouPanel", () => {
       await screen.findByText("D-3 recorded and sent to trisha.");
       expect(answer).toHaveBeenCalledTimes(1);
       expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "after the demo" });
-      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo");
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo", { recipientKey: "link-trisha" });
     });
 
     it("approves the recommended option when nothing is picked, and picking twice unpicks", async () => {
@@ -272,7 +296,7 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
       await screen.findByText("D-3 recorded and sent to trisha.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" });
-      expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it");
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it", { recipientKey: "link-trisha" });
     });
 
     it("Discuss sends the note to the agent and records no answer", async () => {
@@ -282,7 +306,7 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "Why not Friday?" } });
       fireEvent.click(screen.getByRole("button", { name: "Send to trisha" }));
       await screen.findByText("Sent to trisha (D-3/TH-1). The decision stays open.");
-      expect(given!.send).toHaveBeenCalledWith("Why not Friday?");
+      expect(given!.send).toHaveBeenCalledWith("Why not Friday?", { recipientKey: "link-trisha" });
       expect(answer).not.toHaveBeenCalled();
       expect((screen.getByRole("textbox", { name: "Note on D-3" }) as HTMLTextAreaElement).value).toBe("");
     });
@@ -327,14 +351,88 @@ describe("ProjectNeedsYouPanel", () => {
     });
   });
 
+  describe("the click decides who is told (review probes)", () => {
+    type Sent = Awaited<ReturnType<DecisionNoteSender["send"]>>;
+    type Answer = NonNullable<ProjectOpenDecisions["answer"]>;
+    const base = (answer: Answer, view = current([admitted("D-3")])): Base => ({
+      view, retry: null, answer, reopen: null, remove: null, decided: NO_DECIDED, retryDecided: null,
+    });
+
+    it("F1A: the recipient seen at the click is the one named and the one expected, whoever the default becomes", async () => {
+      let release: (value: { ok: true }) => void = () => undefined;
+      const answer = vi.fn<Answer>(() => new Promise((resolve) => { release = resolve; }));
+      const sendTrisha = vi.fn(async (_t: string, _e?: { recipientKey: string | null }): Promise<Sent> => ({ ok: false, saved: false, message: "Not sent: who this goes to changed after you clicked. Nothing was written." }));
+      const sendBob = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
+      let now: DecisionNoteSender = { recipientLabel: "trisha", recipientKey: "link-trisha", send: sendTrisha };
+      const useNoteSender: UseDecisionNoteSender = () => now;
+      const view = render(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
+      fireEvent.click(screen.getByRole("button", { name: /Ship now/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
+      // The default changes to bob while the answer is being recorded.
+      now = { recipientLabel: "bob", recipientKey: "link-bob", send: sendBob };
+      view.rerender(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
+      await act(async () => { release({ ok: true }); });
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("D-3 recorded. Telling trisha failed");
+      expect(sendBob).not.toHaveBeenCalled();
+      expect(sendTrisha).toHaveBeenCalledWith("Decided D-3: (a) Ship now", { recipientKey: "link-trisha" });
+    });
+
+    it("F1B and F2: with nobody to tell at the click, Record records and never sends, whatever loads meanwhile", async () => {
+      let release: (value: { ok: true }) => void = () => undefined;
+      const answer = vi.fn<Answer>(() => new Promise((resolve) => { release = resolve; }));
+      const send = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
+      let now: DecisionNoteSender = { recipientLabel: null, recipientKey: null, reason: "No agent linked", send };
+      const useNoteSender: UseDecisionNoteSender = () => now;
+      const view = render(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
+      fireEvent.click(screen.getByRole("button", { name: /Ship now/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Record" }));
+      now = { recipientLabel: "trisha", recipientKey: "link-trisha", send };
+      view.rerender(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
+      await act(async () => { release({ ok: true }); });
+      await screen.findByText("D-3 recorded. No agent to tell.");
+      expect(send).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("F2: Discuss with nobody to send to says why and sends nothing", async () => {
+      const send = vi.fn(async (): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" }));
+      const useNoteSender: UseDecisionNoteSender = () => ({ recipientLabel: null, recipientKey: null, reason: "Several agents are on this thread; choose one in Discuss.", send });
+      render(<Harness base={base(vi.fn<Answer>(async () => ({ ok: true })))} useNoteSender={useNoteSender} />);
+      fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Note on D-3" }), { target: { value: "hello" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Several agents are on this thread; choose one in Discuss.");
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("F3 and F4A: Undo outlives the last open decision, and a double click reopens once", async () => {
+      let release: (value: { ok: true }) => void = () => undefined;
+      const reopen = vi.fn<NonNullable<ProjectOpenDecisions["reopen"]>>(() => new Promise((resolve) => { release = resolve; }));
+      const remove = vi.fn<NonNullable<ProjectOpenDecisions["remove"]>>(async () => ({ ok: true, revision: 5 }));
+      const withOne: Base = { ...base(vi.fn<Answer>(async () => ({ ok: true }))), reopen, remove };
+      const view = render(<Harness base={withOne} />);
+      fireEvent.click(screen.getByRole("button", { name: "Remove D-3 from the board" }));
+      await screen.findByRole("button", { name: "Undo removing D-3" });
+      // The store's next read: nothing open any more.
+      view.rerender(<Harness base={{ ...withOne, view: current([], 0) }} />);
+      const undo = screen.getByRole("button", { name: "Undo removing D-3" });
+      fireEvent.click(undo);
+      fireEvent.click(undo);
+      expect(reopen).toHaveBeenCalledTimes(1);
+      await act(async () => { release({ ok: true }); });
+      await screen.findByText("D-3 is back on the board.");
+    });
+  });
+
   describe("removing", () => {
     it("takes a decision off the board at the revision shown and offers Undo at the revision it left", async () => {
       const remove = vi.fn<NonNullable<ProjectOpenDecisions["remove"]>>(async () => ({ ok: true, revision: 5 }));
       const reopen = vi.fn<NonNullable<ProjectOpenDecisions["reopen"]>>(async () => ({ ok: true }));
       const shown = admitted("D-3", { revision: 4 });
       render(
-        <ProjectNeedsYouPanel
-          decisions={{ view: current([shown]), retry: null, answer: vi.fn(async () => ({ ok: true as const })), reopen, remove, decided: NO_DECIDED, retryDecided: null }}
+        <Harness
+          base={{ view: current([shown]), retry: null, answer: vi.fn(async () => ({ ok: true as const })), reopen, remove, decided: NO_DECIDED, retryDecided: null }}
         />,
       );
       fireEvent.click(screen.getByRole("button", { name: "Remove D-3 from the board" }));
@@ -348,8 +446,8 @@ describe("ProjectNeedsYouPanel", () => {
     it("says what the store refused and removes nothing; no Remove without the door", async () => {
       const remove = vi.fn<NonNullable<ProjectOpenDecisions["remove"]>>(async () => ({ ok: false, message: "D-3 changed." }));
       const view = render(
-        <ProjectNeedsYouPanel
-          decisions={{ view: current([admitted("D-3")]), retry: null, answer: vi.fn(async () => ({ ok: true as const })), reopen: null, remove, decided: NO_DECIDED, retryDecided: null }}
+        <Harness
+          base={{ view: current([admitted("D-3")]), retry: null, answer: vi.fn(async () => ({ ok: true as const })), reopen: null, remove, decided: NO_DECIDED, retryDecided: null }}
         />,
       );
       fireEvent.click(screen.getByRole("button", { name: "Remove D-3 from the board" }));

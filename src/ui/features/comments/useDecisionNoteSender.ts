@@ -46,6 +46,8 @@ export type DecisionNoteSender = {
   ready: boolean;
   /** Who `send` delivers to ("Send to trisha"); null when nobody (then it saves only). */
   recipientLabel: string | null;
+  /** The identity of that recipient (its link), for a caller to hold from a click; null when nobody. */
+  recipientKey: string | null;
   /**
    * Sending also adds the recipient to the thread (the panel's "Add <name>
    * to thread and send"): the host's button must say so.
@@ -53,7 +55,11 @@ export type DecisionNoteSender = {
   registers: boolean;
   /** Why there is no default to send to (several on the thread, an unreadable membership…), else null. */
   note: string | null;
-  send(text: string): Promise<DecisionNoteSendResult>;
+  /**
+   * `expected`: the recipient the person saw when they clicked. If who this
+   * goes to is no longer that recipient, nothing is written or sent.
+   */
+  send(text: string, expected?: { recipientKey: string | null }): Promise<DecisionNoteSendResult>;
 };
 
 function words(notice: CommentNotice): string {
@@ -109,9 +115,15 @@ export function useDecisionNoteSender({
   shownRef.current = { threads, ready, target, usable, delivery, open, note, projectId, decisionRef };
   const sending = useRef(false);
 
-  const send = useMemo(() => async (text: string): Promise<DecisionNoteSendResult> => {
+  const send = useMemo(() => async (
+    text: string,
+    expected?: { recipientKey: string | null },
+  ): Promise<DecisionNoteSendResult> => {
     const shown = shownRef.current;
     if (!text.trim()) return { ok: false, saved: false, message: "Not saved: the note is empty." };
+    if (expected && (shown.target?.linkId ?? null) !== expected.recipientKey) {
+      return { ok: false, saved: false, message: "Not sent: who this goes to changed after you clicked. Nothing was written." };
+    }
     if (!shown.ready) {
       return { ok: false, saved: false, message: shown.note ?? "Not sent: Lens is still reading who this goes to. Try again." };
     }
@@ -164,5 +176,5 @@ export function useDecisionNoteSender({
     }
   }, [roster]);
 
-  return { ready, recipientLabel: target?.label ?? null, registers: Boolean(target && decision.registers), note, send };
+  return { ready, recipientLabel: target?.label ?? null, recipientKey: target?.linkId ?? null, registers: Boolean(target && decision.registers), note, send };
 }

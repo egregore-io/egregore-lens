@@ -40,7 +40,7 @@ import type {
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import { ProjectManagerControl } from "./ProjectManagerControl";
-import { EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
+import { DecisionNoticeLine, EmptyNeedsYou, NeedsYouAdornment, NeedsYouBody } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
 import { buildProjectFleetSummary, type ProjectFleetSessionMember } from "./projectFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
@@ -528,7 +528,12 @@ function AgentsWidget(props: ProjectOverviewProps & { control: ReactNode }) {
 function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecisions; control: ReactNode }) {
   const baseId = useId();
   if (decisions.view.state === "current" && decisions.view.openTotal === 0) {
-    return <EmptyNeedsYou controls={control} />;
+    return (
+      <>
+        <DecisionNoticeLine decisions={decisions} />
+        <EmptyNeedsYou controls={control} />
+      </>
+    );
   }
   return (
     <TooltipProvider>

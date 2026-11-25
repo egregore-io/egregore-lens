@@ -7,8 +7,8 @@ import {
   isoTime,
   type AdmittedDecision,
   type DecisionAnswer,
-  type DecisionAtRevision,
   type DecisionNoteSender,
+  type DecisionNotice,
   type DecisionWriteOutcome,
 } from "./projectDecisions";
 
@@ -22,14 +22,6 @@ const NOTE_HINT =
   "Approve: note optional. Discuss: ask or comment, it stays open as a thread. Change: say what you want instead.";
 
 type Status = Readonly<{ tone: "info" | "error" | "done"; text: string }> | null;
-
-/** The outcome of recording an answer, for the panel: the card itself leaves the list once decided. */
-export type DecisionNotice = Readonly<{
-  tone: "error" | "done";
-  text: string;
-  /** A removal that can be put back: the decision at the revision the removal left it. */
-  undo?: DecisionAtRevision;
-}>;
 
 /**
  * One open decision the user can act on, in the shape of the original
@@ -81,8 +73,12 @@ export function DecisionAnswerCard({
       setStatus({ tone: "error", text: decision.options.length ? "Pick an option first." : "Use Change and write your answer." });
       return;
     }
-    if (mode === "discuss" && !sender) {
-      setStatus({ tone: "error", text: "There is no agent to send this to. Use the thread below." });
+    // What the person saw when they clicked: who it goes to, and through what.
+    // Nothing after an await may send to anyone else, or to anyone at all if
+    // there was nobody then.
+    const clicked = recipient && sender ? { sender, recipient, key: sender.recipientKey ?? null } : null;
+    if (mode === "discuss" && !clicked) {
+      setStatus({ tone: "error", text: sender?.reason ?? "There is no agent to send this to. Use the thread below." });
       return;
     }
     running.current = true;
@@ -90,10 +86,10 @@ export function DecisionAnswerCard({
     try {
       if (mode === "discuss") {
         setStatus({ tone: "info", text: "Sending…" });
-        const sent = await sender!.send(words);
+        const sent = await clicked!.sender.send(words, { recipientKey: clicked!.key });
         if (sent.ok) {
           setNote("");
-          setStatus({ tone: "done", text: `Sent to ${recipient ?? "the agent"} (${sent.threadRef}). The decision stays open.` });
+          setStatus({ tone: "done", text: `Sent to ${clicked!.recipient} (${sent.threadRef}). The decision stays open.` });
         } else {
           if (sent.saved) setNote("");
           setStatus({ tone: "error", text: sent.saved ? `Saved in the thread, not sent: ${sent.message}` : `Not sent: ${sent.message}` });
@@ -118,13 +114,14 @@ export function DecisionAnswerCard({
           ? words
           : `(${(chosen ?? recommended)!.key}) ${(chosen ?? recommended)!.label}${words ? `. Note: ${words}` : ""}`;
       let notice: DecisionNotice;
-      if (!sender) {
+      if (!clicked) {
+        // Nobody to tell at the click: record only. Never a send, a thread or a registration.
         notice = { tone: "done", text: `${decision.ref} recorded. No agent to tell.` };
       } else {
-        const told = await sender.send(`Decided ${decision.ref}: ${label}`);
+        const told = await clicked.sender.send(`Decided ${decision.ref}: ${label}`, { recipientKey: clicked.key });
         notice = told.ok
-          ? { tone: "done", text: `${decision.ref} recorded and sent to ${recipient ?? "the agent"}.` }
-          : { tone: "error", text: `${decision.ref} recorded. Telling ${recipient ?? "the agent"} failed: ${told.message}` };
+          ? { tone: "done", text: `${decision.ref} recorded and sent to ${clicked.recipient}.` }
+          : { tone: "error", text: `${decision.ref} recorded. Telling ${clicked.recipient} failed: ${told.message}` };
       }
       // With a panel to say it, the panel says it: this card leaves the list.
       if (onRecorded) {

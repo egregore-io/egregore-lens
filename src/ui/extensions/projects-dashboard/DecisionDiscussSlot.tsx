@@ -38,17 +38,18 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
     projectId: decision.projectId,
     delivery,
   });
-  const { ready, recipientLabel, registers, note, send } = sender;
+  const { ready, recipientLabel, recipientKey, registers, note, send } = sender;
   return useMemo(
     () => ({
       recipientLabel: ready ? recipientLabel : null,
+      recipientKey: ready ? recipientKey : null,
       adds: ready && registers,
       reason: note,
-      send: async (text: string) => {
-        const result = await send(text);
+      send: async (text: string, expected?: { recipientKey: string | null }) => {
+        const result = await send(text, expected);
         return result.ok ? { ok: true as const, threadRef: `${decision.ref}/${result.threadRef}` } : result;
       },
     }),
-    [decision.ref, note, ready, recipientLabel, registers, send],
+    [decision.ref, note, ready, recipientKey, recipientLabel, registers, send],
   );
 };

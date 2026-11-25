@@ -64,13 +64,25 @@ export type DecisionAnswer =
  */
 export type DecisionNoteSender = Readonly<{
   recipientLabel: string | null;
+  /** That recipient's identity, held from the click and handed back to `send`. */
+  recipientKey?: string | null;
   /** Sending also adds the recipient to the decision's thread; the Send control says so. */
   adds?: boolean;
   /** Why there is nobody to send to (several on the thread, membership unreadable…), when there is a reason. */
   reason?: string | null;
-  send(text: string): Promise<
-    Readonly<{ ok: true; threadRef: string }> | Readonly<{ ok: false; message: string; saved: boolean }>
-  >;
+  /** `expected`: the recipient seen at the click; another recipient by then means nothing is written or sent. */
+  send(
+    text: string,
+    expected?: { recipientKey: string | null },
+  ): Promise<Readonly<{ ok: true; threadRef: string }> | Readonly<{ ok: false; message: string; saved: boolean }>>;
+}>;
+
+/** The outcome of a recorded answer or a removal, said by the panel: the card itself leaves the list. */
+export type DecisionNotice = Readonly<{
+  tone: "error" | "done";
+  text: string;
+  /** A removal that can be put back: the decision at the revision the removal left it. */
+  undo?: DecisionAtRevision;
 }>;
 
 /** A hook the host passes down (always the same function), called once per open decision card. */

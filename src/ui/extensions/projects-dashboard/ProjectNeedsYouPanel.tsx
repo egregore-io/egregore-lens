@@ -3,7 +3,7 @@ import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
 import { Button, Disclosure, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { DecisionAnswerCard, type DecisionNotice } from "./DecisionAnswerCard";
+import { DecisionAnswerCard } from "./DecisionAnswerCard";
 import { OverviewWidgetFrame } from "./OverviewWidgetFrame";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import {
@@ -15,6 +15,7 @@ import {
   needsYouMore,
   type AdmittedDecision,
   type DecidedDecision,
+  type DecisionNotice,
   type UseDecisionNoteSender,
 } from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
@@ -49,7 +50,10 @@ export function ProjectNeedsYouPanel({
   return (
     <TooltipProvider>
       {noneOpen ? (
-        <EmptyNeedsYou />
+        <>
+          <DecisionNoticeLine decisions={decisions} />
+          <EmptyNeedsYou />
+        </>
       ) : (
         <HomeConsolePanel
           title="Needs you"
@@ -62,6 +66,58 @@ export function ProjectNeedsYouPanel({
       )}
       <DecidedPanel decisions={decisions} baseId={baseId} />
     </TooltipProvider>
+  );
+}
+
+/**
+ * The last recorded answer or removal in this scope, with Undo for a removal.
+ * It is drawn above the open decisions AND above the empty state, so
+ * answering or removing the last open decision still says what happened.
+ */
+export function DecisionNoticeLine({ decisions }: { decisions: ProjectOpenDecisions }) {
+  const { notice, setNotice, reopen } = decisions;
+  const [undoing, setUndoing] = useState(false);
+  const running = useRef(false);
+  const undo = notice?.undo;
+  const onUndo = useCallback(async () => {
+    if (!undo || !reopen || running.current) return;
+    running.current = true;
+    setUndoing(true);
+    try {
+      const outcome = await reopen(undo);
+      setNotice(
+        outcome.ok
+          ? { tone: "done", text: `${undo.ref} is back on the board.` }
+          : { tone: "error", text: `${undo.ref} was not put back: ${outcome.message}`, undo },
+      );
+    } finally {
+      running.current = false;
+      setUndoing(false);
+    }
+  }, [reopen, setNotice, undo]);
+  if (!notice) return null;
+  return (
+    <p
+      className="lens-decision-status lens-decision-notice"
+      data-tone={notice.tone}
+      role={notice.tone === "error" ? "alert" : "status"}
+    >
+      {notice.text}
+      {undo && reopen ? (
+        <>
+          {" "}
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={undoing}
+            onClick={() => void onUndo()}
+            aria-label={`Undo removing ${undo.ref}`}
+          >
+            {undoing ? "Putting back…" : "Undo"}
+          </Button>
+        </>
+      ) : null}
+    </p>
   );
 }
 
@@ -301,32 +357,7 @@ export function NeedsYouBody({
 }) {
   const { view, retry } = decisions;
   const reasonId = `${baseId}-reason`;
-  // The last recorded answer: its card leaves the list, so the result is said here.
-  const [notice, setNotice] = useState<DecisionNotice | null>(null);
-  const reopen = decisions.reopen;
-  const undo = notice?.undo;
-  const onUndo = useCallback(async () => {
-    if (!undo || !reopen) return;
-    const outcome = await reopen(undo);
-    setNotice(
-      outcome.ok
-        ? { tone: "done", text: `${undo.ref} is back on the board.` }
-        : { tone: "error", text: `${undo.ref} was not put back: ${outcome.message}` },
-    );
-  }, [reopen, undo]);
-  const recorded = notice ? (
-    <p className="lens-decision-status lens-decision-notice" data-tone={notice.tone} role={notice.tone === "error" ? "alert" : "status"}>
-      {notice.text}
-      {undo && reopen ? (
-        <>
-          {" "}
-          <Button variant="ghost" size="xs" onClick={() => void onUndo()} aria-label={`Undo removing ${undo.ref}`}>
-            Undo
-          </Button>
-        </>
-      ) : null}
-    </p>
-  ) : null;
+  const recorded = <DecisionNoticeLine decisions={decisions} />;
   if (view.state === "unavailable") {
     return (
       <div className="lens-projects-home-empty lens-projects-decisions-note" role="alert">
@@ -380,7 +411,7 @@ export function NeedsYouBody({
                 answer={decisions.answer}
                 discuss={discuss}
                 useNoteSender={useNoteSender ?? useNoNoteSender}
-                onRecorded={setNotice}
+                onRecorded={decisions.setNotice}
                 remove={decisions.remove}
               />
             ) : (

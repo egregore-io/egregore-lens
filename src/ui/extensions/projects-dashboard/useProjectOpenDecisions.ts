@@ -23,6 +23,7 @@ import {
   type AdmittedDecision,
   type DecidedView,
   type DecisionAtRevision,
+  type DecisionNotice,
   type DecisionAnswer,
   type DecisionWriteOutcome,
   type NeedsYouView,
@@ -47,6 +48,13 @@ export type ProjectOpenDecisions = Readonly<{
   decided: DecidedView;
   /** Only while the decided list is `failed` or `stale`: one more read of it. */
   retryDecided: (() => void) | null;
+  /**
+   * The last recorded answer or removal in THIS scope, for the panel to say.
+   * It is kept with the scope it happened in: another project never shows it,
+   * and it outlives the card and an emptied list.
+   */
+  notice: DecisionNotice | null;
+  setNotice: (notice: DecisionNotice | null) => void;
 }>;
 
 const DECIDED_UNAVAILABLE: DecidedView = Object.freeze({ state: "unavailable" as const });
@@ -396,6 +404,16 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
     retry();
     readDecided(key);
   }, [key, readDecided, retry]);
+  const [noticeState, setNoticeState] = useState<{ key: object | null; notice: DecisionNotice | null }>({
+    key: null,
+    notice: null,
+  });
+  // Stored with the key of the render the click was made in.
+  const setNotice = useCallback(
+    (notice: DecisionNotice | null) => setNoticeState({ key, notice }),
+    [key],
+  );
+  const notice = key !== null && noticeState.key === key ? noticeState.notice : null;
   const canWrite = key !== null;
   const decidedNeedsRetry = decided.state === "failed" || decided.state === "stale";
 
@@ -408,7 +426,9 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
       remove: canWrite ? remove : null,
       decided,
       retryDecided: decidedNeedsRetry ? retryDecided : null,
+      notice,
+      setNotice,
     }),
-    [answer, canRetry, canWrite, decided, decidedNeedsRetry, remove, reopen, retryBoth, retryDecided, view],
+    [answer, canRetry, canWrite, decided, decidedNeedsRetry, notice, remove, reopen, retryBoth, retryDecided, setNotice, view],
   );
 }

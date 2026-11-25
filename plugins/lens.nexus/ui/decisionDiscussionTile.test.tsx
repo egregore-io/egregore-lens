@@ -10,6 +10,8 @@ import { getSpecialChatRowRenderer } from "@/ui/features/chat/rendering/chatRend
 import { quoteFromRow } from "@/ui/features/chat/quotes/chatQuotes";
 import { buildNexusChatContract } from "./chatContract";
 import plugin from "./index";
+import { rowInboxItems } from "./laneInbox";
+import { NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 import type { PluginContext } from "./plugin-api";
 import type { ConversationMode } from "./runtime";
 
@@ -71,7 +73,6 @@ describe("Action Board decision discussion messages", () => {
     ["dm", envelope, true], ["thread", envelope, false], ["session", envelope, false],
     ["dm", JSON.stringify(instructed), true],
     ["dm", header + "\nPostgres or **SQLite**?", false],
-    ["session", '<nexus from="Gateway Operator" kind="dm">' + JSON.stringify(instructed) + '</nexus>', true],
   ] as const)("projects the comment tile with the decision reference in %s", async (mode, body, mine) => {
     const ctx = fakeCtx();
     plugin.activate(ctx);
@@ -97,6 +98,20 @@ describe("Action Board decision discussion messages", () => {
     fireEvent.click(toggle);
     expect(container.querySelector(".nx-signal-body")).toBeNull();
     expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+  });
+
+  it("a decision comment Nexus delivered into a session lane goes to the lane inbox, keeping its decision reference (T-248)", () => {
+    const body = '<nexus from="Gateway Operator" kind="dm" id="m_d12">' + JSON.stringify(instructed) + '</nexus>';
+    const row = { key: "r1", body, mine: true, sessionId: "s_pat", author: "User", authorKind: "human", when: 1 };
+    const [item] = rowInboxItems(row);
+    expect(item).toMatchObject({ from: "Gateway Operator", discussion: { decisionRef: "D-12", threadRef: "TH-3" } });
+    expect(item!.body).toBe("Postgres or **SQLite**?");
+    const chat = buildNexusChatContract({
+      mode: "session", target: "pat", chatPlane: createChatPlaneContract(), operatorName: "User",
+      rows: [row], inFlight: false, onSubmit: async () => {},
+    });
+    expect(chat.core.transcript.rows.map((candidate) => candidate.kind === "message" ? candidate.renderKind : candidate.kind))
+      .toEqual([NEXUS_INBOX_TRACE_KIND]);
   });
 
   it("quotes a decision comment from its comment thread, as a task's", () => {

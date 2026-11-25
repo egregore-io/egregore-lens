@@ -17,6 +17,7 @@ import {
 } from "./harnessNoticeFixtures";
 import type { ConversationMode } from "./runtime";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
@@ -44,6 +45,20 @@ function projectRow(body: string, options: { mine?: boolean; mode?: Conversation
   const built = contract.core.transcript.rows.find((candidate) => candidate.id === "r1")!;
   if (built.kind !== "message") throw new Error("expected a message row");
   return built;
+}
+
+/** Every drawn row's render kind (null: the default drawing). */
+function projectRows(body: string): Array<string | null> {
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "paul",
+    operatorName: "Earl",
+    rows: [{ key: "r1", author: "Earl", authorKind: "human", sessionId: "s_paul", mine: true, when: 1, body }],
+    inFlight: false,
+    onSubmit: async () => {},
+  });
+  return contract.core.transcript.rows.map((row) => (row.kind === "message" ? row.renderKind ?? null : row.kind));
 }
 
 function renderRow(row: ReturnType<typeof projectRow>) {
@@ -151,10 +166,14 @@ describe("session projection: harness notices reach the plugin notice tile", () 
     expect(projectRow(TASK, { mode: "dm" }).renderKind).toBe(NEXUS_CHANNEL_MESSAGE_KIND);
   });
 
-  it("checks bus rows first: a row with bus blocks keeps the signal tile", () => {
-    expect(projectRow(BUS_BATCH).renderKind).toBe(NEXUS_SIGNAL_KIND);
-    expect(
-      projectRow(WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Bob" kind="agent">hi</nexus> [SYSTEM')).renderKind,
-    ).toBe(NEXUS_SIGNAL_KIND);
+  it("a row Nexus delivered goes to the lane inbox (a trace stays); an agent's own text quoting a bus block keeps the signal tile (T-248)", () => {
+    expect(projectRows(BUS_BATCH)).toEqual([NEXUS_INBOX_TRACE_KIND]);
+    expect(projectRow(BUS_BATCH, { mine: false }).renderKind).toBe(NEXUS_SIGNAL_KIND);
+  });
+
+  it("a harness notice is never taken for a Nexus delivery; a bus block delivered beside one goes to the inbox and the rest stays", () => {
+    expect(projectRows(WRAPPED_TASK)).toEqual([NEXUS_HARNESS_NOTICE_KIND]);
+    const body = WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Bob" kind="agent">hi</nexus> [SYSTEM');
+    expect(projectRows(body)).toEqual([NEXUS_INBOX_TRACE_KIND, NEXUS_HARNESS_NOTICE_KIND]);
   });
 });

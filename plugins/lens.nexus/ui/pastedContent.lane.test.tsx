@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // An agent session lane draws real harness-wrapped user turns (captured from
-// a transcript) as conversation rows: bus messages show sender, place and
-// text without expanding; a subagent's report is a quiet agent row; pasted
+// a transcript): bus messages leave the conversation for the lane inbox and
+// leave one trace (T-248); a subagent's report is a quiet agent row; pasted
 // text is the user's text. No envelope markup is ever drawn.
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { NEXUS_SIGNAL_KIND, NexusSignalTurn } from "./signalTile";
+import { InboxTraceTurn, NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 import {
   PASTED_DM_PAIR_TURN,
   PASTED_PLAIN_TEXT_TURN,
@@ -54,6 +55,33 @@ function projectRow(body: string, extra: Partial<NexusConversationRow> = {}) {
   return built;
 }
 
+/** Every row the turn draws, in order. */
+function projectRows(body: string, extra: Partial<NexusConversationRow> = {}) {
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl Tan",
+    rows: [{ key: "r1", author: "Earl Tan", authorKind: "human", sessionId: "s_436c4b27e16f4767ab3ae8e5a93310e1", mine: true, when: 1, body, ...extra }],
+    inFlight: false,
+    onSubmit: async () => {},
+  });
+  return contract.core.transcript.rows.flatMap((row) => (row.kind === "message" ? [row] : []));
+}
+
+function renderRows(rows: ReturnType<typeof projectRows>) {
+  disposers.push(registerChatRowRenderer(NEXUS_INBOX_TRACE_KIND, InboxTraceTurn));
+  disposers.push(registerChatRowRenderer(NEXUS_SIGNAL_KIND, NexusSignalTurn));
+  return render(
+    <>
+      {rows.map((row) => (
+        <ChatTurn key={row.id} role={row.role} content={row.content} renderKind={row.renderKind}
+          metadata={row.metadata} timestamp={1} onEdit={async () => {}} />
+      ))}
+    </>,
+  );
+}
+
 const disposers: Array<() => void> = [];
 
 function renderRow(row: ReturnType<typeof projectRow>) {
@@ -82,39 +110,38 @@ function expectNoEnvelope(container: HTMLElement) {
 }
 
 describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, extra) => {
-  it("reads as the bus message: sender, place and text, no envelope", () => {
-    const row = projectRow(PASTED_THREAD_TURN, extra);
-    expect(row.renderKind).toBe(NEXUS_SIGNAL_KIND);
-    expect(row.content).not.toContain("pasted_content");
-    const { container } = renderRow(row);
+  // T-248: what Nexus delivered lives in the lane inbox; the conversation
+  // keeps one thin trace where it arrived, never a tile or a chip.
+  it("leaves the conversation: one trace, no tile, no chip, no envelope", () => {
+    const rows = projectRows(PASTED_THREAD_TURN, extra);
+    expect(rows.map((row) => row.renderKind ?? null)).toEqual([NEXUS_INBOX_TRACE_KIND]);
+    const { container } = renderRows(rows);
     expectNoEnvelope(container);
-    const tiles = container.querySelectorAll(".nx-signal-tile");
-    expect(tiles).toHaveLength(1);
-    const head = tiles[0]!.querySelector(".nx-signal-head")!;
-    expect(head.textContent).toContain("Earl Tan");
-    expect(head.textContent).toContain("# Nexus");
-    // The message text is readable without expanding the tile.
-    expect(tiles[0]!.textContent).toContain("alright");
-    expect(container.querySelector(".lens-chat-user-text")).toBeNull();
+    expect(container.querySelector(".nx-signal-tile")).toBeNull();
+    expect(container.querySelector(".lens-tool-call-row, .lens-tool-group")).toBeNull();
+    expect(container.textContent).not.toContain("alright");
+    const trace = container.querySelector("[data-testid='nexus-inbox-trace']")!;
+    expect(trace.querySelector("button")!.getAttribute("aria-label")).toBe("trisha received 1 message here. Open them in the inbox.");
   });
 
-  it("shows each message of a batch", () => {
-    const { container } = renderRow(projectRow(PASTED_DM_PAIR_TURN, extra));
+  it("draws a batch as one trace counting each message", () => {
+    const rows = projectRows(PASTED_DM_PAIR_TURN, extra);
+    expect(rows).toHaveLength(1);
+    const { container } = renderRows(rows);
     expectNoEnvelope(container);
-    const tiles = container.querySelectorAll(".nx-signal-tile");
-    expect(tiles).toHaveLength(2);
-    // scope="dm": each says where it came from.
-    for (const tile of tiles) expect(tile.querySelector(".nx-signal-head")!.textContent).toContain("DM");
-    expect(tiles[0]!.textContent).toContain("here");
-    expect(tiles[1]!.textContent).toContain("T-219 worker is safely paused");
+    expect(container.querySelectorAll("[data-testid='nexus-inbox-trace']")).toHaveLength(1);
+    expect(container.querySelector(".nx-inbox-trace-count")!.textContent).toBe("2");
+    expect(container.textContent).not.toContain("T-219 worker is safely paused");
   });
 
-  it("keeps the text typed after the envelope", () => {
-    const { container } = renderRow(projectRow(PASTED_WITH_TRAILING_TEXT_TURN, extra));
+  it("keeps the text typed after the envelope as the user's own text", () => {
+    const rows = projectRows(PASTED_WITH_TRAILING_TEXT_TURN, extra);
+    expect(rows.map((row) => row.renderKind ?? null)).toEqual([NEXUS_INBOX_TRACE_KIND, null]);
+    const { container } = renderRows(rows);
     expectNoEnvelope(container);
-    expect(container.querySelectorAll(".nx-signal-tile")).toHaveLength(1);
-    expect(container.textContent).toContain("Independent native-half SPEC PASS");
-    expect(container.textContent).toContain("can you run two subagents?");
+    expect(container.querySelector(".nx-signal-tile")).toBeNull();
+    expect(container.textContent).not.toContain("Independent native-half SPEC PASS");
+    expect(container.querySelector(".lens-chat-user-text")!.textContent).toContain("can you run two subagents?");
   });
 
   it("shows pasted plain text as the user's own text", () => {

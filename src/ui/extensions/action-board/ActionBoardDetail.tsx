@@ -14,11 +14,11 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import {
-  CommentThreads,
   useProjectCommentDelivery,
   type CommentSubjectInput,
   type ProjectMeta,
 } from "@/ui/extensions/host";
+import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
@@ -773,7 +773,8 @@ export function ActionDetail({
                   </div>
                 ) : null}
                 <div className="lens-task-col-discussion">
-                  <CommentThreads
+                  <ActionBoardUpdates item={selected} />
+                  <ActionBoardDiscussion
                     initialThreadRef={initialThreadRef}
                     presentation="card"
                     tight={placement === "card"}

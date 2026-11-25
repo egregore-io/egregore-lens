@@ -162,6 +162,15 @@ function measure() {
       return side.getBoundingClientRect().left >= text.getBoundingClientRect().right - 1;
     })(),
     depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
+    // Editing in place: the title field never covers the row's task number.
+    refCovered: (() => {
+      const field = card.querySelector(".lens-task-title-field");
+      const ref = owner.querySelector(".lens-board-ref-column, .lens-board-kanban-card-top");
+      if (!field || !ref) return null;
+      const a = field.getBoundingClientRect();
+      const b = ref.getBoundingClientRect();
+      return a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    })(),
     // The widget column (or the tab's view): nothing in it reaches past its right edge or makes it scroll
     // sideways. Only a scroller of its own inside it (the Board's column track) may hold wider content.
     column: (() => {
@@ -317,7 +326,8 @@ try {
           try {
             await outer.getByRole("button", { name: "Edit", exact: true }).first().click({ timeout: 3_000 });
             await page.waitForTimeout(200);
-            await judge("editing in place");
+            const editing = await judge("editing in place");
+            check(`${at}: editing in place, the task number stays visible beside or above the title field`, () => assert.equal(editing.refCovered, false));
             await outer.getByRole("button", { name: "More fields", exact: true }).click({ timeout: 3_000 });
             await page.waitForTimeout(200);
             await judge("the full form");

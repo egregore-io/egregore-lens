@@ -2983,6 +2983,14 @@
     margin-block-start: calc(-1 * (1.75rem + var(--lens-space-1)));
   }
 
+  /* A narrow row: the text column starts under the task number, so the title
+     field stays below the row's line and the number stays visible above it. */
+  @container task-row (width < 28rem) {
+    .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"])[data-editing="inline"] .lens-task-title-field {
+      margin-block-start: 0;
+    }
+  }
+
   /* Expanded and edited in place: the title field rises into its row's line, so nothing may clip it. */
   .lens-project-action-expand[data-open="true"] > .lens-project-action-expand-inner:has(.lens-task-open[data-depth="0"][data-editing="inline"]) {
     overflow: visible;

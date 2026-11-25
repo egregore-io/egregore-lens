@@ -754,10 +754,13 @@ export function ActionDetail({
                         </span>
                       ) : (
                         <span className="lens-task-edit-actions" role="group" aria-label="Edit in place">
-                          <Button size="xs" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
-                          <Button size="xs" variant="ghost" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
+                          {/* The rarely used fields: a quiet link at the start; Cancel and Save at the end, as buttons. */}
+                          <Button size="xs" variant="link" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
                           {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
-                          <Button size="xs" variant="ghost" className="lens-task-more-fields" onClick={() => setFullForm(true)}>More fields</Button>
+                          <span className="lens-task-edit-pair">
+                            <Button size="sm" variant="outline" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
+                            <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty} onClick={onSave}>Save</Button>
+                          </span>
                         </span>
                       )}
                     </div>

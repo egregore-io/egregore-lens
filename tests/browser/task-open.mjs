@@ -391,12 +391,15 @@ try {
             inView: a.top >= 0 && a.bottom <= window.innerHeight && a.left >= 0 && a.right <= window.innerWidth,
             reachable: Boolean(hit && cancel.contains(hit)),
             enabled: !cancel.disabled,
-            besideSave: Math.abs(a.top - b.top) < 8 && Math.abs(a.left - b.right) < 80,
+            besideSave: Math.abs(a.top - b.top) < 8 && Math.min(Math.abs(a.left - b.right), Math.abs(b.left - a.right)) < 80,
+            // Cancel reads as a button: outlined (a visible border), Save filled.
+            cancelOutlined: parseFloat(getComputedStyle(cancel).borderTopWidth) >= 1 && getComputedStyle(cancel).borderTopStyle !== "none",
+            saveFilled: getComputedStyle(save).backgroundColor !== "rgba(0, 0, 0, 0)",
           };
         }, [depth]).then((seen) => {
           check(`${at} ${state}: Cancel is visible beside Save and can be pressed ${JSON.stringify(seen)}`, () => {
             assert.ok(!seen.missing);
-            assert.ok(seen.inView && seen.reachable && seen.enabled && seen.besideSave);
+            assert.ok(seen.inView && seen.reachable && seen.enabled && seen.besideSave && seen.cancelOutlined && seen.saveFilled);
           });
         });
         await reach("untouched");

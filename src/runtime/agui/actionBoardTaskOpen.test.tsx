@@ -357,7 +357,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     expect(backend.table.get("s")!.description).toBe("Saved by key");
   });
 
-  it("Cancel, or Escape in a field, restores the card as it was and writes nothing", async () => {
+  it("Cancel, or Escape in a field (asking first when text would be lost), restores the card as it was and writes nothing", async () => {
     const { region, open } = await editStory();
     const before = backend.state.updateCalls.length;
     fireEvent.change(within(open).getByRole("textbox", { name: "Description" }), { target: { value: "Thrown away" } });
@@ -368,11 +368,34 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
     fireEvent.change(within(open).getByRole("textbox", { name: "Title" }), { target: { value: "Also thrown away" } });
     fireEvent.keyDown(within(open).getByRole("textbox", { name: "Title" }), { key: "Escape" });
+    // Unsaved text: Escape asks; Keep editing keeps it, Discard throws it away.
+    fireEvent.click(within(open).getByRole("button", { name: "Keep editing" }));
+    expect((within(open).getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Also thrown away");
+    fireEvent.keyDown(within(open).getByRole("textbox", { name: "Title" }), { key: "Escape" });
+    fireEvent.click(within(open).getByRole("button", { name: "Discard" }));
     expect(within(open).queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(region.closest(".lens-project-action-item")!.querySelector(".lens-project-action-title")!.textContent).toBe(TITLE);
     await flush();
     expect(backend.state.updateCalls.length).toBe(before);
     expect(backend.table.get("s")!.description).toBe("Hard rule: Nexus is a broker.\nDesign: specs/design.md");
+  });
+
+  it("puts Cancel and Save right under the edited text, there at once, and Escape on untouched text cancels at once", async () => {
+    const { open } = await editStory();
+    const actions = within(open).getByRole("group", { name: "Edit in place" });
+    const description = within(open).getByRole("textbox", { name: "Description" });
+    const criteria = within(open).getByRole("textbox", { name: "Acceptance criteria" });
+    expect(description.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(criteria.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(actions.closest(".lens-task-edit-bar")).toBeTruthy();
+    expect(within(actions).getByRole("button", { name: "Cancel" }).className).toContain("lens-task-cancel");
+    expect((within(actions).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(false);
+    // The meta line no longer carries the edit actions or the pencil while editing.
+    const meta = within(open).getAllByRole("group", { name: "Task details" })[0]!;
+    expect(within(meta).queryByRole("button", { name: /^(Save|Cancel|Edit)$/ })).toBeNull();
+    fireEvent.keyDown(description, { key: "Escape" });
+    expect(within(open).queryByRole("button", { name: "Discard" })).toBeNull();
+    expect(within(open).queryByRole("textbox", { name: "Description" })).toBeNull();
   });
 
   it("keeps the rarely used fields one click away, in the full form", async () => {

@@ -2975,8 +2975,30 @@
     --task-edit-bar-bg: var(--lens-panel-quiet);
   }
 
+  /* Edit in place: Cancel (outlined) and Save (filled) at the end, under the text; More fields a quiet link. */
+  .lens-task-edit-bar > .lens-task-edit-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  /* Cancel and Save stay together on one line. */
+  .lens-task-edit-pair {
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-task-edit-bar .lens-task-more-fields {
+    margin-inline-end: auto;
+    padding-inline: 0;
+    color: var(--lens-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
   .lens-task-edit-bar .lens-task-cancel {
-    border: 1px solid var(--lens-border-default);
+    border: 1px solid var(--lens-border-strong);
+    color: var(--lens-text-primary);
   }
 
   .lens-task-edit-ask {

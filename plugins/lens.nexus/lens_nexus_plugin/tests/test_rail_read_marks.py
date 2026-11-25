@@ -29,6 +29,7 @@ from lens_nexus_plugin.read_marks import (
     agent_key,
     agent_unread,
     read_viewer,
+    thread_baseline,
     thread_key,
     thread_unread,
 )
@@ -100,6 +101,43 @@ def test_from_its_first_message_counts_every_message_not_from_the_operator():
         "state": "unread", "count": None, "atLeast": THREAD_PAGE_LIMIT}
 
 
+# Review M1: messages in the same millisecond are ordered by the page, never
+# by their random ids.
+_SAME_MS = [{"messageId": "m_ffff1111", "from": "trisha", "when": 1_000, "body": "first"},
+            {"messageId": "m_00012222", "from": "trisha", "when": 1_000, "body": "second"}]
+
+
+def test_a_baseline_in_a_same_millisecond_tie_is_the_later_message():
+    anchor = thread_baseline(_SAME_MS, since=5_000)
+    assert anchor == {"messageId": "m_00012222", "when": 1_000}
+    assert thread_unread(_SAME_MS, anchor, _ME, limit=THREAD_PAGE_LIMIT) == {"state": "read"}
+
+
+def test_opening_advances_past_a_same_millisecond_tie(tmp_path):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    store.record(viewer, "thread", thread_key("Nexus"), {"messageId": "m_ffff1111", "when": 1_000}, now=1, current=_always)
+    assert store.record(viewer, "thread", thread_key("Nexus"), {"messageId": "m_00012222", "when": 1_000},
+                        now=2, current=_always) == {"messageId": "m_00012222", "when": 1_000}
+
+
+def test_same_millisecond_neighbours_do_not_make_a_newer_anchor_look_deleted():
+    # A full page, all at or after the anchor's time, the anchor beyond it:
+    # neighbours sharing its millisecond prove nothing about reaching back.
+    page = [{"messageId": f"m_0000{index:04d}", "from": "trisha", "when": 1_000 + (index > 2), "body": ""}
+            for index in range(THREAD_PAGE_LIMIT)]
+    mark = thread_unread(page, {"messageId": "m_ffffffff", "when": 1_000}, _ME, limit=THREAD_PAGE_LIMIT)
+    assert mark == {"state": "unread", "count": None, "atLeast": THREAD_PAGE_LIMIT}
+
+
+# Review M3: a message with no usable time is unknown, never an exception.
+@pytest.mark.parametrize("when", [None, "1000", 1.5, True, 0])
+def test_a_message_without_a_usable_time_is_unknown(when):
+    page = [_message(1), {"messageId": "m_bad", "from": "trisha", "when": when, "body": ""}]
+    assert thread_unread(page, _anchor(1), _ME, limit=THREAD_PAGE_LIMIT)["state"] == "unknown"
+    assert thread_unread(page, {"origin": True}, _ME, limit=THREAD_PAGE_LIMIT)["state"] == "unknown"
+
+
 def test_never_opened_is_unknown_not_unread_and_not_read():
     assert thread_unread([_message(1)], None, _ME, limit=THREAD_PAGE_LIMIT)["state"] == "unknown"
 
@@ -165,6 +203,33 @@ def test_an_agent_chat_is_unknown_when_history_was_replaced_gapped_or_out_of_rea
 
 
 # -- the store ----------------------------------------------------------------
+
+# Review M2: a corrupt stored anchor is skipped and healed, never fatal.
+@pytest.mark.parametrize("stored", ["{not json", "5", "null", "[1, 2]"])
+def test_a_corrupt_anchor_row_is_skipped_and_overwritten(tmp_path, stored):
+    store = ReadMarks(tmp_path)
+    viewer = read_viewer(_A, _ME, "default")
+    store.record(viewer, "thread", thread_key("team"), _anchor(2), now=1, current=_always)
+    store.record(viewer, "thread", thread_key("Nexus"), _anchor(3), now=2, current=_always)
+    db = sqlite3.connect(tmp_path / "rail-read-marks.sqlite3")
+    try:
+        value = int(stored) if stored == "5" else stored
+        db.execute("UPDATE read_marks SET anchor=? WHERE conversation=?", (value, thread_key("Nexus")))
+        db.commit()
+    finally:
+        db.close()
+    assert store.anchors(viewer, [("thread", thread_key("Nexus")), ("thread", thread_key("team"))]) == {
+        thread_key("team"): _anchor(2)}
+    assert store.record(viewer, "thread", thread_key("Nexus"), _anchor(4), now=3, current=_always) == _anchor(4)
+    assert store.anchors(viewer, [("thread", thread_key("Nexus"))]) == {thread_key("Nexus"): _anchor(4)}
+    db = sqlite3.connect(tmp_path / "rail-read-marks.sqlite3")
+    try:
+        db.execute("UPDATE read_marks SET anchor='{not json' WHERE conversation=?", (thread_key("Nexus"),))
+        db.commit()
+    finally:
+        db.close()
+    assert store.baseline(viewer, "thread", thread_key("Nexus"), _anchor(5), now=4, current=_always) == _anchor(5)
+
 
 def test_a_baseline_never_replaces_what_was_seen(tmp_path):
     store = ReadMarks(tmp_path)

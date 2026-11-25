@@ -35,7 +35,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function harness(options: { operator?: string | null; head?: { root_id: string; revision: number } } = {}) {
+type Entry = { messageId: string; from: string; when: number; body: string };
+const DEFAULT_ENTRIES: Entry[] = [
+  { messageId: "m_1", from: "ada", when: 1_000, body: "first" },
+  { messageId: "m_2", from: "ada", when: 2_000, body: "second" },
+];
+
+async function harness(options: {
+  operator?: string | null; head?: { root_id: string; revision: number }; entries?: Entry[];
+} = {}) {
   const operator = options.operator === undefined ? "Earl Tan" : options.operator;
   const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
     if (verb === "status") {
@@ -48,12 +56,7 @@ async function harness(options: { operator?: string | null; head?: { root_id: st
       return { members: [{ name: "ada", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" }] };
     }
     if (verb === "threads") return { threads: [{ name: "Nexus", members: ["Earl Tan", "ada"], lastAt: 2_000 }] };
-    if (verb === "thread_history") {
-      return { entries: [
-        { messageId: "m_1", from: "ada", when: 1_000, body: "first" },
-        { messageId: "m_2", from: "ada", when: 2_000, body: "second" },
-      ] };
-    }
+    if (verb === "thread_history") return { entries: options.entries ?? DEFAULT_ENTRIES };
     if (verb === "channel_roster") return { members: [{ name: "ada", kind: "agent", sessionId: "s_1", presence: "online" }] };
     if (verb === "observe_tail") return { events: [], turnActive: false };
     if (verb === "session_transcript") {
@@ -100,6 +103,18 @@ it("records the newest shown channel message for the rail once it is on screen",
   ]), { timeout: 3_000 });
   await wait();
   expect(seen(invoke)).toHaveLength(1);
+});
+
+// Review M1: the later of two same-millisecond messages, by page order.
+it("records the later of two channel messages shown in the same millisecond", async () => {
+  const { ui, invoke } = await harness({ entries: [
+    { messageId: "m_ffff1111", from: "ada", when: 3_000, body: "first" },
+    { messageId: "m_00012222", from: "ada", when: 3_000, body: "second" },
+  ] });
+  openThread(ui);
+  await vi.waitFor(() => expect(seen(invoke)).toEqual([
+    { expectedGatewayUrl: GATEWAY, kind: "thread", name: "Nexus", messageId: "m_00012222", when: 3_000 },
+  ]), { timeout: 3_000 });
 });
 
 it("records nothing while Lens is not attended, and records when the window comes back", async () => {

@@ -222,6 +222,41 @@ describe("rail unread marks", () => {
     ]);
   });
 
+  // Review M1: a same-millisecond tie goes to the later shown message, never the larger id.
+  it("records the later of two messages shown in the same millisecond", async () => {
+    const h = harness();
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_ffff1111", when: 1_000 });
+    h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_00012222", when: 1_000 });
+    await settle();
+    expect(seenCalls(h.invoke)).toEqual([
+      { expectedGatewayUrl: A, kind: "thread", name: "Nexus", messageId: "m_00012222", when: 1_000 },
+    ]);
+  });
+
+  // Review M4: looking at #Nexus on one Gateway never hides #Nexus on another.
+  it("does not let a conversation on screen for one Gateway hide the same name on another", async () => {
+    const h = harness();
+    h.tracker.track(A, [NEXUS]);
+    await settle();
+    h.answers[0]!.resolve({ gatewayUrl: A, marks: [] });
+    await settle();
+    const releaseA = h.tracker.looking(A, NEXUS);
+    h.setSnapshot(snapshot({ gateway: B, sourceEpoch: 2 }));
+    h.tracker.track(B, [NEXUS]);
+    await settle();
+    const asked = unreadCalls(h.invoke).length;
+    expect(unreadCalls(h.invoke)[asked - 1]).toEqual({ expectedGatewayUrl: B, threads: ["Nexus"], agents: [] });
+    h.answers[asked - 1]!.resolve({ gatewayUrl: B, marks: [{ kind: "thread", name: "Nexus", state: "unread", count: 2 }] });
+    await settle();
+    expect(h.tracker.mark(B, NEXUS)).toEqual({ kind: "count", count: 2 });
+    // The old Gateway's release changes nothing on the new one.
+    releaseA();
+    expect(h.tracker.mark(B, NEXUS)).toEqual({ kind: "count", count: 2 });
+    const releaseB = h.tracker.looking(B, NEXUS);
+    expect(h.tracker.mark(B, NEXUS)).toBeNull();
+    releaseB();
+  });
+
   it("does not record a mark captured before the source changed", async () => {
     const h = harness();
     h.tracker.seen(A, { kind: "thread", name: "Nexus", messageId: "m_9", when: 90 });

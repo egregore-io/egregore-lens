@@ -80,15 +80,15 @@ function useWindowAttended(): boolean {
   return attended;
 }
 
-/** The newest shown channel message, by time then id; none without an id. */
+/** The newest shown channel message: the latest time, and in a same-
+ * millisecond tie the later row (rows are oldest first; ids are random).
+ * None without an id. */
 function newestShownMessage(rows: readonly NexusConversationRow[] | null): { messageId: string; when: number } | null {
   let newest: { messageId: string; when: number } | null = null;
   for (const row of rows ?? []) {
     const messageId = row.messageId;
     if (typeof messageId !== "string" || !messageId || !Number.isSafeInteger(row.when) || row.when <= 0) continue;
-    if (!newest || row.when > newest.when || (row.when === newest.when && messageId > newest.messageId)) {
-      newest = { messageId, when: row.when };
-    }
+    if (!newest || row.when >= newest.when) newest = { messageId, when: row.when };
   }
   return newest;
 }

@@ -100,6 +100,20 @@ def _agent_anchor(anchor: Any) -> dict | None:
     return None
 
 
+def _stored_anchor(kind: str, text: Any) -> dict | None:
+    """A stored anchor, or None when the row is corrupt (it is then skipped
+    by reads and overwritten by the next mark)."""
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return _thread_anchor(parsed) if kind == "thread" else _agent_anchor(parsed)
+
+
+def _times_usable(entries: list[dict]) -> bool:
+    return all(type(entry.get("when")) is int and entry["when"] > 0 for entry in entries)
+
+
 def _newer(kind: str, stored: dict | None, offered: dict) -> dict:
     """The anchor to keep: a late or older mark never moves it back."""
     if stored is None or stored == ORIGIN:
@@ -107,7 +121,8 @@ def _newer(kind: str, stored: dict | None, offered: dict) -> dict:
     if offered == ORIGIN:
         return stored
     if kind == "thread":
-        return offered if (offered["when"], offered["messageId"]) >= (stored["when"], stored["messageId"]) else stored
+        # Same millisecond: the later mark is the later message (ids are random).
+        return offered if offered["when"] >= stored["when"] else stored
     if offered["rootId"] != stored["rootId"]:
         return offered  # the chat's saved history was replaced: start from what was shown
     return offered if offered["revision"] >= stored["revision"] else stored
@@ -193,10 +208,7 @@ class ReadMarks:
                 raise StaleReadMark("Gateway or operator changed; nothing recorded")
             row = db.execute("SELECT kind, anchor FROM read_marks WHERE viewer=? AND conversation=?",
                              (viewer, conversation)).fetchone()
-            stored = None
-            if row is not None and row[0] == kind:
-                parsed = json.loads(row[1])
-                stored = _thread_anchor(parsed) if kind == "thread" else _agent_anchor(parsed)
+            stored = _stored_anchor(kind, row[1]) if row is not None and row[0] == kind else None
             if source == "baseline" and stored is not None:
                 return stored
             kept = _newer(kind, stored, valid)
@@ -218,8 +230,7 @@ class ReadMarks:
                                  (viewer, conversation)).fetchone()
                 if row is None or row[0] != kind:
                     continue
-                parsed = json.loads(row[1])
-                anchor = _thread_anchor(parsed) if kind == "thread" else _agent_anchor(parsed)
+                anchor = _stored_anchor(kind, row[1])
                 if anchor is not None:
                     found[conversation] = anchor
         return found
@@ -240,6 +251,8 @@ def thread_unread(entries: list[dict], anchor: dict | None, operator: str, *, li
     ids = [entry.get("messageId") for entry in entries]
     if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != len(ids):
         return unknown("history has messages without an identity")
+    if not _times_usable(entries):
+        return unknown("history has messages without a usable time")
     since = None
     if anchor == ORIGIN:
         since = entries
@@ -251,8 +264,9 @@ def thread_unread(entries: list[dict], anchor: dict | None, operator: str, *, li
         since = entries[position + 1:]
         exact = True
     else:
-        mark = (anchor["when"], anchor["messageId"])
-        if len(entries) < limit or any((entry.get("when"), entry["messageId"]) <= mark for entry in entries):
+        # Only an EARLIER message proves the page reaches back past the anchor:
+        # same-millisecond neighbours are not ordered by their ids.
+        if len(entries) < limit or any(entry["when"] < anchor["when"] for entry in entries):
             # The page reaches back past the anchor and it is not there: the
             # message was deleted or this is another channel under the name.
             return unknown("the last seen message is not in this channel")
@@ -274,11 +288,13 @@ def thread_baseline(entries: list[dict], since: int) -> dict | None:
     ids = [entry.get("messageId") for entry in entries]
     if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != len(ids):
         return None
-    if any(type(entry.get("when")) is not int for entry in entries):
+    if not _times_usable(entries):
         return None
     if not any(entry["when"] <= since for entry in entries):
         return ORIGIN
-    newest = max(entries, key=lambda entry: (entry["when"], entry["messageId"]))
+    # The page is oldest first: in a same-millisecond tie the later entry is newer.
+    latest = max(entry["when"] for entry in entries)
+    newest = [entry for entry in entries if entry["when"] == latest][-1]
     return {"messageId": newest["messageId"], "when": newest["when"]}
 
 

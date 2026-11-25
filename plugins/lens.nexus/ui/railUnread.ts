@@ -74,11 +74,15 @@ function sourceOf(snapshot: NexusSnapshot): { key: string; gateway: string } | n
   };
 }
 
+function lookingKey(sourceKey: string, conversationKey: string): string {
+  return `${sourceKey}\u0000${conversationKey}`;
+}
+
 function newerAnchor(stored: RailSeenAnchor | undefined, offered: RailSeenAnchor): RailSeenAnchor {
   if (!stored || stored.kind !== offered.kind) return offered;
   if (stored.kind === "thread" && offered.kind === "thread") {
-    return offered.when > stored.when || (offered.when === stored.when && offered.messageId >= stored.messageId)
-      ? offered : stored;
+    // Same millisecond: the later mark is the later message (ids are random).
+    return offered.when >= stored.when ? offered : stored;
   }
   if (stored.kind === "agent" && offered.kind === "agent") {
     return offered.rootId !== stored.rootId || offered.revision >= stored.revision ? offered : stored;
@@ -135,6 +139,8 @@ export class RailUnreadTracker {
   private readonly tracked = new Map<string, { conversation: RailConversation; gateway: string; count: number }>();
   private readonly marks = new Map<string, RailUnreadMark>();
   private readonly seenRevision = new Map<string, number>();
+  /** Conversations on screen, keyed by (source, conversation): looking at
+   * #Nexus on one Gateway or operator never hides #Nexus on another. */
   private readonly lookingAt = new Map<string, number>();
   /** The last list signal acted on: thread lastAt / revision, agent presence. */
   private readonly signals = new Map<string, string>();
@@ -174,7 +180,7 @@ export class RailUnreadTracker {
   mark(gatewayUrl: string, conversation: RailConversation): RailUnreadMark | null {
     if (!this.source || this.source.gateway !== gatewayUrl) return null;
     const key = railConversationKey(conversation);
-    if (this.lookingAt.has(key)) return null;
+    if (this.isLooking(key)) return null;
     return this.marks.get(key) ?? null;
   }
 
@@ -217,9 +223,11 @@ export class RailUnreadTracker {
   /** While a conversation is on screen in an attended window: no mark, and
    * answers that arrive meanwhile are not shown. */
   looking(gatewayUrl: string, conversation: RailConversation): () => void {
-    if (!this.source || this.source.gateway !== gatewayUrl) return () => undefined;
+    const source = this.source;
+    if (!source || source.gateway !== gatewayUrl) return () => undefined;
     const key = railConversationKey(conversation);
-    this.lookingAt.set(key, (this.lookingAt.get(key) ?? 0) + 1);
+    const scoped = lookingKey(source.key, key);
+    this.lookingAt.set(scoped, (this.lookingAt.get(scoped) ?? 0) + 1);
     this.bumpSeen(key);
     this.marks.delete(key);
     this.emit();
@@ -227,9 +235,11 @@ export class RailUnreadTracker {
     return () => {
       if (released) return;
       released = true;
-      const count = (this.lookingAt.get(key) ?? 1) - 1;
-      if (count <= 0) this.lookingAt.delete(key);
-      else this.lookingAt.set(key, count);
+      const count = (this.lookingAt.get(scoped) ?? 1) - 1;
+      if (count <= 0) this.lookingAt.delete(scoped);
+      else this.lookingAt.set(scoped, count);
+      // A release from another source changes nothing on the current one.
+      if (this.source?.key !== source.key) return;
       this.bumpSeen(key);
       this.emit();
     };
@@ -304,6 +314,10 @@ export class RailUnreadTracker {
     for (const listener of this.listeners) listener();
   }
 
+  private isLooking(key: string): boolean {
+    return this.source !== null && this.lookingAt.has(lookingKey(this.source.key, key));
+  }
+
   private bumpSeen(key: string): void {
     this.seenRevision.set(key, (this.seenRevision.get(key) ?? 0) + 1);
   }
@@ -313,7 +327,7 @@ export class RailUnreadTracker {
     this.marks.delete(key);
     this.signals.delete(key);
     this.pending.delete(key);
-    if (!this.lookingAt.has(key) && !this.pendingSeen.has(key)) this.seenRevision.delete(key);
+    if (!this.isLooking(key) && !this.pendingSeen.has(key)) this.seenRevision.delete(key);
     const timer = this.agentTimers.get(key);
     if (timer !== undefined) clearTimeout(timer);
     this.agentTimers.delete(key);
@@ -341,6 +355,12 @@ export class RailUnreadTracker {
       this.marks.clear();
       this.signals.clear();
       this.pendingSeen.clear();
+      for (const timer of this.agentTimers.values()) clearTimeout(timer);
+      this.agentTimers.clear();
+      // What was on screen under the old source hides nothing under this one.
+      for (const scoped of [...this.lookingAt.keys()]) {
+        if (!next || !scoped.startsWith(lookingKey(next.key, ""))) this.lookingAt.delete(scoped);
+      }
       for (const key of this.tracked.keys()) this.bumpSeen(key);
       this.emit();
       this.queue([...this.tracked.keys()]);
@@ -432,7 +452,7 @@ export class RailUnreadTracker {
       let changed = false;
       for (const [key, revision] of revisions) {
         // Seen (or looked at) since the question was asked: the answer is old.
-        if (!this.tracked.has(key) || (this.seenRevision.get(key) ?? 0) !== revision || this.lookingAt.has(key)) continue;
+        if (!this.tracked.has(key) || (this.seenRevision.get(key) ?? 0) !== revision || this.isLooking(key)) continue;
         // Asked but not answered, or the read failed: unknown, so no mark.
         const mark = parsed.get(key) ?? null;
         if (mark) this.marks.set(key, mark);
@@ -462,7 +482,7 @@ export class RailUnreadTracker {
     }
     // Keep revisions only for what is still tracked, looked at or pending.
     for (const key of [...this.seenRevision.keys()]) {
-      if (!this.tracked.has(key) && !this.lookingAt.has(key) && !this.pendingSeen.has(key)) this.seenRevision.delete(key);
+      if (!this.tracked.has(key) && !this.isLooking(key) && !this.pendingSeen.has(key)) this.seenRevision.delete(key);
     }
   }
 }

@@ -2955,6 +2955,65 @@
     font-size: var(--lens-text-xs);
   }
 
+  .lens-task-edit-bar {
+    position: sticky;
+    z-index: 1;
+    inset-block-end: 0;
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: var(--task-edit-bar-bg, var(--lens-panel-quiet));
+    padding-block: var(--lens-space-2);
+  }
+
+  .lens-task-open[data-placement="nested"] {
+    --task-edit-bar-bg: var(--lens-bg-secondary);
+  }
+
+  .lens-task-open[data-placement="card"] {
+    --task-edit-bar-bg: var(--lens-panel-quiet);
+  }
+
+  /* Edit in place: Cancel (outlined) and Save (filled) at the end, under the text; More fields a quiet link. */
+  .lens-task-edit-bar > .lens-task-edit-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  /* Cancel and Save stay together on one line. */
+  .lens-task-edit-pair {
+    display: inline-flex;
+    flex: 0 0 auto;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-task-edit-bar .lens-task-more-fields {
+    margin-inline-end: auto;
+    padding-inline: 0;
+    color: var(--lens-text-muted);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .lens-task-edit-bar .lens-task-cancel {
+    border: 1px solid var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+
+  /* Save is filled (light on the dark card), also while there is nothing to save yet (then dimmed). */
+  .lens-task-edit-bar .lens-task-save {
+    border-color: transparent;
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+    font-weight: 600;
+  }
+
+  .lens-task-edit-ask {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
   .lens-task-edit-actions {
     display: inline-flex;
     flex-wrap: wrap;
@@ -2981,6 +3040,14 @@
 
   .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"])[data-editing="inline"] .lens-task-title-field {
     margin-block-start: calc(-1 * (1.75rem + var(--lens-space-1)));
+  }
+
+  /* A narrow row: the text column starts under the task number, so the title
+     field stays below the row's line and the number stays visible above it. */
+  @container task-row (width < 28rem) {
+    .lens-task-open:is([data-placement="overview-row"], [data-placement="list-row"])[data-editing="inline"] .lens-task-title-field {
+      margin-block-start: 0;
+    }
   }
 
   /* Expanded and edited in place: the title field rises into its row's line, so nothing may clip it. */

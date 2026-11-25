@@ -162,6 +162,15 @@ function measure() {
       return side.getBoundingClientRect().left >= text.getBoundingClientRect().right - 1;
     })(),
     depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
+    // Editing in place: the title field never covers the row's task number.
+    refCovered: (() => {
+      const field = card.querySelector(".lens-task-title-field");
+      const ref = owner.querySelector(".lens-board-ref-column, .lens-board-kanban-card-top");
+      if (!field || !ref) return null;
+      const a = field.getBoundingClientRect();
+      const b = ref.getBoundingClientRect();
+      return a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    })(),
     // The widget column (or the tab's view): nothing in it reaches past its right edge or makes it scroll
     // sideways. Only a scroller of its own inside it (the Board's column track) may hold wider content.
     column: (() => {
@@ -317,7 +326,8 @@ try {
           try {
             await outer.getByRole("button", { name: "Edit", exact: true }).first().click({ timeout: 3_000 });
             await page.waitForTimeout(200);
-            await judge("editing in place");
+            const editing = await judge("editing in place");
+            check(`${at}: editing in place, the task number stays visible beside or above the title field`, () => assert.equal(editing.refCovered, false));
             await outer.getByRole("button", { name: "More fields", exact: true }).click({ timeout: 3_000 });
             await page.waitForTimeout(200);
             await judge("the full form");
@@ -332,6 +342,88 @@ try {
         }
         await page.close();
       }
+    }
+
+    // Edit in place: Cancel stays visible beside Save, untouched and dirty, on
+    // every surface that edits a task in place, also with a description taller
+    // than the window; Escape asks before it throws text away (Earl
+    // 2026-11-25: "I don't have a cancel button").
+    for (const [surface, view, width, nested] of [
+      ["widget", "list", 360, false], ["widget", "list", 630, false], ["tab", "list", 630, false],
+      ["tab", "board", 630, false], ["companion", "list", 480, false], ["widget", "list", 630, true],
+    ]) {
+      const at = `edit ${surface}${nested ? " subtask" : ""} ${view} ${width}px`;
+      const page = await browser.newPage({ viewport: { width, height: 520 } });
+      page.setDefaultTimeout(8_000);
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== ORIGIN) return route.abort();
+        try {
+          const body = await readFile(join(out, decodeURIComponent(url.pathname)));
+          return route.fulfill({ status: 200, body, contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+        } catch {
+          return route.fulfill({ status: 404, body: "" });
+        }
+      });
+      // As in the app, the dashboard (or the rail) is the pane that scrolls.
+      await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}&description=wall&pane=1`);
+      const depth = nested ? "1" : "0";
+      try {
+        if (surface !== "companion") await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
+        if (nested) await page.locator(".lens-task-open").first().getByRole("button", { name: "Open C3 Observer cursor and replay", exact: true }).click();
+        const card = page.locator(`.lens-task-open[data-depth="${depth}"]`).first();
+        await card.waitFor({ state: "visible" });
+        await card.getByRole("button", { name: "Edit", exact: true }).first().click();
+        await page.waitForTimeout(250);
+        const reach = (state) => page.evaluate(([depth]) => {
+          const card = document.querySelector(`.lens-task-open[data-depth="${depth}"]`);
+          const field = card.querySelector("textarea.lens-task-text-field");
+          field?.scrollIntoView({ block: "end" });
+          const own = (node) => node.closest(".lens-task-open") === card;
+          const buttons = [...card.querySelectorAll("button")].filter(own);
+          const cancel = buttons.find((b) => b.textContent.trim() === "Cancel");
+          const save = buttons.find((b) => b.textContent.trim() === "Save");
+          if (!cancel || !save) return { missing: !cancel ? "Cancel" : "Save" };
+          const a = cancel.getBoundingClientRect();
+          const b = save.getBoundingClientRect();
+          const hit = document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2);
+          return {
+            inView: a.top >= 0 && a.bottom <= window.innerHeight && a.left >= 0 && a.right <= window.innerWidth,
+            reachable: Boolean(hit && cancel.contains(hit)),
+            enabled: !cancel.disabled,
+            besideSave: Math.abs(a.top - b.top) < 8 && Math.min(Math.abs(a.left - b.right), Math.abs(b.left - a.right)) < 80,
+            // Cancel reads as a button: outlined (a visible border), Save filled.
+            cancelOutlined: parseFloat(getComputedStyle(cancel).borderTopWidth) >= 1 && getComputedStyle(cancel).borderTopStyle !== "none",
+            saveFilled: getComputedStyle(save).backgroundColor !== "rgba(0, 0, 0, 0)",
+          };
+        }, [depth]).then((seen) => {
+          check(`${at} ${state}: Cancel is visible beside Save and can be pressed ${JSON.stringify(seen)}`, () => {
+            assert.ok(!seen.missing);
+            assert.ok(seen.inView && seen.reachable && seen.enabled && seen.besideSave && seen.cancelOutlined && seen.saveFilled);
+          });
+        });
+        await reach("untouched");
+        const description = card.locator("textarea.lens-task-text-field").first();
+        await description.fill("Changed in place, not saved.");
+        await page.waitForTimeout(150);
+        await reach("dirty");
+        // Escape with unsaved text asks first; keeping goes on editing with the text.
+        await description.press("Escape");
+        await page.waitForTimeout(150);
+        const asked = await card.getByRole("button", { name: "Keep editing", exact: true }).count();
+        check(`${at}: Escape with unsaved text asks before discarding`, () => assert.equal(asked, 1));
+        if (asked) await card.getByRole("button", { name: "Keep editing", exact: true }).click();
+        const kept = await description.inputValue().catch(() => null);
+        check(`${at}: keeping editing keeps the text (${kept})`, () => assert.equal(kept, "Changed in place, not saved."));
+        // Cancel ends editing at once.
+        await card.locator(".lens-task-edit-actions").getByRole("button", { name: "Cancel", exact: true }).click();
+        await page.waitForTimeout(150);
+        const still = await card.locator("textarea.lens-task-text-field").count();
+        check(`${at}: Cancel ends editing`, () => assert.equal(still, 0));
+      } catch (error) {
+        check(`${at}: editing in place can be opened and used`, () => assert.fail(error.message.split("\n")[0]));
+      }
+      await page.close();
     }
 
     // A Markdown description, and a long unformatted one.

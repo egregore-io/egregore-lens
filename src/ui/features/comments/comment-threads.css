@@ -1042,6 +1042,19 @@
     overflow-wrap: anywhere;
   }
 
+  /* Inline code in a comment, as in the task's description. */
+  :is(.lens-comments-body, .lens-comments-card-text) code {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-xs);
+    background: var(--lens-surface-raised);
+    color: var(--lens-md-code);
+    font-family: var(--lens-font-code);
+    font-size: 0.8667em;
+    font-weight: 500;
+    padding: 0 var(--lens-space-1);
+    white-space: break-spaces;
+  }
+
   .lens-comments-card-text[data-cut="true"] {
     display: -webkit-box;
     overflow: hidden;

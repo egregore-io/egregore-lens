@@ -508,7 +508,7 @@ export function CommentEntryRow({
           </span>
         </span>
       </div>
-      <p className="lens-comments-body"><ReferenceText text={entry.body} /></p>
+      <p className="lens-comments-body"><ReferenceText text={entry.body} code /></p>
       {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
   );
@@ -1209,7 +1209,7 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
           </time>
         </div>
         <p ref={text} className="lens-comments-card-text" data-cut={all ? undefined : "true"}>
-          <ReferenceText text={entry.body} />
+          <ReferenceText text={entry.body} code />
         </p>
         {long && !all ? (
           <button type="button" className="lens-comments-card-link" onClick={() => setAll(true)}>Show all</button>

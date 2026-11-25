@@ -243,9 +243,11 @@ const CODE_SPAN = /`([^`\n]+)`/g;
  * references in the prose, and the references inside a backticked span
  * (shown as code; a span that is exactly one reference or http(s) URL links
  * whole). At most REFERENCE_LINK_LIMIT links per text; everything else stays
- * as written.
+ * as written. `code`: a backticked span with no reference in it is shown as
+ * code too, without its backticks (a comment, as the description shows it);
+ * it is still plain text, never HTML.
  */
-export function ReferenceText({ text }: { text: string }) {
+export function ReferenceText({ text, code = false }: { text: string; code?: boolean }) {
   // A kind bound or unbound (a plugin activating) draws the text afresh.
   useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
   const parts: ReactNode[] = [];
@@ -270,8 +272,8 @@ export function ReferenceText({ text }: { text: string }) {
     const value = match[1];
     const links = codeSpanReferences(value, left);
     if (!links.length) {
-      // A code span with no reference in it stays as written.
-      parts.push(<Fragment key={`k${start}`}>{match[0]}</Fragment>);
+      // A code span with no reference in it stays as written (or is shown as code).
+      parts.push(code ? <code key={`k${start}`}>{value}</code> : <Fragment key={`k${start}`}>{match[0]}</Fragment>);
       continue;
     }
     left -= links.length;

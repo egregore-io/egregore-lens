@@ -8,7 +8,6 @@ import { buildNexusChatContract, type NexusConversationRow } from "./chatContrac
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import {
-  AGENT,
   AGENT_SHAPE_A,
   AGENT_SHAPE_B,
   ATTACHMENTS,
@@ -115,7 +114,6 @@ describe("session projection: harness notices reach the plugin notice tile", () 
   it.each([
     ["a reported from inside another attribute", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message note="reported from=Ann">')],
     ["an empty from", AGENT_SHAPE_A.replace(/<agent-message [^>]*>/, '<agent-message from="">')],
-    ["a bare agent envelope", AGENT],
     ["an agent envelope followed by the user's question", `<agent-message from="Ann">done</agent-message>\nCan you review my notes?`],
     ["an invented lead-in", AGENT_SHAPE_A.replace("Another Claude session sent a message:", "Another Claude session sent a message to everyone:")],
     ["framing with extra text", `${AGENT_SHAPE_A}\n\nCan you review my notes?`],

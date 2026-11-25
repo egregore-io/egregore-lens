@@ -9,6 +9,7 @@ import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/c
 import type { ReactNode } from "react";
 import { isDecisionDiscussion, parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
+import { unwrapPastedContent } from "./pastedContent";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
 
@@ -38,8 +39,10 @@ function parseSegments(content: string): Segment[] {
   const segments: Segment[] = [];
   let cursor = 0;
   NEXUS_BLOCK.lastIndex = 0;
+  // Envelopes around the bus blocks are framing, never text: the batch
+  // wrapper and the harness's paste envelope (whose close repeats its id).
   const stripWrapper = (text: string) =>
-    text.replace(/<\/?nexus-batch[^>]*>/g, "").trim();
+    unwrapPastedContent(text.replace(/<\/?nexus-batch[^>]*>/g, "")).trim();
   for (const match of content.matchAll(NEXUS_BLOCK)) {
     const index = match.index ?? 0;
     const before = stripWrapper(content.slice(cursor, index));
@@ -180,9 +183,11 @@ function SignalTile({
       />
     );
   }
-  // Collapsed by default (Earl, 2026-11-22): the head names the sender.
-  // The shell (glyph, head toggle, caret button, body) is shared with the
-  // harness notice tiles.
+  // The head names the sender and the place; the message text always shows
+  // under it, as a conversation row (Earl, 2026-11-25). The envelope details
+  // (from, received) stay collapsed by default (Earl, 2026-11-22). The shell
+  // (glyph, head toggle, caret button, body) is shared with the harness
+  // notice tiles.
   const isDm = /\bdm\b/i.test(block.kind) && !block.thread;
   const lane = block.thread ? `# ${block.thread}` : isDm ? "DM" : "post";
   const initials = block.from.slice(0, 2).toUpperCase();
@@ -214,7 +219,9 @@ function SignalTile({
           </button>
         </SignalSummary>
       }
-      // Same envelope rows as the opened send chip (O1).
+      preview={<AssistantMarkdown content={block.body} layoutWidth={layoutWidth} />}
+      // Same envelope rows as the opened send chip (O1), less the message
+      // text, which the preview above already shows.
       body={() => (
         <dl className="lens-tool-envelope">
           <dt>from</dt>
@@ -231,10 +238,6 @@ function SignalTile({
                 · {lane}
               </button>
             </span>
-          </dd>
-          <dt>msg</dt>
-          <dd className="lens-tool-envelope-msg">
-            <AssistantMarkdown content={block.body} layoutWidth={layoutWidth} />
           </dd>
           {received ? (
             <>

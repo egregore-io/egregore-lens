@@ -155,6 +155,7 @@ than inferring durable offline state.
 | C44 | Interactive chat elements | [interactive-chat-elements.md](./interactive-chat-elements.md) | Lens | Lens | Implemented | Transcript-owned elements, per-element docking and mode, explicit scoped posts and per-question discussions. |
 | C44 | Project workspace links | [project-workspace-links.md](./project-workspace-links.md) | trisha | trisha | 🟠 IN BUILD | One product path links a local directory to a project: `projects.link_project_folder {project_id, path}` (strict). The host trims and normalises the path and refuses empty, control-character, relative, missing and non-directory paths before any write; a `.git` directory or worktree `.git` file makes it a `repo`, else a `folder` (no process, no git, no network); the same directory (by real path) returns the existing row as `already_linked` with no write or event; nesting allowed; trust is the project's default; `projects_changed` after commit. Runtime `projects.linkFolder` sends only its fields and checks the result. The project Overview's Repos widget lists the workspace rows (one chip row each, the count beside its heading) and links by a typed absolute path (Enter, Escape, inline refusals, duplicate highlight) or Browse, which replaces the removed header strip's "+ attach folder"; the rail's "Add folder" uses the same verb. Python, binding, component and surface tests; running app unverified. The page prints no raw absolute path: chips show the folder name and the Nerve center row is one line, each with a copy-path button (named, the path in its tooltip, Copied or Copy failed). |
 | C44 | Project workspace links | [project-workspace-links.md](./project-workspace-links.md) | trisha | trisha | 🟠 IN BUILD | One product path links a local directory to a project: `projects.link_project_folder {project_id, path}` (strict). The host trims and normalises the path and refuses empty, control-character, relative, missing and non-directory paths before any write; a `.git` directory or worktree `.git` file makes it a `repo`, else a `folder` (no process, no git, no network); the same directory (by real path) returns the existing row as `already_linked` with no write or event; nesting allowed; trust is the project's default; `projects_changed` after commit. Runtime `projects.linkFolder` sends only its fields and checks the result. The project page's REPOS card lists the workspace rows with the header strip's own chip and links by a typed absolute path (Enter, Escape, inline refusals, duplicate highlight) or Browse; the header strip's "+ attach folder" and the rail's "Add folder" use the same verb. Python, binding, component and surface tests; running app unverified. The page prints no raw absolute path: chips show the folder name and the Nerve center row is one line, each with a copy-path button (named, the path in its tooltip, Copied or Copy failed). Each linked repo's chip carries its branch list: `projects.repo_branches` (read-only fenced git: fixed argv, no shell, `GIT_*` dropped, ceiling, no optional locks, no fsmonitor, no transport, timeouts, caps) returns local branches, worktrees, linked clones and assignments; owner = detected agent working directory (C35 `workdirs`), else the agent the user assigned (`projects.set_workspace_owner`, stored on the resource, stale when unlinked), else the worktree's name, else the last commit author’s muted avatar and byline. The count includes all matching table rows, including detached checkouts and linked clones, and opens a five-column table with eight preview rows, in-place expansion, Assign, Refresh and a filter. |
+| C45 | Nerve Center document history (Story 1) | [nerve-center.md](./nerve-center.md) | trisha | Bob (ratified) | 🟦 DEFINED | Ratified by Bob on 2026-11-24 at 737477d4 as the contract and fixture baseline, not a working feature; nothing built at ratification. Local history of one project's own documents in a plain `<home>/.git` people and agents open in a terminal (Earl, 2026-11-24: "no, it should be A"). Smaller promise: Lens creates the repository only in a folder with no `.git` (no adoption of existing repositories); never removes, publishes or finishes another process's lock or operation; publishes a save only when its order is proved from a base taken before the save published (base an ancestor of `main`, predecessors bound by action, sequence and digest), else reports it; stops without mutation whenever a result is unproved (a lost `update-ref` reply reading the old tip is `unknown`); reads never act. Positive tracking set (one-level `.md` pages in `plans/`, `docs/`, `reports/`, `templates/`; links and git-ignored pages excluded); publication under a cross-process `flock` and git's index lock, index prepared and evidence written before the `main` compare-and-swap, then published; interrupted captures reported `partial` or `unknown` and finished only by a confirmed, conditional request under a newly valid lock; same-page staging defers; hooks off, unsigned, explicit identity; ledger evidence, never commit text; checkout-bound observer; bounded, path-scoped reads; writer labels as claims. First implementation pin: the read-only pre-enrollment inventory (`classify`, `inventory`), passed by Bob at 07df00f9, not landed. Second pin: `set_up_new` and `enroll` with section 9's restricted runner, passed by Bob at d14372fc, not landed. Third pin in build: the writer (`save_base`, `capture_save`, `capture_pending`), not landed. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -368,6 +369,213 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   through the visit's own doors, with no phantom on a refusal; the
   assistant's plan, batch and retry remainder. The general board ownership
   rework is a separate hardening story, not in this pin.
+- 2026-11-24 — C45 writer pin, after Bob's hold at a6166f33 (same branch,
+  not landed): one confirmation rule for every consumer of receipts (lines
+  read first, then their exact sequences) and one result rule for every
+  entry point (live entry under the exclusion, else a confirmed receipt
+  counted only while reachable from `main`, else held, else gone);
+  `capture_save` resolves an admitted key only under the exclusion. The
+  private index is changed and read through the same held folder and its
+  row verified before the ref moves. I3, section 5 and section 16 now say
+  the name-based rename and removal of a held lock and the stage's last
+  `rmdir` hold under git's cooperative lock model only; nothing promises
+  atomic identity-conditional clean-up or authorises live use.
+
+- 2026-11-24 — C45 writer pin, after Bob's hold at 04a7ad03 (same branch,
+  not landed): every attempt re-reads its entry under the publication
+  exclusion and `capture_pending` lists the queue under it (a save closed
+  meanwhile returns its original receipt); every git call made while the
+  doors hold folders open runs on those descriptors (`/proc/self/fd`), set-up
+  and enrollment's stage included; the offline base parses the ledger once
+  and confirms receipts by stable fields; a partial report states the
+  commit and an unconfirmed close, and the index only when read and
+  matching. Section 5.5a says so, including the name-based renames that
+  remain after an identity check.
+
+- 2026-11-24 — C45 writer pin revised after Bob's hold at bab92b80 (same
+  branch, not landed). Save base: the repository identity is the format id
+  with the device, inode and real path of `.git`, re-validated on every
+  attempt; offline, tip and entry come from one confirmed receipt of the
+  page. Queue admission: action id, bound (256 entries in `queue/` and
+  `held/`, 64 MiB) and write decided in one step under a `flock` on
+  `queue/`; `save_base` reads bounded headers; a visible entry whose sync
+  failed is reported queued, not `not_queued`. Ledger close: one whole
+  line, synced, or `partial`; a torn line is ended before the next append;
+  a receipt is confirmed only once its queue entry is gone; partial and
+  unknown are report-only.
+
+- 2026-11-24 — C45 third implementation pin, the writer (`save_base`,
+  `capture_save`, `capture_pending`), domain only, on branch
+  `feature/c45-capture-cp3-20261124` (not landed), on Bob's gate after he
+  passed CP2 at d14372fc. Section 5 gains 5.5a: non-success stops without
+  further publication or repair (pending may already have a queue entry
+  and unreachable objects; partial can mean `main` moved; unknown can mean
+  it moved and moved back), and Lens never undoes the page, resets the
+  ref, tidies another process's lock or replays partial or unknown; the
+  records under `.git/lens/` (queue, held, ops evidence and its phases);
+  `capture_pending` taking the exclusion first; how git's refusals are
+  told from a lost reply. Section 1: `SaveBase.reason`; the save receipt
+  carries `kind`, `blob` and `claim`; `GitFailed("<message>")`. Section 4's
+  stage descriptor identifies the folder acquired, not who created it.
+
+- 2026-11-24 — C45 second pin, after Bob's hold at 9c95b30e on the final
+  check (same branch, not landed): before the rename every distinct
+  approved blob is read back by git as a blob (`cat-file blob`, sibling
+  only) and must hash to its id and to the approved SHA-256; the
+  enrollment receipt must be a regular file with exactly what was written;
+  set-up requires a confirmed absence at the receipt's path. Section 4
+  now says what the stage descriptor guarantees from its acquisition, and
+  that the last by-name `rmdir` is not identity-conditional against an
+  unrelated concurrent rename.
+
+- 2026-11-24 — C45 second pin revised after Bob's hold at aa05b964 (same
+  branch, not landed). Birth time: a `statx` failure is an inspection
+  failure, never "unsupported"; where no birth time is kept for the home
+  or a tracked folder, the inventory says so and enrollment is declined
+  before anything is built (set-up, which binds no approval, may
+  proceed). The stage is pinned by a descriptor held from just after it
+  is made; a stage that cannot be opened is named and left, never "nothing
+  was written". Before the rename Lens proves the promised result (HEAD,
+  `main`, the commit's tree, parents and identities, the tree and stage-0
+  index entries, the objects, the receipt; set-up: unborn, no index), and
+  after it that `.git` is the held folder. One enrollment receipt per
+  baseline commit (`kind` `enrollment`, `enrollment_id`, `recorded_at`,
+  `pages`, `deferred`), page lines as a supplement, no save keys; sections
+  1, 4, 11 and I5 aligned. The baseline message is bounded (`Lens-Pages`)
+  and path lists go to git in chunks of 256, so 2,000 pages with
+  128-character names enroll. Section 3 and I5 no longer promise an
+  unconditionally quiet `git status`.
+
+- 2026-11-24 — C45 second implementation pin, `set_up_new` and `enroll`
+  (feature branch `feature/c45-setup-enroll-cp2-20261124`, not landed),
+  on Bob's gate after he passed the inventory at 07df00f9. Section 4 gains
+  "How it is built": the approval digest (schema v3) also binds the home's
+  path, device, inode and birth time, each tracked folder's device, inode
+  and birth time, and each page's mode (ext4 gives a folder deleted and
+  rebuilt the same inode; only the birth time tells them apart); the home lock is a `flock` on the home's own descriptor;
+  the no-replace call is probed before building; `init -q --template=`,
+  with git's `core.worktree` dropped so the published repository is
+  ordinary; pages re-read and checked against the approved bytes and mode,
+  hashed with `--no-filters` and checked by object id; the index refreshed
+  for stat data; one ledger line per baseline page; a last inventory
+  (leaving out only this run's own sibling) before the rename. Section 9
+  lists the sibling-only forms (`init -q --template=`, several
+  `--cacheinfo` entries, `update-index -q --refresh`), the committer for
+  `update-ref`'s reflog and the refusals made before spawn. Section 3
+  notes that the block cannot express rules 4, 6 and 7, so such a `.md`
+  shows as untracked. An inventory that finds the repository `unknown`
+  without a stated contradiction now refuses (it fell through to
+  `not_enrolled`). No power-loss claim: no `fsync` before the rename.
+
+- 2026-11-24 — C45: `RepositoryState.repository` gains `unknown` in the
+  contract's canonical field (not inspected, or observations conflict;
+  not absence; grants no enrollment authority), accepted by Bob. The
+  inventory pin reconciles the `.git` check with the bounded home listing
+  before processing children: a sighting counts even in an incomplete
+  listing, an absence only in a complete one.
+
+- 2026-11-24 — C45 inventory pin, after Bob's hold at 225397b9 (feature
+  branch, not landed): observations the scan already holds are never
+  discarded. One precedence rule, whatever the repository: an inspection
+  that failed, contradicts itself (the `.git` check against the home
+  listing; a listed tracked folder that vanished or changed kind), or is
+  incomplete or unbound declines with its reason. The repository identity
+  is reported separately; an uninspected or contradicted repository is
+  `unknown` (an addition to `RepositoryState.repository`), never
+  `absent`.
+
+- 2026-11-24 — C45 inventory pin, after Bob's hold at e23002cb (feature
+  branch, not landed): every filesystem call tells a confirmed absence
+  (ENOENT, or ENOTDIR or ELOOP where they mean that) from an inspection
+  failure; any other error, or a file changed between its check and its
+  read, makes the inventory refused with what could not be inspected,
+  and `classify` raises `InspectionFailed`.
+
+- 2026-11-24 — C45 inventory pin revised after Bob's hold at 83254fbe
+  (feature branch, not landed): the home boundary is established before
+  `.git` is inspected and everything below it is opened relative to a
+  descriptor with no-follow; Lens's repository is recognised only by its
+  full identity (format line with repository id, branch `main`, HEAD,
+  objects, refs); ignore files are hashed whole or the inventory
+  declines; a failed listing makes it refused, never empty; listed
+  entries are counted exactly (2,000 versus 2,001) and discovery memory
+  is bounded per folder.
+
+- 2026-11-24 — C45 first implementation pin, on
+  feature/c45-inventory-cp1-20261124 (not landed): the read-only
+  pre-enrollment inventory, `classify(home, rel_path)` and
+  `inventory(home, *, runner)` with `GitRunner(home, *, path_env=None)`
+  answering only `available`, in
+  `lens/domains/projects/nerve_history.py` (standard library only; runs
+  no git, creates and follows nothing). Its fixture tests run as
+  ordinary tests; the later ones are skipped by `needs_door(...)` naming
+  the missing functions.
+
+- 2026-11-24 — C45 ratified by Bob at 737477d4 as the contract and
+  fixture baseline, not a working feature. Stage 🟦 DEFINED. The first
+  implementation pin is the read-only pre-enrollment inventory.
+
+- 2026-11-24 — C45, two corrections Bob asked for at 234b95f0: a merge
+  anywhere in the range declines the continuity and order proofs (a
+  path log follows one side of a merge), and a failed traversal is not
+  an empty range; the ledger and the operation evidence keep the queue
+  sequence, so a predecessor stays provable after its queue entry is
+  closed.
+
+- 2026-11-24 — C45 corrections after Bob accepted the smaller Story 1 and
+  held e051ac72: a lost `update-ref` reply counts as moved only when the
+  branch reads the new commit (old read back is `unknown`, kept, never
+  retried); finishing needs proved historical continuity, not an equal
+  entry; `recorded` is the historical fact, apart from git's index; order
+  needs the base to be an ancestor of `main`, with predecessors bound by
+  action, sequence and digest and reused action ids rejected; tracking
+  and ignore rules checked on every attempt; a new repository published
+  only by a no-replace rename.
+
+- 2026-11-24 — C45 revised after Bob's second hold (2fc128fe), to a
+  smaller promise (PM direction): no adoption of existing repositories;
+  no automatic lock removal, publication or finishing of another
+  process's work; cross-process publication exclusion (`flock`); a lost
+  `update-ref` result reconciled from the branch or `unknown`; order
+  bound by a base taken before the save publishes, unproved order
+  publishes nothing; `not_queued` apart from retryable states; explicit,
+  conditional `finish_partial` under a newly valid lock; tracked pages
+  later ignored are not recorded. Regression controls moved onto the
+  target page; paused publishers run as a second process.
+
+- 2026-11-24 — C45 revised after Bob held ratification at 562f0085: the
+  index is prepared and operation evidence recorded before the branch
+  compare-and-swap, then published; crash recovery on proof only, else
+  partial or unknown; full index entries (stage, mode, blob) and the
+  checkout identity re-checked under the lock; atomic queue entries in
+  per-page order with superseded and held states; retry evidence from
+  Lens's ledger bound to repository, ref, path, action, bytes and
+  commit; observer samples bound to the eligible checkout; enrollment
+  approval binding repository, branch, tip and staging; git-ignored
+  pages, links and historical blobs bounded. New fixtures for each.
+
+- 2026-11-24 — C45 revised: the history is an ordinary repository, a plain
+  `.git` at the Nerve Center root (Earl: "no, it should be A"), replacing
+  the hidden bare repository of the first draft. Safety re-derived for a
+  repository people and agents also use: capture only on the checked-out
+  history branch, a private index, git's index lock taken by Lens, only
+  the page's own index entry changed, a staged change to the same page
+  defers the capture (Bob's condition), hooks off, unsigned, explicit
+  identity; dirty trees, other branches, detached `HEAD`, merges, rebases,
+  held locks, hooks, signing and missing identity tolerated and reported,
+  never fixed; ignore block in `.git/info/exclude`. New fixtures for each.
+
+- 2026-11-24 — C45 reserved for the Nerve Center (proposal, for review;
+  nothing built). Story 1 only: local document history of a project's own
+  folder and the history shown as a diff behind "updated". Bob's ruling: a
+  separate contract, a Story 1 contract and fixtures first, later stories
+  reviewed separately. The two existing C44 rows
+  (interactive-chat-elements.md, project-workspace-links.md) keep their
+  number. Its required fixtures (unrelated staged work, concurrent and
+  outside edits, missing git, busy git, save success with commit failure)
+  and expected-fail rule tests are in
+  `lens/domains/projects/tests/test_nerve_history_story1.py` and
+  `src/ui/extensions/project-wiki/nerveHistoryModel.test.ts`.
 
 - 2026-11-24 — C39/C40 Pin A (Bob's narrow scope): a document in a
   project's own Nerve Center folder belongs to that project whatever project

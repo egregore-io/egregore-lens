@@ -29,13 +29,17 @@ function hooks(): Hook[] {
 
 function setup() {
   let tail: unknown = fixture.stuckTail;
+  let transcript: unknown = fixture.transcript;
   const invoke = vi.fn(async (verb: string): Promise<unknown> => {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway" };
     if (verb === "members") return { members: [{ name: "trisha", ...authority, agent: "claude", presence: "online" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "queue_snapshot") return { sessionId: authority.sessionId, commands: [] };
     if (verb === "observe_tail") return tail;
-    if (verb === "session_transcript") return fixture.transcript;
+    if (verb === "session_transcript") {
+      if (transcript instanceof Error) throw transcript;
+      return transcript;
+    }
     if (verb === "submission_recovery") return { sessionId: authority.sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
     return {};
   });
@@ -43,7 +47,8 @@ function setup() {
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail: vi.fn() } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
   instances.push(ui);
-  return { ui, setTail: (value: unknown) => { tail = value; } };
+  return { ui, setTail: (value: unknown) => { tail = value; },
+    setTranscript: (value: unknown) => { transcript = value; } };
 }
 
 const following = (ui: NexusUi, key: string) =>
@@ -51,12 +56,12 @@ const following = (ui: NexusUi, key: string) =>
 
 async function stuckLane() {
   vi.useFakeTimers();
-  const { ui, setTail } = setup();
+  const { ui, setTail, setTranscript } = setup();
   await ui.store.refresh();
   const key = ui.sessionLaneKey("trisha", authority);
   const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
   await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
-  return { ui, setTail, key, release };
+  return { ui, setTail, setTranscript, key, release };
 }
 
 it("does not claim the lane is behind before the stream has had its chance", async () => {
@@ -101,5 +106,63 @@ it("returns to the live stream once it passes the history's newest record", asyn
   expect(rows.some((row) => row.body === "Live again")).toBe(true);
   // The history is back to saved evidence (drawn collapsed), never doubled.
   expect(rows.filter((row) => row.tool?.id === newest)).toHaveLength(1);
+  release();
+});
+
+// Review of a34f3b96 (F6): the follow state belongs to one mounted lane and
+// one runtime session.
+it("F6A: a lane reopened after it was released gets its grace period again", async () => {
+  const { ui, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  release();
+  await vi.advanceTimersByTimeAsync(15_000);
+  const again = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+  await vi.advanceTimersByTimeAsync(2_200);
+  expect(following(ui, key)).toBe(false);
+  again();
+});
+
+it("F6B: a session rollover does not inherit following the old session's history", async () => {
+  const { ui, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  ui.sessionStream.bindRuntimeSession(key, "s_rollover");
+  expect(following(ui, key)).toBe(false);
+  release();
+});
+
+it("a history read that fails stops following (the pill never outlives the history it shows)", async () => {
+  const { ui, setTranscript, key, release } = await stuckLane();
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  setTranscript(new Error("Gateway saved history unavailable"));
+  await vi.advanceTimersByTimeAsync(2_200);
+  expect(following(ui, key)).toBe(false);
+  release();
+});
+
+it("a tool call start with no input keeps an empty argument, never the text null", async () => {
+  // A saved record is immutable under its identity: the page carries the
+  // null input from the start (a changed record would be refused).
+  vi.useFakeTimers();
+  const { ui, setTranscript } = setup();
+  const events = structuredClone(fixture.transcript.events);
+  const start = events.find((event) => {
+    const document = (event.evidence.entry.record as { payload: { event: { document: Hook } } }).payload.event.document;
+    return document.kind === "tool_call" && "input" in document.data;
+  })!;
+  const document = (start.evidence.entry.record as { payload: { event: { document: Hook } } }).payload.event.document;
+  document.data.input = null;
+  setTranscript({ ...fixture.transcript, events });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(following(ui, key)).toBe(true);
+  const row = ui.sessionConversationRows("trisha", "Earl", authority).find((item) => item.tool?.id === document.data.id);
+  expect(row?.tool?.args).not.toBe("null");
   release();
 });

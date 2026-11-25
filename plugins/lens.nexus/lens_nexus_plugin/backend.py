@@ -109,6 +109,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusInboxMarksArgs,
     NexusInboxMarksResult,
     NexusInboxSeenArgs,
+    NexusInboxTimesArgs,
+    NexusInboxTimesResult,
     NexusRailUnreadArgs,
     NexusRailUnreadResult,
     NexusSessionModelCatalogResult,
@@ -2555,6 +2557,54 @@ class NexusBackend:
             return NexusRailSeenResult(recorded=False, reason="Gateway or operator changed; nothing recorded")
         return NexusRailSeenResult(recorded=True)
 
+    #: Sources read per inbox_times call (channels plus DM peers), entries per
+    #: source read, and items read back one by one when no history held them.
+    _INBOX_TIME_SOURCES = 24
+    _INBOX_TIME_PAGE = 200
+    _INBOX_TIME_READS = 24
+
+    async def inbox_times(
+        self, body: NexusInboxTimesArgs, app_handle: "AppHandle"
+    ) -> NexusInboxTimesResult:
+        """The Gateway's creation time of lane inbox items (card T-248). The
+        transcript carries none a restart can trust (a replayed live lane is
+        stamped when Lens received it), so each id is dated once from the
+        Gateway and kept beside the rail marks: from the histories the lane's
+        own items came from (a channel's, or the DM between the sender and
+        the lane's agent, as that agent sees it), else by reading the message
+        by id. An id that cannot be dated is left out, never guessed."""
+        client, gateway, auth = await self._captured_source(
+            body.expected_gateway_url, mismatch="inbox gateway no longer matches the captured gateway")
+        store = rail_marks.ReadMarks(self._host.storage_dir)
+        wanted = {item.id: item for item in body.items}
+        times = store.inbox_times(gateway, wanted, now=_rail_now_ms())
+        missing = [item for item in body.items if item.id not in times]
+        found: dict[str, int] = {}
+        sources: list[tuple[str, str]] = []
+        for item in missing:
+            source = ("thread", item.thread) if item.thread else ("dm", item.sender) if item.sender else None
+            if source and source not in sources:
+                sources.append(source)
+        for kind, name in sources[: self._INBOX_TIME_SOURCES]:
+            try:
+                page = (await client.threads.history(name, limit=self._INBOX_TIME_PAGE) if kind == "thread"
+                        else await client.messages.dm_history(name, me=body.owner, limit=self._INBOX_TIME_PAGE))
+            except Exception:  # noqa: BLE001 - an unreadable history dates nothing
+                continue
+            for entry in page.entries:
+                if entry.message_id in wanted and type(entry.when) is int and entry.when > 0:
+                    found[entry.message_id] = entry.when
+        for item in [item for item in missing if item.id not in found][: self._INBOX_TIME_READS]:
+            try:
+                message = await client.messages.read(item.id)
+            except Exception:  # noqa: BLE001 - not readable by this operator: undated
+                continue
+            if type(message.created_at) is int and message.created_at > 0:
+                found[item.id] = message.created_at
+        await self._check_captured_source(gateway, auth)
+        store.keep_inbox_times(gateway, found, now=_rail_now_ms())
+        return NexusInboxTimesResult(gatewayUrl=gateway, times={**times, **found})
+
     async def submission_recovery(
         self, body: NexusSubmissionRecoveryArgs, app_handle: "AppHandle"
     ) -> NexusSubmissionRecoveryResult:
@@ -3300,6 +3350,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.rail_seen)
     host.command(backend.inbox_marks)
     host.command(backend.inbox_seen)
+    host.command(backend.inbox_times)
     host.command(backend.steer)
     host.command(backend.interrupt)
     host.command(backend.queue_mutate)

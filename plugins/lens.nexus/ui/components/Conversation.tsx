@@ -867,10 +867,23 @@ export function makeConversation(
 
     // The lane inbox (T-248): what Nexus delivered to this agent, out of the
     // conversation. Read state is the viewer's, kept beside the rail marks.
+    // Each item carries the Gateway's creation time once dated (the
+    // transcript's own times are arrival times, not message times).
+    const inboxTimesVersion = useSyncExternalStore(ui.inbox.subscribe, () => ui.inbox.timesVersion, () => ui.inbox.timesVersion);
     const inboxItems = useMemo<InboxItem[]>(
-      () => (mode === "session" ? inboxItemsFromRows(transcriptRows, "session") : []),
-      [mode, transcriptRows],
+      () => (mode === "session"
+        ? inboxItemsFromRows(transcriptRows, "session").map((item) => ({ ...item, created: ui.inbox.timeOf(item.id) }))
+        : []),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [mode, transcriptRows, inboxTimesVersion, ui],
     );
+    useEffect(() => {
+      if (mode !== "session" || !displayTarget) return;
+      const undated = inboxItems.filter((item) => item.created === undefined && /^m_/.test(item.id));
+      if (undated.length) {
+        ui.inbox.resolveTimes(displayTarget, undated.map((item) => ({ id: item.id, sender: item.from, thread: item.thread })));
+      }
+    }, [displayTarget, inboxItems, mode, ui]);
     const laneInbox = useLaneInboxState(inboxItems);
     const inboxAgentId = mode === "session" ? sessionAuthority?.agentId ?? null : null;
     const inboxSessionId = mode === "session" ? sessionAuthority?.sessionId ?? null : null;

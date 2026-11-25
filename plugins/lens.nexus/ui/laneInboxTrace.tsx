@@ -8,7 +8,7 @@ import { createContext, useContext, useState } from "react";
 import { Inbox } from "lucide-react";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import { Identicon } from "./identicon";
-import { inboxTime, traceLabel, traceSenders, type InboxCategory } from "./laneInbox";
+import { exactTime, inboxTime, traceLabel, traceSenders, type InboxCategory } from "./laneInbox";
 import "./laneInbox.css";
 
 export const NEXUS_INBOX_TRACE_KIND = "nexus_inbox_trace";
@@ -22,6 +22,8 @@ export type LaneInboxController = {
   openOn(ids: readonly string[], when: number | null): void;
   /** The items the open inbox was opened on from a trace, if any. */
   tracedIds: ReadonlySet<string> | null;
+  /** An item's time as the inbox shows it (the Gateway's), or null. */
+  timeOf?(id: string): number | null;
 };
 
 export const LaneInboxContext = createContext<LaneInboxController | null>(null);
@@ -34,7 +36,7 @@ function traceOf(metadata: Record<string, unknown> | undefined): InboxTraceMetad
   return { items: value.items, when: typeof value.when === "number" ? value.when : 0 };
 }
 
-export function InboxTraceTurn({ metadata, timestamp }: SpecialChatRowRendererProps) {
+export function InboxTraceTurn({ metadata }: SpecialChatRowRendererProps) {
   const inbox = useContext(LaneInboxContext);
   const [tip, setTip] = useState(false);
   const trace = traceOf(metadata);
@@ -43,7 +45,10 @@ export function InboxTraceTurn({ metadata, timestamp }: SpecialChatRowRendererPr
   const label = traceLabel(owner, trace.items);
   const senders = traceSenders(trace.items);
   const ids = trace.items.map((item) => item.id);
-  const when = typeof timestamp === "number" && timestamp > 0 ? timestamp : trace.when;
+  // The Gateway's time of the newest item here, as the inbox shows it; the
+  // turn's own time is when Lens received it, never shown as the message's.
+  const times = ids.map((id) => inbox?.timeOf?.(id) ?? null).filter((time): time is number => time !== null);
+  const when = times.length ? Math.max(...times) : null;
   const on = !!inbox?.tracedIds && ids.some((id) => inbox.tracedIds!.has(id));
   return (
     <div className="nx-inbox-trace" data-testid="nexus-inbox-trace" data-on={on ? "true" : undefined}>
@@ -52,7 +57,7 @@ export function InboxTraceTurn({ metadata, timestamp }: SpecialChatRowRendererPr
         type="button"
         className="nx-inbox-trace-chip"
         aria-label={`${label}. Open them in the inbox.`}
-        onClick={() => inbox?.openOn(ids, when || null)}
+        onClick={() => inbox?.openOn(ids, when)}
         onMouseEnter={() => setTip(true)}
         onMouseLeave={() => setTip(false)}
         onFocus={() => setTip(true)}
@@ -65,7 +70,7 @@ export function InboxTraceTurn({ metadata, timestamp }: SpecialChatRowRendererPr
           ))}
         </span>
         <span className="nx-inbox-trace-count">{trace.items.length}</span>
-        {when ? <span className="nx-inbox-trace-when">{inboxTime(when)}</span> : null}
+        {when !== null ? <span className="nx-inbox-trace-when" title={exactTime(when)}>{inboxTime(when)}</span> : null}
       </button>
       <span className="nx-inbox-trace-line" aria-hidden="true" />
       {tip ? (

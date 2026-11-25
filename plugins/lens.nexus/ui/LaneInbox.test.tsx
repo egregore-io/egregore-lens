@@ -299,6 +299,29 @@ describe("the panel", () => {
   });
 });
 
+describe("times", () => {
+  it("each row and the selected item show the Gateway's time, relative, exact on hover; an undated message shows none", () => {
+    const now = T0 + 62 * minute;
+    const items = [
+      message("m_a", "paul", 56, { created: now - 6 * minute }),
+      message("m_b", "neon", 55, { created: null }),
+      notification("m_n", "pr-watch", 58, "PR #32", { created: null }),
+    ];
+    render(<Harness items={items} />);
+    fireEvent.click(tab());
+    const row = (id: string) => screen.getByRole("dialog").querySelector<HTMLElement>(`[data-item-id='${id}'] .nx-inbox-when`);
+    expect(row("m_a")!.textContent).toBe("6m");
+    expect(row("m_a")!.getAttribute("title")).toMatch(/2026/);
+    expect(row("m_b")).toBeNull();
+    const detail = screen.getByTestId("nexus-inbox-detail");
+    expect(detail.querySelector("time")!.textContent).toBe("6m");
+    expect(detail.querySelector("time")!.getAttribute("title")).toMatch(/2026/);
+    fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));
+    // A notification not readable back: the time of the turn that carried it.
+    expect(row("m_n")!.textContent).toBe("4m");
+  });
+});
+
 describe("a narrow lane", () => {
   it("drops the tab's second count, keeps its dot; the list takes the lane and an item replaces it", () => {
     width = 340;
@@ -321,8 +344,9 @@ describe("a narrow lane", () => {
 describe("a trace in the conversation", () => {
   it("opens the inbox on exactly its items, outlined first", () => {
     const when = T0 + 55 * minute;
+    const items = ITEMS.map((item) => (item.id === "m_neon" ? { ...item, created: when } : item));
     render(
-      <Harness>
+      <Harness items={items}>
         <InboxTraceTurn role="system" content="" timestamp={when}
           metadata={{ laneOwner: "trisha", inboxTrace: { when, items: [
             { id: "m_neon", from: "neon", category: "message" }, { id: "m_bob2", from: "Bob", category: "message" },

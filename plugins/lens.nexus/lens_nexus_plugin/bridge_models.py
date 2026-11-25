@@ -423,6 +423,31 @@ class NexusInboxMarksResult(_Camel):
     reason: StrictStr | None = None
 
 
+class NexusInboxTimeItem(_Camel):
+    """One inbox item to date: its id, and where it came from (a channel, or
+    the member who sent it)."""
+
+    id: StrictStr = Field(min_length=1, max_length=256)
+    sender: StrictStr | None = Field(default=None, max_length=512)
+    thread: StrictStr | None = Field(default=None, max_length=512)
+
+
+class NexusInboxTimesArgs(_GatewaySelectorArgs):
+    """`inbox_times`: the Gateway's creation time of inbox items in one agent's
+    lane (``owner`` is the agent's name: its DMs are read as that agent sees
+    them). Read once and kept; bounded per call."""
+
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", max_length=4096)
+    owner: StrictStr = Field(min_length=1, max_length=512)
+    items: list[NexusInboxTimeItem] = Field(min_length=1, max_length=256)
+
+
+class NexusInboxTimesResult(_Camel):
+    gateway_url: StrictStr = Field(alias="gatewayUrl")
+    #: Message id to its creation time (ms); an id that could not be dated is absent.
+    times: dict[StrictStr, StrictInt]
+
+
 class NexusInboxSeenArgs(_GatewaySelectorArgs):
     """`inbox_seen`: items the operator opened (``read``) or, a failed
     delivery, dismissed, in one agent chat's lane inbox; or (``anchor``, one

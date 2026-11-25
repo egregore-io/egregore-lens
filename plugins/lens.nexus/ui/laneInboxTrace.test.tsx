@@ -77,12 +77,17 @@ describe("the trace", () => {
     );
   }
 
-  it("shows the inbox glyph, who, how many and when", () => {
-    const { container } = renderTrace(null);
+  it("shows the inbox glyph, who, how many and when (the Gateway's time of its newest item, as the inbox has it)", () => {
+    const { container } = renderTrace({ openOn: vi.fn(), tracedIds: null, timeOf: (id) => (id === "m_2" ? when : null) });
     expect(container.querySelector(".nx-inbox-trace-glyph")).not.toBeNull();
     expect(container.querySelectorAll(".nx-inbox-trace-avatars .nx-identicon")).toHaveLength(2);
     expect(container.querySelector(".nx-inbox-trace-count")!.textContent).toBe("3");
     expect(container.querySelector(".nx-inbox-trace-when")!.textContent).toMatch(/2:39/);
+  });
+
+  it("shows no time when none of its items is dated (the turn's own time is when Lens received it)", () => {
+    const { container } = renderTrace({ openOn: vi.fn(), tracedIds: null, timeOf: () => null });
+    expect(container.querySelector(".nx-inbox-trace-when")).toBeNull();
   });
 
   it("pointer on it says who: received here, each sender with a count", () => {
@@ -100,7 +105,7 @@ describe("the trace", () => {
 
   it("a click opens the inbox on exactly those items", () => {
     const openOn = vi.fn();
-    renderTrace({ openOn, tracedIds: null });
+    renderTrace({ openOn, tracedIds: null, timeOf: () => when });
     fireEvent.click(screen.getByRole("button", { name: /Open them in the inbox/ }));
     expect(openOn).toHaveBeenCalledExactlyOnceWith(["m_1", "m_2", "m_3"], when);
   });

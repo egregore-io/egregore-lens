@@ -50,6 +50,10 @@ function fakeBackend(now = 1_500) {
         dismissed: [...marks].filter(([, state]) => state === "dismissed").map(([id]) => id),
       };
     }
+    if (command === "inbox_times") {
+      const items = args.items as Array<{ id: string }>;
+      return { gatewayUrl: A, times: Object.fromEntries(items.filter((item) => item.id.startsWith("m_dated")).map((item) => [item.id, 7_777])) };
+    }
     if (command === "inbox_seen" && args.state === "anchor") {
       if (!anchors.has(key)) anchors.set(key, (args.items as string[])[0]!);
       return { recorded: true };
@@ -116,6 +120,23 @@ describe("lane inbox read state", () => {
     restarted.ensure("a1", "s1");
     await settle();
     expect(restarted.get("a1", "s1")!.anchor).toBe("m_newest");
+  });
+
+  it("dates items once from the Gateway: a dated id is kept, an undated one is not asked again this run", async () => {
+    const backend = fakeBackend();
+    const reads = new LaneInboxReads({ invoke: backend.invoke, store: fakeStore(snapshot()) });
+    const items = [{ id: "m_dated1", sender: "paul", thread: null }, { id: "m_undated", sender: "ghost", thread: null }];
+    reads.resolveTimes("trisha", items);
+    reads.resolveTimes("trisha", items);
+    await settle();
+    expect(reads.timeOf("m_dated1")).toBe(7_777);
+    expect(reads.timeOf("m_undated")).toBeNull();
+    expect(reads.timeOf("m_never")).toBeUndefined();
+    reads.resolveTimes("trisha", [...items, { id: "m_dated2", sender: "paul", thread: "Nexus" }]);
+    await settle();
+    const asked = backend.calls.filter(([command]) => command === "inbox_times").map(([, args]) => (args.items as Array<{ id: string }>).map((item) => item.id));
+    expect(asked).toEqual([["m_dated1", "m_undated"], ["m_dated2"]]);
+    expect(backend.calls.find(([command]) => command === "inbox_times")![1]).toMatchObject({ owner: "trisha", expectedGatewayUrl: A });
   });
 
   it("opens made before the stored state arrives are kept and stored", async () => {

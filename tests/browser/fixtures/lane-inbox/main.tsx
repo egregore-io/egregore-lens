@@ -64,7 +64,8 @@ const rows: NexusConversationRow[] = [
 const READS: InboxReads = { since: at(45), read: new Set(), dismissed: new Set() };
 
 function Lane() {
-  const items = useMemo(() => inboxItemsFromRows(rows), []);
+  // Dated as the Gateway would date them (here: the fixture rows' times).
+  const items = useMemo(() => inboxItemsFromRows(rows).map((item) => ({ ...item, created: item.when })), []);
   const inbox = useLaneInboxState(items);
   const [reads, setReads] = useState(READS);
   const contract = useMemo(() => buildNexusChatContract({

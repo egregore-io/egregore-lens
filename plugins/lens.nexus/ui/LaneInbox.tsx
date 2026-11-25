@@ -44,8 +44,10 @@ import {
   inboxPlace,
   inboxQuiet,
   inboxTabLabel,
-  inboxTime,
+  exactTime,
   inboxTitle,
+  itemTime,
+  relativeTime,
   freshIds,
   itemsOf,
   needsYou,
@@ -91,9 +93,13 @@ export function useLaneInboxState(items: readonly InboxItem[]) {
       showingItem: false,
     });
   }, []);
+  const timeOf = useCallback((id: string) => {
+    const item = items.find((candidate) => candidate.id === id);
+    return item ? itemTime(item) : null;
+  }, [items]);
   const controller = useMemo<LaneInboxController>(
-    () => ({ openOn, tracedIds: state.open ? state.traced?.ids ?? null : null }),
-    [openOn, state.open, state.traced],
+    () => ({ openOn, tracedIds: state.open ? state.traced?.ids ?? null : null, timeOf }),
+    [openOn, state.open, state.traced, timeOf],
   );
   return { state, setState, controller };
 }
@@ -157,7 +163,9 @@ function When({ item, now }: { item: InboxItem; now: number }) {
       </span>
     );
   }
-  return <span className="nx-inbox-when">{inboxTime(item.when)}</span>;
+  const time = itemTime(item);
+  if (time === null) return null;
+  return <span className="nx-inbox-when" title={exactTime(time)}>{relativeTime(time, now)}</span>;
 }
 
 function Row({
@@ -229,7 +237,7 @@ function Detail({
     ? `Open ${"decisionRef" in item.discussion ? item.discussion.decisionRef : item.discussion.taskRef}`
     : place.kind === "channel" ? `Open ${place.label}` : `Open DM with ${item.from}`;
   return (
-    <section className="nx-inbox-detail" aria-label={[inboxTitle(item), inboxTime(item.when)].filter(Boolean).join(", ")} data-testid="nexus-inbox-detail">
+    <section className="nx-inbox-detail" aria-label={[inboxTitle(item), itemTime(item) !== null ? exactTime(itemTime(item)!) : ""].filter(Boolean).join(", ")} data-testid="nexus-inbox-detail">
       <header className="nx-inbox-dhead">
         {onBack ? (
           <button type="button" className="nx-inbox-icon-btn" aria-label="Back to the list" onClick={onBack}>
@@ -243,10 +251,12 @@ function Detail({
             {item.category === "message"
               ? <span>{place.kind === "channel" ? place.label : `DM to ${owner}`}</span>
               : <span className="nx-inbox-srcname">{item.from}</span>}
-            {inboxTime(item.when) ? (
+            {itemTime(item) !== null ? (
               <>
                 <span className="nx-inbox-sep" aria-hidden="true">·</span>
-                <span>{inboxTime(item.when)}</span>
+                <time dateTime={new Date(itemTime(item)!).toISOString()} title={exactTime(itemTime(item)!)}>
+                  {relativeTime(itemTime(item)!, now)}
+                </time>
               </>
             ) : null}
             {item.category === "message" ? (

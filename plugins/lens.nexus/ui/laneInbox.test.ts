@@ -10,6 +10,8 @@ import {
   groupItems,
   heldFor,
   inboxTime,
+  itemTime,
+  relativeTime,
   inboxCounts,
   inboxItemsFromRows,
   inboxQuiet,
@@ -239,6 +241,34 @@ describe("held messages", () => {
     expect(heldFor(0, 40_000)).toBe("40s");
     expect(heldFor(0, 3 * 60_000 + 5_000)).toBe("3m");
     expect(heldFor(0, 2 * 3_600_000)).toBe("2h");
+  });
+});
+
+describe("times", () => {
+  const base = rowInboxItems(row(DM, { when: 9_999 }))[0]!;
+  const note = rowInboxItems(row(REMINDER, { when: 9_999 }))[0]!;
+
+  it("a message shows the Gateway's creation time, else nothing (never the time Lens received it)", () => {
+    expect(itemTime({ ...base, created: 1_234 })).toBe(1_234);
+    expect(itemTime({ ...base, created: null })).toBeNull();
+    expect(itemTime(base)).toBeNull();
+  });
+
+  it("a notification that cannot be read back takes the time of the turn that carried it", () => {
+    expect(itemTime({ ...note, created: 5_555 })).toBe(5_555);
+    expect(itemTime({ ...note, created: null })).toBe(9_999);
+    expect(itemTime({ ...note, created: null, when: 0 })).toBeNull();
+    // Not yet asked: nothing rather than a guess.
+    expect(itemTime(note)).toBeNull();
+  });
+
+  it("reads relative, newest as now", () => {
+    const now = Date.UTC(2026, 10, 25, 12, 0);
+    expect(relativeTime(now - 20_000, now)).toBe("now");
+    expect(relativeTime(now - 5 * 60_000, now)).toBe("5m");
+    expect(relativeTime(now - 3 * 3_600_000, now)).toBe("3h");
+    expect(relativeTime(now - 2 * 86_400_000, now)).toBe("2d");
+    expect(relativeTime(now - 40 * 86_400_000, now)).toMatch(/Oct/);
   });
 });
 

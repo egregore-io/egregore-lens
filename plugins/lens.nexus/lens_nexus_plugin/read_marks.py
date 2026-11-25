@@ -64,6 +64,10 @@ INBOX_ITEM_CAPACITY = 2048
 #: Inbox items one mark may name.
 INBOX_MARK_LIMIT = 256
 
+#: Message creation times remembered per Gateway (a fact of the Gateway, not
+#: of a viewer); the least recently used go first.
+INBOX_TIME_CAPACITY = 16384
+
 #: Messages read from a channel to place its anchor (the newest page).
 THREAD_PAGE_LIMIT = 50
 
@@ -182,6 +186,11 @@ class ReadMarks:
                 viewer TEXT NOT NULL, conversation TEXT NOT NULL,
                 since INTEGER NOT NULL, seen INTEGER NOT NULL, anchor TEXT,
                 PRIMARY KEY(viewer, conversation))""")
+            # Creation times of inbox items, read from their Gateway once.
+            connection.execute("""CREATE TABLE IF NOT EXISTS inbox_times (
+                gateway TEXT NOT NULL, item TEXT NOT NULL,
+                created INTEGER NOT NULL, seen INTEGER NOT NULL,
+                PRIMARY KEY(gateway, item))""")
             connection.execute("""CREATE TABLE IF NOT EXISTS inbox_items (
                 viewer TEXT NOT NULL, conversation TEXT NOT NULL, item TEXT NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('read', 'dismissed')), seen INTEGER NOT NULL,
@@ -323,6 +332,33 @@ class ReadMarks:
                 SELECT rowid FROM inbox_items WHERE viewer=? AND conversation=?
                 ORDER BY seen DESC, rowid DESC LIMIT ?)""",
                        (viewer, conversation, viewer, conversation, INBOX_ITEM_CAPACITY))
+
+    def inbox_times(self, gateway: str, items: Iterable[str], *, now: int) -> dict[str, int]:
+        """The creation times kept for these items on this Gateway."""
+        found: dict[str, int] = {}
+        gateway = normalize_gateway_url(gateway)
+        with self._db() as db:
+            for item in dict.fromkeys(items):
+                row = db.execute("SELECT created FROM inbox_times WHERE gateway=? AND item=?",
+                                 (gateway, item)).fetchone()
+                if row is not None:
+                    found[item] = row[0]
+                    db.execute("UPDATE inbox_times SET seen=? WHERE gateway=? AND item=?", (now, gateway, item))
+        return found
+
+    def keep_inbox_times(self, gateway: str, times: dict[str, int], *, now: int) -> None:
+        """Keep creation times read from the Gateway; bounded, the least
+        recently used dropped first."""
+        gateway = normalize_gateway_url(gateway)
+        rows = [(gateway, item, created, now) for item, created in times.items()
+                if isinstance(item, str) and item and len(item) <= 256 and type(created) is int and created > 0]
+        if not rows:
+            return
+        with self._db() as db:
+            db.executemany("""INSERT INTO inbox_times VALUES (?,?,?,?)
+                ON CONFLICT(gateway, item) DO UPDATE SET created=excluded.created, seen=excluded.seen""", rows)
+            db.execute("""DELETE FROM inbox_times WHERE rowid NOT IN (
+                SELECT rowid FROM inbox_times ORDER BY seen DESC, rowid DESC LIMIT ?)""", (INBOX_TIME_CAPACITY,))
 
     def anchors(self, viewer: str, conversations: Iterable[tuple[str, str]]) -> dict[str, dict]:
         """The stored anchors for these (kind, conversation) pairs only."""

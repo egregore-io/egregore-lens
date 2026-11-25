@@ -10,11 +10,12 @@ stays pinned until dismissed, and a later open never undoes a dismissal.
 from __future__ import annotations
 
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from lens_nexus_plugin import backend as backend_module
-from lens_nexus_plugin.bridge_models import NexusInboxMarksArgs, NexusInboxSeenArgs
+from lens_nexus_plugin.bridge_models import NexusInboxMarksArgs, NexusInboxSeenArgs, NexusInboxTimesArgs
 from lens_nexus_plugin.read_marks import (
     INBOX_ITEM_CAPACITY,
     READ_MARK_CAPACITY,
@@ -200,3 +201,81 @@ def test_a_mark_is_dropped_when_the_operator_changes_inside_the_write(monkeypatc
     monkeypatch.setattr(ReadMarks, "inbox_mark", real)
     backend._control_auth.local_identity = (_ME, "default")
     assert _marks(backend)["read"] == []
+
+
+# -- creation times ----------------------------------------------------------
+
+class _Entries:
+    def __init__(self, rows):
+        self.entries = [SimpleNamespace(message_id=row[0], when=row[1]) for row in rows]
+
+
+def _timed_backend(monkeypatch, tmp_path, *, threads=None, dms=None, reads=None):
+    backend, state, _requests = _backend(monkeypatch, tmp_path)
+    calls: list[tuple] = []
+
+    async def thread_history(name, *, limit=None):
+        calls.append(("thread", name))
+        return _Entries((threads or {}).get(name, []))
+
+    async def dm_history(name, *, me=None, limit=None):
+        calls.append(("dm", name, me))
+        return _Entries((dms or {}).get(name, []))
+
+    async def read(message_id):
+        calls.append(("read", message_id))
+        if message_id not in (reads or {}):
+            raise RuntimeError("404")
+        return SimpleNamespace(created_at=reads[message_id])
+
+    client = SimpleNamespace(threads=SimpleNamespace(history=thread_history),
+                             messages=SimpleNamespace(dm_history=dm_history, read=read))
+
+    async def captured(expected, mismatch=""):
+        if expected != _A:
+            raise backend_module.PluginCommandError(mismatch, kind="user")
+        return client, _A, None
+
+    async def check(gateway, auth):
+        return None
+
+    backend._captured_source = captured
+    backend._check_captured_source = check
+    return backend, calls
+
+
+def _times(backend, items, owner="trisha"):
+    result = _run(backend.inbox_times(NexusInboxTimesArgs(expectedGatewayUrl=_A, owner=owner, items=items), None))
+    return result.times
+
+
+def test_items_are_dated_from_the_histories_they_came_from(monkeypatch, tmp_path):
+    backend, calls = _timed_backend(monkeypatch, tmp_path,
+                                    threads={"Nexus": [("m_t", 1_111), ("m_other", 5)]},
+                                    dms={"paul": [("m_p", 2_222)], "nexus": [("m_fail", 3_333)]})
+    times = _times(backend, [{"id": "m_t", "thread": "Nexus", "sender": "Earl Tan"},
+                             {"id": "m_p", "sender": "paul"}, {"id": "m_fail", "sender": "nexus"}])
+    assert times == {"m_t": 1_111, "m_p": 2_222, "m_fail": 3_333}
+    # A DM is read as the lane's agent sees it.
+    assert ("dm", "paul", "trisha") in calls
+    assert not any(call[0] == "read" for call in calls)
+
+
+def test_an_item_no_history_holds_is_read_by_id_and_an_unreadable_one_stays_undated(monkeypatch, tmp_path):
+    backend, calls = _timed_backend(monkeypatch, tmp_path, reads={"m_r": 4_444})
+    assert _times(backend, [{"id": "m_r", "sender": "pr-watch"}, {"id": "m_x", "sender": "ghost"}]) == {"m_r": 4_444}
+
+
+def test_times_are_read_once_and_kept_across_a_restart(monkeypatch, tmp_path):
+    backend, calls = _timed_backend(monkeypatch, tmp_path, dms={"paul": [("m_p", 2_222)]})
+    assert _times(backend, [{"id": "m_p", "sender": "paul"}]) == {"m_p": 2_222}
+    restarted, again = _timed_backend(monkeypatch, tmp_path)
+    assert _times(restarted, [{"id": "m_p", "sender": "paul"}]) == {"m_p": 2_222}
+    assert again == []
+
+
+def test_times_on_another_gateway_are_refused(monkeypatch, tmp_path):
+    backend, calls = _timed_backend(monkeypatch, tmp_path)
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(backend.inbox_times(NexusInboxTimesArgs(expectedGatewayUrl=_B, owner="trisha", items=[{"id": "m_p"}]), None))
+    assert calls == []

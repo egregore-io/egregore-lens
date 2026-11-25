@@ -145,6 +145,58 @@ export class LaneInboxReads {
     this.mark(agentId, sessionId, ids, "read");
   }
 
+  /** Dated items by source: the Gateway's creation time, or null when it
+   * could not be read (not asked again in this run). */
+  private readonly times = new Map<string, number | null>();
+  private readonly asking = new Set<string>();
+
+  private timeKey(id: string): string {
+    return `${this.sourceKey}\u0000${id}`;
+  }
+
+  /** An item's creation time: undefined until asked, null when undated. */
+  timeOf(id: string): number | null | undefined {
+    return this.times.get(this.timeKey(id));
+  }
+
+  /** Date the items not yet asked, once each, from the Gateway (the backend
+   * keeps what it reads across restarts). One request per batch. */
+  resolveTimes(owner: string, items: readonly { id: string; sender: string | null; thread: string | null }[]): void {
+    const source = sourceOf(this.deps.store.getSnapshot());
+    if (!source.gateway || !owner) return;
+    const fresh = items.filter((item) => {
+      const key = this.timeKey(item.id);
+      return !this.times.has(key) && !this.asking.has(key);
+    });
+    if (!fresh.length) return;
+    const askedUnder = this.sourceKey;
+    for (let start = 0; start < fresh.length; start += 256) {
+      const batch = fresh.slice(start, start + 256);
+      const keys = batch.map((item) => this.timeKey(item.id));
+      for (const key of keys) this.asking.add(key);
+      void this.deps.invoke<unknown>("inbox_times", {
+        expectedGatewayUrl: source.gateway, owner,
+        items: batch.map((item) => ({ id: item.id, ...(item.sender ? { sender: item.sender } : {}), ...(item.thread ? { thread: item.thread } : {}) })),
+      }).then((answer) => {
+        const value = (answer ?? {}) as { gatewayUrl?: unknown; times?: Record<string, unknown> };
+        if (this.sourceKey !== askedUnder || value.gatewayUrl !== source.gateway) return;
+        for (const item of batch) {
+          const time = value.times?.[item.id];
+          this.times.set(this.timeKey(item.id), typeof time === "number" && Number.isSafeInteger(time) && time > 0 ? time : null);
+        }
+        this.timesVersion += 1;
+        this.emit();
+      }).catch(() => {
+        // Unanswered: asked again on the next change, never guessed.
+      }).finally(() => {
+        for (const key of keys) this.asking.delete(key);
+      });
+    }
+  }
+
+  /** Bumped whenever an item is dated. */
+  timesVersion = 0;
+
   /** The inbox's first sight placed: the newest item it had to show. What
    * came before it is never new. Placed once; never moved. */
   placeAnchor(agentId: string, sessionId: string, id: string): void {

@@ -43,7 +43,12 @@ export type InboxItem = {
   thread: string | null;
   category: InboxCategory;
   body: string;
+  /** When the turn carrying it reached Lens: arrival order only (a
+   * replayed live lane is stamped when Lens received it). */
   when: number;
+  /** The Gateway's creation time: undefined until asked, null when it could
+   * not be read. Shown; `when` never is (see itemTime). */
+  created?: number | null;
   delivery: InboxDelivery;
   /** When a held message started waiting. */
   heldSince?: number;
@@ -295,6 +300,33 @@ export function groupItems(
   }
   if (rest.length) groups.push({ key: "all", label: groups.length ? "Earlier" : null, tone: "plain", items: rest });
   return groups;
+}
+
+/** The time to show for an item: the Gateway's creation time; for a
+ * notification that cannot be read back (a daemon report), the time of the
+ * turn that carried it; otherwise none, never a guess. */
+export function itemTime(item: InboxItem): number | null {
+  if (typeof item.created === "number" && item.created > 0) return item.created;
+  if (item.created === null && item.category === "notification" && item.when > 0) return item.when;
+  return null;
+}
+
+/** "now", "5m", "3h", "2d", then the date. */
+export function relativeTime(when: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - when) / 1000));
+  if (seconds < 45) return "now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  return new Date(when).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** The exact time, for a hover title. */
+export function exactTime(when: number): string {
+  return new Date(when).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
 }
 
 /** "2:56 PM" (the viewer's locale); "" when the time is not known (a saved

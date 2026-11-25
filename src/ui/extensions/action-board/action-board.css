@@ -2943,6 +2943,11 @@
     margin-block-start: calc(-1 * (1.75rem + var(--lens-space-1)));
   }
 
+  /* Expanded and edited in place: the title field rises into its row's line, so nothing may clip it. */
+  .lens-project-action-expand[data-open="true"] > .lens-project-action-expand-inner:has(.lens-task-open[data-depth="0"][data-editing="inline"]) {
+    overflow: visible;
+  }
+
   .lens-task-menu-head {
     padding: var(--lens-space-1) var(--lens-space-2);
     color: var(--lens-text-muted);

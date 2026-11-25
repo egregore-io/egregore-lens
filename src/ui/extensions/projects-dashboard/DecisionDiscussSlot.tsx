@@ -5,7 +5,8 @@ import type { AdmittedDecision, UseDecisionNoteSender } from "./projectDecisions
 /**
  * Discuss on one decision card: the core comment threads for the decision
  * (C40 "Decision host"), with the project's comment delivery so a comment
- * can be sent to an agent exactly as from a task card.
+ * can be sent to an agent exactly as from a task card. Shown only once the
+ * decision has a thread: the card's own Discuss starts the conversation.
  */
 function DecisionDiscussSlot({ decision }: { decision: AdmittedDecision }) {
   const delivery = useProjectCommentDelivery({ projectId: decision.projectId });
@@ -15,6 +16,7 @@ function DecisionDiscussSlot({ decision }: { decision: AdmittedDecision }) {
       decisionRef={decision.ref}
       projectId={decision.projectId}
       delivery={delivery}
+      onlyWhenDiscussed
     />
   );
 }

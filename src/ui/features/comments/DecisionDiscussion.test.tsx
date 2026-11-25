@@ -117,6 +117,32 @@ describe("DecisionDiscussion: the Discuss control", () => {
     ));
   });
 
+  it("onlyWhenDiscussed: nothing at all until the decision has a thread, then the control and a cue that it stays open", async () => {
+    const decision = seed();
+    const { container } = render(
+      <Bridge><DecisionDiscussion decisionId={decision.id} decisionRef={decision.ref} projectId="p1" onlyWhenDiscussed /></Bridge>,
+    );
+    await flush();
+    await flush();
+    // No thread: no Discuss control, no box, no Send.
+    expect(screen.queryByRole("button", { name: /^Discuss D-/ })).toBeNull();
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.textContent).toBe("");
+    await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
+    await waitFor(() => expect(discuss().getAttribute("aria-label")).toBe(`Discuss ${decision.ref}, 1 open comment thread`));
+    fireEvent.click(discuss());
+    expect(screen.getByText(`Discussing keeps ${decision.ref} open.`)).toBeTruthy();
+  });
+
+  it("onlyWhenDiscussed: a failed read is never taken for 'no discussion'", async () => {
+    const decision = seed();
+    backend.comments.refuse("the comment schema was refused");
+    render(<DecisionDiscussion decisionId={decision.id} decisionRef={decision.ref} projectId="p1" onlyWhenDiscussed />);
+    await waitFor(() => expect(discuss().getAttribute("aria-label")).toBe(
+      `Discuss ${decision.ref}, comment threads could not be read`,
+    ));
+  });
+
   it("drops a superseded read when the host switches to another decision", async () => {
     const first = seed();
     const second = seed();

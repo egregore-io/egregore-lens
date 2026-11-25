@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Star, X } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -18,19 +18,31 @@ const MODES: ReadonlyArray<readonly [Mode, string]> = [
   ["discuss", "Discuss"],
   ["change", "Change"],
 ];
-const NOTE_HINT =
-  "Approve: note optional. Discuss: ask or comment, it stays open as a thread. Change: say what you want instead.";
+/** The note box's name and prompt for each choice: what the words become. */
+const BOX: Record<Mode, (ref: string) => Readonly<{ label: string; placeholder: string }>> = {
+  approve: (ref) => ({ label: `Note on ${ref}`, placeholder: "Optional note, sent with your approval." }),
+  discuss: (ref) => ({
+    label: `Question or comment on ${ref}`,
+    placeholder: "Ask or comment. The decision stays open.",
+  }),
+  change: (ref) => ({ label: `Your answer to ${ref}`, placeholder: "Your answer, in your own words." }),
+};
 
 type Status = Readonly<{ tone: "info" | "error" | "done"; text: string }> | null;
 
 /**
  * One open decision the user can act on, in the shape of the original
  * project board's card: the question and its context in full, the options as
- * tiles to pick, ONE note box, a choice of Approve, Discuss or Change, and
- * one Send. Approve records the picked option (or the recommended one);
- * Change records the note as the answer; Discuss sends the note to the agent
- * as a thread and leaves the decision open. A recorded answer is also sent
- * to the agent. Nothing is shown as recorded or sent before it is.
+ * tiles to pick, a choice of Approve, Discuss or Change, and one Send whose
+ * label says what it will do before it is pressed. Approve is chosen on every
+ * fresh card and again after every send; the note box is hidden under
+ * Approve (behind "Add a note") and opens, focused, for Discuss and Change.
+ * Approve records the picked tile, or with none picked the recommended one,
+ * and Send names which ("Approve B: Hold"); Change records the typed text as
+ * the answer; Discuss sends the text to the agent on the decision's thread
+ * and leaves the decision open, as its Send says. Typing never changes the
+ * choice. A recorded answer is also sent to the agent. Nothing is shown as
+ * recorded or sent before it is.
  */
 export function DecisionAnswerCard({
   decision,
@@ -60,17 +72,45 @@ export function DecisionAnswerCard({
   const [picked, setPicked] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("approve");
   const [note, setNote] = useState("");
+  // Under Approve the box is opened on request ("Add a note"); Discuss and Change always show it.
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [focusBox, setFocusBox] = useState(0);
+  const box = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>(null);
   const running = useRef(false);
   const recommended = decision.options.find((option) => option.recommended) ?? null;
   const recipient = sender?.recipientLabel ?? null;
+  const showBox = mode !== "approve" || noteOpen;
+  useEffect(() => {
+    if (focusBox) box.current?.focus();
+  }, [focusBox]);
+  const choose = useCallback(
+    (next: Mode) => {
+      setMode(next);
+      setStatus(null);
+      if (next === "approve") {
+        // Back to Approve: an empty box goes away; words already typed stay in sight, as the note.
+        setNoteOpen(note.trim() !== "");
+      } else {
+        setFocusBox((count) => count + 1);
+      }
+    },
+    [note],
+  );
+  /** After a send: the card as it starts, Approve chosen and nothing picked. */
+  const reset = useCallback(() => {
+    setPicked(null);
+    setMode("approve");
+    setNote("");
+    setNoteOpen(false);
+  }, []);
 
   const go = useCallback(async () => {
     if (running.current) return;
     const words = note.trim();
     if (mode !== "approve" && !words) {
-      setStatus({ tone: "error", text: "Write a note first." });
+      setStatus({ tone: "error", text: mode === "change" ? "Write your answer first." : "Write a note first." });
       return;
     }
     if (mode === "approve" && !picked && !recommended) {
@@ -92,10 +132,11 @@ export function DecisionAnswerCard({
         setStatus({ tone: "info", text: "Sending…" });
         const sent = await clicked!.sender.send(words, { recipientKey: clicked!.key });
         if (sent.ok) {
-          setNote("");
+          reset();
           setStatus({ tone: "done", text: `Sent to ${clicked!.recipient} (${sent.threadRef}). The decision stays open.` });
         } else {
-          if (sent.saved) setNote("");
+          // Saved in the thread: the words are there, so the card starts again on Approve.
+          if (sent.saved) reset();
           setStatus({ tone: "error", text: sent.saved ? `Saved in the thread, not sent: ${sent.message}` : `Not sent: ${sent.message}` });
         }
         return;
@@ -128,6 +169,7 @@ export function DecisionAnswerCard({
         setStatus({ tone: "error", text: `Not recorded: ${outcome.message}` });
         return;
       }
+      reset();
       // With a panel to say it, the panel says it: this card leaves the list.
       if (onRecorded) {
         setStatus(null);
@@ -139,7 +181,7 @@ export function DecisionAnswerCard({
       running.current = false;
       setBusy(false);
     }
-  }, [answer, decision, mode, note, onRecorded, picked, recipient, recommended, sender]);
+  }, [answer, decision, mode, note, onRecorded, picked, recipient, recommended, reset, sender]);
 
   const onRemove = useCallback(async () => {
     if (!remove || running.current) return;
@@ -172,23 +214,34 @@ export function DecisionAnswerCard({
   }, [decision, onRecorded, remove]);
 
   const adds = Boolean(recipient && sender?.adds);
+  const withNote = note.trim() ? ", with note" : "";
+  const target = decision.options.find((option) => option.key === picked) ?? recommended;
+  // What Send will do, said before it is pressed.
   const sendLabel =
     mode === "discuss"
       ? recipient
         ? adds
-          ? `Add ${recipient} to thread and send`
-          : `Send to ${recipient}`
-        : "Send"
-      : recipient
-        ? `Record and send to ${recipient}`
-        : "Record";
+          ? `Add ${recipient} to thread and ask, keep open`
+          : `Ask ${recipient}, keep open`
+        : "Ask, keep open"
+      : mode === "change"
+        ? "Record my answer"
+        : target
+          ? `Approve ${target.key.toUpperCase()}: ${target.label}${picked ? "" : " (recommended)"}${withNote}`
+          : decision.options.length
+            ? "Pick an option"
+            : "Use Change to answer";
+  const cannotSend = mode === "approve" && !target;
   // Said under the controls: who a recorded answer also reaches, or why nobody.
   const hint =
     mode !== "discuss" && adds
       ? `${recipient} will be added to this decision's thread.`
-      : !recipient && sender?.reason
-        ? sender.reason
-        : null;
+      : mode !== "discuss" && recipient
+        ? `${recipient} is told once it is recorded.`
+        : !recipient && sender?.reason
+          ? sender.reason
+          : null;
+  const boxText = BOX[mode](decision.ref);
 
   return (
     <article className="lens-decision-card" aria-labelledby={`${refId} ${titleId}`}>
@@ -237,8 +290,8 @@ export function DecisionAnswerCard({
               disabled={busy}
               onClick={() => {
                 setPicked((current) => (current === option.key ? null : option.key));
-                setMode("approve");
-                setStatus(null);
+                if (mode !== "approve") choose("approve");
+                else setStatus(null);
               }}
             >
               <span className="lens-decision-tile-letter" aria-hidden="true">
@@ -261,40 +314,59 @@ export function DecisionAnswerCard({
         </div>
       ) : null}
       <div className="lens-decision-compose">
-        <textarea
-          value={note}
-          maxLength={4000}
-          disabled={busy}
-          placeholder={NOTE_HINT}
-          aria-label={`Note on ${decision.ref}`}
-          onChange={(event) => {
-            setNote(event.target.value);
-            if (status?.tone === "error") setStatus(null);
-          }}
-        />
         <div className="lens-decision-actions">
-          <div className="lens-decision-seg" role="group" aria-label="Send as">
+          <div className="lens-decision-seg" role="group" aria-label="Answer as">
             {MODES.map(([key, text]) => (
               <button
                 key={key}
                 type="button"
                 aria-pressed={mode === key}
                 disabled={busy}
-                onClick={() => {
-                  setMode(key);
-                  setStatus(null);
-                }}
+                onClick={() => choose(key)}
               >
                 {text}
               </button>
             ))}
           </div>
+          {showBox ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="lens-decision-add-note"
+              disabled={busy}
+              onClick={() => {
+                setNoteOpen(true);
+                setFocusBox((count) => count + 1);
+              }}
+            >
+              Add a note
+            </Button>
+          )}
+        </div>
+        {showBox ? (
+          <textarea
+            ref={box}
+            value={note}
+            maxLength={4000}
+            disabled={busy}
+            placeholder={boxText.placeholder}
+            aria-label={boxText.label}
+            onChange={(event) => {
+              // Typing never changes the choice.
+              setNote(event.target.value);
+              if (status?.tone === "error") setStatus(null);
+            }}
+          />
+        ) : null}
+        <div className="lens-decision-actions lens-decision-send-row">
           <Button
             type="button"
             variant="primary"
             size="sm"
             className="lens-decision-send"
-            disabled={busy}
+            data-mode={mode}
+            disabled={busy || cannotSend}
             onClick={() => void go()}
           >
             {sendLabel}

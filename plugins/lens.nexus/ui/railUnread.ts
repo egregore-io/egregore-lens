@@ -181,6 +181,8 @@ export class RailUnreadTracker {
     if (!this.source || this.source.gateway !== gatewayUrl) return null;
     const key = railConversationKey(conversation);
     if (this.isLooking(key)) return null;
+    // Released by every rail view (its forgetting is only deferred): no mark.
+    if ((this.tracked.get(key)?.count ?? 0) <= 0) return null;
     return this.marks.get(key) ?? null;
   }
 
@@ -196,6 +198,8 @@ export class RailUnreadTracker {
       if (keys.includes(key)) continue;
       keys.push(key);
       const existing = this.tracked.get(key);
+      // A conversation released in this same commit (a rail view re-tracking
+      // after its links changed) is taken back with its mark, not asked again.
       if (existing && existing.gateway === gatewayUrl) {
         existing.count += 1;
       } else {
@@ -209,13 +213,26 @@ export class RailUnreadTracker {
     return () => {
       if (released) return;
       released = true;
+      const toForget: string[] = [];
       for (const key of keys) {
         const entry = this.tracked.get(key);
         if (!entry || entry.gateway !== gatewayUrl) continue;
         entry.count -= 1;
-        if (entry.count <= 0) this.forget(key);
+        if (entry.count <= 0) toForget.push(key);
       }
-      this.ensurePoll();
+      // Forget after this commit: React runs a view's effect cleanup and its
+      // next effect back to back, and a conversation tracked again by then
+      // keeps its mark (dropping and re-asking it blinked the mark).
+      if (toForget.length > 0) {
+        queueMicrotask(() => {
+          if (this.disposed) return;
+          for (const key of toForget) {
+            const entry = this.tracked.get(key);
+            if (entry && entry.count <= 0) this.forget(key);
+          }
+          this.ensurePoll();
+        });
+      }
       this.emit();
     };
   }
@@ -404,8 +421,11 @@ export class RailUnreadTracker {
     if (this.disposed || !this.source) return;
     for (const key of keys) {
       const entry = this.tracked.get(key);
-      if (!entry || entry.gateway !== this.source.gateway) continue;
+      if (!entry || entry.gateway !== this.source.gateway || entry.count <= 0) continue;
       if (!this.signals.has(key)) this.signals.set(key, this.signalOf(entry.conversation, this.deps.store.getSnapshot()));
+      // On screen: it shows no mark and its answer would be dropped, so it is
+      // not asked about (each ask re-read the channel list and newest page).
+      if (this.isLooking(key)) continue;
       this.pending.add(key);
     }
     if (this.pending.size === 0 || this.flushTimer !== null || this.inFlight) return;

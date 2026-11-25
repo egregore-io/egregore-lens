@@ -245,7 +245,9 @@ export class NexusStore {
 
   private async refreshOnce(): Promise<void> {
     const fleetRevisionAtStart = this.fleetRevision;
-    this.commit({ loading: true });
+    // Only a cold store shows loading. Once a status is shown, a background
+    // refresh keeps showing it until the answer arrives (no loading flash).
+    if (this.snapshot.status === null) this.commit({ loading: true });
     let status: NexusStatus;
     try {
       status = await this.ctx.backend.invoke<NexusStatus>("status");
@@ -262,7 +264,7 @@ export class NexusStore {
       return;
     }
     if (!status.connected) {
-      this.commit({ loading: false, status, errors: {} });
+      this.commitChanged({ loading: false, status: sameValue(this.snapshot.status, status), errors: sameValue(this.snapshot.errors, {}) });
       return;
     }
     // A status that names another source or authority retires the old one at
@@ -292,19 +294,39 @@ export class NexusStore {
           : {}),
       };
     });
-    this.commit(
+    // Unchanged answers keep the shown identities (the list, and each row
+    // that did not change), so views and their keyed rows see no change.
+    const previous = this.snapshot;
+    const nextMembers = sameRows(previous.members, reconciledMembers, memberRowKey);
+    this.commitChanged(
       {
         loading: false,
-        status,
-        threads: threads?.threads ?? this.snapshot.threads,
-        members: reconciledMembers,
-        avatars: buildAvatars(reconciledMembers),
-        errors,
+        status: sameValue(previous.status, status),
+        threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
+        members: nextMembers,
+        avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
+        errors: sameValue(previous.errors, errors),
       },
       // Only this refresh's own members read, under the authority still
       // current, proves its roster: a retired completion proves nothing.
       { rosterRead: members !== null && stillCurrent },
     );
+  }
+
+  /** `commit`, unless every field (and the roster proof) is already what the
+   * snapshot holds: then nothing is published and no view redraws. */
+  private commitChanged(
+    patch: Partial<NexusSnapshot>,
+    options: { rosterRead?: boolean } = {},
+  ): void {
+    const current = this.snapshot;
+    const unchanged =
+      (Object.keys(patch) as (keyof NexusSnapshot)[]).every((key) => Object.is(patch[key], current[key])) &&
+      (!options.rosterRead || current.rosterEpoch === (current.sourceEpoch ?? 0)) &&
+      // A status that was announced (its epoch begun) is published with it.
+      !("status" in patch && this.announcedAuthority !== undefined);
+    if (unchanged) return;
+    this.commit(patch, options);
   }
 
   /** `expectedGatewayUrl`: a linked thread's captured Gateway. The backend
@@ -368,6 +390,47 @@ export class NexusStore {
       return null;
     }
   }
+}
+
+/** `previous` when `next` holds the same plain data, else `next`. Bridge
+ * answers are plain JSON, so their serialisation is their value. */
+function sameValue<T>(previous: T, next: T): T {
+  if (Object.is(previous, next)) return previous;
+  try {
+    return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+  } catch {
+    return next;
+  }
+}
+
+/** The new rows, reusing each previous row whose value did not change; the
+ * previous list itself when every row, and their order, is unchanged. */
+function sameRows<T>(
+  previous: readonly T[],
+  next: readonly T[],
+  keyOf: (row: T) => string,
+): readonly T[] {
+  const byKey = new Map<string, T>();
+  for (const row of previous) {
+    const key = keyOf(row);
+    if (!byKey.has(key)) byKey.set(key, row);
+  }
+  let reusedAll = previous.length === next.length;
+  const rows = next.map((row, index) => {
+    const old = byKey.get(keyOf(row));
+    const kept = old === undefined ? row : sameValue(old, row);
+    if (kept !== previous[index]) reusedAll = false;
+    return kept;
+  });
+  return reusedAll ? previous : rows;
+}
+
+function threadRowKey(thread: NexusThread): string {
+  return String(thread.name);
+}
+
+function memberRowKey(member: NexusMember): string {
+  return JSON.stringify([member.agentId ?? null, member.sessionId ?? null, member.name ?? null]);
 }
 
 function buildAvatars(

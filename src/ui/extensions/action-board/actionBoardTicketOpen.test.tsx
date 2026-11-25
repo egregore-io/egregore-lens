@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
 vi.mock("@/ui/extensions/host", () => ({ useOpenTaskTabReplacing: () => openInRail }));
+const cached = vi.hoisted(() => ({ items: [] as { id: string; ref: string | null }[] }));
+vi.mock("./actionBoardStore", () => ({ readActionBoardItems: () => cached.items }));
 
 import {
+  openTicket,
   closeTicketPopup,
   readTicketPopup,
   registerTicketPopupHost,
@@ -89,5 +92,37 @@ describe("the click's target", () => {
     expect(ticketTargetOf({ ctrlKey: true, metaKey: false, button: 0 })).toBe("popup");
     expect(ticketTargetOf({ ctrlKey: false, metaKey: true, button: 0 })).toBe("popup");
     expect(ticketTargetOf({ ctrlKey: false, metaKey: false, button: 1 })).toBe("popup");
+  });
+});
+
+describe("openTicket(id, target): the one entry point for links and other surfaces", () => {
+  beforeEach(() => {
+    cached.items = [{ id: "a", ref: "T-1" }, { id: "b", ref: "T-2" }];
+  });
+
+  it("opens the pop-up by id or alias where a host can draw it", () => {
+    const release = registerTicketPopupHost("board");
+    expect(openTicket("a", "popup")).toBe("popup");
+    expect(readTicketPopup()).toMatchObject({ taskId: "a", taskRef: "T-1" });
+    expect(openTicket("T-2", "popup")).toBe("popup");
+    expect(readTicketPopup()).toMatchObject({ taskId: "b" });
+    release();
+  });
+
+  it("opens the rail through the door a mounted board registered, swapping its tab", () => {
+    const { unmount } = renderHook(() => useOpenTicket({ items: [] }));
+    expect(openTicket("a")).toBe("rail");
+    expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
+    expect(openTicket("T-2", "rail")).toBe("rail");
+    expect(openInRail).toHaveBeenLastCalledWith("T-2", "task:T-1");
+    unmount();
+    // No board mounted: nowhere to open (the caller keeps its own fallback).
+    expect(openTicket("a")).toBe("fallback");
+  });
+
+  it("asked for the pop-up with no host, opens the rail; an unknown ticket opens nothing", () => {
+    renderHook(() => useOpenTicket({ items: [] }));
+    expect(openTicket("a", "popup")).toBe("rail");
+    expect(openTicket("T-99", "popup")).toBe("fallback");
   });
 });

@@ -360,6 +360,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
             message_id="msg_100",
             body=spoofed_envelope,
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     )
     assert ok is True
@@ -376,6 +377,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
             message_id="msg_100",
             body=spoofed_envelope,
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     )
     assert dup is False
@@ -405,6 +407,7 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
                 message_id=f"msg_bad_{time.time_ns()}",
                 body=bad_body,
                 app_handle=_FakeHandle(),
+                channel="ticket-updates",
             )
         ) is False
 
@@ -419,8 +422,26 @@ def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], 
             message_id="msg_no_sender",
             body=spoofed_envelope,
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     ) is False
+
+    # DM (channel=None) or any channel other than 'ticket-updates' -> fail closed
+    for bad_channel in [None, "", "general", "ops", "ticket-updates-2", "TICKET-UPDATES"]:
+        assert _run(
+            file_ticket_update(
+                provider_id="lens.nexus",
+                integration_id="nexus",
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                sender_id="neon",
+                message_id=f"msg_bad_chan_{time.time_ns()}",
+                body=spoofed_envelope,
+                app_handle=_FakeHandle(),
+                channel=bad_channel,
+            )
+        ) is False
+    assert len(_run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle())).updates) == 1
 
 
 def test_bus_ticket_update_requires_matching_project_runtime_link(
@@ -472,6 +493,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             message_id="msg_loose",
             body=_env_for(loose_item.ref),
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     ) is False
     assert _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=loose_item.id), _FakeHandle())).updates == []
@@ -487,6 +509,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             message_id="msg_stranger",
             body=_env_for(proj_a_item.ref),
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     ) is False
 
@@ -501,6 +524,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             message_id="msg_cross_project",
             body=_env_for(proj_a_item.ref),
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     ) is False
 
@@ -520,6 +544,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             "message_id": f"msg_mismatch_{time.time_ns()}",
             "body": _env_for(proj_a_item.ref),
             "app_handle": _FakeHandle(),
+            "channel": "ticket-updates",
         }
         kwargs.update(overrides)
         assert _run(file_ticket_update(**kwargs)) is False
@@ -538,6 +563,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             message_id="msg_proj_a_ok",
             body=_env_for(proj_a_item.ref, "Authorized update"),
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     ) is True
 
@@ -552,6 +578,7 @@ def test_bus_ticket_update_requires_matching_project_runtime_link(
             message_id="msg_legacy_ok",
             body=_env_for(proj_a_item.ref, "Legacy link update"),
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     ) is True
 
@@ -613,6 +640,7 @@ def test_updates_per_ticket_cap_and_list_limit(
                 "body": "Overflow bus",
             }),
             app_handle=_FakeHandle(),
+            channel="ticket-updates",
         )
     )
     assert bus_ok is False

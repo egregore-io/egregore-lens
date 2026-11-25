@@ -52,6 +52,7 @@ MAX_BUS_MESSAGE_ID_CHARS = 200
 MAX_ENVELOPE_BYTES = 65_536
 MAX_UPDATES_PER_ITEM = 500
 MAX_LIST_UPDATES = 200
+TICKET_UPDATES_CHANNEL = "ticket-updates"
 
 _TICKET_REF_RE = re.compile(r"T-([1-9][0-9]*)")
 
@@ -471,12 +472,18 @@ async def file_ticket_update(
     message_id: str,
     body: str,
     app_handle: Any,
+    channel: str | None = None,
 ) -> bool:
     """Ingest a ``ticket-update`` bus message with proved sender identity and idempotent dedup.
 
-    Fails closed (returns ``False``, logs, never raises) on malformed payloads,
-    missing proved identity, unknown ticket, or duplicate ``bus_message_id``.
+    Only messages from the dedicated quiet ``ticket-updates`` channel are accepted;
+    DMs (``channel=None``) and all other channels fail closed. Also fails closed
+    (returns ``False``, logs, never raises) on malformed payloads, missing proved
+    identity, unknown ticket, unauthorized sender, or duplicate ``bus_message_id``.
     """
+    if channel != TICKET_UPDATES_CHANNEL:
+        logger.debug("Ignoring ticket-update bus message outside %s channel (channel=%r)", TICKET_UPDATES_CHANNEL, channel)
+        return False
     envelope = parse_ticket_update_envelope(body)
     if envelope is None:
         return False

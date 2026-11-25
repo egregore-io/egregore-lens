@@ -256,6 +256,7 @@ describe("NexusStore.applyBusEvent", () => {
     store.applyBusEvent({ kind: "message", thread: "core-leads" });
     store.applyBusEvent({ kind: "message", dm: "paul" });
     store.applyBusEvent({ kind: "message", thread: "core-leads" });
+    store.applyBusEvent({ kind: "message", thread: "ticket-updates" });
 
     expect(store.getSnapshot().conversationRevisions).toEqual({
       "thread:core-leads": 2,

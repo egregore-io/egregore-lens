@@ -155,6 +155,7 @@ class BackendHost:
     async def receive_project_message(
         self, integration_id: str, *, kind: str, source: str, sender_id: str,
         message_id: str, body: str, app_handle: Any,
+        channel: str | None = None,
     ) -> bool:
         """Inbound half of the C35 project integration's comment delivery port.
 
@@ -171,6 +172,7 @@ class BackendHost:
             return await file_ticket_update(
                 provider_id=self.plugin_id, integration_id=integration_id, kind=kind, source=source,
                 sender_id=sender_id, message_id=message_id, body=body, app_handle=app_handle,
+                channel=channel,
             )
         from lens.domains.comments.delivery import file_thread_reply
 

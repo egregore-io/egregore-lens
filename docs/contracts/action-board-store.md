@@ -515,8 +515,21 @@ bus_message_id IS NOT NULL`.
   ```json
   {"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"sent_to_review","body":"...","findings":["..."]}
   ```
-  Lens's Nexus plugin forwards inbound bus messages carrying this envelope
-  through `BackendHost.receive_project_message` to `file_ticket_update`.
+  - **Dedicated quiet channel (`ticket-updates`)**: ticket updates MUST be
+    posted to the dedicated Nexus channel/thread `ticket-updates`
+    (`sys.message.thread.ticket-updates`), NEVER via operator DMs. Lens's Nexus
+    plugin subscribes to `sys.message.thread.ticket-updates` automatically via
+    `_BUS_TOPICS` when the fleet reader starts (replaying the gateway ring via
+    `afterSeq: 0`), and fetches the newest bounded page (50 entries) on
+    lightweight push notifications. Inbound `ticket-update` envelopes arriving
+    via DMs or any other channel/thread are rejected/ignored at both the Nexus
+    plugin and `file_ticket_update` (`channel == "ticket-updates"` required).
+  - **Quiet suppression (no unread marks, notifications, or inbox items)**:
+    live `ticket-updates` bus events are consumed internally and never emitted
+    on `nexus:fleet` (`FLEET_EVENT`); `nexus.rail_unread` always reports
+    `state: "read"` for `ticket-updates` without fetching history;
+    `NexusStore.applyBusEvent` ignores `ticket-updates`; and `laneInbox`
+    suppresses `ticket-updates` deliveries from entering any agent's lane inbox.
   - **Proved-identity attribution**: `author` is stamped STRICTLY from the
     sending agent's proved bus identity (`from`/`sender` from bus metadata),
     NEVER from any `author`/`who` field inside the JSON body.
@@ -531,8 +544,8 @@ bus_message_id IS NOT NULL`.
     re-deliveries or history re-syncs never create duplicates.
   - **Fail closed**: malformed JSON, wrong `type`/`source`/`v`, invalid or auto
     `kind`, `findings` on non-`held`, unknown or unprojected `ticket`,
-    unauthorized sender, per-ticket cap reached, or missing proved identity are
-    ignored and logged without crashing the bus listener.
+    unauthorized sender, wrong channel/DM, per-ticket cap reached, or missing
+    proved identity are ignored and logged without crashing the bus listener.
   - Requires no Nexus daemon changes.
 
 ## Display aliases

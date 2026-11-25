@@ -118,6 +118,17 @@ describe("classification: message, notification, or neither", () => {
     ]);
     expect(items.map((item) => [item.id, item.rowKey])).toEqual([["m_dm1", "a"], ["m_thread1", "c"]]);
   });
+
+  it("suppresses messages from the quiet ticket-updates channel from entering the lane inbox", () => {
+    const ticketUpdate = bus(
+      { from: "neon", kind: "agent", scope: "thread", id: "m_tu1", target: "thread:ticket-updates", thread: "ticket-updates" },
+      '{"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"note","body":"quiet"}',
+    );
+    expect(rowInboxItems(row(batch(ticketUpdate)))).toEqual([]);
+    expect(sessionDelivery(row(batch(ticketUpdate)))).not.toBeNull();
+    const mixed = rowInboxItems(row(batch(ticketUpdate, THREAD)));
+    expect(mixed.map((item) => item.id)).toEqual(["m_thread1"]);
+  });
 });
 
 // Reviewer probes (2d574538, L2 and L3) and the rule they led to: a row is a

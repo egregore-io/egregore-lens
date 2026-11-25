@@ -569,7 +569,7 @@ async def test_project_message_ingress_routes_ticket_update_with_declared_provid
         "body": "Progress update",
     })
     evidence = dict(source="http://gateway", sender_id="neon", message_id="msg_u1",
-                    body=envelope, app_handle=object())
+                    body=envelope, app_handle=object(), channel="ticket-updates")
     assert await host.receive_project_message("nexus", kind="nexus-agent", **evidence)
     filed.assert_awaited_once_with(provider_id="lens.nexus", integration_id="nexus", kind="nexus-agent", **evidence)
     assert not await host.receive_project_message("other", kind="nexus-agent", **evidence)

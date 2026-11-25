@@ -637,9 +637,31 @@ FLEET_EVENT = "nexus:fleet"
 #: progress is read through Gateway history; live projection is separate.
 SESSION_STREAM_EVENT = "nexus:session-stream"
 
+#: Dedicated quiet channel for structured Action Board ticket updates (T-278).
+#: Never uses operator DMs; suppressed from unread marks, notifications, and inbox.
+TICKET_UPDATES_CHANNEL = "ticket-updates"
+TICKET_UPDATES_TOPIC = f"sys.message.thread.{TICKET_UPDATES_CHANNEL}"
+_TICKET_UPDATES_SYNC_LIMIT = 50
+
 #: Reserved topics the plugin subscribes to. sys.fleet.status carries
-#: agent_lifecycle events (rail presence); append more sys.* topics here.
-_BUS_TOPICS = (FLEET_STATUS_TOPIC,)
+#: agent_lifecycle events (rail presence); sys.message.thread.ticket-updates
+#: delivers quiet Action Board ticket-update pushes.
+_BUS_TOPICS = (FLEET_STATUS_TOPIC, TICKET_UPDATES_TOPIC)
+
+
+def _is_ticket_updates_event(event: Any) -> bool:
+    """True iff ``event`` belongs strictly to the quiet ``ticket-updates`` channel."""
+    if not isinstance(event, dict) or event.get("dm"):
+        return False
+    topic = event.get("topic")
+    thread = event.get("thread")
+    if topic is not None:
+        if topic != TICKET_UPDATES_TOPIC:
+            return False
+        if thread is not None and thread != TICKET_UPDATES_CHANNEL:
+            return False
+        return True
+    return thread == TICKET_UPDATES_CHANNEL
 
 
 class _IntegrationTransport:
@@ -907,7 +929,9 @@ class NexusBackend:
             self._fleet.stop()
 
         async def emit(event: dict[str, Any]) -> None:
-            await self._maybe_ingest_bus_ticket_update_event(url, event, app_handle)
+            if _is_ticket_updates_event(event):
+                await self._handle_ticket_updates_event(url, event, app_handle)
+                return
             app_handle.emit(FLEET_EVENT, event)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
@@ -917,6 +941,7 @@ class NexusBackend:
         self,
         *,
         gateway: str,
+        channel: str,
         sender_id: str | None,
         message_id: str | None,
         body: str | None,
@@ -924,10 +949,13 @@ class NexusBackend:
     ) -> bool:
         """Ingest a structured ``ticket-update`` bus message via the host door.
 
+        Only accepts messages from the dedicated ``ticket-updates`` channel.
         Author attribution uses ONLY the proved bus sender metadata, never any
         field inside the JSON body. Fails closed and never raises into the bus
         listener.
         """
+        if channel != TICKET_UPDATES_CHANNEL:
+            return False
         if not isinstance(body, str) or '"ticket-update"' not in body:
             return False
         if not isinstance(sender_id, str) or not sender_id.strip():
@@ -947,37 +975,64 @@ class NexusBackend:
                     message_id=message_id.strip(),
                     body=body,
                     app_handle=app_handle,
+                    channel=channel,
                 )
             )
         except Exception:  # noqa: BLE001 — never crash the bus listener
             logger.exception("ticket-update bus ingestion failed for message %s", message_id)
             return False
 
-    async def _maybe_ingest_bus_ticket_update_event(
+    async def _sync_ticket_updates_channel(
+        self, gateway: str, app_handle: "AppHandle"
+    ) -> None:
+        """Fetch the newest bounded page of ``ticket-updates`` on ``gateway`` and ingest."""
+        try:
+            client, resolved_gateway, _auth = await self._captured_source(
+                gateway, mismatch="ticket-updates gateway no longer matches"
+            )
+            page = await client.threads.history(
+                TICKET_UPDATES_CHANNEL, limit=_TICKET_UPDATES_SYNC_LIMIT
+            )
+            result = NexusHistoryResult.model_validate(
+                page.model_dump(by_alias=True)
+            )
+            await self._maybe_ingest_history_ticket_updates(
+                resolved_gateway, TICKET_UPDATES_CHANNEL, result, app_handle
+            )
+        except Exception:  # noqa: BLE001 — never crash the bus listener
+            logger.exception("ticket-updates channel sync failed on %s", gateway)
+
+    async def _handle_ticket_updates_event(
         self, gateway: str, event: dict[str, Any], app_handle: "AppHandle"
     ) -> bool:
-        if not isinstance(event, dict):
+        if not _is_ticket_updates_event(event):
             return False
         body = event.get("body")
-        if not isinstance(body, str) or '"ticket-update"' not in body:
-            return False
-        sender = event.get("from") or event.get("sender") or event.get("senderId")
-        message_id = event.get("messageId") or event.get("id")
-        return await self._maybe_ingest_bus_ticket_update(
-            gateway=gateway,
-            sender_id=sender if isinstance(sender, str) else None,
-            message_id=message_id if isinstance(message_id, str) else None,
-            body=body,
-            app_handle=app_handle,
-        )
+        if isinstance(body, str):
+            sender = event.get("from") or event.get("sender") or event.get("senderId")
+            message_id = event.get("messageId") or event.get("id")
+            return await self._maybe_ingest_bus_ticket_update(
+                gateway=gateway,
+                channel=TICKET_UPDATES_CHANNEL,
+                sender_id=sender if isinstance(sender, str) else None,
+                message_id=message_id if isinstance(message_id, str) else None,
+                body=body,
+                app_handle=app_handle,
+            )
+        if event.get("kind") == "message":
+            await self._sync_ticket_updates_channel(gateway, app_handle)
+        return False
 
     async def _maybe_ingest_history_ticket_updates(
-        self, gateway: str, result: NexusHistoryResult, app_handle: "AppHandle"
+        self, gateway: str, channel: str, result: NexusHistoryResult, app_handle: "AppHandle"
     ) -> None:
+        if channel != TICKET_UPDATES_CHANNEL:
+            return
         for entry in result.entries:
             if '"ticket-update"' in entry.body and entry.message_id:
                 await self._maybe_ingest_bus_ticket_update(
                     gateway=gateway,
+                    channel=channel,
                     sender_id=entry.from_,
                     message_id=entry.message_id,
                     body=entry.body,
@@ -1585,9 +1640,14 @@ class NexusBackend:
                 )
             except Exception:  # noqa: BLE001 — keeping a copy never fails the read
                 logger.exception("channel history copy write failed for %s", body.name)
-        return NexusHistoryResult.model_validate({
+        result = NexusHistoryResult.model_validate({
             "gatewayUrl": gateway, "mode": mode, "entries": entries, "stored": stored,
         })
+        if body.name == TICKET_UPDATES_CHANNEL:
+            await self._maybe_ingest_history_ticket_updates(
+                gateway, body.name, result, app_handle
+            )
+        return result
 
     async def _thread_history_before(
         self, body: NexusThreadHistoryArgs, app_handle: "AppHandle"
@@ -1643,8 +1703,10 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
         gateway_url = body.expected_gateway_url or getattr(self._fleet, "base_url", "") or ""
-        if gateway_url:
-            await self._maybe_ingest_history_ticket_updates(gateway_url, result, app_handle)
+        if gateway_url and body.name == TICKET_UPDATES_CHANNEL:
+            await self._maybe_ingest_history_ticket_updates(
+                gateway_url, body.name, result, app_handle
+            )
         return result
 
     async def dm_history(
@@ -1678,13 +1740,9 @@ class NexusBackend:
         page = await client.messages.dm_history(
             body.name, me=body.me, limit=body.limit
         )
-        result = NexusHistoryResult.model_validate(
+        return NexusHistoryResult.model_validate(
             page.model_dump(by_alias=True)
         )
-        gateway_url = body.expected_gateway_url or getattr(self._fleet, "base_url", "") or ""
-        if gateway_url:
-            await self._maybe_ingest_history_ticket_updates(gateway_url, result, app_handle)
-        return result
 
     async def dm(
         self, body: NexusDmArgs, app_handle: "AppHandle"
@@ -2645,7 +2703,11 @@ class NexusBackend:
             since = store.viewer_since(viewer, now=_rail_now_ms(), current=current)
         except rail_marks.StaleReadMark:
             raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user") from None
-        thread_keys = {name: rail_marks.thread_key(name) for name in body.threads}
+        thread_keys = {
+            name: rail_marks.thread_key(name)
+            for name in body.threads
+            if name != TICKET_UPDATES_CHANNEL
+        }
         agent_keys = {(ref.agent_id, ref.session_id): rail_marks.agent_key(ref.agent_id, ref.session_id)
                       for ref in body.agents}
         anchors = store.anchors(viewer, [
@@ -2675,7 +2737,11 @@ class NexusBackend:
             except Exception:  # noqa: BLE001 - an unreadable list proves nothing
                 # (a source change is refused once, after the reads, below)
                 listed = None
-        for name, key in thread_keys.items():
+        for name in body.threads:
+            if name == TICKET_UPDATES_CHANNEL:
+                marks.append({"kind": "thread", "name": name, "state": "read"})
+                continue
+            key = thread_keys[name]
             anchor = anchors.get(key)
             if listed is None:
                 mark = rail_marks.unknown("channel list unreadable")

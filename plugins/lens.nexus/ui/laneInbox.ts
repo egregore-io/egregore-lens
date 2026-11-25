@@ -188,12 +188,15 @@ export function parseDeliveryFailure(from: string, kind: string, body: string): 
   return { to: match[1]!.trim(), session: match[2] ?? null, error: match[3]!.trim(), reason: match[4]!.trim() };
 }
 
+const QUIET_CHANNELS: ReadonlySet<string> = new Set(["ticket-updates"]);
+
 function blockItems(row: NexusConversationRow, envelope: string): InboxItem[] {
   const items: InboxItem[] = [];
   let index = 0;
   for (const segment of parseNexusSegments(envelope)) {
     if (segment.type !== "nexus") continue;
     const { block } = segment;
+    if (block.thread && QUIET_CHANNELS.has(block.thread)) continue;
     const failure = parseDeliveryFailure(block.from, block.kind, block.body);
     const discussion = parseTaskDiscussion(block.body);
     items.push({

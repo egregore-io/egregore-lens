@@ -1744,8 +1744,13 @@ export function dockFloatingSurface(
       active && active !== surfaceId && findLeaf(baseTree, active)
         ? active
         : firstSurfaceId(baseTree);
+    // Back into the right rail it is a TAB again, where it came from
+    // (surface frame: "closing a popped-out surface returns it to where it
+    // was"); main and bottom keep the side-by-side split.
     tree = anchor
-      ? splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
+      ? targetRegion === "right"
+        ? addTabToLeaf(baseTree, anchor, surfaceId)
+        : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
       : leaf;
   }
   next = withRegion(next, targetRegion, {

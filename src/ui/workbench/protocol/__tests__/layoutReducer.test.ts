@@ -507,6 +507,20 @@ test("dockFloatingSurface back into the origin rail does not double the surface"
 
 // --- Move -------------------------------------------------------------------
 
+test("dockFloatingSurface back into a rail that holds other tabs adds it as a tab, not a split", () => {
+  const ids = createIdFactory();
+  let state = restoreRegion(createDefaultLayout(ids), "right", ids);
+  state = openSurface(state, { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" }, ids).state;
+  const files = surfaceIdsInRegion(state, "right").find((id) => state.surfaces[id]?.kind === "files")!;
+  const floated = floatSurface(state, files, ids);
+  const overlayId = floated.floating[0]!.id;
+  const docked = dockFloatingSurface(floated, overlayId, "right", ids);
+  const tree = docked.regions.right.tree!;
+  assert.equal(tree.type, "leaf", "the rail stays one leaf of tabs");
+  assert.ok(leaves(tree)[0]!.tabSurfaceIds?.includes(files), "files is a tab again");
+  assert.equal(docked.regions.right.activeSurfaceId, files, "and the shown one");
+});
+
 test("moveSurface relocates a surface between regions and keeps main safe", () => {
   const { state, ids } = mkStateWithRight();
   const contextId = surfaceIdsInRegion(state, "right").find(

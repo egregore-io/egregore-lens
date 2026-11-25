@@ -7,7 +7,8 @@ changes, the comment is located again by its anchor TEXT, never trusted by
 its line numbers:
 
 1. the exact anchor lines (nearest copy to where the old line now is);
-2. the same lines ignoring whitespace differences;
+2. the same lines ignoring whitespace differences, and a list item's number
+   (an item inserted above renumbers the items under it; it is the same item);
 3. for a highlight, its quoted words, as the reader shows them (Markdown
    marks and whitespace set aside, as the reader places a selection): the
    comment is on those words, so it is ``placed`` on the lines holding
@@ -57,6 +58,14 @@ def split_lines(text: str) -> list[str]:
 
 def _normal(line: str) -> str:
     return " ".join(line.split())
+
+
+# An ordered list item's number at the start of a line (inside quotes too).
+_ITEM_NUMBER = re.compile(r"^(\s*(?:>\s?)*)\d{1,9}([.)])(?=\s|$)")
+
+
+def _unnumbered(line: str) -> str:
+    return _normal(_ITEM_NUMBER.sub(r"\g<1>#\g<2>", line))
 
 
 def map_line(old_lines: list[str], new_lines: list[str], line: int) -> int:
@@ -179,6 +188,12 @@ def relocate(
     loose = [i for i in range(total - height + 1) if normal_lines[i:i + height] == normal_target]
     if loose:
         return at(nearest(loose), "placed")
+    plain_target = [_unnumbered(line) for line in target]
+    if plain_target != normal_target:
+        plain_lines = [_unnumbered(line) for line in new_lines]
+        renumbered = [i for i in range(total - height + 1) if plain_lines[i:i + height] == plain_target]
+        if renumbered:
+            return at(nearest(renumbered), "placed")
     words = find_quote(quote, new_lines, hint) if quote and quote.strip() else None
     if words is not None:
         return Placement(words[0], words[1], "placed")

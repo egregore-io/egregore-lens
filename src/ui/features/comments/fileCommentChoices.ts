@@ -22,6 +22,8 @@ export type Choice = {
   stored: CommentFileBlockKind;
   /** A whole table inside a quote or a list. */
   inner?: boolean;
+  /** A list item or an inner paragraph (a part of its block). */
+  part?: boolean;
   start: number;
   end: number;
   /** The full source text of its lines when picked: its proof, never the (possibly cut) stored anchor. */

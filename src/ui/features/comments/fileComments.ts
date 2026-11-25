@@ -10,6 +10,14 @@
 // its line (`data-source-row`) and is a section of its own: a row comment is
 // an ordinary placement on that line (block `table`, the row's source as the
 // anchor), relocated by the same anchors as any other.
+//
+// Inside a block, a list item (its continuation lines and any list nested in
+// it), a quote's paragraph and an item's later paragraph also carry their own
+// lines (`data-source-part-start`/`-end`) and are sections of their own (a
+// "part"): a comment on one is an ordinary placement on its lines (block
+// `list` for an item, `paragraph` for a paragraph). A comment shows on the
+// innermost part holding all of its lines, else on its block, so a comment
+// stored on a whole list stays the list's.
 import type {
   CommentFileBlockKind,
   CommentFilePlacement,
@@ -27,6 +35,10 @@ export const SOURCE_ROW_SELECTOR = `[${SOURCE_ROW_ATTRIBUTE}]`;
 /** A Markdown table's own source lines (1-based, inclusive), on its `table` element. */
 export const SOURCE_TABLE_START_ATTRIBUTE = "data-source-table-start";
 export const SOURCE_TABLE_END_ATTRIBUTE = "data-source-table-end";
+/** A list item's or an inner paragraph's own source lines (1-based, inclusive), inside a block. */
+export const SOURCE_PART_START_ATTRIBUTE = "data-source-part-start";
+export const SOURCE_PART_END_ATTRIBUTE = "data-source-part-end";
+export const SOURCE_PART_SELECTOR = `[${SOURCE_PART_START_ATTRIBUTE}]`;
 
 /** Stored bounds (the backend allows a little more). */
 export const ANCHOR_MAX_CHARS = 5000;
@@ -42,7 +54,8 @@ const BLOCK_KINDS = new Set<CommentFileBlockKind>([
  * `inner`: a table inside a quote or a list, over its own source lines
  * (also when they are all of the container's); a table that is a block of
  * its own is that block. `table`: the source lines of the table a row,
- * rows or a table section belong to.
+ * rows or a table section belong to. `part`: a list item (kind `list`) or
+ * a paragraph (kind `paragraph`) inside a block, over its own source lines.
  */
 export type SourceBlock = {
   start: number;
@@ -50,6 +63,7 @@ export type SourceBlock = {
   kind: CommentFileBlockKind;
   row?: "header" | "body";
   inner?: true;
+  part?: true;
   table?: { start: number; end: number };
 };
 
@@ -123,9 +137,10 @@ export function blockName(kind: SourceBlock["kind"]): string {
   return BLOCK_NAMES[kind] ?? "block";
 }
 
-/** What the reader calls this section: its kind's name, or a table's row. */
-export function sectionName(block: Pick<SourceBlock, "kind" | "row">): string {
+/** What the reader calls this section: its kind's name, a table's row, or a list's item. */
+export function sectionName(block: Pick<SourceBlock, "kind" | "row" | "part">): string {
   if (block.row === "header") return "header row";
+  if (block.part && block.kind === "list") return "item";
   return block.row ? "row" : blockName(block.kind);
 }
 
@@ -150,6 +165,13 @@ export function readSourceBlock(element: Element): SourceBlock | null {
 export function readSourceRow(element: Element): number | null {
   const line = Number(element.getAttribute(SOURCE_ROW_ATTRIBUTE));
   return Number.isSafeInteger(line) && line >= 1 ? line : null;
+}
+
+/** A rendered part's own source lines (a list item, an inner paragraph), or null when it carries none. */
+export function readSourcePart(element: Element): { start: number; end: number } | null {
+  const start = Number(element.getAttribute(SOURCE_PART_START_ATTRIBUTE));
+  const end = Number(element.getAttribute(SOURCE_PART_END_ATTRIBUTE));
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 1 && end >= start ? { start, end } : null;
 }
 
 /** Lines `start`..`end` as one anchor, cut on a line boundary to fit. */
@@ -301,7 +323,26 @@ export function blockForLine<T extends Pick<SourceBlock, "start" | "end">>(
   return next ?? blocks.at(-1) ?? null;
 }
 
-type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
+type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner" | "part">;
+
+/**
+ * The innermost part of `block` holding all of lines `start`..`end` (the
+ * smallest; a nested item is smaller than the item holding it), or null.
+ */
+export function innermostPart<T extends Section>(
+  blocks: readonly T[],
+  block: Pick<SourceBlock, "start" | "end">,
+  start: number,
+  end: number,
+): T | null {
+  let found: T | null = null;
+  for (const entry of blocks) {
+    if (!entry.part || entry.start < block.start || entry.end > block.end) continue;
+    if (entry.start > start || entry.end < end) continue;
+    if (!found || entry.end - entry.start < found.end - found.start) found = entry;
+  }
+  return found;
+}
 
 /**
  * The section a comment on these lines shows on now: the table row its first
@@ -309,7 +350,10 @@ type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
  * from a header row down are that table's: a table inside a quote or a list
  * while they stay within it, else (and for a table that is a whole block)
  * the block, so a table comment stays the table's when rows are added under
- * it and a comment on a whole quote stays the quote's.
+ * it and a comment on a whole quote stays the quote's. Otherwise the
+ * innermost part of that block holding all of its lines (a list item, an
+ * inner paragraph), else the block: a comment on a whole list stays the
+ * list's.
  */
 export function threadHome<T extends Section>(
   blocks: readonly T[],
@@ -324,7 +368,8 @@ export function threadHome<T extends Section>(
     const table = blocks.find((block) => block.inner && block.start === location.startLine && location.endLine <= block.end);
     if (table) return table;
   }
-  return blockForLine(blocks.filter((block) => !block.row && !block.inner), location.startLine);
+  const block = blockForLine(blocks.filter((entry) => !entry.row && !entry.inner && !entry.part), location.startLine);
+  return block ? innermostPart(blocks, block, location.startLine, location.endLine) ?? block : null;
 }
 
 /**
@@ -343,7 +388,8 @@ export function threadInBlock(
   if (block.row) return Boolean(home.row) && home.start >= block.start && home.start <= block.end;
   const same = home.start === block.start && home.end === block.end;
   if (block.inner) return Boolean(home.inner) && same;
-  return !home.row && !home.inner && same;
+  if (block.part) return Boolean(home.part) && same;
+  return !home.row && !home.inner && !home.part && same;
 }
 
 export function lineLabel(start: number, end: number): string {

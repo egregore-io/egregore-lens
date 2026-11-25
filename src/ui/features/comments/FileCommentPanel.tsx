@@ -196,7 +196,7 @@ export function FileCommentPanel({
   // A draft, a recipient choice and an open composer belong to the placement
   // itself: its identity when it has one (rendered view), else its section,
   // its own lines and words.
-  const section = block.row ? "row:" : block.inner ? "table:" : "";
+  const section = block.row ? "row:" : block.inner ? "table:" : block.part ? "part:" : "";
   const ownLines = placement.startLine !== block.start || placement.endLine !== block.end
     ? `@${placement.startLine}-${placement.endLine}`
     : "";

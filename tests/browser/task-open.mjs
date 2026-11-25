@@ -82,10 +82,11 @@ function measure() {
   const name = (node) => `${node.tagName.toLowerCase()}.${String(node.className.baseVal ?? node.className).split(" ")[0]}`;
   const box = owner.getBoundingClientRect();
   const edge = panel.getBoundingClientRect();
-  // A part scrolled or clipped by a box of its own (the board's sideways scroller) is judged against that box.
+  // A part scrolled or clipped by a box of its own (the board's sideways scroller, a one-line
+  // update's ellipsis holding a reference chip) is judged against that box: it shows nowhere else.
   const scroller = (node) => {
     for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-      if (/(auto|scroll)/.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth + 1) return parent;
+      if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth + 1) return parent;
     }
     return null;
   };

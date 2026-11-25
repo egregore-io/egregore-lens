@@ -200,7 +200,7 @@ export function ActionBoardProjectIntegrationView({
         allItems={projectItems}
         scope={projectId}
         openId={openId}
-        rowCap={mode === "summary" ? 3 : undefined}
+        rowCap={mode === "summary" ? 5 : undefined}
         onOpen={(id, target, from) => void openTicket(id, target, from)}
         onMove={move}
       />

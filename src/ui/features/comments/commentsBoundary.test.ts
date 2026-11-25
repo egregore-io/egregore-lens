@@ -53,6 +53,9 @@ describe("core comments boundary", () => {
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
       "useDecisionNoteSender",
+      // The Action Board list's talk column and Needs you (Earl 2026-11-25): read-only summaries and seen state.
+      "useTaskDiscussionSummaryMap",
+      "useTaskDiscussionUnread",
       "type CommentRange",
       "type CommentSubjectInput",
       "type CommentThreadsProps",

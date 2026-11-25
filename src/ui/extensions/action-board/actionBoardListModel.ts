@@ -5,7 +5,12 @@
 // a ticket in a column of the waiting kind (the board's Blocked column);
 // time in status is the store's `statusChangedAt`.
 import type { ActionTrack } from "@/runtime/types/projects";
-import type { TaskDiscussionSummary } from "@/ports/comments/CommentsPort";
+/** What the list reads of a task's discussion summary (C39), structurally: the board never imports the comments port. */
+export type TaskDiscussionSummaryLike = {
+  count: number;
+  state?: string;
+  latest: { id: string; preview: string; author: unknown } | null;
+};
 import { statusColumns } from "./BoardColumnsViewport";
 import { columnsFor, itemKind, type ActionColumnKind } from "./actionBoardColumns";
 import {
@@ -45,7 +50,7 @@ export type DiscussionState = {
   from: string | null;
 };
 
-export function discussionState(summary: TaskDiscussionSummary | null | undefined): DiscussionState | null {
+export function discussionState(summary: TaskDiscussionSummaryLike | null | undefined): DiscussionState | null {
   if (!summary || !summary.count) return null;
   const open = summary.state !== "closed";
   const author = summary.latest?.author as { kind?: string; label?: string } | undefined;

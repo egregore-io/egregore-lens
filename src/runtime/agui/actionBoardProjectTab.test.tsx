@@ -109,7 +109,8 @@ function Tab({ projectId = "p1", projectName = "Project One", openItemId }: { pr
 
 const tab = () => within(screen.getByTestId("project-tab"));
 const rowTitles = (root: HTMLElement) =>
-  Array.from(root.querySelectorAll(".lens-board-triage-title")).map((node) => node.textContent);
+  // The redrawn list's rows (Earl 2026-11-25).
+  Array.from(root.querySelectorAll(".lens-abl-tt")).map((node) => node.textContent);
 
 async function flush() {
   await act(async () => {
@@ -187,7 +188,10 @@ describe("Action Board in a project tab", () => {
     expect(navigateTo).not.toHaveBeenCalled();
   });
 
-  it("opens the task detail inline in the tab, bound to the tab's own selection", async () => {
+  // Adapted (Earl 2026-11-25): a click opens the ticket in the right rail
+  // (here, with no workbench layout, the pop-up: the same ticket component);
+  // the row stays a row, outlined; nothing expands in place.
+  it("opens a clicked ticket outside the list, bound to its own selection, the row outlined", async () => {
     render(
       <Bridge>
         <Tab />
@@ -195,27 +199,24 @@ describe("Action Board in a project tab", () => {
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
     fireEvent.click(tab().getByText("Wire it"));
-    const detail = await tab().findByRole("region", { name: "Wire it" });
-    const row = tab().getByRole("button", { name: "Close Wire it" });
-    expect(row.nextElementSibling).toBe(detail);
-    expect(tab().getAllByRole("button", { name: "Copy task alias T-1" })).toHaveLength(1);
-    expect(row.getAttribute("aria-controls")).toBe(detail.id);
-    expect(detail.querySelector("h2")).toBeNull();
-    expect(row.closest(".u-scroll-y")).toBeNull();
-    expect(tab().queryByRole("textbox", { name: "Title" })).toBeNull();
+    const popup = await screen.findByRole("dialog");
+    const row = tab().getByRole("button", { name: /^Open (T-1 )?Wire it$/ });
+    expect(row.getAttribute("data-selected")).toBe("true");
+    expect(tab().queryByRole("region", { name: "Wire it" })).toBeNull();
+    expect(within(popup).getByRole("heading", { name: "Wire it" })).toBeTruthy();
     expect(openSurface).not.toHaveBeenCalled();
     expect(navigateTo).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBeNull();
 
     // Saving goes through the same store writer.
-    fireEvent.click(tab().getByRole("button", { name: "Edit" }));
-    fireEvent.click(tab().getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
-    fireEvent.change(tab().getByLabelText("Title"), { target: { value: "Wire it well" } });
-    fireEvent.click(tab().getByRole("button", { name: "Save" }));
+    fireEvent.click(within(popup).getByRole("button", { name: "Edit" }));
+    fireEvent.click(within(popup).getByRole("button", { name: "More fields" }));
+    fireEvent.change(within(popup).getByLabelText("Title"), { target: { value: "Wire it well" } });
+    fireEvent.click(within(popup).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { title: "Wire it well" } }));
 
-    fireEvent.click(await tab().findByRole("button", { name: "Close Wire it well" }));
-    expect(tab().queryByRole("region", { name: "Wire it well" })).toBeNull();
+    fireEvent.click(within(popup).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("never shares selection with the global board or its detail, either way", async () => {
@@ -231,7 +232,8 @@ describe("Action Board in a project tab", () => {
     // The tab does not adopt the global selection.
     expect(tab().queryByRole("button", { name: "Close action detail" })).toBeNull();
     fireEvent.click(tab().getByText("Wire it"));
-    await waitFor(() => expect(tab().getByRole("region", { name: "Wire it" })).toBeTruthy());
+    const opened = tab().getByRole("button", { name: /^Open (T-1 )?Wire it$/ });
+    await waitFor(() => expect(opened.getAttribute("data-selected")).toBe("true"));
     // The global key and the global detail still hold the global selection.
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBe("a2");
     const globalDetail = within(screen.getByTestId("global-detail"));
@@ -240,7 +242,7 @@ describe("Action Board in a project tab", () => {
     const globalBoard = within(screen.getByTestId("global-board"));
     fireEvent.click(globalBoard.getByText("Other project"));
     await waitFor(() => expect(globalDetail.getByRole("heading", { name: "Other project" })).toBeTruthy());
-    expect(tab().getByRole("region", { name: "Wire it" })).toBeTruthy();
+    expect(opened.getAttribute("data-selected")).toBe("true");
     // Nothing new is stored for the tab: the global state stays byte-compatible.
     expect(Object.keys(window.localStorage).filter((key) => /project-tab|:p1/.test(key))).toEqual([]);
   });
@@ -254,12 +256,10 @@ describe("Action Board in a project tab", () => {
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
     fireEvent.click(tab().getByRole("button", { name: "Board" }));
     fireEvent.click(tab().getByText("Wire it"));
-    const detail = await tab().findByRole("region", { name: "Wire it" });
-    const card = within(detail.closest("article")!);
-    expect(card.getAllByRole("button", { name: "Copy task alias T-1" })).toHaveLength(1);
-    expect(card.getAllByRole("button", { name: /^Change status/ })).toHaveLength(1);
-    expect(card.getByRole("button", { name: "Change status of Wire it: Todo" })).toBeTruthy();
-    expect(detail.closest(".lens-board-kanban-col")?.contains(tab().getByRole("button", { name: "Close Wire it" }))).toBe(true);
+    // The card stays a card, outlined: nothing unfolds in its column.
+    const card = tab().getByRole("button", { name: /^Open (T-1 )?Wire it$/ });
+    await waitFor(() => expect(card.getAttribute("data-selected")).toBe("true"));
+    expect(card.closest(".lens-board-kanban-col")?.querySelector(".lens-task-open")).toBeNull();
     view.rerender(
       <Bridge>
         <Tab projectId="p2" projectName="Project Two" />

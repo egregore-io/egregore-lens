@@ -83,3 +83,49 @@ def test_short_diff_is_bounded_and_counts_lines():
     big = short_diff([], [f"line {n}" for n in range(1000)], max_lines=20)
     assert big.added == 1000 and big.truncated
     assert len(big.text.splitlines()) <= 21
+
+
+# Highlights: a comment on selected words stores them as its quote. When its
+# lines no longer read as they did, the words themselves are looked for (as
+# the reader shows them: Markdown marks and whitespace set aside), so a later
+# edit around them never reports a comment drifted while its words are there.
+
+SECTION = [
+    "**Q1. After-receipt notes (read receipts, emoji reactions and the like).**",
+    "Today a hook can add a note to a message after it arrives.",
+    "Question: keep saving it in both, or only in the Gateway?",
+    "- a. Only the Gateway (recommended).",
+    "- b. Keep both.",
+]
+
+
+def test_highlighted_words_are_found_after_their_section_is_rewritten_around_them():
+    old = ["## 10. Questions", "", *SECTION, "", "**Q2. Next.**"]
+    new = ["## 10. Questions", "", "Rewritten opening.", "Another new line.", SECTION[2],
+           "", "> **Earl (answer: a).** Only the Gateway, and keep reactions.", "", "**Q2. Next.**"]
+    anchor = "\n".join(SECTION)
+    assert relocate(anchor, 3, 7, old, new) == Placement(3, 7, "drifted")
+    assert relocate(anchor, 3, 7, old, new, quote="keep saving it in both") == Placement(5, 5, "placed")
+
+
+def test_highlighted_words_are_found_through_markup_and_across_lines():
+    new = ["- Hook scripts are not safe to repeat. `after_receipt` is already",
+           "  documented as **at-least-once**; the custom script is not."]
+    assert relocate("gone", 1, 1, None, new, quote="after_receipt is already") == Placement(1, 1, "placed")
+    assert relocate("gone", 1, 1, None, new, quote="is already\ndocumented as at-least-once") == Placement(1, 2, "placed")
+    # Quoted from the source view, marks and list marker included.
+    assert relocate("gone", 1, 1, None, new, quote="- Hook scripts are") == Placement(1, 1, "placed")
+
+
+def test_repeated_highlighted_words_go_to_the_copy_nearest_their_old_place():
+    new = ["We ship it.", "x", "y", "Then we ship it again.", "z"]
+    assert relocate("gone", 4, 4, None, new, quote="ship it") == Placement(4, 4, "placed")
+    assert relocate("gone", 1, 1, None, new, quote="ship it") == Placement(1, 1, "placed")
+
+
+def test_highlighted_words_that_are_gone_still_drift_and_an_intact_anchor_still_wins():
+    old = ["Intro.", "", *SECTION]
+    new = ["Intro.", "", "Nothing left of it."]
+    assert relocate("\n".join(SECTION), 3, 7, old, new, quote="keep saving it in both").state == "drifted"
+    moved = ["New top.", *old]
+    assert relocate(SECTION[1], 4, 4, old, moved, quote="Gateway") == Placement(5, 5, "placed")

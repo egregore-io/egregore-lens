@@ -279,6 +279,39 @@ def test_a_rewrite_that_keeps_most_words_is_found_and_linked_as_edited(doc):
     assert (anchor.start_line, anchor.state, anchor.change_ref) == (3, "edited", change.ref)
 
 
+QUESTIONS_DOC = """# Questions
+
+**Q1. After-receipt notes.**
+Today a hook can add a note to a message after it arrives.
+Question: keep saving it in both, or only in the Gateway?
+- a. Only the Gateway (recommended).
+- b. Keep both.
+
+**Q2. Next.**
+"""
+
+
+def test_a_highlight_follows_its_words_when_its_section_is_edited_around_them(doc):
+    """Earl, 2026-11-25: a comment on selected words showed drifted after the
+    file was edited although its words were still there. Its quote finds
+    them: placed on their line, not drifted, and no change linked."""
+    write(doc, QUESTIONS_DOC, 6_000_000_000)
+    section = "\n".join(QUESTIONS_DOC.split("\n")[2:7])
+    words = open_file_thread(file_subject(doc, 3, 7, section, "paragraph", quote="keep saving it in both"))
+    whole = open_file_thread(file_subject(doc, 3, 7, section, "paragraph"))
+    assert observe(doc).changed is False
+    answered = QUESTIONS_DOC.replace(
+        "Today a hook can add a note to a message after it arrives.\n",
+        "Today a hook adds notes, and both stores keep them.\n",
+    ).replace("- b. Keep both.\n", "- b. Keep both.\n\n> **Earl (answer: a).** Only the Gateway.\n")
+    write(doc, answered, 7_000_000_000)
+    assert observe(doc).change is not None
+    placed = anchor_of(doc, words.id)
+    assert (placed.start_line, placed.end_line, placed.state, placed.change_ref) == (5, 5, "placed", None)
+    # A comment on the whole section, with no words of its own, is found as edited.
+    assert anchor_of(doc, whole.id).state == "edited"
+
+
 ROWS_DOC = """# Release plan
 
 | Step | Owner |

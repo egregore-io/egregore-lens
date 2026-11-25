@@ -2821,6 +2821,12 @@
     display: none;
   }
 
+  /* The description keeps its own reading measure inside the text column
+     (the same measure the description sets for itself as a direct child). */
+  .lens-task-open:not([data-editing="form"]) .lens-task-col-text > :is(.lens-task-text, .lens-task-cut-wrap) {
+    max-inline-size: min(46rem, 58ch);
+  }
+
   @container task-row (width >= 62rem) {
     .lens-task-open:not([data-editing="form"]) > .u-stack > .lens-board-detail-body > .lens-task-read > .lens-task-cols[data-wide]:has(> .lens-task-col-side) {
       max-inline-size: calc(46rem + 30rem + var(--lens-space-6));

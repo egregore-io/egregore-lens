@@ -484,7 +484,10 @@ describe("ProjectsDashboardSurface navigation", () => {
 
   // A decision reference (D-3 clicked in a chat or a document) opens this
   // project's Decisions tab and lands on that decision (Earl 2026-11-25).
-  it("a decision reference opens the Decisions tab and lands on that decision", async () => {
+  // Under StrictMode React runs mount effects twice (the tab reset runs again
+  // after the landing); found by hand in the review copy, opening the page from
+  // a channel landed on Overview.
+  it.each([["once", false], ["when mount effects run twice (StrictMode)", true]] as const)("a decision reference opens the Decisions tab and lands on that decision, %s", async (_label, strict) => {
     mockGetProject.mockResolvedValue({
       project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
       resources: [],
@@ -517,7 +520,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     try {
       const params = { projectId: "project-1", tab: "decisions", decision: "d1", decisionRef: "D-3", landing: 1 };
       const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
-      render(
+      const surface = (
         <Surface
           contract={{
             actions: { updateParams: mockUpdateParams },
@@ -532,8 +535,9 @@ describe("ProjectsDashboardSurface navigation", () => {
           extension={{ id: "lens.projects" } as any}
           pane={{ params } as any}
           updateParams={mockUpdateParams}
-        />,
+        />
       );
+      render(strict ? <React.StrictMode>{surface}</React.StrictMode> : surface);
       await waitFor(() => expect(screen.getByRole("tab", { name: "Decisions, 1 open" }).getAttribute("aria-selected")).toBe("true"));
       const card = await screen.findByRole("article", { name: "D-3 Ship the rail fix?" });
       await waitFor(() => expect(card.getAttribute("data-reference-landed")).toBe("true"));

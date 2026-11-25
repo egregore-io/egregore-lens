@@ -237,4 +237,18 @@
 
   /* ---------- the cue: the travelling outline ---------- */
   .lens-ticket-cue { position: fixed; z-index: 70; pointer-events: none; box-sizing: border-box; border: 1.5px solid var(--lens-text-primary); border-radius: var(--lens-radius-md); }
+
+  /* ---------- the tab's header at narrow widths (mock-up 07) ---------- */
+  .lens-board-project-view-toolbar { container: abtb / inline-size; }
+  .lens-board-project-view-toolbar .lens-board-header-count { white-space: nowrap; font-family: var(--lens-font-mono); }
+  .lens-board-project-view-toolbar .lens-board-header-title { flex: 0 1 auto; min-inline-size: 3.5rem; }
+  @container abtb (max-width: 759px) {
+    .lens-board-group-seg-label, .lens-board-group-btn[data-active="false"] > span { display: none; }
+    .lens-board-group-btn[data-active="false"] { padding: 0 6px; }
+    .lens-board-project-view-toolbar .lens-board-view-btn { font-size: 0; gap: 0; }
+    .lens-board-project-view-toolbar .lens-board-header-count { display: none; }
+  }
+  @container abtb (max-width: 479px) {
+    .lens-board-group-seg { display: none; }
+  }
 }

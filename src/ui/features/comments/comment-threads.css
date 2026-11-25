@@ -935,12 +935,16 @@
     min-width: 0;
   }
 
+  /* Wraps in a narrow card: the actions (Close, the new-discussion and
+     Reopen controls, which a closed subject disables with a hover reason)
+     move to the next line instead of past the card's edge. */
   .lens-comments-card-head {
     display: flex;
+    flex-wrap: wrap;
     min-height: 1.5rem;
     min-width: 0;
     align-items: center;
-    gap: var(--lens-space-2);
+    gap: var(--lens-space-1) var(--lens-space-2);
   }
 
   .lens-comments-card-label {

@@ -23,6 +23,10 @@
 // - wide (1400 px List), the subtasks sit beside the text (direction B);
 //   at 630 px and less they follow it.
 //
+// Then the same story's ticket moved to Done, on the right rail's task tab at
+// 320, 360, 630 and 1400 px: its closed discussions, the disabled
+// new-discussion control and the closed-thread row stay inside the card.
+//
 // Then the same story with a Markdown description in the board's four-part
 // shape (bold labels, lists, code, a ticket and an unbreakable path in list
 // items, a ticket inside a code span) and with a long unformatted one: nothing
@@ -482,6 +486,67 @@ try {
           }
           await page.close();
         }
+      }
+    }
+
+    // A done ticket's closed discussions (the discussion lifecycle), as the
+    // right rail's task tab shows them: the Closed mark, the disabled
+    // new-discussion control with its hover reason and the closed-thread row
+    // wrap or shrink inside the card, never past it or the rail.
+    for (const width of [320, 360, 630, 1400]) {
+      const at = `closed discussion companion ${width}px`;
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      page.setDefaultTimeout(8_000);
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== ORIGIN) return route.abort();
+        try {
+          const body = await readFile(join(out, decodeURIComponent(url.pathname)));
+          return route.fulfill({ status: 200, body, contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+        } catch {
+          return route.fulfill({ status: 404, body: "" });
+        }
+      });
+      await page.goto(`${ORIGIN}/index.html?surface=companion&view=list&closed=1`);
+      try {
+        await page.locator(".lens-comments-card-thread[data-state=closed]").first().waitFor({ state: "visible" });
+        const seen = await page.evaluate(() => {
+          const card = document.querySelector(".lens-task-open");
+          const rail = card.closest("aside").getBoundingClientRect();
+          const box = card.getBoundingClientRect();
+          const name = (node) => `${node.tagName.toLowerCase()}.${String(node.className.baseVal ?? node.className).split(" ")[0]}`;
+          const past = [];
+          for (const node of card.querySelectorAll("*")) {
+            const rect = node.getBoundingClientRect();
+            if (!rect.width || !rect.height || getComputedStyle(node).position === "absolute") continue;
+            if (rect.right > box.right + 0.5 || rect.left < box.left - 0.5) past.push(`${name(node)} ${Math.round(rect.left)}-${Math.round(rect.right)} of ${Math.round(box.left)}-${Math.round(box.right)}`);
+          }
+          const blocked = card.querySelector(".lens-comments-card-head .lens-comments-blocked");
+          const others = card.querySelector(".lens-comments-card-others");
+          return {
+            past: past.slice(0, 5),
+            inRail: box.right <= rail.right + 0.5 && box.left >= rail.left - 0.5,
+            sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+            reason: blocked?.getAttribute("title") ?? null,
+            disabled: blocked?.querySelector("button")?.disabled ?? null,
+            replyFields: card.querySelectorAll(".lens-comments-card-thread textarea").length,
+            otherRow: others?.textContent.replace(/\s+/g, " ").trim() ?? null,
+          };
+        });
+        check(`${at}: nothing extends past the open card ${JSON.stringify(seen.past)}`, () => assert.deepEqual(seen.past, []));
+        check(`${at}: the card stays inside the rail`, () => assert.equal(seen.inRail, true));
+        check(`${at}: the page does not scroll sideways`, () => assert.equal(seen.sideways, false));
+        check(`${at}: a new discussion is refused with its reason (${seen.reason})`, () => {
+          assert.equal(seen.disabled, true);
+          assert.match(seen.reason ?? "", /is done: reopen it to start a discussion$/);
+        });
+        check(`${at}: a closed discussion has no reply field`, () => assert.equal(seen.replyFields, 0));
+        check(`${at}: the other discussion's row says closed (${seen.otherRow})`, () => assert.match(seen.otherRow ?? "", /closed/));
+        if (shot) await page.screenshot({ path: `${shot}/closed-companion-${width}.png`, fullPage: true });
+      } catch (error) {
+        check(`${at}: renders`, () => { throw error; });
+      } finally {
+        await page.close();
       }
     }
   } finally {

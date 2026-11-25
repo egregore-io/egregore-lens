@@ -773,7 +773,11 @@ export function LaneInbox({
         hidden={open}
         onMouseEnter={peekOn}
         onMouseLeave={peekOff}
-        onFocus={peekOn}
+        onFocus={(event) => {
+          // Focus given back by the panel closing is not a request to peek;
+          // a keyboard visit is.
+          if (event.currentTarget.matches(":focus-visible")) peekOn();
+        }}
         onBlur={peekOff}
         onClick={() => openPanel(counts.messages || !counts.notifications ? "message" : "notification")}
       >

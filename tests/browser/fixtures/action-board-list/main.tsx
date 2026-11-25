@@ -21,6 +21,7 @@ import {
 import { ActionBoardProjectIntegrationView } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
+import { projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
 
 declare global {
   interface Window {
@@ -122,6 +123,7 @@ const backend = createFakeActionItemsBackend();
 backend.install();
 for (const item of items) backend.table.set(item.id, item);
 installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+if (query.get("view") === "board") projectTabBoardScope(PROJECT).writeParams({ view: "kanban" });
 
 function Page() {
   if (surface === "tab") {

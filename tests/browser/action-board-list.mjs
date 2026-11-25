@@ -256,6 +256,33 @@ try {
       await page.close();
     }
 
+    if (shots) {
+      // The Board card face, for the eye (the hand check compares it with mock-up screen 10).
+      for (const width of [890, 1400]) {
+        const page = await browser.newPage({ viewport: { width, height: 900 } });
+        await page.route("**/*", async (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== ORIGIN) return route.abort();
+          try {
+            return route.fulfill({ status: 200, body: await readFile(join(out, decodeURIComponent(url.pathname))), contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+          } catch {
+            return route.fulfill({ status: 404, body: "" });
+          }
+        });
+        await page.goto(`${ORIGIN}/index.html?surface=tab&view=board`);
+        await page.locator(".lens-abc").first().waitFor();
+        await page.locator(".lens-abc").nth(1).click({ position: { x: 20, y: 40 } });
+        await page.waitForTimeout(150);
+        await page.screenshot({ path: join(shots, `chromium-board-${width}.png`) });
+        // Ctrl+click: the pop-up over the board (v4 screen 18).
+        await page.locator(".lens-abc").nth(1).click({ position: { x: 20, y: 40 }, modifiers: ["Control"] });
+        await page.locator(".lens-ticket-popup").waitFor();
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: join(shots, `chromium-popup-${width}.png`) });
+        await page.close();
+      }
+    }
+
     for (const width of [360, 630]) {
       const page = await open(width, "widget");
       const state = await page.evaluate(() => ({

@@ -40,6 +40,7 @@ import {
   getActionBoardRouteState,
   normalizeActionItem,
   taskChildren,
+  storyProgress,
   taskPath,
   parseActionText,
   projectTracks,
@@ -402,30 +403,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   // OPENED, and goes through the dispatch: sent through that visit's create
   // door only while the intent stands, shown once the store accepted it; a
   // refusal rejects (the board says why) and leaves no row.
-  const createSubtask = useCallback(
-    (story: ActionItem, title: string, intent: BoardIntent): Promise<void> =>
-      dispatchBoardGesture(intent, () => {
-        const visit = gestureVisit(intent);
-        const now = Date.now();
-        const subtask = {
-          ...EMPTY_DRAFT,
-          id: `action-${now}`,
-          title: title.trim(),
-          parent_id: story.id,
-          egregoreProjectId: story.egregoreProjectId,
-          project: story.project,
-          status: "",
-          createdAt: now,
-          updatedAt: now,
-          metadata: {},
-        } as PersistedActionItem;
-        return createActionBoardItem(subtask, visit.door, visit).then(() => undefined);
-      }, {
-        // The story is resolved NOW against the field's opening intent: moved to another project since, or gone: refused.
-        currentScope: () => cachedItemScope(story.id),
-      }),
-    [],
-  );
+  const createSubtask = createStorySubtask;
 
   // The unresolved remainder of a capture that stopped part way (see
   // createAssistantItems), with the visit AND the board scope it belongs to:
@@ -970,6 +948,37 @@ export function ActionBoardDetailPanel({ selection, onClose, placement }: Detail
 }
 
 /**
+ * A subtask under a story: its story's project and board, starting where
+ * the store starts new tickets (no status: the store chooses); the story's
+ * detail stays as it is. It carries the intent taken when "Add subtask"
+ * OPENED, and goes through the dispatch: sent through that visit's create
+ * door only while the intent stands, shown once the store accepted it; a
+ * refusal rejects (the board says why) and leaves no row.
+ */
+export function createStorySubtask(story: ActionItem, title: string, intent: BoardIntent): Promise<void> {
+  return dispatchBoardGesture(intent, () => {
+    const visit = gestureVisit(intent);
+    const now = Date.now();
+    const subtask = {
+      ...EMPTY_DRAFT,
+      id: `action-${now}`,
+      title: title.trim(),
+      parent_id: story.id,
+      egregoreProjectId: story.egregoreProjectId,
+      project: story.project,
+      status: "",
+      createdAt: now,
+      updatedAt: now,
+      metadata: {},
+    } as PersistedActionItem;
+    return createActionBoardItem(subtask, visit.door, visit).then(() => undefined);
+  }, {
+    // The story is resolved NOW against the field's opening intent: moved to another project since, or gone: refused.
+    currentScope: () => cachedItemScope(story.id),
+  });
+}
+
+/**
  * The selection a card opened inside another card reads: always its own
  * ticket. It is never the board's selection (the outer card stays the open
  * task), so a write is ignored and a clear only folds it (its `onClose`).
@@ -1225,6 +1234,8 @@ function ActionBoardItemDetail({
     [ancestors, items, selectedId],
   );
   const path = useMemo(() => (selected && depth === 0 ? taskPath(items, selected) : []), [depth, items, selected]);
+  const story = path.at(-1);
+  const pathProgress = useMemo(() => (story ? storyProgress(taskChildren(items, story.id, NO_ANCESTORS)) : null), [items, story]);
 
   return (
     <ActionDetail
@@ -1252,6 +1263,9 @@ function ActionBoardItemDetail({
       }}
       changingOwner={changingOwner}
       onAssign={assign}
+      pathProgress={pathProgress}
+      // The board adds subtasks to stories only (one level is stored today).
+      onAddSubtask={selected && !selected.parent_id ? (title, intent) => createStorySubtask(selected, title, intent) : null}
       editing={editing}
       pendingSave={editor.saves.length > 0}
       changingStatus={changingStatus}

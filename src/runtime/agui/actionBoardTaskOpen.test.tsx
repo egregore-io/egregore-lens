@@ -381,3 +381,47 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     expect(within(open).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Details", "Planning", "Links", "More"]);
   });
 });
+
+describe("the rest of the design", () => {
+  it("adds a subtask from the quiet + at the end of the Subtasks head", async () => {
+    const region = await openInPanel(TITLE);
+    fireEvent.click(within(region).getByRole("button", { name: "Add subtask to T-1" }));
+    const field = within(region).getByRole("textbox", { name: "Subtask title" });
+    fireEvent.change(field, { target: { value: "Write the cursor file" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await flush();
+    const added = [...backend.table.values()].find((row) => row.title === "Write the cursor file");
+    expect(added?.parent_id).toBe("s");
+    expect(within(region).queryByRole("textbox", { name: "Subtask title" })).toBeNull();
+  });
+
+  it("offers no + on a subtask (the board stores one level)", async () => {
+    const region = await openInPanel(TITLE);
+    fireEvent.click(within(region).getByRole("button", { name: "Open Child one" }));
+    await flush();
+    const child = region.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    expect(within(child).queryByRole("button", { name: /^Add subtask/ })).toBeNull();
+  });
+
+  it("marks a closed story's row with its subtasks done out of total", async () => {
+    render(<Bridge><Panel /></Bridge>);
+    const row = await screen.findByRole("button", { name: `Open ${TITLE}` });
+    expect(within(row).getByRole("img", { name: "1 of 2 subtasks done" }).textContent).toBe("1/2");
+  });
+
+  it("draws the status as its ring on the meta line", async () => {
+    const region = await openInPanel(TITLE);
+    const chip = within(region).getByRole("button", { name: "Change status: Todo" });
+    expect(chip.querySelector("svg.lens-board-status-ring")).toBeTruthy();
+  });
+
+  it("on its own, shows the story first, with its subtasks done out of total", async () => {
+    globalActionBoardSelection.write("c1");
+    render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+    await flush();
+    const path = screen.getByRole("navigation", { name: "Parent tasks" });
+    expect(path.querySelector(".lens-task-path-progress")!.textContent).toBe("1/2");
+    const heading = screen.getByRole("heading", { name: "Child one" });
+    expect(path.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

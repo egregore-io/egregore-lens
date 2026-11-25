@@ -20,7 +20,7 @@ import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
-import { isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
+import { boardIntentCurrent, captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { authoredLineBreaks } from "./taskDescriptionText";
 
@@ -104,7 +104,7 @@ export function TaskMetaLine({
   return (
     <div className="lens-task-meta" role="group" aria-label="Task details">
       {showStatus ? (
-        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} />
+        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} ring />
       ) : null}
       {type ? (
         <span className="lens-task-chip" title={`Type: ${type.label}`}>
@@ -218,7 +218,12 @@ export function TaskCriteria({ text }: { text: string }) {
 }
 
 /** The tickets above a task that stands on its own, root first: each opens. */
-export function TaskPath({ path, onOpen }: { path: readonly ActionItem[]; onOpen: (item: ActionItem) => void }) {
+export function TaskPath({ path, onOpen, progress = null }: {
+  path: readonly ActionItem[];
+  onOpen: (item: ActionItem) => void;
+  /** The story's own subtasks done out of total, at the end of the line (the mock-up, screen 10). */
+  progress?: { done: number; total: number } | null;
+}) {
   if (!path.length) return null;
   return (
     <nav className="lens-task-path" aria-label="Parent tasks">
@@ -233,6 +238,12 @@ export function TaskPath({ path, onOpen }: { path: readonly ActionItem[]; onOpen
           </button>
         );
       })}
+      {progress ? (
+        <span className="lens-task-path-progress" title={`${progress.done} of ${progress.total} subtasks done`}>
+          <StatusRing status={progress.done === progress.total ? "done" : "todo"} />
+          {progress.done}/{progress.total}
+        </span>
+      ) : null}
     </nav>
   );
 }
@@ -256,10 +267,30 @@ export function TaskSubtasks({
   onOpenOwn: ((item: ActionItem) => void) | null;
   /** How many show before "Show N more" (four in a Board card). */
   shownCount?: number;
-  /** Add a subtask (the quiet + at the end of the head); absent where it cannot be added. */
-  onAdd?: (() => void) | null;
+  /**
+   * Add a subtask (the quiet + at the end of the head), with the intent taken
+   * when + was pressed (its visit, project and story); absent where the board
+   * cannot add one (a subtask of a subtask).
+   */
+  onAdd?: ((title: string, intent: BoardIntent) => Promise<void>) | null;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  // The field carries the intent taken when it OPENED; shown only while that visit stands.
+  const [addingWith, setAddingWith] = useState<BoardIntent | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const adding = Boolean(addingWith && boardIntentCurrent(addingWith) && addingWith.scope === (story.egregoreProjectId || ""));
+  const submit = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") setAddingWith(null);
+    if (event.key !== "Enter" || !onAdd || !addingWith) return;
+    const field = event.currentTarget;
+    const title = field.value.trim();
+    if (!title) return;
+    setAddError(null);
+    onAdd(title, addingWith).then(
+      () => setAddingWith(null),
+      (error: unknown) => setAddError(`Not added: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  };
   const [all, setAll] = useState(false);
   const [finished, setFinished] = useState(false);
   const progress = storyProgress(subtasks);
@@ -288,11 +319,20 @@ export function TaskSubtasks({
         <span className="lens-task-count">{progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}</span>
         {onAdd ? (
           <IconButton className="lens-task-icon lens-task-section-add" title="Add subtask" aria-label={`Add subtask to ${name}`}
-            size="icon-xs" variant="ghost" onClick={onAdd}>
+            size="icon-xs" variant="ghost"
+            onClick={() => {
+              setAddError(null);
+              setAddingWith(captureBoardIntent(story.egregoreProjectId || "", story.id));
+            }}>
             <Plus className="lens-board-rail-heading-glyph" />
           </IconButton>
         ) : null}
       </SectionHead>
+      {adding ? (
+        <Input autoFocus aria-label="Subtask title" placeholder="Subtask title" className="lens-task-subtask-field"
+          onKeyDown={submit} onBlur={() => { if (!addError) setAddingWith(null); }} />
+      ) : null}
+      {addError ? <p className="lens-board-detail-error" role="alert">{addError}</p> : null}
       <ul className="lens-task-subtasks" aria-label={`Subtasks of ${name}`}>
         {shown.map((item) => {
           const title = actionDisplayTitle(item);

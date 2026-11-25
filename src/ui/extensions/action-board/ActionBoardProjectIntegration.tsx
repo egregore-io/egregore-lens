@@ -33,6 +33,7 @@ import type { ProjectIntegrationHeaderControlsProps } from "@/ports";
 import {
   actionDisplayTitle,
   statusLabel,
+  taskChildren,
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
@@ -260,7 +261,7 @@ export function ActionBoardProjectIntegrationView({
                 {statusLabel(row.status)}
               </span>
             )}
-            <ActionItemMeta item={row} ownerLabelId={ownerId(row)} ageLabelId={ageId(row)} />
+            <ActionItemMeta item={row} ownerLabelId={ownerId(row)} ageLabelId={ageId(row)} subtasks={taskChildren(items, row.id)} />
           </button>
         </div>
         {expansion(row, "overview-row")}
@@ -360,6 +361,7 @@ export function ActionBoardProjectIntegrationView({
                       titleId={titleId(row)}
                       ownerLabelId={ownerId(row)}
                       ageLabelId={ageId(row)}
+                      subtasks={taskChildren(items, row.id)}
                       toggleProps={{
                         ...cardToggle(row),
                         "aria-describedby": describedBy(row, stageLabelId(stage)),

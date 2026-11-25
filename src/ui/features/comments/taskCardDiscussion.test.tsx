@@ -11,12 +11,9 @@ import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   addCommentRecipient,
-  admitComment,
   appendComment,
   listCommentRecipients,
   openCommentThread,
-  recordCommentReceipt,
-  removeCommentRecipient,
   type PersistedActionItem,
 } from "@/runtime/implementations/tauriDomains";
 import {
@@ -24,9 +21,8 @@ import {
   domainActionItemsRuntime,
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
+import type { CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
 
@@ -43,7 +39,6 @@ function agent(name: string, targetId = `a_${name}`, linkId = `link-${name}`, ex
 const TRISHA = agent("trisha");
 const BOB = agent("bob");
 const RAY = agent("ray");
-const SEVERAL = "Several agents are on this thread. Choose who this comment goes to.";
 
 function delivery(fields: Partial<CommentDelivery> = {}): CommentDelivery & { send: ReturnType<typeof vi.fn> } {
   const send = vi.fn(async (_target: CommentDeliveryTarget, _message: { text: string; key: string }) =>
@@ -71,29 +66,6 @@ function Bridge({ children }: { children?: ReactNode }) {
   return <>{children}</>;
 }
 
-function panel(host: CommentDelivery, port?: CommentsPort) {
-  return render(
-    <Bridge>
-      <CommentThreads subject={subject} delivery={host} presentation="discussion" marks {...(port ? { port } : {})} />
-    </Bridge>,
-  );
-}
-
-/** The open composer's send button, by what it visibly says. */
-async function sendButton(text: string) {
-  return waitFor(() => {
-    const composers = [...document.querySelectorAll<HTMLElement>(".lens-comments-composer")];
-    if (composers.length !== 1) throw new Error(`${composers.length} composers are open`);
-    const buttons = within(composers[0]!).getAllByRole("button");
-    const button = buttons.find((candidate) => candidate.textContent?.trim() === text);
-    if (!button) {
-      const read = buttons.map((candidate) => candidate.textContent?.trim()).filter(Boolean).join(" | ");
-      throw new Error(`the composer has no button reading "${text}" (it reads: ${read})`);
-    }
-    return button as HTMLButtonElement;
-  });
-}
-
 async function savedThread(body = "Is this gate right?") {
   const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
   await appendComment(thread.id, { kind: "note", body });
@@ -102,15 +74,6 @@ async function savedThread(body = "Is this gate right?") {
 
 async function reply(threadAlias: string, body: string) {
   fireEvent.change(await screen.findByRole("textbox", { name: `Comment on ${threadAlias}` }), { target: { value: body } });
-}
-
-async function checklist() {
-  fireEvent.click(await screen.findByRole("button", { name: /^Change recipient/ }));
-  return screen.findByRole("group", { name: "Send to" });
-}
-
-function closePopover() {
-  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 }
 
 async function members(threadId: string): Promise<string[]> {

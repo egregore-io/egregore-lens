@@ -2955,6 +2955,45 @@
     margin-inline-start: auto;
   }
 
+  /* A closed story's subtasks, one small mark in its row: done out of total. */
+  .lens-task-submark {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .lens-task-subtask-field {
+    min-width: 0;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-task-path-progress {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-inline-start: auto;
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* On its own: the story line sits above the title row. */
+  .lens-board-detail-header > .lens-task-path {
+    flex-wrap: nowrap;
+    margin-block-end: var(--lens-space-2);
+  }
+
+  .lens-board-detail-header > .lens-task-path > .lens-task-path-step {
+    min-width: 0;
+  }
+
   /* Under a row, the text column starts under the row's title: the gutter
      repeats the row's own columns (its caret or ring, and the ref column,
      which is sized in the mono face). */

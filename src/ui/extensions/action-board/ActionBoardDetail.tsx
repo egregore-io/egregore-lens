@@ -154,9 +154,12 @@ export function ActionDetail({
   changingOwner = false,
   onAssign,
   onAddSubtask = null,
+  pathProgress = null,
 }: {
   /** Add a subtask to this ticket (the + in its Subtasks head); absent where it cannot be added. */
-  onAddSubtask?: (() => void) | null;
+  onAddSubtask?: ((title: string, intent: BoardIntent) => Promise<void>) | null;
+  /** The story's subtasks done out of total, shown at the end of the path. */
+  pathProgress?: { done: number; total: number } | null;
   /** How many open cards this one is inside (0: it stands under its own row, card or heading). */
   depth?: number;
   /** The tickets above this one, root first. Shown only when it stands on its own with no row above it. */
@@ -265,6 +268,8 @@ export function ActionDetail({
     >
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
+          {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
+          {depth === 0 && showHeading && !form ? <TaskPath path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} /> : null}
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
             {showHeading && (
               <IconButton
@@ -696,7 +701,6 @@ export function ActionDetail({
           ) : null}
           {/* The read card stays mounted under the full form, so a reply being written is kept. */}
           <div className="lens-task-read" hidden={form}>
-              {depth === 0 && showHeading ? <TaskPath path={path} onOpen={(item) => onOpenTask?.(item)} /> : null}
               {inPlace && !showHeading ? (
                 <TaskTitleField value={draft.title} onChange={(title) => onChange({ title })} onSave={onSave} onCancel={onCancel} autoFocus />
               ) : null}

@@ -43,7 +43,7 @@ export type SessionBriefMemberRow = {
   name: string;
   handle?: string;
   role?: string;
-  presence: "online" | "offline" | "idle" | "running";
+  presence?: "online" | "offline" | "idle" | "running" | "unknown";
   detail?: string;
   avatarSeed: string;
   openBrief?: () => void;
@@ -54,13 +54,15 @@ export type SessionBriefContract = {
     name: string;
     avatar: SessionBriefAvatar;
     status: { state: SessionBriefStatusState; label: string };
-    model: {
+    model?: {
       id: string;
       options?: readonly string[];
       onSwitch?: (model: string) => Promise<void> | void;
     };
     project?: string;
     worktree?: string;
+    /** Optional lane-specific hero facts (e.g. Members on a channel brief). */
+    meta?: readonly { label: string; value: string; mono?: boolean }[];
     provenance: { id: "egregore" | string; logo: SessionBriefLogo; title: string };
   };
   /** Context numbers are OPTIONAL: a lane that cannot read real usage from
@@ -75,6 +77,8 @@ export type SessionBriefContract = {
     /** When the latest reply landed — the tray head's "40s ago" stamp. */
     latestAt?: number;
     latest: readonly SessionBriefArtifact[];
+    latestEmpty?: string;
+    earlierEmpty?: string;
     history: AsyncSource<readonly SessionBriefArtifactGroup[]>;
     search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
   };

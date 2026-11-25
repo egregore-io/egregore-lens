@@ -23,6 +23,7 @@ export type {
   SessionBriefDetailCard,
   SessionBriefDetailRow,
   SessionBriefLogo,
+  SessionBriefMemberRow,
   SessionBriefScaffold,
   SessionBriefSection,
   SessionBriefStatusState,

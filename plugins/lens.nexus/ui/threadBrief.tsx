@@ -3,84 +3,309 @@
 // everything here is a projection over gateway thread/history/member feeds —
 // traffic bars derive from real post timestamps; there is no unread feed, so
 // no unread pill renders (plan non-goal: never fabricate unread counts).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   SessionBrief,
   type SessionBriefArtifact,
   type SessionBriefContract,
+  type SessionBriefMemberRow,
 } from "@/ui/features/sessionBrief";
-import type { NexusMember, NexusThread } from "./model";
+import type { NexusMember, NexusStatus, NexusThread } from "./model";
 import { harnessKind, isLivePresence, memberIdentity } from "./model";
 import type { NexusUi } from "./runtime";
 import { useNexusSnapshot } from "./hooks";
 
+export const THREAD_BRIEF_HISTORY_LIMIT = 200;
+
 export type ThreadHistoryEntry = {
+  messageId?: string | null;
   from: string;
   when: number;
   summary: string | null;
   body: string;
 };
 
-export function ThreadBrief({ ui, name }: { ui: NexusUi; name: string }) {
+export type ThreadHistoryStatus =
+  | "loading"
+  | "ready"
+  | "stale"
+  | "error"
+  | "unavailable";
+
+type OwnedHistoryState = {
+  ownerKey: string;
+  status: "ready" | "stale" | "error";
+  entries: readonly ThreadHistoryEntry[];
+};
+
+function channelOwnerKey(
+  name: string,
+  status: NexusStatus | null,
+  capturedGatewayUrl?: string,
+): { ownerKey: string; expectedGatewayUrl?: string } | null {
+  if (!status?.connected) return null;
+  const currentGateway = status.gatewayUrl ?? undefined;
+  if (capturedGatewayUrl && currentGateway !== capturedGatewayUrl) {
+    return null;
+  }
+  const effectiveGateway = capturedGatewayUrl ?? currentGateway;
+  const principal = `${status.localOperatorName ?? ""}\0${status.writeAuthenticated ? "1" : "0"}`;
+  return {
+    ownerKey: `${effectiveGateway ?? ""}\0${principal}\0${name}`,
+    ...(effectiveGateway ? { expectedGatewayUrl: effectiveGateway } : {}),
+  };
+}
+
+export function ThreadBrief({
+  ui,
+  name,
+  gatewayUrl,
+}: {
+  ui: NexusUi;
+  name: string;
+  gatewayUrl?: string;
+}) {
   const snapshot = useNexusSnapshot(ui.store);
-  const thread =
-    snapshot.threads.find((candidate) => candidate.name === name) ?? null;
-  const [history, setHistory] = useState<readonly ThreadHistoryEntry[]>([]);
+  const owner = channelOwnerKey(name, snapshot.status, gatewayUrl);
+  const ownerKey = owner?.ownerKey ?? null;
+  const expectedGatewayUrl = owner?.expectedGatewayUrl;
+  const revision = ownerKey
+    ? (snapshot.conversationRevisions[`thread:${name}`] ?? 0)
+    : 0;
+  const [historyState, setHistoryState] = useState<OwnedHistoryState | null>(
+    null,
+  );
+  const ownerKeyRef = useRef<string | null>(ownerKey);
+  ownerKeyRef.current = ownerKey;
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
+    if (!snapshot.status) void ui.store.refresh();
+  }, [snapshot.status, ui.store]);
+
+  useEffect(() => {
+    if (!ownerKey) return;
     let cancelled = false;
-    void ui.store.threadHistory(name, 50).then((entries) => {
-      if (!cancelled) {
-        setHistory(
-          entries.map((entry) => ({
+    const capturedOwnerKey = ownerKey;
+    const seq = ++requestSeqRef.current;
+    const isCurrentOwner = () =>
+      !cancelled &&
+      requestSeqRef.current === seq &&
+      ownerKeyRef.current === capturedOwnerKey &&
+      channelOwnerKey(name, ui.store.getSnapshot().status, gatewayUrl)
+        ?.ownerKey === capturedOwnerKey;
+
+    const request = expectedGatewayUrl
+      ? ui.store.threadHistory(
+          name,
+          THREAD_BRIEF_HISTORY_LIMIT,
+          expectedGatewayUrl,
+        )
+      : ui.store.threadHistory(name, THREAD_BRIEF_HISTORY_LIMIT);
+
+    void request.then(
+      (entries) => {
+        if (!isCurrentOwner()) return;
+        setHistoryState({
+          ownerKey: capturedOwnerKey,
+          status: "ready",
+          entries: entries.map((entry) => ({
+            messageId: entry.messageId ?? null,
             from: entry.from,
             when: entry.when,
             summary: entry.summary,
             body: entry.body,
           })),
-        );
-      }
-    });
+        });
+      },
+      () => {
+        if (!isCurrentOwner()) return;
+        setHistoryState((prev) => {
+          if (
+            prev &&
+            prev.ownerKey === capturedOwnerKey &&
+            (prev.status === "ready" || prev.status === "stale")
+          ) {
+            return {
+              ownerKey: capturedOwnerKey,
+              status: "stale",
+              entries: prev.entries,
+            };
+          }
+          return {
+            ownerKey: capturedOwnerKey,
+            status: "error",
+            entries: [],
+          };
+        });
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [name, ui.store]);
+  }, [expectedGatewayUrl, gatewayUrl, name, ownerKey, revision, ui.store]);
 
-  const contract = useMemo(
-    () =>
-      buildThreadBriefContract({
-        thread: thread ?? { name, members: [], lastAt: null },
-        members: snapshot.members,
-        history,
-        openThread: () => ui.openConversation("thread", name),
-        openAgentBrief: (agentName) => ui.openAgentBrief(agentName),
-      }),
-    [history, name, snapshot.members, thread, ui],
+  // Synchronously isolate prior-owner state on channel rebind, gateway switch,
+  // disconnect, or login change — never render another owner's posts/search.
+  const activeHistory: {
+    status: ThreadHistoryStatus;
+    entries: readonly ThreadHistoryEntry[];
+  } = !ownerKey
+    ? { status: "unavailable", entries: [] }
+    : historyState && historyState.ownerKey === ownerKey
+      ? { status: historyState.status, entries: historyState.entries }
+      : { status: "loading", entries: [] };
+
+  const thread = ownerKey
+    ? (snapshot.threads.find((candidate) => candidate.name === name) ?? null)
+    : null;
+  const members = ownerKey ? snapshot.members : [];
+
+  const contract = useMemo(() => {
+    const isOwnerCurrent = () =>
+      Boolean(ownerKey) &&
+      ownerKeyRef.current === ownerKey &&
+      channelOwnerKey(name, ui.store.getSnapshot().status, gatewayUrl)
+        ?.ownerKey === ownerKey;
+    return buildThreadBriefContract({
+      thread: thread ?? { name, members: [], lastAt: null },
+      members,
+      history: activeHistory.entries,
+      historyStatus: activeHistory.status,
+      historyLimit: THREAD_BRIEF_HISTORY_LIMIT,
+      localOperatorName: ownerKey
+        ? (snapshot.status?.localOperatorName ?? null)
+        : null,
+      openThread: () => {
+        if (!isOwnerCurrent()) return;
+        ui.openConversation("thread", name);
+      },
+      openAgentBrief: (agentName) => {
+        if (!isOwnerCurrent()) return;
+        ui.openAgentBrief(agentName);
+      },
+    });
+  }, [
+    activeHistory.entries,
+    activeHistory.status,
+    gatewayUrl,
+    members,
+    name,
+    ownerKey,
+    snapshot.status?.localOperatorName,
+    thread,
+    ui,
+  ]);
+
+  return (
+    <SessionBrief
+      key={ownerKey ?? `unbound:${name}`}
+      contract={contract}
+      testId="nexus-thread-brief"
+    />
   );
-
-  return <SessionBrief contract={contract} testId="nexus-thread-brief" />;
 }
 
 export function buildThreadBriefContract({
   thread,
   members,
   history,
+  historyStatus = "ready",
+  historyLimit = THREAD_BRIEF_HISTORY_LIMIT,
+  localOperatorName = null,
   openThread,
   openAgentBrief,
 }: {
   thread: NexusThread;
   members: readonly NexusMember[];
   history: readonly ThreadHistoryEntry[];
+  historyStatus?: ThreadHistoryStatus;
+  historyLimit?: number;
+  localOperatorName?: string | null;
   openThread: () => void;
   openAgentBrief: (agentName: string) => void;
 }): SessionBriefContract {
-  const memberRows = thread.members
-    .map((name) => members.find((member) => member.name === name))
-    .filter((member): member is NexusMember => Boolean(member));
-  const latestEntries = history.slice(0, 4);
-  const latest = latestEntries.map((entry) => historyArtifact(entry, "latest"));
+  const memberNames = uniqueNames(thread.members);
+  const memberRows: SessionBriefMemberRow[] = memberNames.map((name) => {
+    const member = members.find((candidate) => candidate.name === name);
+    if (member) {
+      const isHuman =
+        member.kind === "human" || harnessKind(member.agent) === "human";
+      const presence: SessionBriefMemberRow["presence"] =
+        member.presence === "busy"
+          ? "running"
+          : isLivePresence(member.presence)
+            ? "online"
+            : member.presence === "offline"
+              ? "offline"
+              : member.presence === "idle"
+                ? "idle"
+                : "unknown";
+      return {
+        id: member.name,
+        name: member.name,
+        handle: isHuman ? "human" : harnessKind(member.agent),
+        role: member.role ?? undefined,
+        presence,
+        detail: member.currentWork ?? undefined,
+        avatarSeed: memberIdentity(member),
+        ...(isHuman ? {} : { openBrief: () => openAgentBrief(member.name) }),
+      };
+    }
+    // Membership proves membership only, never presence: localOperatorName
+    // identifies the human, and absence from the roster never proves offline.
+    const isLocalHuman = Boolean(
+      localOperatorName && name === localOperatorName,
+    );
+    return {
+      id: name,
+      name,
+      ...(isLocalHuman ? { handle: "human" } : {}),
+      presence: "unknown",
+      avatarSeed: name,
+    };
+  });
+
+  const hasVerifiedHistory =
+    historyStatus === "ready" || historyStatus === "stale";
+  // Gateway GET /threads/:name/history returns chronological (oldest-first)
+  // rows; sort newest-first with reverse-index tiebreaking so Latest, latestAt,
+  // Earlier, and search always surface the freshest posts first.
+  const orderedHistory = hasVerifiedHistory ? sortNewestFirst(history) : [];
+  const latestEntries = orderedHistory.slice(0, 4);
+  const latestSet = new Set(latestEntries);
+  const latest = latestEntries.map((entry, index) =>
+    historyArtifact(entry, "latest", index, openThread),
+  );
   const dayAgo = Date.now() - 86_400_000;
-  const recent = history.filter((entry) => entry.when >= dayAgo);
+  const recent = orderedHistory.filter((entry) => entry.when >= dayAgo);
+  const trafficCapped =
+    historyLimit > 0 &&
+    orderedHistory.length >= historyLimit &&
+    recent.length === orderedHistory.length;
+  const newestAt =
+    historyStatus === "unavailable"
+      ? null
+      : (orderedHistory[0]?.when ?? thread.lastAt ?? null);
+
+  const countLabel =
+    historyStatus === "loading"
+      ? "loading…"
+      : historyStatus === "error"
+        ? "history unavailable"
+        : historyStatus === "unavailable"
+          ? "disconnected"
+          : `${recent.length}${trafficCapped ? "+" : ""} msgs · 24h${
+              historyStatus === "stale" ? " · last known" : ""
+            }`;
+  const emptyStateCopy =
+    historyStatus === "loading"
+      ? "Loading posts…"
+      : historyStatus === "error"
+        ? "History unavailable."
+        : historyStatus === "unavailable"
+          ? "Disconnected."
+          : undefined;
 
   return {
     hero: {
@@ -92,17 +317,19 @@ export function buildThreadBriefContract({
       },
       status: {
         state:
-          thread.lastAt != null && Date.now() - thread.lastAt < 86_400_000
-            ? "online"
-            : "idle",
+          historyStatus === "unavailable"
+            ? "unknown"
+            : newestAt != null && Date.now() - newestAt < 86_400_000
+              ? "online"
+              : "idle",
         label:
-          thread.lastAt != null
-            ? `active · last post ${relTime(thread.lastAt)}`
-            : "idle",
+          historyStatus === "unavailable"
+            ? "disconnected"
+            : newestAt != null
+              ? `active · last post ${relTime(newestAt)}`
+              : "idle",
       },
-      model: { id: "thread" },
-      project: projectForThread(thread.name),
-      worktree: `${thread.members.length} members`,
+      meta: [{ label: "Members", value: String(memberNames.length) }],
       provenance: {
         id: "nexus-thread",
         logo: { kind: "text", value: "NX" },
@@ -112,70 +339,64 @@ export function buildThreadBriefContract({
     context: {
       kind: "traffic",
       label: "TRAFFIC",
-      bars: trafficBars(recent),
-      countLabel: `${recent.length} msgs · 24h`,
+      bars: hasVerifiedHistory ? trafficBars(recent) : [],
+      countLabel,
       // No unread feed exists on the gateway — no pill, no mark-read
       // (fabricating either violates the honesty rule).
     },
     drilldown: {
-      ...(history[0] ? { latestAt: history[0].when } : {}),
+      ...(orderedHistory[0] ? { latestAt: orderedHistory[0].when } : {}),
       latest,
+      ...(emptyStateCopy
+        ? { latestEmpty: emptyStateCopy, earlierEmpty: emptyStateCopy }
+        : {}),
       history: {
         initial:
-          history.length > 4
+          orderedHistory.length > 4
             ? [
                 {
                   id: "earlier",
                   label: "EARLIER",
-                  artifacts: history
+                  artifacts: orderedHistory
                     .slice(4, 20)
-                    .map((entry) => historyArtifact(entry, "earlier")),
+                    .map((entry, index) =>
+                      historyArtifact(entry, "earlier", index + 4, openThread),
+                    ),
                 },
               ]
             : [],
-        total: history.length,
+        total: hasVerifiedHistory ? orderedHistory.length : undefined,
       },
       search: async (query) => {
+        if (!hasVerifiedHistory) return [];
         const needle = query.trim().toLowerCase();
         if (!needle) return [];
-        return history
+        return orderedHistory
           .filter((entry) =>
             `${entry.from} ${entry.summary ?? ""} ${entry.body}`
               .toLowerCase()
               .includes(needle),
           )
-          .map((entry) =>
+          .map((entry, index) =>
             historyArtifact(
               entry,
-              latestEntries.includes(entry) ? "latest" : "earlier",
+              latestSet.has(entry) ? "latest" : "earlier",
+              index,
+              openThread,
             ),
           );
       },
     },
     tasks: { subagents: [], background: [] },
     members: {
-      rows: memberRows.map((member) => ({
-        id: member.name,
-        name: member.name,
-        handle: harnessKind(member.agent),
-        role: member.role ?? undefined,
-        presence:
-          member.presence === "busy"
-            ? "running"
-            : isLivePresence(member.presence)
-              ? "online"
-              : "offline",
-        detail: member.currentWork ?? undefined,
-        avatarSeed: memberIdentity(member),
-        openBrief: () => openAgentBrief(member.name),
-      })),
+      rows: memberRows,
     },
     session: [
       {
         kind: "chips",
         id: "members",
         label: "Members",
-        items: thread.members.map((name) => ({ name, on: true })),
+        items: memberNames.map((name) => ({ name, on: true })),
       },
     ],
     details: [
@@ -184,10 +405,10 @@ export function buildThreadBriefContract({
         title: "Thread",
         rows: [
           { label: "Name", value: `#${thread.name}`, mono: true },
-          { label: "Members", value: thread.members.length },
+          { label: "Members", value: memberNames.length },
           {
             label: "Last post",
-            value: thread.lastAt != null ? relTime(thread.lastAt) : "—",
+            value: newestAt != null ? relTime(newestAt) : "—",
           },
         ],
         actions: [{ label: "Open", run: openThread }],
@@ -196,18 +417,40 @@ export function buildThreadBriefContract({
   };
 }
 
+function sortNewestFirst(
+  entries: readonly ThreadHistoryEntry[],
+): ThreadHistoryEntry[] {
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => right.entry.when - left.entry.when || right.index - left.index)
+    .map((item) => item.entry);
+}
+
+function uniqueNames(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
 function historyArtifact(
   entry: ThreadHistoryEntry,
   recency: SessionBriefArtifact["recency"],
+  index: number,
+  openThread: () => void,
 ): SessionBriefArtifact {
   return {
-    id: `${entry.when}:${entry.from}`,
+    id: entry.messageId || `${entry.when}:${entry.from}:${index}`,
     name: entry.from,
     kind: "post",
     recency,
     createdAt: entry.when,
     sub: entry.summary ?? entry.body,
-    actions: { primary: "view" },
+    actions: { primary: "view", view: openThread },
   };
 }
 
@@ -222,11 +465,6 @@ function trafficBars(
     buckets[11 - index] += 1;
   }
   return buckets;
-}
-
-function projectForThread(name: string): string {
-  const parts = name.split("-");
-  return parts.length > 1 ? parts.slice(0, -1).join("-") : "global";
 }
 
 function relTime(ms: number): string {

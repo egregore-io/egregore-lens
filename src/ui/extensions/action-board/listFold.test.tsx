@@ -90,4 +90,30 @@ describe("List view sections", () => {
     view.rerender(list("p1"));
     expect(screen.getByRole("button", { name: "Unfold Todo" })).toBeTruthy();
   });
+
+  it("starts Done folded, keeps the count, and remembers when the person unfolds it", () => {
+    const withDone = [...items, ticket("d", "done", "Shipped it")];
+    const done = (scope = "p1") => (
+      <TickTickActionList scope={scope} items={withDone} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} />
+    );
+    const first = render(done());
+    expect(screen.queryByText("Shipped it")).toBeNull();
+    const unfold = screen.getByRole("button", { name: "Unfold Done" });
+    expect(unfold.closest("header")!.textContent).toContain("1");
+    // Other sections are open as before.
+    expect(screen.getByText("First todo")).toBeTruthy();
+    fireEvent.click(unfold);
+    expect(screen.getByText("Shipped it")).toBeTruthy();
+    first.unmount();
+    render(done());
+    expect(screen.getByText("Shipped it")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Fold Done" })).toBeTruthy();
+  });
+
+  it("reads an older stored list of folded sections as folded", () => {
+    window.localStorage.setItem("lens.action-board.list-folded.v1", JSON.stringify({ p1: ["todo"] }));
+    render(list());
+    expect(screen.queryByText("First todo")).toBeNull();
+    expect(screen.getByRole("button", { name: "Unfold Todo" })).toBeTruthy();
+  });
 });

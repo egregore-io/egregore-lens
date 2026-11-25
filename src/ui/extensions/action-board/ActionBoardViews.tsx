@@ -159,19 +159,30 @@ function readAllFolded(): Record<string, unknown> {
   }
 }
 
-function readFoldedGroups(scope: string | null): ReadonlySet<string> {
+/**
+ * The person's own fold choices for a board: section -> folded or not. A
+ * section with no choice takes its default (Done sections start folded).
+ * An older stored list of folded sections reads as "folded" for each.
+ */
+function readFoldChoices(scope: string | null): ReadonlyMap<string, boolean> {
   const all = readAllFolded();
   const key = scope ?? "";
   const mine = Object.hasOwn(all, key) ? all[key] : null;
-  return new Set(Array.isArray(mine) ? mine.filter((entry): entry is string => typeof entry === "string") : []);
+  const choices = new Map<string, boolean>();
+  if (Array.isArray(mine)) {
+    for (const entry of mine) if (typeof entry === "string") choices.set(entry, true);
+  } else if (typeof mine === "object" && mine !== null) {
+    for (const [status, folded] of Object.entries(mine)) if (typeof folded === "boolean") choices.set(status, folded);
+  }
+  return choices;
 }
 
 /** A corrupt stored value is replaced by the first write, so the fold heals. */
-function writeFoldedGroups(scope: string | null, folded: ReadonlySet<string>): void {
+function writeFoldChoices(scope: string | null, choices: ReadonlyMap<string, boolean>): void {
   const all = readAllFolded();
   const key = scope ?? "";
-  if (folded.size === 0) delete all[key];
-  else all[key] = [...folded];
+  if (choices.size === 0) delete all[key];
+  else all[key] = Object.fromEntries(choices);
   try {
     window.localStorage.setItem(FOLDED_GROUPS_KEY, JSON.stringify(all));
   } catch {
@@ -224,19 +235,21 @@ export function TickTickActionList({
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
   // Which sections are folded, remembered per board in this browser only.
-  // Held with the board it belongs to: another board never shows it, not even
-  // for the render in which the board changes.
-  const [foldState, setFoldState] = useState<{ scope: string | null; set: ReadonlySet<string> }>(() => ({
+  // The person's choices, held with the board they belong to: another board
+  // never shows them, not even for the render in which the board changes.
+  const [foldState, setFoldState] = useState<{ scope: string | null; choices: ReadonlyMap<string, boolean> }>(() => ({
     scope,
-    set: readFoldedGroups(scope),
+    choices: readFoldChoices(scope),
   }));
-  const folded = foldState.scope === scope ? foldState.set : readFoldedGroups(scope);
+  const choices = foldState.scope === scope ? foldState.choices : readFoldChoices(scope);
+  // Done sections start folded: finished work is reference, not the list to work from.
+  const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
+  const isFolded = (status: string) => choices.get(status) ?? doneSections.has(status);
   const toggleFold = (status: string) => {
-    const next = new Set(folded);
-    if (next.has(status)) next.delete(status);
-    else next.add(status);
-    setFoldState({ scope, set: next });
-    writeFoldedGroups(scope, next);
+    const next = new Map(choices);
+    next.set(status, !isFolded(status));
+    setFoldState({ scope, choices: next });
+    writeFoldChoices(scope, next);
   };
   return (
     <div className="lens-board-triage">
@@ -255,14 +268,14 @@ export function TickTickActionList({
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
-            data-folded={folded.has(group.status) || undefined}
+            data-folded={isFolded(group.status) || undefined}
             onClick={() => toggleFold(group.status)}
           >
             <button
               type="button"
               className="lens-board-triage-fold"
-              aria-expanded={!folded.has(group.status)}
-              aria-label={`${folded.has(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
+              aria-expanded={!isFolded(group.status)}
+              aria-label={`${isFolded(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
               onClick={(event) => {
                 event.stopPropagation();
                 toggleFold(group.status);
@@ -271,7 +284,7 @@ export function TickTickActionList({
               <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
             </button>
           </SectionHeaderCount>
-          {folded.has(group.status) ? null : group.items.map((item) => (
+          {isFolded(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
               <div className="lens-board-triage-item">
                 <TriageRow

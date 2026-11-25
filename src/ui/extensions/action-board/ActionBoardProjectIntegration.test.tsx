@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   ActionBoardProjectIntegrationView,
@@ -247,6 +247,8 @@ describe("shared Action Board projections", () => {
       expect(within(column).getByText("Task " + status)).toBeTruthy();
     }
     view.rerender(<TickTickActionList {...tab} items={tasks} />);
+    // Done starts folded in the List view; open it to read its row.
+    for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
     for (const [status, label] of statuses) {
       const group = screen.getByText("Task " + status).closest("section")!;
       expect(within(group).getByText(label)).toBeTruthy();
@@ -266,6 +268,8 @@ describe("shared Action Board projections", () => {
     const view = render(<ActionBoardProjectIntegrationView {...project} items={tasks} />);
     expect(screen.getAllByRole("group").map((group) => document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent)).toEqual(labels);
     view.rerender(<TickTickActionList {...tab} items={tasks} />);
+    // Done starts folded in the List view; open it to read its row.
+    for (const fold of screen.queryAllByRole("button", { name: /^Unfold / })) fireEvent.click(fold);
     expect(Array.from(view.container.querySelectorAll(".lens-board-triage-head-label"), (node) => node.textContent)).toEqual(labels);
   });
 

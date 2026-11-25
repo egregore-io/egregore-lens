@@ -26,6 +26,9 @@ class DecisionDiscussionSummary(BaseModel):
     the sole thread), plus ``open_threads``: how many of its threads are open."""
 
     decision_id: str
+    #: The decision's ``D-<n>`` and question, or ``None`` once it is gone.
+    ref: str | None = None
+    title: str | None = None
     count: int
     open_threads: int
     state: Literal["open", "closed"]
@@ -35,3 +38,5 @@ class DecisionDiscussionSummary(BaseModel):
 
 class DecisionDiscussionSummaries(BaseModel):
     summaries: list[DecisionDiscussionSummary]
+    #: By project only: more discussed decisions than the read returns.
+    has_more: bool = False

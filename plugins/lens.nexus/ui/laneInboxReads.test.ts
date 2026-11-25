@@ -135,7 +135,8 @@ describe("lane inbox read state", () => {
     reads.resolveTimes("trisha", [...items, { id: "m_dated2", sender: "paul", thread: "Nexus" }]);
     await settle();
     const asked = backend.calls.filter(([command]) => command === "inbox_times").map(([, args]) => (args.items as Array<{ id: string }>).map((item) => item.id));
-    expect(asked).toEqual([["m_dated1", "m_undated"], ["m_dated2"]]);
+    // Newest first (the later item in the list is asked first).
+    expect(asked).toEqual([["m_undated", "m_dated1"], ["m_dated2"]]);
     expect(backend.calls.find(([command]) => command === "inbox_times")![1]).toMatchObject({ owner: "trisha", expectedGatewayUrl: A });
   });
 

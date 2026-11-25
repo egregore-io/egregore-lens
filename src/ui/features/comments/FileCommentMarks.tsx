@@ -740,9 +740,22 @@ export function FileCommentMarks({
       const selected = window.getSelection();
       if (!selected || selected.isCollapsed) setSelection(null);
     };
+    // A drag that began in the document may end anywhere (over the margin,
+    // the side pane): the selection is read wherever the button comes up.
+    const released = (event: PointerEvent) => {
+      const content = contentRef.current;
+      if (content && event.target instanceof Node && content.contains(event.target)) return; // the reader's own handler
+      const selected = window.getSelection();
+      const anchor = selected && !selected.isCollapsed ? selected.anchorNode : null;
+      if (content && anchor && content.contains(anchor)) window.setTimeout(readSelection, 0);
+    };
     document.addEventListener("selectionchange", collapse);
-    return () => document.removeEventListener("selectionchange", collapse);
-  }, []);
+    document.addEventListener("pointerup", released);
+    return () => {
+      document.removeEventListener("selectionchange", collapse);
+      document.removeEventListener("pointerup", released);
+    };
+  }, [readSelection]);
   const commentOnSelection = () => {
     if (!selection) return;
     if (selection.rows) {

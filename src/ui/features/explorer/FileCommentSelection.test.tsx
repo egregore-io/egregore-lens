@@ -186,6 +186,21 @@ describe("comments on selected words in the rendered reader", () => {
     expect(findTextRange(content, "Comment on the selected")).toBeNull();
   });
 
+  it("offers the Comment when the mouse is released outside the reader after selecting in it", async () => {
+    const onFocus = vi.fn();
+    const { container } = render(<Reader onFocus={onFocus} />);
+    await screen.findByRole("button", { name: "Comment on this paragraph (L7–9)" });
+    const start = textAt(container, "Today a hook");
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(start.node, start.offset + "Today a hook".length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.pointerUp(document.body);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on the selected words" }));
+    expect(placedOn(onFocus).placement).toMatchObject({ startLine: 8, endLine: 8, quote: "Today a hook" });
+  });
+
   it("keeps the whole section one click away", async () => {
     const onFocus = vi.fn();
     render(<Reader onFocus={onFocus} />);

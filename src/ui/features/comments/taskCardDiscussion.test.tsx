@@ -234,3 +234,17 @@ describe("the open recipient picker names each agent once (hand check 2026-11-25
     expect(host.send).not.toHaveBeenCalled();
   });
 });
+
+describe("a comment's inline code (hand check 2026-11-25)", () => {
+  it.each(["discussion", "card", "full"] as const)("%s: backticked text shows as code without its backticks, and references inside link", async (presentation) => {
+    await savedThread("Done: `T-1 r4 Research Scout` (`f483b093`) and `vte 0.11.1` in `Cargo.lock`, see T-1.");
+    render(<Bridge><CommentThreads subject={subject} delivery={delivery()} presentation={presentation} /></Bridge>);
+    if (presentation === "discussion") fireEvent.click(await screen.findByText(/Done:/, { selector: "summary *" }));
+    const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+    const text = entry.querySelector(".lens-comments-card-text, .lens-comments-body")!;
+    expect([...text.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["T-1 r4 Research Scout", "f483b093", "vte 0.11.1", "Cargo.lock"]);
+    expect(text.textContent).toBe("Done: T-1 r4 Research Scout (f483b093) and vte 0.11.1 in Cargo.lock, see T-1.");
+    expect([...text.querySelectorAll("button.lens-ref-link")].map((link) => link.textContent)).toEqual(["T-1", "T-1"]);
+    expect(text.querySelector("code button.lens-ref-link")?.textContent).toBe("T-1");
+  });
+});

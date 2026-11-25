@@ -317,6 +317,44 @@ try {
       await page.close();
     }
 
+    // The Board card's owner (hand check 2026-11-25: "p.", "no o..."): the whole name, or the
+    // avatar alone when there is no room for it; never a cut name.
+    for (const width of [1400, 1180, 1100, 1040, 980, 940, 890, 630]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== ORIGIN) return route.abort();
+        try {
+          return route.fulfill({ status: 200, body: await readFile(join(out, decodeURIComponent(url.pathname))), contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+        } catch {
+          return route.fulfill({ status: 404, body: "" });
+        }
+      });
+      await page.goto(`${ORIGIN}/index.html?surface=tab&view=board`);
+      await page.locator(".lens-abc").first().waitFor();
+      await page.waitForTimeout(200);
+      // Every card width from narrow to roomy, whatever this window's columns give.
+      const cardWidth = { 1400: 0, 1180: 180, 1100: 196, 1040: 204, 980: 212, 940: 224, 890: 240, 630: 280 }[width];
+      if (cardWidth) await page.addStyleTag({ content: `.lens-abc-wrap { inline-size: ${cardWidth}px !important; max-inline-size: ${cardWidth}px !important; }` });
+      await page.waitForTimeout(100);
+      const owners = await page.evaluate(() => {
+        let whole = 0, avatarOnly = 0;
+        const cut = [];
+        for (const owner of document.querySelectorAll(".lens-abc .lens-abl-own")) {
+          const name = owner.querySelector(".lens-abl-nm");
+          const box = owner.getBoundingClientRect();
+          const rect = name.getBoundingClientRect();
+          const shown = getComputedStyle(name).display !== "none" && rect.width > 0 && rect.top < box.bottom - 1 && rect.bottom > box.top + 1;
+          if (!shown) { avatarOnly += 1; continue; }
+          if (name.scrollWidth > name.clientWidth + 1 || rect.right > box.right + 0.5) cut.push(name.textContent);
+          else whole += 1;
+        }
+        return { whole, avatarOnly, cut: cut.slice(0, 5) };
+      });
+      check(`board ${width}: owners are a whole name or the avatar alone ${JSON.stringify(owners)}`, () => assert.deepEqual(owners.cut, []));
+      await page.close();
+    }
+
     if (shots) {
       // The Board card face, for the eye (the hand check compares it with mock-up screen 10).
       for (const width of [890, 1400]) {

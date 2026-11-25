@@ -42,7 +42,7 @@ const VERBS = ["never reaps finished child processes", "re-reads a long transcri
   "shows a reply's paragraphs in the wrong order", "holds a send while an observer stalls", "loses history on resume",
   "counts the backlog twice", "keeps its position in the commit", "writes events down first", "refills a gap from the harness transcript"];
 const TAILS = ["", "", " (found 2026-11-25)", ": admin-only routes reachable by an ordinary agent through a double slash", " and the stuck sends", " in the narrow pane"];
-const OWNERS = ["trisha", "neon", "peeta", "paul", "bob", "quill", "vega", "", "earl"];
+const OWNERS = ["trisha", "neon", "peeta", "paul", "helper-agent", "pm-agent", "vega", "", "earl"];
 const TYPES = ["type:bug", "type:feature", "type:chore", "type:improvement", ""];
 const PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
 
@@ -122,7 +122,15 @@ window.__expected = {
 const backend = createFakeActionItemsBackend();
 backend.install();
 for (const item of items) backend.table.set(item.id, item);
-installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+const comments = domainCommentsRuntime();
+installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments }));
+// Discussions on the open tickets (the talk column, and a crowded card foot).
+async function seedThreads() {
+  for (const item of items.filter((entry) => entry.status !== "done" && entry.status !== "cancelled").slice(0, 40)) {
+    const thread = await comments.openThread({ kind: "task", v: 1, taskId: item.id } as never);
+    await comments.append(thread.id, { kind: "note", body: `Checking ${item.ref}` } as never);
+  }
+}
 if (query.get("view") === "board") projectTabBoardScope(PROJECT).writeParams({ view: "kanban" });
 
 function Page() {
@@ -148,4 +156,6 @@ function Page() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Page />);
+void seedThreads().catch((error) => console.error("seed threads", error)).finally(() => {
+  createRoot(document.getElementById("root")!).render(<Page />);
+});

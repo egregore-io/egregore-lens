@@ -3,8 +3,9 @@ import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, RekindColumnPan
 import { StorySubtasks } from "./BoardStoryParts";
 import { backendRefusalText } from "./actionBoardStore";
 import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
+  ChevronDown,
   CalendarDays,
   Circle,
   ClipboardList,
@@ -143,6 +144,31 @@ function moveOrRefuse(
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
+// The List view's folded sections, per board, in this browser only: a
+// convenience, never needed for the list to draw (storage may be absent).
+const FOLDED_GROUPS_KEY = "lens.action-board.list-folded.v1";
+
+function readFoldedGroups(scope: string | null): ReadonlySet<string> {
+  try {
+    const all = JSON.parse(window.localStorage.getItem(FOLDED_GROUPS_KEY) ?? "{}") as Record<string, unknown>;
+    const mine = all[scope ?? ""];
+    return new Set(Array.isArray(mine) ? mine.filter((entry): entry is string => typeof entry === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeFoldedGroups(scope: string | null, folded: ReadonlySet<string>): void {
+  try {
+    const all = JSON.parse(window.localStorage.getItem(FOLDED_GROUPS_KEY) ?? "{}") as Record<string, unknown>;
+    if (folded.size === 0) delete all[scope ?? ""];
+    else all[scope ?? ""] = [...folded];
+    window.localStorage.setItem(FOLDED_GROUPS_KEY, JSON.stringify(all));
+  } catch {
+    // Not remembered; the fold still works for this view.
+  }
+}
+
 export function TickTickActionList({
   inline,
   compact = false,
@@ -187,6 +213,17 @@ export function TickTickActionList({
   const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
+  // Which sections are folded, remembered per board in this browser only.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => readFoldedGroups(scope));
+  useEffect(() => setFolded(readFoldedGroups(scope)), [scope]);
+  const toggleFold = (status: string) =>
+    setFolded((current) => {
+      const next = new Set(current);
+      if (next.has(status)) next.delete(status);
+      else next.add(status);
+      writeFoldedGroups(scope, next);
+      return next;
+    });
   return (
     <div className="lens-board-triage">
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
@@ -204,8 +241,23 @@ export function TickTickActionList({
             titleClassName="lens-board-triage-head-label"
             count={group.items.length}
             countClassName="lens-board-triage-head-count"
-          />
-          {group.items.map((item) => (
+            data-folded={folded.has(group.status) || undefined}
+            onClick={() => toggleFold(group.status)}
+          >
+            <button
+              type="button"
+              className="lens-board-triage-fold"
+              aria-expanded={!folded.has(group.status)}
+              aria-label={`${folded.has(group.status) ? "Unfold" : "Fold"} ${group.column?.name ?? group.label ?? statusLabel(group.status)}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                toggleFold(group.status);
+              }}
+            >
+              <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
+            </button>
+          </SectionHeaderCount>
+          {folded.has(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
               <div className="lens-board-triage-item">
                 <TriageRow

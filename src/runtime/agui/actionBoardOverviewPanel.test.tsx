@@ -12,7 +12,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { EMPTY_DRAFT, toDateKey } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
@@ -48,7 +47,6 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 
 const backend = createFakeActionItemsBackend();
 const GLOBAL_SELECTED = "lens:extension:action-board:selected";
-const PANEL_VIEW = "lens:extension:action-board:overview-panel:view:v1";
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();

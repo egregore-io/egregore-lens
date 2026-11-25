@@ -707,6 +707,15 @@
   min-height: 100%;
 }
 
+/* The failure reads as one group: what failed, why, and Try again. */
+.file-preview-main > .lens-empty-state.file-preview-error {
+  align-content: center;
+}
+
+.file-preview-retry {
+  margin-top: var(--lens-space-2);
+}
+
 .routed-preview-stub {
   display: grid;
   place-content: center;

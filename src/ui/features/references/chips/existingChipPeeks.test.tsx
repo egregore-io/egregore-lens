@@ -56,7 +56,7 @@ describe("existing chips peek on hover, keeping their own click", () => {
     const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } = await import("@/ui/design/primitives");
     render(
       <DropdownMenu>
-        <PeekFor person={{ name: "neon", role: "Owner of this task" }}>
+        <PeekFor person={{ name: "neon", role: "Owner of this task" }} anchor="inline">
           <DropdownMenuTrigger asChild>
             <button type="button">neon</button>
           </DropdownMenuTrigger>

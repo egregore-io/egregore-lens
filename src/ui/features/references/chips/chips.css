@@ -254,6 +254,12 @@ code .lens-refchip.is-withdrawn {
   opacity: 1;
 }
 
+/* In code, every state keeps the code look: no box, the mark tells the state. */
+code .lens-refchip.is-missing {
+  border: 0;
+  background: none;
+}
+
 code .lens-refchip--ticket {
   text-decoration-color: var(--lens-text-muted);
 }
@@ -298,6 +304,18 @@ code .lens-refchip .lens-refchip-avatar {
   display: inline-block;
   width: 11px;
   height: 11px;
+}
+
+/* A peek's anchor around a control that is itself a popup trigger. */
+.lens-peek-anchor[data-anchor="inline"] {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.lens-peek-anchor[data-anchor="block"] {
+  display: block;
+  min-width: 0;
 }
 
 /* ---- the peek: the inbox peek's shape and row grammar ---- */
@@ -559,9 +577,13 @@ code .lens-refchip .lens-refchip-avatar {
   color: var(--lens-good);
 }
 
-.lens-peek-answer > span {
+.lens-peek-answer > span:not(.lens-refchip) {
   flex: 1;
   min-width: 0;
+}
+
+.lens-peek-answer > .lens-refchip {
+  flex: none;
 }
 
 .lens-peek-answer[data-quiet="true"] {

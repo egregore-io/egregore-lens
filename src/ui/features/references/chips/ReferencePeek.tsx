@@ -74,12 +74,19 @@ export function ReferencePeek({
   actions,
   children,
   label,
+  anchor,
 }: {
   target: PeekTarget;
   actions: PeekActions;
   children: ReactElement;
   /** The peek's accessible name ("T-242 preview"). */
   label: string;
+  /**
+   * The element is itself another popup's trigger (a menu or context-menu
+   * button): the peek anchors on a wrapper around it, inline (a chip or
+   * button) or block (a full-width row), so both popups place correctly.
+   */
+  anchor?: "inline" | "block";
 }) {
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);
@@ -103,7 +110,7 @@ export function ReferencePeek({
     setOpen(false);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const own = (child.props as { onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void }).onKeyDown;
+    const own = anchor ? undefined : (child.props as { onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void }).onKeyDown;
     own?.(event);
     if (event.defaultPrevented) return;
     if (event.key === "Escape" && (open || pinned)) {
@@ -128,7 +135,11 @@ export function ReferencePeek({
       openDelay={PEEK_OPEN_DELAY_MS}
       closeDelay={PEEK_CLOSE_DELAY_MS}
     >
-      <HoverCardTrigger asChild>{cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}</HoverCardTrigger>
+      <HoverCardTrigger asChild>
+        {anchor ? (
+          <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
+        ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}
+      </HoverCardTrigger>
       <HoverCardContent
         className="lens-peek"
         side="top"

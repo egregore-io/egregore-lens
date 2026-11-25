@@ -257,6 +257,7 @@ export function PeekFor({
   person,
   channel,
   scope = null,
+  anchor,
   children,
 }: {
   ticket?: string;
@@ -267,13 +268,15 @@ export function PeekFor({
   /** A channel by name, read as a plugin's channel in `scope` (its latest messages). */
   channel?: string;
   scope?: ReferenceScope | null;
+  /** The element is another popup's trigger (a menu button, a context-menu row). */
+  anchor?: "inline" | "block";
   children: ReactElement;
 }) {
   const context = useOpenContext();
   if (ticket) {
     const reference: Reference = { kind: "ticket", text: ticket, value: ticket, alias: ticket };
     return (
-      <ReferencePeek target={{ kind: "ticket", alias: ticket }} actions={{ place: "Action Board", open: () => void openReference(reference, context), copy: ticket }} label={`${ticket} preview`}>
+      <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }} actions={{ place: "Action Board", open: () => void openReference(reference, context), copy: ticket }} label={`${ticket} preview`}>
         {children}
       </ReferencePeek>
     );
@@ -281,14 +284,14 @@ export function PeekFor({
   if (decision) {
     const reference: Reference = { kind: "decision", text: decision, value: decision, alias: decision };
     return (
-      <ReferencePeek target={{ kind: "decision", alias: decision }} actions={{ place: "Decisions", open: () => void openReference(reference, context), copy: decision }} label={`${decision} preview`}>
+      <ReferencePeek anchor={anchor} target={{ kind: "decision", alias: decision }} actions={{ place: "Decisions", open: () => void openReference(reference, context), copy: decision }} label={`${decision} preview`}>
         {children}
       </ReferencePeek>
     );
   }
   if (file) {
     return (
-      <ReferencePeek target={{ kind: "file", ...file }} actions={{ place: "Files", open: () => openFileInApp(file.path), copy: file.path }} label={`${file.path} preview`}>
+      <ReferencePeek anchor={anchor} target={{ kind: "file", ...file }} actions={{ place: "Files", open: () => openFileInApp(file.path), copy: file.path }} label={`${file.path} preview`}>
         {children}
       </ReferencePeek>
     );
@@ -298,6 +301,7 @@ export function PeekFor({
     if (!known) return children;
     return (
       <ReferencePeek
+          anchor={anchor}
         target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope }}
         actions={{ place: `&${channel}`, open: () => void openScopedReference(known.reference, known.entry, scope), copy: `&${channel}` }}
         label={`&${channel} preview`}
@@ -311,6 +315,7 @@ export function PeekFor({
     if (known) {
       return (
         <ReferencePeek
+          anchor={anchor}
           target={{ kind: "scoped", style: "agent", reference: known.reference, entry: known.entry, scope }}
           actions={{ place: `${person.name}’s lane`, open: () => void openScopedReference(known.reference, known.entry, scope), copy: `@${person.name}` }}
           label={`${person.name} preview`}
@@ -321,6 +326,7 @@ export function PeekFor({
     }
     return (
       <ReferencePeek
+          anchor={anchor}
         target={{ kind: "person", name: person.name, ...(person.role ? { role: person.role } : {}), projectId: person.projectId ?? null, scope }}
         actions={{ place: person.role ?? person.name, copy: person.name }}
         label={`${person.name} preview`}

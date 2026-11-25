@@ -23,6 +23,7 @@ import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationP
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
+import { useProjectReferenceScope } from "./useProjectReferenceScope";
 import {
   REFERENCE_LINK_LIMIT,
   codeSpanReferences,
@@ -112,6 +113,16 @@ const ScopeContext = createContext<ReferenceScopeValue | null>(null);
  * where its owner does not know the token, it is plain text.
  */
 export function ReferenceScope({ value, children }: { value: ReferenceScopeValue | null; children: ReactNode }) {
+  return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
+}
+
+/**
+ * A project's surface (a task's description): its references resolve
+ * against that project and its authorized runtime links (its Nexus agents
+ * and channels), read once while it is shown.
+ */
+export function ProjectReferenceScope({ projectId, children }: { projectId: string | null; children: ReactNode }) {
+  const value = useProjectReferenceScope(projectId);
   return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
 }
 

@@ -119,7 +119,7 @@ export function TaskMetaLine({
       {owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
         <DropdownMenu>
           {/* The owner menu keeps its click; hovering it peeks at the owner (Earl: every chip peeks). */}
-          <PeekFor {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+          <PeekFor anchor="inline" {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
             <DropdownMenuTrigger asChild>
               <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
                 title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>

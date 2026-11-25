@@ -18,6 +18,7 @@ import {
   useProjectCommentDelivery,
   type CommentSubjectInput,
   type ProjectMeta,
+  ProjectReferenceScope,
 } from "@/ui/extensions/host";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
@@ -733,7 +734,10 @@ export function ActionDetail({
                       onChange={(description) => onChange({ description })} onSave={onSave} onCancel={onCancel} />
                   ) : stored.description.trim() ? (
                     <TaskCut cut={placement === "card" || placement === "nested"}>
-                      <TaskDescription text={stored.description} />
+                      {/* Its @agents and &channels resolve against the task's project (chips with peeks). */}
+                      <ProjectReferenceScope projectId={stored.egregoreProjectId || null}>
+                        <TaskDescription text={stored.description} />
+                      </ProjectReferenceScope>
                     </TaskCut>
                   ) : null}
                   {inPlace && stored.acceptance_criteria.trim() ? (

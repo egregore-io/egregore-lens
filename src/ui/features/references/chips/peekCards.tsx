@@ -16,7 +16,7 @@ import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import { toast } from "@/stores/toasts";
-import { ReferenceText } from "../ReferenceLink";
+import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   resolveScopedName,
   scopedReferencesRevision,
@@ -200,7 +200,11 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
         </div>
       </div>
       <div className="lens-peek-desc" data-full={props.pinned ? "true" : "false"}>
-        {task.description.trim() ? <TaskDescription text={task.description} /> : <p>No description.</p>}
+        {task.description.trim() ? (
+          <ProjectReferenceScope projectId={task.egregoreProjectId || null}>
+            <TaskDescription text={task.description} />
+          </ProjectReferenceScope>
+        ) : <p>No description.</p>}
       </div>
       <Foot {...props} />
     </>
@@ -227,7 +231,8 @@ function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDeci
         : <span className="lens-peek-state lens-peek-st-wait">Waiting for you</span>;
   let body: JSX.Element;
   if (state === "decided" && answer) {
-    const who = answer.by?.label?.trim() || (answer.by?.type === "user" ? "you" : "");
+    // The local user answered: "you" (as the mock-up draws it); an agent: its name.
+    const who = answer.by?.type === "user" ? "you" : answer.by?.label?.trim() ?? "";
     body = (
       <>
         <div className="lens-peek-answer">

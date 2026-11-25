@@ -1037,6 +1037,8 @@ function ActionBoardItemDetail({
   useEffect(() => {
     setEditingId(null);
     setChangingStatus(false);
+    // An owner change still in flight belongs to the task it was made on.
+    setChangingOwner(false);
     setSaveError(null);
     setDeleteState({ phase: "idle", error: null });
     editOpened.current = null;

@@ -91,7 +91,7 @@ export function TaskMetaLine({
   const ownerFace = (
     <>
       <TaskOwnerMark id={ownerId} />
-      <span className={ownerId ? undefined : "lens-task-quiet"}>{ownerId || "No owner"}</span>
+      <span className={ownerId ? "lens-task-chip-name" : "lens-task-chip-name lens-task-quiet"}>{ownerId || "No owner"}</span>
     </>
   );
   const ownerTitle = ownerId ? `Owner: ${ownerId}` : "No owner";
@@ -110,7 +110,7 @@ export function TaskMetaLine({
         <PriorityGlyph priority={item.priority} />
         <span className="lens-task-chip-word">{PRIORITY_LABEL[item.priority]}</span>
       </span>
-      {owner && owner.candidates.length ? (
+      {owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}

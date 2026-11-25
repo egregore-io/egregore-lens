@@ -34,6 +34,8 @@ const DESCRIPTION = [
   "C2 is T-208 (disk space notice), filed in the Lens project; the board does not allow a subtask in another project. C5 (T-212) depends on it.",
   "Trace: /home/user/.local/state/nexus/recordings/2026-11-25/hooks-producer-consumer/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jsonl",
 ].join("\n");
+// An owner name longer than a narrow card is wide.
+const LONG_OWNER = "release-coordination-agent-for-the-nexus-daemon-and-gateway-night-shift";
 const CRITERIA = [
   "- [x] Every send writes its event before any observer runs",
   "- [ ] An observer that stalls for a minute delays no send",
@@ -67,7 +69,7 @@ const items = [
   ticket(109, "First real message path with hooks", "backlog", { assignee: { type: "profile", id: "trisha" } }),
   ticket(209, TITLE, "todo", {
     description: DESCRIPTION, acceptance_criteria: CRITERIA, labels: ["type:feature", "nexus"],
-    priority: "high", assignee: { type: "profile", id: "neon" },
+    priority: "high", assignee: { type: "profile", id: LONG_OWNER },
   }),
   ticket(230, "Loops: schedule reminders", "todo"),
   ticket(203, "Daemon uses most of a processor re-reading a long Claude transcript", "in_progress", {

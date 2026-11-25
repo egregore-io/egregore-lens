@@ -2629,6 +2629,8 @@
      opens and closes at once. */
   .lens-project-action-expand {
     display: grid;
+    /* The task takes its row's width, never its own widest word's. */
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 0fr;
     opacity: 0;
   }
@@ -2645,6 +2647,7 @@
   }
 
   .lens-project-action-expand-inner {
+    min-width: 0;
     min-height: 0;
     overflow: clip;
   }
@@ -2857,6 +2860,25 @@
     color: inherit;
     font: inherit;
     font-size: var(--lens-text-xs);
+    white-space: nowrap;
+  }
+
+  /* A chip never outgrows its line: a long owner name is cut, its whole text is the hover title. */
+  .lens-task-chip {
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-task-chip > :is(svg, .lens-task-owner-mark, .lens-board-priority) {
+    flex: 0 0 auto;
+  }
+
+  .lens-task-chip-name {
+    min-width: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 

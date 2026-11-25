@@ -204,6 +204,45 @@ describe("the open task card", () => {
   });
 });
 
+describe("changing the owner in place", () => {
+  const companion = () => render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+
+  it("offers No owner even when there is nobody else to give the task to", async () => {
+    globalActionBoardSelection.write("s");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: neon" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "No owner" }));
+    await flush();
+    expect(backend.table.get("s")!.assignee.id).toBe("");
+    expect(screen.getByTitle("No owner")).toBeTruthy();
+  });
+
+  it("does not stay disabled on the next task when the task changes while a change is in flight", async () => {
+    backend.table.set("other", item("other", { ref: "T-8", title: "Other owned", assignee: { type: "user", id: "peeta" } }));
+    globalActionBoardSelection.write("s");
+    companion();
+    await flush();
+    // The owner change is sent and never answered while the task changes.
+    const invoke = window.lensElectron!.invoke;
+    const sent: Array<() => void> = [];
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
+      if (command !== "projects.action_item_update") return invoke(command, args);
+      return new Promise((resolve) => sent.push(() => resolve(invoke(command, args))));
+    }) as typeof invoke;
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: neon" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "No owner" }));
+    await flush();
+    expect(sent).toHaveLength(1);
+    act(() => globalActionBoardSelection.write("other"));
+    await flush();
+    expect((screen.getByRole("button", { name: "Change owner: peeta" }) as HTMLButtonElement).disabled).toBe(false);
+    window.lensElectron!.invoke = invoke;
+    await act(async () => { for (const answer of sent) answer(); });
+    await flush();
+  });
+});
+
 describe("the same card on every surface", () => {
   const expectCard = (root: HTMLElement) => {
     const open = card(root);

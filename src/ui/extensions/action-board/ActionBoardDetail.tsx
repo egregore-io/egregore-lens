@@ -224,7 +224,8 @@ export function ActionDetail({
   }
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
   const ownerNames = [...new Set((commentDelivery?.targets ?? []).map((target) => target.label).filter(Boolean))];
-  const ownerControl: TaskOwnerControl | null = onAssign && ownerNames.length
+  // An owned task can always be given to nobody, also with no other name to offer.
+  const ownerControl: TaskOwnerControl | null = onAssign && (ownerNames.length > 0 || Boolean(stored.assignee.id))
     ? { candidates: ownerNames.filter((name) => name !== stored.assignee.id), busy: changingOwner, assign: onAssign }
     : null;
   const waitingOn = waitingOnLabel(draft);

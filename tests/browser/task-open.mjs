@@ -14,7 +14,8 @@
 // - the title is whole; the description is at the row's text size and no
 //   wider than a readable line; an empty reply field is one row (two in a
 //   Board card);
-// - Edit shares its line with the age (never alone on a line).
+// - Edit shares its line with the age (never alone on a line);
+// - a long owner name stays inside the meta line, cut with an ellipsis.
 //
 // Run: timeout 300s node tests/browser/task-open.mjs
 // LENS_SHOT=/dir also writes <dir>/<surface>-<view>-<width>[-nested].png
@@ -90,6 +91,12 @@ function measure() {
     paragraphs: text ? text.querySelectorAll("p").length : 0,
     fieldHeight: field ? Math.round(field.getBoundingClientRect().height) : null,
     editWithAge: Math.abs(edit.getBoundingClientRect().top + edit.getBoundingClientRect().height / 2 - (tail.getBoundingClientRect().top + tail.getBoundingClientRect().height / 2)) < 6,
+    owner: (() => {
+      const name = card.querySelector(".lens-task-meta .lens-task-chip-name");
+      const chip = name.closest(".lens-task-chip").getBoundingClientRect();
+      const meta = card.querySelector(".lens-task-meta").getBoundingClientRect();
+      return { inside: chip.right <= meta.right + 0.5 && chip.left >= meta.left - 0.5, cut: name.scrollWidth > name.clientWidth, ellipsis: getComputedStyle(name).textOverflow };
+    })(),
     subtasks: card.querySelectorAll(".lens-task-subtasks > li").length,
     depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
   };
@@ -168,11 +175,26 @@ try {
         // A Board card is narrow enough for the field's hint to take a second line.
         check(`${at}: the empty reply field is one row, two in a card (${seen.fieldHeight}px)`, () => assert.ok(seen.fieldHeight <= (view === "list" ? 40 : 60)));
         check(`${at}: Edit shares its line with the age`, () => assert.ok(seen.editWithAge));
+        check(`${at}: a long owner name stays inside the meta line, cut with an ellipsis ${JSON.stringify(seen.owner)}`, () => {
+          assert.ok(seen.owner.inside);
+          assert.equal(seen.owner.ellipsis, "ellipsis");
+          if (width <= 630) assert.ok(seen.owner.cut);
+        });
         check(`${at}: six subtasks show before the rest (${seen.subtasks})`, () => assert.equal(seen.subtasks, 6));
 
         // A subtask, then its own subtask, opened inside the card.
-        await page.locator(".lens-task-open").first().getByRole("button", { name: "Open C3 Observer cursor and replay", exact: true }).click();
-        await page.locator(".lens-task-open").first().getByRole("button", { name: "Open Cursor file format", exact: true }).click();
+        let nestedOpen = true;
+        try {
+          await page.locator(".lens-task-open").first().getByRole("button", { name: "Open C3 Observer cursor and replay", exact: true }).click({ timeout: 3_000 });
+          await page.locator(".lens-task-open").first().getByRole("button", { name: "Open Cursor file format", exact: true }).click({ timeout: 3_000 });
+        } catch (error) {
+          nestedOpen = false;
+          check(`${at}: a subtask can be clicked (nothing covers it)`, () => assert.fail(error.message.split("\n").find((line) => line.includes("intercepts")) ?? error.message.split("\n")[0]));
+        }
+        if (!nestedOpen) {
+          await page.close();
+          continue;
+        }
         await page.waitForTimeout(250);
         const nested = await judge("nested");
         check(`${at}: cards nest two deep in place (${nested.depths})`, () => assert.equal(nested.depths, "0,1,2"));

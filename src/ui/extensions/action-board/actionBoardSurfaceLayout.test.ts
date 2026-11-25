@@ -110,6 +110,8 @@ describe("A task open in the Overview panel", () => {
 
   it("keeps the card inside its panel: every part can shrink and long words break", () => {
     expect(cssRule(".lens-task-open")).toMatch(/min-width:\s*0/);
+    expect(cssRule(".lens-project-action-expand")).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+    expect(cssRule(".lens-task-chip-name")).toMatch(/text-overflow:\s*ellipsis/);
     expect(cssRule(".lens-task-meta")).toMatch(/flex-wrap:\s*wrap/);
     expect(cssRule(".lens-task-text")).toMatch(/overflow-wrap:\s*anywhere/);
     expect(cssRule(".lens-task-subtask-title")).toMatch(/text-overflow:\s*ellipsis/);

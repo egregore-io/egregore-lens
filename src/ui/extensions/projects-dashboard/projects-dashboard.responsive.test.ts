@@ -17,6 +17,10 @@ describe("Projects dashboard responsive contract", () => {
     expect(css).toMatch(/@container projects-dashboard\s*\(max-width:\s*[^)]+\)\s*\{\s*\.lens-projects-dashboard-inner\s*\{[^}]*padding:\s*var\(--lens-space-3\)/);
   });
 
+  it("sizes a widget's rows to the widget, never to its longest title (no sideways scroll at 360 px)", () => {
+    expect(rule(".lens-projects-widget-rows")).toContain("grid-template-columns: minmax(0, 1fr)");
+  });
+
   it("keeps the nerve-center row one compact line that wraps instead of widening the workbench", () => {
     // The path is copied, not printed: no rule styles a printed path any more.
     expect(rule(".lens-projects-nerve")).toContain("flex-wrap: wrap");

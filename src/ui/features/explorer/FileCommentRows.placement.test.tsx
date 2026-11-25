@@ -299,16 +299,16 @@ describe("the placement a person chose", () => {
     fireEvent.click(within(group).getByRole("checkbox", { name: "trisha" }));
     fireEvent.click(within(group).getByRole("checkbox", { name: "bob" }));
     fireEvent.keyDown(group, { key: "Escape" });
-    expect(await screen.findByRole("button", { name: "Send to bob" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add bob to thread and send" })).toBeTruthy();
 
     // The whole table is another placement: its own empty draft, the default recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this table (L3–7)" }));
     expect((await composer()).value).toBe("");
-    expect(await screen.findByRole("button", { name: "Send to trisha" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add trisha to thread and send" })).toBeTruthy();
 
     await chooseRows("Comment on this header row (L3)", "Comment on this row (L5)");
     expect((await composer()).value).toBe("For 3–5 only");
-    expect(await screen.findByRole("button", { name: "Send to bob" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add bob to thread and send" })).toBeTruthy();
   });
 
   it("follows its rows when their text moved and is found once", async () => {
@@ -522,7 +522,7 @@ describe("a placement's own identity", () => {
     view.rerender(<Reader contents={DOC} delivery={host}/>);
     await remeasure(); await settle();
     expect.soft((await composer()).value).toBe("The heading");
-    expect(screen.queryByRole("button", {name:"Send to bob"})).not.toBeNull();
+    expect(screen.queryByRole("button", {name:"Add bob to thread and send"})).not.toBeNull();
   });
   it("Bob probe: two distinct drafts on identical rows do not both collapse onto the survivor", async () => {
     const twin = DOC.replace("| Ship | Linus |", "| Ship | Linus |\n| Test | Grace |");
@@ -539,7 +539,7 @@ describe("a placement's own identity", () => {
     expect((await composer()).value).toBe("second Grace");
     fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L7)"}));
     expect.soft((await composer()).value).toBe("second Grace");
-    expect(screen.queryByRole("button", {name:"Send to trisha"})).not.toBeNull();
+    expect(screen.queryByRole("button", {name:"Add trisha to thread and send"})).not.toBeNull();
   });
   it("Bob probe: remounting the margin must not let a stale table proof save into a fence", async () => {
     const view = render(<Reader contents={DOC} marginKey="first"/>);
@@ -563,7 +563,7 @@ describe("a placement's own identity", () => {
     await remeasure(); await settle();
     fireEvent.click(await screen.findByRole("button", {name:"Comment on this row (L6)"}));
     expect.soft((await composer()).value).toBe("For Grace");
-    expect(screen.queryByRole("button", {name:"Send to bob"})).not.toBeNull();
+    expect(screen.queryByRole("button", {name:"Add bob to thread and send"})).not.toBeNull();
   });
   const delivery = (): CommentDelivery => ({
     targets: [TRISHA, BOB], projectManagerLinkId: TRISHA.linkId, assigneeLinkId: null, unavailableReason: null,
@@ -575,7 +575,7 @@ describe("a placement's own identity", () => {
     fireEvent.click(within(group).getByRole("checkbox", { name: "trisha" }));
     fireEvent.click(within(group).getByRole("checkbox", { name: "bob" }));
     fireEvent.keyDown(group, { key: "Escape" });
-    expect(await screen.findByRole("button", { name: "Send to bob" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add bob to thread and send" })).toBeTruthy();
   }
 
   it("moves a draft and its recipient choice with their row on a proved move, never to the row now at its old line", async () => {
@@ -590,11 +590,11 @@ describe("a placement's own identity", () => {
     await remeasure();
     expect(screen.getByText("L7")).toBeTruthy();
     expect((await composer()).value).toBe("for Grace");
-    expect(screen.getByRole("button", { name: "Send to bob" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add bob to thread and send" })).toBeTruthy();
     // The row now at L6 is another row: its own empty draft, the default recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
     expect((await composer()).value).toBe("");
-    expect(await screen.findByRole("button", { name: "Send to trisha" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add trisha to thread and send" })).toBeTruthy();
   });
 
   it("follows a row past an identical row inserted above it, by the unchanged lines around the edit", async () => {
@@ -786,7 +786,7 @@ describe("a placement's own identity", () => {
     // The surviving row picked again: a new pick, neither old draft nor the chosen recipient.
     fireEvent.click(screen.getByRole("button", { name: "Comment on this row (L6)" }));
     expect((await composer()).value).toBe("");
-    expect(await screen.findByRole("button", { name: "Send to trisha" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Add trisha to thread and send" })).toBeTruthy();
   });
 
   it("retires a reader's picks when its comments owner is replaced; a new pick there saves", async () => {

@@ -124,6 +124,7 @@ describe("Action Board with no runtime", () => {
     expect(within(comments).getByText("Comments are not available in this window.")).toBeTruthy();
     expect(within(comments).queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "Planning" }));
     expect(screen.getByText("Tracks are not available in this window.")).toBeTruthy();
   });

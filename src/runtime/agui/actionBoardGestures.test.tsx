@@ -271,6 +271,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button",{name:"Edit"}));
+    fireEvent.click(screen.getByRole("button",{name:"More fields"})); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab",{name:"More"}));
     fireEvent.click(screen.getByRole("button",{name:"Delete"}));
     await screen.findByRole("button",{name:"Delete task and 1 comment thread"});
@@ -303,6 +304,7 @@ describe("the task detail's writes carry the detail as displayed", () => {
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "More" }));
     const remove = await screen.findByRole("button", { name: "Delete" });
     const deleteB = vi.fn(async () => undefined);
@@ -377,6 +379,7 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited in P1" } });
     const { updateActionBoardItem } = await import("@/ui/extensions/action-board/actionBoardStore");
@@ -393,6 +396,7 @@ describe("the detail's edit form belongs to the ticket where it was opened", () 
     writeSelectedActionId("a1");
     render(<Detail />);
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Edited here" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });

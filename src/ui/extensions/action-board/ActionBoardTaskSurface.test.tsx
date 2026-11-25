@@ -92,13 +92,15 @@ it("opens the independent right surface at its task and thread, with its title, 
   expect(screen.getByText(task.description)).toBeTruthy();
   expect(screen.getByRole("button", { name: /Blocked/ })).toBeTruthy();
   expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
+  // Adapted (task card mock-up): the requested thread is the one on the card; the other is one click away.
   const discussion = await screen.findByRole("article", { name: "Comment thread TH-2" });
-  expect(discussion.querySelector("details")?.open).toBe(true);
+  expect(screen.getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
   expect(within(discussion).getByRole("textbox", { name: "Comment on TH-2" })).toBeTruthy();
   expect(screen.getAllByRole("textbox")).toHaveLength(1);
   act(() => writeSelectedActionId("changed-elsewhere"));
   expect(screen.getByRole("heading", { name: task.title })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
   expect(screen.getByDisplayValue(task.title)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   fireEvent.click(screen.getByRole("button", { name: "Close action detail" }));

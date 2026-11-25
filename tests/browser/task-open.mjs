@@ -15,7 +15,13 @@
 //   wider than a readable line; an empty reply field is one row (two in a
 //   Board card);
 // - Edit shares its line with the age (never alone on a line);
-// - a long owner name stays inside the meta line, cut with an ellipsis.
+// - a long owner name stays inside the meta line, cut with an ellipsis;
+// - six subtasks show before the rest, four in a Board card;
+// - the discussion as the task card mock-up draws it (screen 05): the
+//   thread's comment shown on the card, never folded, and the reply on ONE
+//   row (field and Send on one line; up to two in a Board card);
+// - wide (1400 px List), the subtasks sit beside the text (direction B);
+//   at 630 px and less they follow it.
 //
 // Then the same story with a Markdown description in the board's four-part
 // shape (bold labels, lists, code, a ticket and an unbreakable path in list
@@ -133,6 +139,21 @@ function measure() {
       }
       return full.length ? Math.round(full.reduce((sum, count) => sum + count, 0) / full.length) : 0;
     })(),
+    comments: card.querySelectorAll(".lens-comments-card-entry").length,
+    folded: card.querySelectorAll(".lens-comments details").length,
+    reply: (() => {
+      const row = card.querySelector(".lens-comments-reply-row");
+      if (!row) return null;
+      const parts = [...row.children].map((node) => node.getBoundingClientRect()).filter((rect) => rect.height > 0);
+      const middles = parts.map((rect) => rect.top + rect.height / 2);
+      return { height: Math.round(row.getBoundingClientRect().height), oneLine: Math.max(...middles) - Math.min(...middles) < 6, parts: parts.length };
+    })(),
+    beside: (() => {
+      const text = card.querySelector(".lens-task-col-text");
+      const side = card.querySelector(".lens-task-col-side");
+      if (!text || !side) return null;
+      return side.getBoundingClientRect().left >= text.getBoundingClientRect().right - 1;
+    })(),
     depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
   };
 }
@@ -215,7 +236,19 @@ try {
           assert.equal(seen.owner.ellipsis, "ellipsis");
           if (width <= 630) assert.ok(seen.owner.cut);
         });
-        check(`${at}: six subtasks show before the rest (${seen.subtasks})`, () => assert.equal(seen.subtasks, 6));
+        check(`${at}: ${view === "board" ? "four" : "six"} subtasks show before the rest (${seen.subtasks})`, () => assert.equal(seen.subtasks, view === "board" ? 4 : 6));
+        check(`${at}: the thread's comment is on the card, not folded (${seen.comments} shown, ${seen.folded} folds)`, () => {
+          assert.equal(seen.comments, 1);
+          assert.equal(seen.folded, 0);
+        });
+        check(`${at}: the reply is one row ${JSON.stringify(seen.reply)}`, () => {
+          assert.ok(seen.reply && seen.reply.parts >= 2);
+          if (view === "list") assert.ok(seen.reply.oneLine);
+          else assert.ok(seen.reply.height <= 80);
+        });
+        if (view === "list") {
+          check(`${at}: the subtasks ${width >= 1400 ? "sit beside" : "follow"} the text (${seen.beside})`, () => assert.equal(seen.beside, width >= 1400));
+        }
 
         // A subtask, then its own subtask, opened inside the card.
         let nestedOpen = true;

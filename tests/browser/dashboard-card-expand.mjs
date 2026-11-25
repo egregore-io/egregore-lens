@@ -91,8 +91,10 @@ function measure() {
   const row = item.querySelector(":scope > .lens-project-action-row");
   const edit = region.querySelector("button[aria-label='Edit']");
   const status = region.querySelector(".lens-task-meta .lens-board-status-chip");
-  const description = region.querySelector(".lens-board-detail-description");
-  const sendRow = region.querySelector(".lens-comments-composer-row");
+  // In a Board card long text is cut after six lines on purpose: the cut box is what must be whole.
+  const description = region.querySelector(".lens-task-cut") ?? region.querySelector(".lens-board-detail-description");
+  // The task card's reply row (field, recipient, Send), else a composer's Send row.
+  const sendRow = region.querySelector(".lens-comments-reply-row, .lens-comments-composer-row");
   return {
     around,
     inside,
@@ -105,7 +107,7 @@ function measure() {
     description: within(description),
     field: within(region.querySelector("textarea")),
     sendRow: within(sendRow),
-    send: within(sendRow?.querySelector("button") ?? null),
+    send: within(sendRow?.querySelector(".lens-comments-send") ?? sendRow?.querySelector("button") ?? null),
     row: row && {
       // From the title row's bottom edge to the description's first line.
       strip: description ? Math.round(description.getBoundingClientRect().top - row.getBoundingClientRect().bottom) : null,

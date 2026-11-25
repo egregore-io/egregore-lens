@@ -209,6 +209,7 @@ describe("Action Board in a project tab", () => {
 
     // Saving goes through the same store writer.
     fireEvent.click(tab().getByRole("button", { name: "Edit" }));
+    fireEvent.click(tab().getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     fireEvent.change(tab().getByLabelText("Title"), { target: { value: "Wire it well" } });
     fireEvent.click(tab().getByRole("button", { name: "Save" }));
     await waitFor(() => expect(backend.state.updateCalls.at(-1)).toMatchObject({ id: "a1", patch: { title: "Wire it well" } }));
@@ -298,6 +299,7 @@ describe("Action Board in a project tab", () => {
     expect(detail.getByRole("button", { name: "Close action detail" })).toBeTruthy();
     expect(detail.getByRole("complementary").classList.contains("lens-board-detail-inline")).toBe(true);
     fireEvent.click(detail.getByRole("button", { name: "Edit" }));
+    fireEvent.click(detail.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     expect(detail.getByRole("tab", { name: "Details" })).toBe(document.activeElement);
   });
 

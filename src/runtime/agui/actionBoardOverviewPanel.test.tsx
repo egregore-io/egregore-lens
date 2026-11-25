@@ -208,7 +208,8 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
       }
       expect(region.querySelector('[style*="height"]')).toBeNull();
       const discussion = await detail.findByRole("article", { name: "Comment thread TH-1" });
-      expect(discussion.querySelector("summary")?.textContent).toContain("About shipping");
+      // Adapted (task card mock-up, screen 05): the thread's latest comments are on the card in full.
+      expect(discussion.textContent).toContain("About shipping");
       expect(await detail.findByRole("textbox", { name: "Comment on TH-1" })).toBeTruthy();
       expect(onGoTo).not.toHaveBeenCalled();
       expect(navigateTo).not.toHaveBeenCalled();
@@ -236,6 +237,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     vi.spyOn(detail.getByRole("complementary"), "getBoundingClientRect")
       .mockReturnValue(new DOMRect(0, -200, 600, 900));
     fireEvent.click(detail.getByRole("button", { name: "Edit" }));
+    fireEvent.click(detail.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     expect(page.scrollBy).toHaveBeenCalledWith({ top: -300, behavior: "auto" });
     const detailsTab = detail.getByRole("tab", { name: "Details" });
     expect(document.activeElement).toBe(detailsTab);
@@ -248,6 +250,7 @@ describe("Overview Action Board panel: a card expands its task in place", () => 
     fireEvent.click(detail.getByRole("button", { name: "Cancel" }));
     expect((detail.getByRole("textbox", { name: "Start a comment thread" }) as HTMLTextAreaElement).value).toBe("Before I send");
     fireEvent.click(detail.getByRole("button", { name: "Edit" }));
+    fireEvent.click(detail.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
     expect(detail.getByRole("tab", { name: "Details" }).getAttribute("aria-selected")).toBe("true");
   });
 

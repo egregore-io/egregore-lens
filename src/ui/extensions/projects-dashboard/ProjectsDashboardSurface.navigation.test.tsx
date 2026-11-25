@@ -755,9 +755,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(within(rows()[1]).getByRole("button", { name: "Open T-113 Ship it" }));
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     const detail = await screen.findByRole("region", { name: "Ship it" });
-    const target = await within(detail).findByRole("article", { name: "Comment thread TH-2" });
-    await waitFor(() => expect(target.querySelector("details")?.open).toBe(true));
-    expect(screen.getByRole("article", { name: "Comment thread TH-1" }).querySelector("details")?.open).toBe(false);
+    // Adapted (task card mock-up): the card shows the requested thread; the other is one click away.
+    expect(await within(detail).findByRole("article", { name: "Comment thread TH-2" })).toBeTruthy();
+    expect(within(detail).getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
     expect(listTaskCommentThreads).toHaveBeenCalledWith(["a1", "a2"]);
     fireEvent.click(tab);
     listTaskCommentThreads.mockResolvedValue(summaries.map(row => ({ ...row, state: "closed" })));

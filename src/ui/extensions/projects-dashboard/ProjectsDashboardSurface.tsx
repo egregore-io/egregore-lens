@@ -187,7 +187,7 @@ export function ProjectsDashboardSurface({
     registeredExtensionsRevision,
   );
   const projectIntegrations = useMemo(
-    () => listRegisteredProjectIntegrations(),
+    () => [...listRegisteredProjectIntegrations()],
     [extensionRegistryRevision],
   );
   const actionItemsSource = projectIntegrations.find(
@@ -195,10 +195,36 @@ export function ProjectsDashboardSurface({
       owner.id === "lens.action-board" && integration.id === "action-board",
   )?.integration.actionItems;
   const [loadedActionSource, setLoadedActionSource] = useState<typeof actionItemsSource>();
-  const [dashboardTab, setDashboardTab] =
-    useState<ActiveProjectDashboardTab>("overview");
+  // One visit token per project visit, derived during render (so a render
+  // that never commits publishes nothing) and published at commit time by
+  // <ProjectVisitFence>. Runtime link writes, detail reads, tab selection
+  // and link selection compare against this token so switching projects
+  // never flashes the previous project's tab or selected link. A new object
+  // per projectId change keeps project 1 -> 2 -> 1 from reviving 1's state.
+  const projectGeneration = useMemo<ProjectVisit>(
+    () => Object.freeze({ projectId }),
+    [projectId],
+  );
+  const currentProjectGeneration = useRef<ProjectVisit | null>(null);
+  const [dashboardTabState, setDashboardTabState] = useState<{
+    visit: ProjectVisit;
+    tab: ActiveProjectDashboardTab;
+  } | null>(null);
+  const dashboardTab: ActiveProjectDashboardTab =
+    dashboardTabState?.visit === projectGeneration
+      ? dashboardTabState.tab
+      : projectDashboardTabForScopeChange();
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
-  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [selectedThreadState, setSelectedThreadState] = useState<{
+    visit: ProjectVisit;
+    id: string | null;
+  } | null>(null);
+  const selectedThreadId =
+    selectedThreadState?.visit === projectGeneration ? selectedThreadState.id : null;
+  const setSelectedThreadId = useCallback(
+    (id: string | null) => setSelectedThreadState({ visit: projectGeneration, id }),
+    [projectGeneration],
+  );
   // Detail handed to the Action Board by the Overview or a comment-thread row.
   const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
@@ -216,26 +242,23 @@ export function ProjectsDashboardSurface({
     dashboardTab.startsWith("integration:") && !activeIntegrationTab
       ? "overview"
       : dashboardTab;
+  // Once an active integration tab unregisters, commit the fallback to
+  // Overview so a later re-registration never yanks the user off Overview.
+  useEffect(() => {
+    if (dashboardTab.startsWith("integration:") && !activeIntegrationTab) {
+      setDashboardTabState({ visit: projectGeneration, tab: "overview" });
+    }
+  }, [activeIntegrationTab, dashboardTab, projectGeneration]);
   const chooseDashboardTab = useCallback((tab: ActiveProjectDashboardTab) => {
     setBoardTarget(null);
-    setDashboardTab(tab);
+    setDashboardTabState({ visit: projectGeneration, tab });
     if (tab !== "overview") setOverviewEditing(false);
-  }, []);
+  }, [projectGeneration]);
   const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
     setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
-    setDashboardTab("action-board");
+    setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
     setOverviewEditing(false);
-  }, []);
-  // One visit token per project visit, derived during render (so a render
-  // that never commits publishes nothing) and published at commit time by
-  // <ProjectVisitFence>. Runtime link writes and detail reads captured for an
-  // earlier visit no longer match the current one and retire. A new object
-  // per projectId change keeps project 1 -> 2 -> 1 from reviving 1's writer.
-  const projectGeneration = useMemo<ProjectVisit>(
-    () => Object.freeze({ projectId }),
-    [projectId],
-  );
-  const currentProjectGeneration = useRef<ProjectVisit | null>(null);
+  }, [projectGeneration]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
     setProjectDetail,
@@ -255,10 +278,8 @@ export function ProjectsDashboardSurface({
   const openDecisions = useProjectOpenDecisions(decisionsScope);
 
   useEffect(() => {
-    setDashboardTab(projectDashboardTabForScopeChange());
     setOverviewEditing(false);
     setSelectedActionId(null);
-    setSelectedThreadId(null);
     setBoardTarget(null);
   }, [projectGeneration]);
 
@@ -719,7 +740,7 @@ export function ProjectsDashboardSurface({
                 key={`${scope.projectId}:${activeIntegrationTab.id}`}
                 entry={activeIntegrationTab}
                 projectId={scope.projectId}
-                runtimeLinks={projectDetail?.runtime_links ?? []}
+                runtimeLinks={projectDetail?.project.id === scope.projectId ? projectDetail.runtime_links : []}
                 selectedId={selectedThreadId}
                 onSelect={setSelectedThreadId}
                 onNavigate={(target) => navigation.to(projectIntegrationViewRef(target))}

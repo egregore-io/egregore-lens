@@ -890,10 +890,10 @@ A manifest plugin may declare an optional `projectTab: { "label": string }`
 - **Rendering & isolation.** Selecting the tab mounts the integration's
   existing `Render` component in `mode="expanded"` inside a
   `RegionErrorBoundary` keyed per project, under the integration's activation
-  state, with the project's filtered `runtimeLinks`, its manifest-gated
-  `runtimeLinkActions`, and a header slot for `<HeaderAction>`. Selecting a
-  link calls `open` through the existing host admission (side targets open in
-  the right panel while the project page stays in the centre).
+  state, with the project's filtered `runtimeLinks` and its manifest-gated
+  `runtimeLinkActions`. Selecting a link calls `open` through the existing
+  host admission (side targets open in the right panel while the project page
+  stays in the centre).
 
 ## Project view (the Action Board tab)
 

@@ -2408,6 +2408,12 @@
   }
 
   @container project-widget (width < 28rem) {
+    .lens-project-integration-goto-label:not([data-short]) { display: none; }
+  }
+
+  /* A short label ("Open board") stays until there is truly no room; then the
+     icon, with the full label on hover. */
+  @container project-widget (width < 15rem) {
     .lens-project-integration-goto-label { display: none; }
   }
 

@@ -55,6 +55,8 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     version: 1,
     title: "Action Board",
     goToLabel: "Go to Action Board",
+    // The mock-ups' words for the link (screen 17); the long label stays its name and hover.
+    goToShortLabel: "Open board",
     taskDiscussionSurfaceId: "action-board-task",
     actionItems: {
       getSnapshot: readActionBoardItems,

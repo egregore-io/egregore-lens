@@ -181,7 +181,9 @@ export function ProjectIntegrationBento({
             disabled={openInput === null}
             onClick={goTo}
           >
-            <span className="lens-project-integration-goto-label">{state.contract.goToLabel}</span>
+            <span className="lens-project-integration-goto-label" data-short={state.contract.goToShortLabel ? "true" : undefined}>
+              {state.contract.goToShortLabel ?? state.contract.goToLabel}
+            </span>
             <ArrowUpRight aria-hidden="true" />
           </button>
         ))}

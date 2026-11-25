@@ -18,7 +18,9 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { ActionBoardProjectIntegrationView } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
+import { ActionBoardProjectIntegrationView, createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
+import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import type { ProjectIntegrationRenderProps } from "@/ui/extensions/host";
 import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
@@ -141,17 +143,15 @@ function Page() {
       </main>
     );
   }
+  // The Overview's Action Board widget in the real bento (its header and link).
+  const contract = { ...createActionBoardProjectIntegration(), Render: (props: ProjectIntegrationRenderProps) => <ActionBoardProjectIntegrationView {...props} items={items} /> };
   return (
     <main className="lens-projects-dashboard" style={{ padding: 0 }}>
-      <section className="lens-project-integration-bento" data-slotted="true" data-status="ready">
-        <header className="lens-projects-widget-head">
-          <h2 className="lens-projects-widget-title">Action Board</h2>
-        </header>
-        <div className="lens-project-integration-body">
-          <ActionBoardProjectIntegrationView items={items} mode="expanded" projectId={PROJECT} runtimeLinks={[]}
-            selectedId={null} onSelect={() => undefined} />
-        </div>
-      </section>
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract } as never}
+        expanded projectId={PROJECT} runtimeLinks={[]} selectedId={null}
+        onSelect={() => undefined} onNavigate={() => undefined} onGoTo={() => undefined}
+      />
     </main>
   );
 }

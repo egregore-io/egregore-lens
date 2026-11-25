@@ -384,10 +384,23 @@ try {
 
     for (const width of [360, 630]) {
       const page = await open(width, "widget");
+      await page.waitForTimeout(100);
       const state = await page.evaluate(() => ({
         switches: [...document.querySelectorAll("button")].filter((node) => /^(List|Board|Calendar)( view)?$/.test(node.getAttribute("aria-label") ?? node.textContent.trim())).length,
         sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
       }));
+      // The header's link to the tab: a visible "Open board" (hand check 2026-11-25: an icon only at 360).
+      const link = await page.evaluate(() => {
+        const button = document.querySelector(".lens-project-integration-goto");
+        const head = button?.closest("header")?.getBoundingClientRect();
+        const box = button?.getBoundingClientRect();
+        const words = [...(button?.querySelectorAll("span") ?? [])].filter((span) => getComputedStyle(span).display !== "none" && span.getBoundingClientRect().width > 0).map((span) => span.textContent);
+        return { words, inside: Boolean(box && head && box.right <= head.right + 0.5 && box.left >= head.left - 0.5), title: button?.getAttribute("title") };
+      });
+      check(`widget ${width}: the link reads Open board ${JSON.stringify(link)}`, () => {
+        assert.deepEqual(link.words, ["Open board"]);
+        assert.ok(link.inside);
+      });
       check(`widget ${width}: a list, no view switch, nothing sideways`, () => {
         assert.equal(state.switches, 0);
         assert.equal(state.sideways, false);

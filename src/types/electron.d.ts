@@ -42,14 +42,17 @@ declare global {
       registerArtifactRoot?(
         scope: "lens" | "project",
         rootPath: string,
-      ): Promise<{ scope: "lens" | "project"; root: string; port: number }>;
+        options?: { mode?: "all" | "images"; imagesOnly?: boolean },
+      ): Promise<{ scope: "lens" | "project"; root: string; port: number; mode?: "all" | "images" }>;
       artifactUrlForPath?(
         scope: "lens" | "project",
         filePath: string,
+        rootPath?: string,
+        options?: { mode?: "all" | "images"; imagesOnly?: boolean },
       ): Promise<string>;
       listArtifactRoots?(
         scope: "lens" | "project",
-      ): Promise<Array<{ scope: "lens" | "project"; root: string; port: number }>>;
+      ): Promise<Array<{ scope: "lens" | "project"; root: string; port: number; mode?: "all" | "images" }>>;
       registerLocalhost?(entry: {
         port: number;
         owner: string;

@@ -105,13 +105,26 @@ export function ExplorerSurface({
     if (await versions.openVersions(path)) explorer.setTreeOpen(false);
   };
   const projectRootForPath = (path: string) =>
-    projectArtifactRootFor(path, {
+    artifactRootForPath(path, {
       contractRoot:
         contract?.capabilities.workspace?.available === true
           ? contract.capabilities.workspace.rootPath
           : null,
       treeRoot: explorer.tree?.path,
     });
+  const activeProjectRoot = explorer.activeFile
+    ? projectRootForPath(explorer.activeFile.path)
+    : null;
+
+  useEffect(() => {
+    const activeFilePath = explorer.activeFile?.path;
+    if (!activeFilePath || !activeProjectRoot) return;
+    const regOptions = artifactRegistrationOptionsFor(activeFilePath);
+    if (!regOptions) return;
+    void registerArtifactRoot("project", activeProjectRoot, regOptions.options).catch(() => {
+      // Non-Electron hosts do not expose the artifact server bridge.
+    });
+  }, [activeProjectRoot, explorer.activeFile?.path]);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,6 +167,7 @@ export function ExplorerSurface({
       >
         <FileViewer
           file={explorer.activeFile}
+          projectRoot={activeProjectRoot}
           openPaths={openPaths}
           activePath={explorer.activePath}
           loading={explorer.fileLoading || versions.previewLoading}
@@ -280,15 +294,81 @@ async function openFileWithProjectRoot({
   openFile: () => void | Promise<void>;
   projectRoot: string | null;
 }) {
-  if (projectRoot && shouldRegisterArtifactRoot(path)) {
-    await registerArtifactRoot("project", projectRoot);
+  const regOptions = artifactRegistrationOptionsFor(path);
+  if (projectRoot && regOptions) {
+    try {
+      await registerArtifactRoot("project", projectRoot, regOptions.options);
+    } catch {
+      // Non-Electron hosts do not expose the artifact server bridge.
+    }
   }
   await openFile();
 }
 
-function shouldRegisterArtifactRoot(path: string): boolean {
+function artifactRegistrationOptionsFor(
+  path: string,
+): { options?: { mode: "images" } } | null {
   const route = contentTypeFor(path);
-  return typeof route !== "string" && route.fileType === "pdf";
+  if (typeof route === "string") return null;
+  if (route.fileType === "html") return { options: { mode: "images" } };
+  if (route.fileType === "pdf") return {};
+  return null;
+}
+
+const FORBIDDEN_ARTIFACT_ROOTS = new Set([
+  "/",
+  "/etc",
+  "/var",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/root",
+  "/tmp",
+  "/home",
+  "/Users",
+]);
+
+function isForbiddenArtifactRoot(root: string): boolean {
+  const normalized = normalizePath(root);
+  return !normalized || FORBIDDEN_ARTIFACT_ROOTS.has(normalized);
+}
+
+function artifactRootForPath(
+  filePath: string,
+  roots: { contractRoot?: string | null; treeRoot?: string | null },
+): string | null {
+  const route = contentTypeFor(filePath);
+  if (typeof route === "string") return null;
+  if (route.fileType === "html") {
+    return htmlArtifactRootFor(filePath, roots.contractRoot);
+  }
+  if (route.fileType === "pdf") {
+    return projectArtifactRootFor(filePath, roots);
+  }
+  return null;
+}
+
+function htmlArtifactRootFor(
+  filePath: string,
+  contractRoot?: string | null,
+): string | null {
+  if (contractRoot && isPathInsideRoot(contractRoot, filePath)) {
+    return isForbiddenArtifactRoot(contractRoot) ? null : contractRoot;
+  }
+  const dir = dirnamePath(filePath);
+  if (!dir || isForbiddenArtifactRoot(dir)) return null;
+  return dir;
+}
+
+function dirnamePath(filePath: string): string | null {
+  const normalized = normalizePath(filePath);
+  const slash = normalized.lastIndexOf("/");
+  if (slash <= 0) return null;
+  return normalized.slice(0, slash);
 }
 
 function projectArtifactRootFor(
@@ -296,7 +376,7 @@ function projectArtifactRootFor(
   roots: { contractRoot?: string | null; treeRoot?: string | null },
 ): string | null {
   for (const root of [roots.contractRoot, roots.treeRoot]) {
-    if (root && isPathInsideRoot(root, filePath)) return root;
+    if (root && isPathInsideRoot(root, filePath) && !isForbiddenArtifactRoot(root)) return root;
   }
   return null;
 }
@@ -304,6 +384,8 @@ function projectArtifactRootFor(
 function isPathInsideRoot(root: string, filePath: string): boolean {
   const normalizedRoot = normalizePath(root);
   const normalizedFile = normalizePath(filePath);
+  if (!normalizedRoot || !normalizedFile) return false;
+  if (normalizedRoot === "/") return normalizedFile.startsWith("/");
   return (
     normalizedFile === normalizedRoot ||
     normalizedFile.startsWith(`${normalizedRoot}/`)
@@ -311,7 +393,24 @@ function isPathInsideRoot(root: string, filePath: string): boolean {
 }
 
 function normalizePath(value: string): string {
-  return value.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = value.replace(/\\/g, "/");
+  const isAbsolute = normalized.startsWith("/");
+  const segments = normalized.split("/");
+  const resolved: string[] = [];
+  for (const segment of segments) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (resolved.length > 0 && resolved[resolved.length - 1] !== "..") {
+        resolved.pop();
+      } else if (!isAbsolute) {
+        resolved.push("..");
+      }
+      continue;
+    }
+    resolved.push(segment);
+  }
+  const joined = resolved.join("/");
+  return isAbsolute ? `/${joined}` : joined;
 }
 
 function startTreeResize({

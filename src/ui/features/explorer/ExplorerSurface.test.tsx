@@ -10,6 +10,28 @@ const openSurface = vi.fn();
 const { registerArtifactRoot } = vi.hoisted(() => ({
   registerArtifactRoot: vi.fn(),
 }));
+let mockTree = {
+  name: "repo",
+  path: "/repo",
+  is_dir: true,
+  children: [
+    {
+      name: "smoke-test.pdf",
+      path: "/repo/docs/smoke-test.pdf",
+      is_dir: false,
+    },
+    {
+      name: "preview.html",
+      path: "/repo/docs/preview.html",
+      is_dir: false,
+    },
+    {
+      name: "notes.md",
+      path: "/repo/docs/notes.md",
+      is_dir: false,
+    },
+  ],
+};
 
 vi.mock("@/stores/workbench/layout", () => ({
   useContextScopeSnapshot: () => null,
@@ -61,23 +83,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
   useExplorerSurfaceState: () => {
     const [treeOpen, setTreeOpen] = useState(false);
     return {
-      tree: {
-        name: "repo",
-        path: "/repo",
-        is_dir: true,
-        children: [
-          {
-            name: "smoke-test.pdf",
-            path: "/repo/docs/smoke-test.pdf",
-            is_dir: false,
-          },
-          {
-            name: "notes.md",
-            path: "/repo/docs/notes.md",
-            is_dir: false,
-          },
-        ],
-      },
+      tree: mockTree,
       treeLoading: false,
       treeError: null,
       activeFile: null,
@@ -142,6 +148,28 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   beforeEach(() => {
+    mockTree = {
+      name: "repo",
+      path: "/repo",
+      is_dir: true,
+      children: [
+        {
+          name: "smoke-test.pdf",
+          path: "/repo/docs/smoke-test.pdf",
+          is_dir: false,
+        },
+        {
+          name: "preview.html",
+          path: "/repo/docs/preview.html",
+          is_dir: false,
+        },
+        {
+          name: "notes.md",
+          path: "/repo/docs/notes.md",
+          is_dir: false,
+        },
+      ],
+    };
     openFile.mockClear();
     openSurface.mockClear();
     startNewFileTab.mockClear();
@@ -176,7 +204,7 @@ describe("ExplorerSurface file-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "smoke-test.pdf" }));
 
     await waitFor(() => expect(openFile).toHaveBeenCalled());
-    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo", undefined);
     expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
       openFile.mock.invocationCallOrder[0],
     );
@@ -186,6 +214,117 @@ describe("ExplorerSurface file-owned opens", () => {
       is_dir: false,
     });
     expect(openSurface).not.toHaveBeenCalled();
+  });
+
+  it("registers the owning workspace project root before opening html tree clicks in Pages", async () => {
+    render(
+      <ExplorerSurface
+        contract={{
+          capabilities: {
+            layout: {
+              available: true,
+              openSurface,
+            },
+            scaffold: {
+              available: false,
+            },
+            workspace: {
+              available: true,
+              rootPath: "/repo",
+            },
+          },
+        } as never}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "preview.html" }));
+
+    await waitFor(() => expect(openFile).toHaveBeenCalled());
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo", { mode: "images" });
+    expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
+      openFile.mock.invocationCallOrder[0],
+    );
+    expect(openFile).toHaveBeenCalledWith({
+      name: "preview.html",
+      path: "/repo/docs/preview.html",
+      is_dir: false,
+    });
+  });
+
+  it("confines HTML preview to the file's own directory when contract has no workspace root, never explorer.tree.path", async () => {
+    mockTree = {
+      name: "earldennison",
+      path: "/home/user",
+      is_dir: true,
+      children: [
+        {
+          name: "page.html",
+          path: "/home/user/work/page.html",
+          is_dir: false,
+        },
+      ],
+    };
+
+    render(
+      <ExplorerSurface
+        contract={{
+          capabilities: {
+            layout: {
+              available: true,
+              openSurface,
+            },
+            scaffold: {
+              available: false,
+            },
+          },
+        } as never}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "page.html" }));
+
+    await waitFor(() => expect(openFile).toHaveBeenCalled());
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/home/user/work", { mode: "images" });
+    expect(registerArtifactRoot).not.toHaveBeenCalledWith("project", "/home/user");
+  });
+
+  it("refuses registering broad/system directories like /tmp or /etc for HTML preview", async () => {
+    mockTree = {
+      name: "tmp",
+      path: "/tmp",
+      is_dir: true,
+      children: [
+        {
+          name: "loose.html",
+          path: "/tmp/loose.html",
+          is_dir: false,
+        },
+      ],
+    };
+
+    render(
+      <ExplorerSurface
+        contract={{
+          capabilities: {
+            layout: {
+              available: true,
+              openSurface,
+            },
+            scaffold: {
+              available: false,
+            },
+          },
+        } as never}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "loose.html" }));
+
+    await waitFor(() => expect(openFile).toHaveBeenCalled());
+    expect(registerArtifactRoot).not.toHaveBeenCalled();
   });
 
   it("routes the new-file-tab affordance to explorer draft state", () => {

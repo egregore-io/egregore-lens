@@ -604,9 +604,21 @@ thread id, count or latest message id), so the plugin keeps it.
   saved-history `(rootId, revision)` it showed. At most 256 conversations
   per viewer, the least recently seen dropped. An older anchor never
   replaces a newer one (a replaced saved-history root starts again).
+- **First sight.** `read_viewers(viewer, since)` keeps when the rail first
+  saw each viewer (at most 64, the oldest dropped with their marks). The
+  first time the rail learns of a conversation for a viewer it stores a
+  BASELINE anchor (`source = 'baseline'`, only where no anchor exists, never
+  over a seen one; not a read by the operator, and opening the conversation
+  replaces it): a channel's newest message, or the `origin` (before its
+  first message) when every message in its newest page is later than
+  `since`, so a channel created since is unread from its first message; an
+  agent chat's saved-history head, or the `origin` when it has no saved
+  history yet. Nothing is stored when the history is unreadable or the
+  operator is not proved.
 - **`nexus.rail_seen`** (`NexusRailSeenArgs`: `expectedGatewayUrl`, `kind`,
-  then `name`, `messageId`, `when` or `agentId`, `sessionId`, `rootId`,
-  `revision`). Source-fenced like the thread routes; the Gateway,
+  then `name`, `messageId`, `when` or `agentId`, `sessionId` and either
+  `rootId`, `revision` or `atHead: true`; with `atHead` the backend reads
+  the chat's saved-history head, one record, and records that). Source-fenced like the thread routes; the Gateway,
   credentials and operator captured at the start are re-checked inside the
   write transaction, otherwise nothing is stored (`recorded: false`).
 - **`nexus.rail_unread`** (`NexusRailUnreadArgs`: `expectedGatewayUrl`, up
@@ -620,13 +632,15 @@ thread id, count or latest message id), so the plugin keeps it.
   the page, counting only messages after it that are not the operator's
   own; a full page of newer messages with no anchor is a dot; an anchor
   that is not where it must be (deleted, or another channel under a reused
-  name, since the Gateway exposes no thread id) is unknown. An agent's chat
+  name, since the Gateway exposes no thread id) is unknown. With no anchor
+  yet the same read places the baseline (above). An agent's chat
   is read as the newest 40 records of its exact saved history: a dot when a
   record after the anchor revision is the agent's own text output
   (`agent.output` text, hook text, or an `agent.update` text occurrence),
   read when the page reaches back with none, unknown on a gap, a replaced
   root or a page that does not reach back. Saved history keeps text in
-  chunks, so an agent chat never has a count. No anchor: unknown.
+  chunks, so an agent chat never has a count. With no anchor yet the same
+  read places the baseline.
 - **Tracker.** `RailUnreadTracker` (`ui/railUnread.ts`, one per `NexusUi`)
   asks only on change: a newly tracked row, a changed `lastAt` or message
   revision for a channel, an agent's presence leaving `busy` (after 2 s),
@@ -639,14 +653,18 @@ thread id, count or latest message id), so the plugin keeps it.
 - **Seen.** A conversation surface on screen in a visible, focused Lens
   window shows no mark for its conversation and records its newest shown
   channel message (rows read bound to the connected Gateway) or the
-  saved-history head its lane applied, debounced. Not attended, no proved
-  operator, rows from another or an unknown Gateway, or no saved history
-  shown: nothing is recorded.
+  saved-history head its lane applied, debounced. Leaving a live agent chat
+  (unmount, window blur or hidden) records `atHead`, since saved history
+  lags the live stream that already showed the agent's text; a lane only
+  following saved history keeps the exact head it applied. Not attended, no
+  proved operator, rows from another or an unknown Gateway, or no saved
+  history shown: nothing is recorded.
 - **Limits.** A message added with exactly the channel's previous latest
-  time is not noticed until the next change. An agent chat's saved history
-  can lag the live stream, so leaving within a moment of the agent's last
-  output can leave a dot for text already seen. A conversation never opened
-  in Lens since this landed shows no mark until it is opened once.
+  time is not noticed until the next change. Text an agent writes in the
+  instant between the operator leaving its chat and the head read is
+  counted as seen. A channel linked long after the rail's first sight is
+  baselined at its newest message then (what it received before is not
+  counted), unless its whole newest page is newer than that first sight.
 
 ## Fleet source
 

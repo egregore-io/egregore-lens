@@ -97,3 +97,40 @@ export function openTaskDiscussionSide(
     layout.focusSurface(id);
   }
 }
+
+/**
+ * Open a task in the right panel IN PLACE OF `replacing` (a task tab this
+ * caller opened before): the same tab position becomes the new task, so
+ * clicking ticket after ticket swaps one tab instead of piling up tabs.
+ * When `replacing` is gone, floating, not a task tab, or already this task,
+ * it is the ordinary door (`openTaskTab`). Returns the task tab's surface id.
+ */
+export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replacing: string | null): string | null {
+  const refs = taskDiscussionRefs({ taskRef });
+  if (!refs) throw new Error("Invalid task discussion address");
+  const [input] = buildExtensionSurfaceOpenInputs({
+    extensionId: ACTION_BOARD_EXTENSION_ID, surfaceId: ACTION_BOARD_TASK_SURFACE_ID, params: refs, title: refs.taskRef,
+    chatBinding: { resolverId: TASK_DISCUSSION_RESOLVER_ID, target: refs },
+  });
+  if (!input?.surfaceId) return null;
+  const state = layout.state;
+  const old = replacing && replacing !== input.surfaceId ? state.surfaces[replacing] : undefined;
+  const floating = old ? state.floating.some((overlay) => overlay.ref.surfaceId === old.id) : false;
+  const region = old ? state.regions[old.regionAffinity] : undefined;
+  if (!old || floating || old.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !region ||
+      region.id === "main" || region.id === "left" || state.surfaces[input.surfaceId]) {
+    openTaskTab(layout, refs.taskRef);
+    return input.surfaceId;
+  }
+  if (region.mode !== "open") layout.restoreRegion(region.id);
+  const id = layout.convertSurface(old.id, { ...input, regionAffinity: old.regionAffinity });
+  layout.focusSurface(id);
+  return id;
+}
+
+/** `openTaskTabReplacing` for a surface that may have no layout (null there). */
+export function useOpenTaskTabReplacing(): ((taskRef: string, replacing: string | null) => string | null) | null {
+  const layout = useLayoutPortOptional();
+  const open = useCallback((taskRef: string, replacing: string | null) => (layout ? openTaskTabReplacing(layout, taskRef, replacing) : null), [layout]);
+  return layout ? open : null;
+}

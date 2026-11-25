@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+// One action opens a ticket (Earl 2026-11-25, v3 and v4): the right rail by
+// default, swapping the board's one rail tab; the pop-up on Ctrl or middle
+// click, drawn by a mounted host, else the rail; every open publishes the cue.
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
+vi.mock("@/ui/extensions/host", () => ({ useOpenTaskTabReplacing: () => openInRail }));
+
+import {
+  closeTicketPopup,
+  readTicketPopup,
+  registerTicketPopupHost,
+  resetTicketOpenForTest,
+  subscribeTicketOpenCue,
+  ticketTargetOf,
+  useOpenTicket,
+  type TicketOpenCue,
+} from "./actionBoardTicketOpen";
+
+const items = [{ id: "a", ref: "T-1" }, { id: "b", ref: "T-2" }, { id: "c", ref: null }];
+
+beforeEach(() => {
+  resetTicketOpenForTest();
+  openInRail.mockClear();
+});
+afterEach(() => resetTicketOpenForTest());
+
+describe("openTicket", () => {
+  it("opens in the rail by default and swaps the same tab for the next ticket", () => {
+    const opened = vi.fn();
+    const { result } = renderHook(() => useOpenTicket({ items, onOpened: opened }));
+    expect(result.current("a")).toBe("rail");
+    expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
+    expect(result.current("b")).toBe("rail");
+    expect(openInRail).toHaveBeenLastCalledWith("T-2", "task:T-1");
+    expect(opened.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+  });
+
+  it("falls back where the ticket has no ref", () => {
+    const fallback = vi.fn();
+    const { result } = renderHook(() => useOpenTicket({ items, fallback }));
+    expect(result.current("c")).toBe("fallback");
+    expect(fallback).toHaveBeenCalledWith("c");
+    expect(openInRail).not.toHaveBeenCalled();
+  });
+
+  it("opens the pop-up when asked and a host can draw it; with no host, the rail", () => {
+    const { result } = renderHook(() => useOpenTicket({ items }));
+    expect(result.current("a", "popup")).toBe("rail");
+    expect(readTicketPopup()).toBeNull();
+    const release = registerTicketPopupHost("board-1");
+    act(() => void result.current("b", "popup"));
+    expect(readTicketPopup()).toEqual({ taskId: "b", taskRef: "T-2", host: "board-1" });
+    // Back to the rail (Dock, or a plain click): the pop-up closes.
+    act(() => void result.current("b"));
+    expect(readTicketPopup()).toBeNull();
+    release();
+  });
+
+  it("hands the pop-up to the next host when its host goes, and closes with none left", () => {
+    const first = registerTicketPopupHost("board");
+    const second = registerTicketPopupHost("widget");
+    const { result } = renderHook(() => useOpenTicket({ items }));
+    act(() => void result.current("a", "popup"));
+    expect(readTicketPopup()?.host).toBe("widget");
+    act(() => second());
+    expect(readTicketPopup()?.host).toBe("board");
+    act(() => first());
+    expect(readTicketPopup()).toBeNull();
+    closeTicketPopup();
+  });
+
+  it("publishes one cue per open, with the element clicked", () => {
+    const cues: TicketOpenCue[] = [];
+    const stop = subscribeTicketOpenCue((cue) => cues.push(cue));
+    const row = document.createElement("div");
+    const { result } = renderHook(() => useOpenTicket({ items }));
+    result.current("a", "rail", row);
+    expect(cues).toEqual([{ taskId: "a", taskRef: "T-1", target: "rail", from: row, surfaceId: "task:T-1" }]);
+    stop();
+  });
+});
+
+describe("the click's target", () => {
+  it("is the pop-up for Ctrl, Cmd or the middle button, else the rail", () => {
+    expect(ticketTargetOf({ ctrlKey: false, metaKey: false, button: 0 })).toBe("rail");
+    expect(ticketTargetOf({ ctrlKey: true, metaKey: false, button: 0 })).toBe("popup");
+    expect(ticketTargetOf({ ctrlKey: false, metaKey: true, button: 0 })).toBe("popup");
+    expect(ticketTargetOf({ ctrlKey: false, metaKey: false, button: 1 })).toBe("popup");
+  });
+});

@@ -27,6 +27,15 @@ const LIST = [
   "3. Revert the references merge",
 ].join("\n");
 const OLD_LIST = ["Earlier options:", "", "1. Ship the fix now", "2. Something else"].join("\n");
+// The roster as the live Gateway serves it (GET /api/v1/members, read from
+// Earl's Gateway on 2026-11-25): a member's kind is namespaced, "local.agent"
+// or "local.human", never the bare word.
+const GATEWAY_ROSTER = {
+  members: [
+    { name: "trisha", agentId: "a_trisha", sessionId: "s_trisha", agent: "claude", kind: "local.agent", tier: "agent", presence: "online" },
+    { name: "pat", sessionId: "s_pat", kind: "local.human", tier: "human", presence: "online" },
+  ],
+};
 
 type Entry = { messageId: string; from: string; when: number; summary: null; body: string };
 const entry = (messageId: string, from: string, when: number, body: string): Entry => ({
@@ -122,6 +131,10 @@ async function harness(options: {
         return { metadata: {} };
       case "dm_history":
         await afterRoster();
+        // A DM read bound to a Gateway is served only by that Gateway.
+        if (args?.expectedGatewayUrl !== undefined && args.expectedGatewayUrl !== (options.gateway?.() ?? "http://gateway")) {
+          throw new Error("dm gateway no longer matches the captured gateway");
+        }
         return { entries: options.dms?.[String(args?.name)] ?? [] };
       case "post":
       case "dm":
@@ -611,24 +624,69 @@ describe("answering an agent's list item by item", () => {
     expect(screen.queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
   });
 
-  it("offers no item answers in a DM (its history read and its send are not bound to a Gateway); ordinary DM chat is unchanged", async () => {
-    const { Surface, invoke } = await harness({ dms: { trisha: [entry("m_dm", "trisha", AT, LIST)] } });
+  it("Earl's #Nexus: a sender the Gateway lists as kind local.agent is proved an agent, and its list offers a reply per item", async () => {
+    const { Surface, invoke } = await harness({
+      readMembers: async () => GATEWAY_ROSTER,
+      threads: {
+        Nexus: [entry("m_pat", "pat", AT - 1_000, "Pat's list:\n\n- one\n- two"), entry("m_7c41d2e9", "trisha", AT, LIST)],
+      },
+    });
+    render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
+    const [first, , third] = await itemButtons(await rowWith("Three options for the build:"));
+    expect(third).toBeTruthy();
+    // A person on the same roster ("local.human") is never proved an agent.
+    const pat = await rowWith("Pat's list:");
+    await waitFor(() => expect(pat.querySelectorAll("li").length).toBe(2));
+    expect(within(pat).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "yes, today" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
+    expect(sent(invoke, "post")[0]).toEqual({
+      thread: "Nexus",
+      expectedGatewayUrl: "http://gateway",
+      message: `${HEADER}\n> 1. Ship the fix now\n\nyes, today`,
+    });
+  });
+
+  it("offers a reply per item in a direct chat with an agent: the DM is read, and its answers sent, only on the Gateway it came from; ordinary DM chat is unchanged", async () => {
+    const { Surface, invoke } = await harness({
+      readMembers: async () => GATEWAY_ROSTER,
+      dms: { trisha: [entry("m_dm", "trisha", AT, LIST)] },
+    });
     // A thread pane loads the roster, as the rail does in the app.
     const rail = render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     await itemButtons(await rowWith("Three options for the build:"));
     rail.unmount();
     render(<Surface params={{ mode: "dm", target: "trisha" }} active updateParams={() => {}} />);
     const row = await rowWith("Three options for the build:");
-    await waitFor(() => expect(row.querySelectorAll("li").length).toBe(3));
-    expect(within(row).queryAllByRole("button", { name: /^Reply to item / })).toEqual([]);
+    const [first] = await itemButtons(row);
+    expect(within(row).getAllByRole("button", { name: /^Reply to item / })).toHaveLength(3);
+    const reads = invoke.mock.calls.filter(([verb]) => verb === "dm_history").map(([, args]) => args as Record<string, unknown>);
+    expect(reads.some((args) => args.expectedGatewayUrl === "http://gateway")).toBe(true);
+    fireEvent.click(first!);
+    fireEvent.change(answerFor("1. Ship the fix now"), { target: { value: "yes, today" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
+    expect(sent(invoke, "dm")[0]).toEqual({
+      name: "trisha",
+      expectedGatewayUrl: "http://gateway",
+      message: [
+        "> Quoting trisha in DM with trisha, 2026-11-24 08:21 UTC, message m_dm:",
+        "> 1. Ship the fix now",
+        "",
+        "yes, today",
+      ].join("\n"),
+    });
+    await waitFor(() => expect(answers()).toEqual([]));
     // Ordinary quoting and an ordinary DM still go as before.
     fireEvent.contextMenu(within(row).getByText("Three options for the build:"), { button: 2, clientX: 20, clientY: 20 });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Quote message" }));
     const composer = (await screen.findByPlaceholderText("DM trisha…")) as HTMLTextAreaElement;
     fireEvent.change(composer, { target: { value: "noted" } });
     fireEvent.click(sendButton());
-    await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
-    expect(sent(invoke, "dm")[0]).toEqual({
+    await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(2));
+    expect(sent(invoke, "dm")[1]).toEqual({
       name: "trisha",
       message: [
         "> Quoting trisha in DM with trisha, 2026-11-24 08:21 UTC, message m_dm:",

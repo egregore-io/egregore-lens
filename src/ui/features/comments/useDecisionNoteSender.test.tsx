@@ -11,7 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
-import { addCommentRecipient, closeCommentThread, openCommentThread } from "@/runtime/implementations/tauriDomains";
+import {
+  addCommentRecipient,
+  closeCommentThread,
+  openCommentThread,
+  removeCommentRecipient,
+} from "@/runtime/implementations/tauriDomains";
 import {
   createFakeActionItemsBackend,
   domainActionItemsRuntime,
@@ -367,6 +372,54 @@ describe("useDecisionNoteSender: the recipient held from the click", () => {
       detail: { threadId: thread.id, subjectKind: "decision", subjectKey: decision.id, change: "closed" },
     }));
     await waitFor(() => expect(view.result.current).toMatchObject({ recipientLabel: "bob", registers: true }));
+    backend.state.calls.length = 0;
+    expect(await sendExpecting(view, "Approved.", held)).toEqual({ ok: false, saved: false, message: CHANGED });
+    nothingWritten(host);
+  });
+
+  it("R1B: writes nothing when the same link id now points at another agent", async () => {
+    const decision = seed();
+    const host = delivery();
+    const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
+    const view = await mounted(props);
+    expect(view.result.current.recipientLabel).toBe("trisha");
+    const held = view.result.current.recipientKey;
+    // While the answer is recorded, link-t is re-pointed from a_trisha to a_mallory.
+    const mallory: CommentDeliveryTarget = {
+      ...TRISHA, label: "mallory", recipient: { ...TRISHA.recipient, targetId: "a_mallory" },
+    };
+    const repointed = { ...host, targets: [mallory, BOB] };
+    view.rerender({ ...props, delivery: repointed });
+    await waitFor(() => expect(view.result.current.recipientLabel).toBe("mallory"));
+    backend.state.calls.length = 0;
+    expect(await sendExpecting(view, "Approved.", held)).toEqual({ ok: false, saved: false, message: CHANGED });
+    nothingWritten(repointed);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it("R1C: writes nothing when the recipient was removed and added back as a new row", async () => {
+    const decision = seed();
+    const thread = await openCommentThread(subjectOf(decision));
+    const first = await addCommentRecipient(thread.id, stored(TRISHA));
+    const host = delivery();
+    const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
+    const view = await mounted(props);
+    expect(view.result.current).toMatchObject({ recipientLabel: "trisha", registers: false });
+    const held = view.result.current.recipientKey;
+    // While the answer is recorded, trisha's row is removed and she is added back (another row).
+    await removeCommentRecipient(thread.id, first.id);
+    const again = await addCommentRecipient(thread.id, stored(TRISHA));
+    expect(again.id).not.toBe(first.id);
+    backend.state.calls.length = 0;
+    window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { threadId: thread.id, subjectKind: "decision", subjectKey: decision.id, change: "recipient_added" },
+    }));
+    // The view has read the thread's rows again (trisha now on the new row).
+    await waitFor(() => expect(wire("comments.recipients_list").length).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(view.result.current).toMatchObject({ recipientLabel: "trisha", registers: false });
     backend.state.calls.length = 0;
     expect(await sendExpecting(view, "Approved.", held)).toEqual({ ok: false, saved: false, message: CHANGED });
     nothingWritten(host);

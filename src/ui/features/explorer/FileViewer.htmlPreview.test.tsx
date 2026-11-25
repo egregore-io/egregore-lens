@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { FileViewer } from "./FileViewer";
 
-const { artifactUrlForPath } = vi.hoisted(() => ({
+const { artifactUrlForPath, registerArtifactRoot } = vi.hoisted(() => ({
   artifactUrlForPath: vi.fn(),
+  registerArtifactRoot: vi.fn(),
 }));
 
 vi.mock("@/runtime/transports/electronArtifactServer", () => ({
   artifactUrlForPath,
+  registerArtifactRoot,
 }));
 
 const baseProps = {
@@ -36,6 +38,12 @@ function makeHtmlFile(path: string, contents: string) {
 describe("FileViewer HTML preview relative images", () => {
   beforeEach(() => {
     artifactUrlForPath.mockReset();
+    registerArtifactRoot.mockReset();
+    registerArtifactRoot.mockResolvedValue({
+      scope: "project",
+      root: "/repo",
+      port: 17632,
+    });
   });
 
   afterEach(() => {
@@ -124,6 +132,12 @@ describe("FileViewer HTML preview relative images", () => {
     const iframeBefore = screen.getByTitle("second.html HTML preview") as HTMLIFrameElement;
     expect(iframeBefore.getAttribute("srcdoc") ?? "").not.toContain("First");
 
+    // Wait for registerArtifactRoot microtask to hand off to artifactUrlForPath.
+    await waitFor(() => {
+      expect(typeof resolveFirst).toBe("function");
+      expect(typeof resolveSecond).toBe("function");
+    });
+
     // Resolve stale first.html AFTER switching — must NOT overwrite second.html.
     await act(async () => {
       resolveFirst("http://127.0.0.1:17632/files/%2Frepo%2Fa.png?root=%2Frepo");
@@ -144,5 +158,56 @@ describe("FileViewer HTML preview relative images", () => {
       expect(iframeFinal.getAttribute("srcdoc")).toContain("Second");
       expect(iframeFinal.getAttribute("srcdoc")).toContain(encodeURIComponent("/repo/b.png"));
     });
+  });
+
+  it("awaits registerArtifactRoot before calling artifactUrlForPath on direct/restored opens", async () => {
+    let registered = false;
+    let resolveRegister!: (value: { scope: "project"; root: string; port: number }) => void;
+
+    registerArtifactRoot.mockImplementation(() => {
+      return new Promise((resolve) => {
+        resolveRegister = (value) => {
+          registered = true;
+          resolve(value);
+        };
+      });
+    });
+
+    artifactUrlForPath.mockImplementation(async (_scope: string, filePath: string, root?: string) => {
+      if (!registered) {
+        throw new Error("Artifact root is not registered in project scope.");
+      }
+      return `http://127.0.0.1:17632/files/${encodeURIComponent(filePath)}?root=${encodeURIComponent(root ?? "")}`;
+    });
+
+    render(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/docs/restored.html", '<img src="./logo.png" alt="Logo">')}
+        activePath="/repo/docs/restored.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    // Before registerArtifactRoot resolves, artifactUrlForPath must NOT have been called yet.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(artifactUrlForPath).not.toHaveBeenCalled();
+
+    // Once registerArtifactRoot resolves, artifactUrlForPath runs and rewrites the image.
+    await act(async () => {
+      resolveRegister({ scope: "project", root: "/repo", port: 17632 });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const iframe = screen.getByTitle("restored.html HTML preview") as HTMLIFrameElement;
+      expect(iframe.getAttribute("srcdoc")).toContain(encodeURIComponent("/repo/docs/logo.png"));
+    });
+    expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
+      artifactUrlForPath.mock.invocationCallOrder[0],
+    );
   });
 });

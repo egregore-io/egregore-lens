@@ -1,4 +1,7 @@
-import { artifactUrlForPath } from "@/runtime/transports/electronArtifactServer";
+import {
+  artifactUrlForPath,
+  registerArtifactRoot,
+} from "@/runtime/transports/electronArtifactServer";
 
 export type ArtifactUrlResolver = (
   resolvedPath: string,
@@ -112,6 +115,14 @@ export async function resolveHtmlPreviewImages(
 
   const resolvedUrls = new Map<string, string>();
   if (projectRoot) {
+    if (resolveArtifactUrl === DEFAULT_RESOLVER) {
+      try {
+        await registerArtifactRoot("project", projectRoot);
+      } catch {
+        // Non-Electron hosts do not expose the artifact server bridge; continue so per-path
+        // resolution strips local refs cleanly without throwing.
+      }
+    }
     const entries = await Promise.all(
       plan.pendingPaths.map(async (targetPath): Promise<readonly [string, string | null]> => {
         try {

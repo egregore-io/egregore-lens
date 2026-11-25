@@ -156,6 +156,12 @@ try {
     const page = await browser.newPage({ viewport: { width: 960, height: 900 } });
     page.setDefaultTimeout(10_000);
 
+    await page.exposeFunction("__registerArtifactRoot", async (scope, rootPath) => {
+      const registration = registry.registerRoot(scope, rootPath);
+      await registry.start(scope);
+      return registration;
+    });
+
     await page.exposeFunction("__artifactUrlForPath", (scope, filePath, rootPath) => {
       return registry.urlForPath(scope, filePath, rootPath);
     });
@@ -164,6 +170,9 @@ try {
       ({ htmlPath: p, htmlContents: c, projectRoot: r }) => {
         window.__FIXTURE__ = { htmlPath: p, htmlContents: c, projectRoot: r };
         window.lensElectron = {
+          registerArtifactRoot(scope, rootPath) {
+            return window.__registerArtifactRoot(scope, rootPath);
+          },
           artifactUrlForPath(scope, filePath, rootPath) {
             return window.__artifactUrlForPath(scope, filePath, rootPath);
           },

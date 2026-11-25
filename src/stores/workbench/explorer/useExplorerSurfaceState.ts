@@ -409,6 +409,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           ? current
           : available,
       );
+      if (hydrationRequestedRef.current !== activePath) {
+        setFileLoading(false);
+        setFileError(null);
+      }
       return;
     }
     if (hydrationRequestedRef.current === activePath) return;

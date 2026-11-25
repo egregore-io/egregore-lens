@@ -1233,4 +1233,40 @@ describe("useExplorerSurfaceState", () => {
       { actionId: "action-2" },
     );
   });
+
+  it("clears fileLoading when scaffold file state arrives while rehydration is in flight", async () => {
+    const { contract } = createFilesStateHarness("files-rehydrate-scaffold-arrival");
+    contract.patch({
+      activePath: "/repo/scaffold-arrived.md",
+      openPaths: ["/repo/scaffold-arrived.md"],
+    });
+    mockReadFile.mockImplementation(() => new Promise(() => {}));
+
+    const { result, rerender } = renderHook(() =>
+      useExplorerSurfaceState({
+        contextScopeBinding: {
+          mode: ["fix", "ed"].join("") as never,
+          target: { kind: "egregore.session", id: "session-1" },
+        },
+        contextScopeSnapshot: {},
+        instanceState: contract,
+      }),
+    );
+
+    expect(result.current.fileLoading).toBe(true);
+
+    mockScaffoldState.files = {
+      "/repo/scaffold-arrived.md": {
+        attrs: { path: "/repo/scaffold-arrived.md" },
+        aux: { source: "# Arrived", total_lines: 1, tokens: 2 },
+      },
+    };
+    rerender();
+
+    await waitFor(() => {
+      expect(result.current.fileLoading).toBe(false);
+    });
+    expect(result.current.activeFile?.path).toBe("/repo/scaffold-arrived.md");
+    expect(result.current.activeFile?.contents).toBe("# Arrived");
+  });
 });

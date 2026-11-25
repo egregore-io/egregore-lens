@@ -40,8 +40,8 @@ export default function CodeMirrorViewer({
   path: string;
   /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
   lineComments?: LineComments;
-  /** Comments on line ranges from the gutter: off while absent. */
-  onLineRangeComment?: (range: LineRange, threadAliases?: readonly string[]) => void;
+  /** Comments on line ranges from the gutter or the selected text (`quote`): off while absent. */
+  onLineRangeComment?: (range: LineRange, threadAliases?: readonly string[], quote?: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -94,7 +94,7 @@ export default function CodeMirrorViewer({
       ...editorFeatures({
         lineComments: {
           enabled: () => Boolean(onLineRangeCommentRef.current),
-          onLineRangeComment: (range, alias) => onLineRangeCommentRef.current?.(range, alias),
+          onLineRangeComment: (range, alias, quote) => onLineRangeCommentRef.current?.(range, alias, quote),
         },
       }),
       keymap.of([...defaultKeymap, ...historyKeymap]),

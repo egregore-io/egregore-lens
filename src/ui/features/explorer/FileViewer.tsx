@@ -188,7 +188,11 @@ export function FileViewer({
   const codeLineComments = lineCommentHost && displayedFile
     ? {
         lineComments,
-        onLineRangeComment: (range: { start: number; end: number }, threadAliases?: readonly string[]) => {
+        onLineRangeComment: (
+          range: { start: number; end: number },
+          threadAliases?: readonly string[],
+          quote?: string,
+        ) => {
           if (!threadAliases?.length && sourceBlock) return;
           lineCommentHost.onFocus(codeLineFocus({
             path: lineCommentHost.path,
@@ -197,7 +201,7 @@ export function FileViewer({
             marks: lineCommentHost.marks,
             kind: lineCommentKind,
             truncated: savedTruncated,
-            ...(threadAliases?.length ? { threadAliases } : {}),
+            ...(threadAliases?.length ? { threadAliases } : quote ? { quote } : {}),
           }));
         },
       }

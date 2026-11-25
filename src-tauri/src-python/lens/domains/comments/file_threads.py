@@ -205,7 +205,9 @@ def _relocate_all(
         start = int(start if start is not None else subject["startLine"])
         end = int(end if end is not None else subject["endLine"])
         state = str(state or "placed")
-        placement = relocate(subject["anchor"], start, end, old_lines, new_lines)
+        quote = subject.get("quote")
+        placement = relocate(subject["anchor"], start, end, old_lines, new_lines,
+                             quote=quote if isinstance(quote, str) else None)
         if (placement.start_line, placement.end_line, placement.state) == (start, end, state):
             continue
         if placement.state == "placed":

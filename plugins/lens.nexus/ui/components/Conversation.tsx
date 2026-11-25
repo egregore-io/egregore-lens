@@ -45,7 +45,7 @@ import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
 import { NewChannelModal } from "./NewChannelModal";
 import { Identicon } from "../identicon";
-import { UserPlus, Users } from "lucide-react";
+import { History, UserPlus, Users } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -1094,6 +1094,17 @@ export function makeConversation(
           >
             <span>Recording paused — saved history remains available.</span>
             <span>{recordingWarning}</span>
+          </div>
+        ) : null}
+        {mode === "session" && ui.sessionFollowingHistory(sessionLaneKey) ? (
+          <div
+            className="nx-history-follow"
+            role="status"
+            data-testid="history-follow-banner"
+            title="The live stream is stuck. These rows come from the saved history, refreshed every few seconds; the lane goes back to live once the stream catches up."
+          >
+            <History aria-hidden="true" />
+            <span>Saved history · not live</span>
           </div>
         ) : null}
         {mode === "session" ? (

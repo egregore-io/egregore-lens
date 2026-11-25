@@ -2503,6 +2503,20 @@
   padding: var(--lens-space-2, 8px) calc(var(--lens-space-2, 8px) + 2px);
 }
 
+/* A message's own text, readable without opening the tile; the opened
+   body below it holds the envelope details. */
+.nx-signal-preview {
+  border-top: 1px solid
+    color-mix(
+      in srgb,
+      var(--lens-border-subtle, rgba(255, 255, 255, 0.04)) 40%,
+      transparent
+    );
+  padding: var(--lens-space-2, 8px) calc(var(--lens-space-2, 8px) + 2px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Markdown renders real block elements — pre-wrap belongs to plain-text
    payloads only, and the msg cell here holds rich markdown. */
 .nx-signal-body .lens-tool-envelope-msg {

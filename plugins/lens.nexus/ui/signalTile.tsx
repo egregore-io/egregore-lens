@@ -25,6 +25,7 @@ export function hasNexusTag(content: string): boolean {
 type NexusBlock = {
   from: string;
   kind: string;
+  scope: string;
   thread: string | null;
   id: string | null;
   body: string;
@@ -38,6 +39,8 @@ function parseSegments(content: string): Segment[] {
   const segments: Segment[] = [];
   let cursor = 0;
   NEXUS_BLOCK.lastIndex = 0;
+  // The paste envelope is removed before the row gets here (chatContract),
+  // and only when well formed; anything left is the person's own text.
   const stripWrapper = (text: string) =>
     text.replace(/<\/?nexus-batch[^>]*>/g, "").trim();
   for (const match of content.matchAll(NEXUS_BLOCK)) {
@@ -53,6 +56,7 @@ function parseSegments(content: string): Segment[] {
       block: {
         from: attrs.from ?? "?",
         kind: attrs.kind ?? "",
+        scope: attrs.scope ?? "",
         thread: attrs.thread ?? null,
         id: attrs.id ?? null,
         body: match[2]!.trim(),
@@ -180,10 +184,13 @@ function SignalTile({
       />
     );
   }
-  // Collapsed by default (Earl, 2026-11-22): the head names the sender.
-  // The shell (glyph, head toggle, caret button, body) is shared with the
-  // harness notice tiles.
-  const isDm = /\bdm\b/i.test(block.kind) && !block.thread;
+  // The head names the sender and the place; the message text always shows
+  // under it, as a conversation row (Earl, 2026-11-25). The envelope details
+  // (from, received) stay collapsed by default (Earl, 2026-11-22). The shell
+  // (glyph, head toggle, caret button, body) is shared with the harness
+  // notice tiles.
+  // Today's bus marks a DM by scope="dm" (kind is the sender's kind).
+  const isDm = (block.scope === "dm" || /\bdm\b/i.test(block.kind)) && !block.thread;
   const lane = block.thread ? `# ${block.thread}` : isDm ? "DM" : "post";
   const initials = block.from.slice(0, 2).toUpperCase();
   const received = [block.id, when].filter(Boolean).join(" · ");
@@ -214,7 +221,9 @@ function SignalTile({
           </button>
         </SignalSummary>
       }
-      // Same envelope rows as the opened send chip (O1).
+      preview={<AssistantMarkdown content={block.body} layoutWidth={layoutWidth} />}
+      // Same envelope rows as the opened send chip (O1), less the message
+      // text, which the preview above already shows.
       body={() => (
         <dl className="lens-tool-envelope">
           <dt>from</dt>
@@ -231,10 +240,6 @@ function SignalTile({
                 · {lane}
               </button>
             </span>
-          </dd>
-          <dt>msg</dt>
-          <dd className="lens-tool-envelope-msg">
-            <AssistantMarkdown content={block.body} layoutWidth={layoutWidth} />
           </dd>
           {received ? (
             <>

@@ -14,6 +14,7 @@ import {
   useProjectCommentDelivery,
   type CommentSubjectInput,
   type PersistedActionItem,
+  PeekFor,
 } from "@/ui/extensions/host";
 import { fullTime, isoTime } from "./projectDecisions";
 
@@ -158,13 +159,18 @@ function ThreadRow({ entry, baseId, projectId, open, onToggle, onOpen }: {
     <li className="lens-project-action-item" data-open={open ? "true" : undefined}>
       <div className="lens-project-action-row lens-projects-comment-row">
         <span className="lens-board-ref-column">
+          {/* The ticket or decision number peeks on hover; its click is unchanged. */}
           {entry.kind === "task" && entry.ref ? (
-            <button type="button" className="lens-board-alias lens-projects-comment-ref"
-              aria-label={`Open ${label}`} title={`Open ${entry.ref}`}
-              onClick={() => onOpen(entry.row.task.id, entry.row.threadId)}>
-              {entry.ref}
-            </button>
-          ) : <span title={entry.ref}>{entry.ref}</span>}
+            <PeekFor ticket={entry.ref}>
+              <button type="button" className="lens-board-alias lens-projects-comment-ref"
+                aria-label={`Open ${label}`}
+                onClick={() => onOpen(entry.row.task.id, entry.row.threadId)}>
+                {entry.ref}
+              </button>
+            </PeekFor>
+          ) : entry.ref ? (
+            <PeekFor decision={entry.ref}><span>{entry.ref}</span></PeekFor>
+          ) : <span>{entry.ref}</span>}
         </span>
         <button
           type="button"

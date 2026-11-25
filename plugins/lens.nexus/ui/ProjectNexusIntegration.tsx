@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import type { ReferenceScope } from "@/ui/features/references/references";
 import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Users } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives/controls";
 import { IconButton } from "@/ui/design/primitives/controls/IconButton";
@@ -101,6 +103,9 @@ export type ProjectNexusLinkEntry = {
 };
 
 const UNRESOLVED_COPY = "Unresolved source — relink required";
+
+/** The connected Gateway, so a row's hover peek reads its agent or channel there (Earl: every chip peeks). */
+const RowPeekScope = createContext<ReferenceScope | null>(null);
 
 function isNexusLinkKind(kind: string): boolean {
   return kind === NEXUS_AGENT_LINK_KIND || kind === NEXUS_THREAD_LINK_KIND;
@@ -463,6 +468,8 @@ export function ProjectNexusIntegrationView({
   const [pending, setPending] = useState(false);
   const { HeaderAction, projectManager } = useProjectWidgetSlots();
   const source = snapshot.status?.gatewayUrl;
+  const peekGateway = snapshot.status?.connected === true ? source ?? null : null;
+  const peekScope = useMemo<ReferenceScope | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
   const unread = ui.unread;
   // Re-render on mark changes; the marks themselves are read per row below.
   useSyncExternalStore(unread?.subscribe ?? noSubscription, unread?.getVersion ?? noVersion, unread?.getVersion ?? noVersion);
@@ -538,6 +545,7 @@ export function ProjectNexusIntegrationView({
     ).length;
 
     return (
+      <RowPeekScope.Provider value={peekScope}>
       <div className="nx-project nx-project-hub" data-mode={mode} data-testid="nexus-project-hub">
         <header className="nx-project-hub-bar">
           <div className="nx-project-hub-stats">
@@ -605,10 +613,12 @@ export function ProjectNexusIntegrationView({
           <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>
         )}
       </div>
+      </RowPeekScope.Provider>
     );
   }
 
   return (
+    <RowPeekScope.Provider value={peekScope}>
     <div className="nx-project" data-mode={mode}>
       {picker && <HeaderAction>{picker}</HeaderAction>}
       {/* Channels first, then the agents (chats), as a chat app lists them. */}
@@ -640,6 +650,7 @@ export function ProjectNexusIntegrationView({
         <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>
       )}
     </div>
+    </RowPeekScope.Provider>
   );
 }
 function resolutionText(resolution: NexusLinkResolution): string {
@@ -780,6 +791,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   LinkRowProps & { label: string; children: ReactNode; menuItem?: ReactNode; isManager?: boolean }
 ) {
   const stateText = resolutionText(resolution);
+  const peekScope = useContext(RowPeekScope);
   const external = link.source !== null && link.provider_id === null;
   const unreadText = unreadWords(unread);
   const description = [unreadText?.name, stateText, isManager && "Project manager", external && "Linked outside this panel"]
@@ -795,12 +807,17 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   return (
     <li className="nx-project-link-row">
       {resolution.state === "resolved" ? (
-        <button
-          type="button" className="nx-project-link-main" aria-pressed={selected}
-          aria-label={`${label}, ${description}`} title={title} onClick={() => onSelect(link.id)}
+        <PeekFor
+          scope={peekScope}
+          {...(resolution.kind === NEXUS_THREAD_LINK_KIND ? { channel: resolution.thread.name } : { person: { name: resolution.member.name } })}
         >
-          {content}
-        </button>
+          <button
+            type="button" className="nx-project-link-main" aria-pressed={selected}
+            aria-label={`${label}, ${description}`} title={title} onClick={() => onSelect(link.id)}
+          >
+            {content}
+          </button>
+        </PeekFor>
       ) : (
         <div className="nx-project-link-main nx-project-link-unavailable" title={title}>{content}</div>
       )}

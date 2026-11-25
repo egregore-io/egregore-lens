@@ -1014,7 +1014,9 @@ export function makeConversation(
         registry.publish(
           loadedOwner,
           referenceScope.gateway,
-          transcriptRows.flatMap((row) => (row.messageId ? [{ messageId: row.messageId, mode, target }] : [])),
+          transcriptRows.flatMap((row) => (row.messageId
+            ? [{ messageId: row.messageId, mode, target, from: row.author, when: row.when, text: (row.summary?.trim() || row.body).slice(0, 600) }]
+            : [])),
         );
       } else registry.release(loadedOwner);
     }, [loadedOwner, mode, referenceScope, rowsGateway, target, transcriptRows, ui, viewAs]);

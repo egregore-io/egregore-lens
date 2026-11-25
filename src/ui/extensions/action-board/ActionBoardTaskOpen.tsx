@@ -15,7 +15,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon, Input,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/extensions/host";
+import { AssistantMarkdown, PeekFor, type AssistantMarkdownComponents } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
@@ -118,13 +118,16 @@ export function TaskMetaLine({
       </span>
       {owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
-              title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>
-              {ownerFace}
-              <ChevronDown aria-hidden="true" className="lens-project-action-glyph lens-task-quiet" />
-            </button>
-          </DropdownMenuTrigger>
+          {/* The owner menu keeps its click; hovering it peeks at the owner (Earl: every chip peeks). */}
+          <PeekFor anchor="inline" {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
+                title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>
+                {ownerFace}
+                <ChevronDown aria-hidden="true" className="lens-project-action-glyph lens-task-quiet" />
+              </button>
+            </DropdownMenuTrigger>
+          </PeekFor>
           <DropdownMenuContent align="start">
             <div className="lens-task-menu-head" role="presentation">Assign to</div>
             {owner.candidates.map((name) => (
@@ -137,7 +140,9 @@ export function TaskMetaLine({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
-        <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
+        <PeekFor {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+          <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
+        </PeekFor>
       )}
       <span className="lens-task-meta-tail">
         <span className="lens-task-chip" title={`Updated ${formatRelativeTime(item.updatedAt)} · created ${formatRelativeTime(item.createdAt)}`}>
@@ -230,13 +235,15 @@ export function TaskPath({ path, onOpen, progress = null }: {
       <CornerLeftUp aria-hidden="true" className="lens-project-action-glyph" />
       {path.map((item) => {
         const title = actionDisplayTitle(item);
-        return (
-          <button key={item.id} type="button" className="lens-task-path-step" title={title}
+        const step = (
+          <button key={item.id} type="button" className="lens-task-path-step" title={item.ref ? undefined : title}
             aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`} onClick={() => onOpen(item)}>
             {item.ref ? <span className="lens-task-ref">{item.ref}</span> : null}
             <span className="lens-task-path-title">{title}</span>
           </button>
         );
+        // The parent story peeks on hover (its click still opens it here).
+        return item.ref ? <PeekFor key={item.id} ticket={item.ref}>{step}</PeekFor> : step;
       })}
       {progress ? (
         <span className="lens-task-path-progress" title={`${progress.done} of ${progress.total} subtasks done`}>
@@ -349,12 +356,16 @@ export function TaskSubtasks({
                 onClick={() => (own ? own(item) : setOpenId(open ? null : item.id))}
               >
                 <StatusRing status={item.status} scope={item.egregoreProjectId} />
-                {item.ref ? <span className="lens-task-ref">{item.ref}</span> : null}
+                {item.ref ? <PeekFor ticket={item.ref}><span className="lens-task-ref">{item.ref}</span></PeekFor> : null}
                 <span className="lens-task-subtask-title">{title}</span>
                 {open ? null : (
                   <>
                     <TaskTypeGlyph item={item} />
-                    <TaskOwnerMark id={item.assignee.id} />
+                    {item.assignee.id ? (
+                      <PeekFor person={{ name: item.assignee.id, role: "Owner of this subtask", projectId: item.egregoreProjectId || null }}>
+                        <span className="lens-task-owner-peek"><TaskOwnerMark id={item.assignee.id} /></span>
+                      </PeekFor>
+                    ) : <TaskOwnerMark id={item.assignee.id} />}
                   </>
                 )}
               </button>

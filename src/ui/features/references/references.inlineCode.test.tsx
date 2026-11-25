@@ -68,10 +68,16 @@ describe("a reference inside an inline code span links, still code", () => {
     expect(codes).toEqual(["D-8 approved", "cat /home/earl/x/plan.md | wc -l", "curl https://example.org/api now"]);
   });
 
-  it("a code span that is exactly a path or a ticket links whole, as before", async () => {
+  it("a code span that is exactly a path or a ticket is that reference's chip, not a chip in a code box (approved styles)", async () => {
     const root = await rendered("Read `/home/earl/x/plan.md` and `T-22`.");
-    expect(root.querySelector("a code")?.textContent).toBe("/home/earl/x/plan.md");
-    expect(screen.getByRole("button", { name: "T-22" }).querySelector("code")?.textContent).toBe("T-22");
+    const file = root.querySelector("a.lens-refchip--file")!;
+    expect(file.textContent).toBe("/home/earl/x/plan.md");
+    expect(file.querySelector("code")).toBeNull();
+    expect(file.closest("code")).toBeNull();
+    const ticket = screen.getByRole("button", { name: "T-22" });
+    expect(ticket.classList.contains("lens-refchip--ticket")).toBe(true);
+    expect(ticket.querySelector("code")).toBeNull();
+    expect(ticket.closest("code")).toBeNull();
   });
 
   it("no false links: paths not from the root, word parts, file names, ids and module paths stay plain code", async () => {

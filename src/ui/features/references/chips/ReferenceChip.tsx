@@ -1,0 +1,156 @@
+// A reference drawn as a chip (Earl 2026-11-25, direction A of the approved
+// reference-styles mock-ups): one tint per kind (decision pink, channel
+// Nexus violet, file gold), ticket and agent neutral because the status ring
+// and the avatar carry their colour, and the quietest chip for other Nexus
+// links. The prefix becomes the mark: `!` the ring or the diamond, `&` the
+// channel mark, `@` the avatar.
+//
+// What was written stays the chip's text (visually hidden): copying a chip
+// gives exactly what was written, and it is the chip's accessible name. What
+// the chip SHOWS is drawn from an attribute (never parsed as markup), so a
+// title, path or name can never inject anything.
+import {
+  forwardRef,
+  type AnchorHTMLAttributes,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from "react";
+import { FileCode2, FileImage, FileText, FileX2, Folder, MessageSquare } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
+import { ticketStage } from "./ticketStatus";
+import "./chips.css";
+
+export type ChipKind = "ticket" | "decision" | "channel" | "agent" | "file" | "link";
+export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing" | "blocked";
+
+const ROLE: Record<ChipKind, string> = {
+  ticket: "ticket",
+  decision: "decision",
+  channel: "channel",
+  agent: "agent",
+  file: "file",
+  link: "Nexus link",
+};
+
+type ChipOwn = {
+  kind: ChipKind;
+  /** Exactly as written (`!T-24`, `#Nexus`, the full path): the chip's text, name and copy. */
+  written: string;
+  /** What the chip shows (`T-24`, `Nexus`, `nexus-pty/tmux.rs`). */
+  label: string;
+  /** Faint suffix shown after the label (a file's `:104`). */
+  suffix?: string;
+  mark: ReactNode;
+  state?: ChipState | null;
+  /** Kind and state in words, for assistive technology (`In review`, `not found`). */
+  description?: string;
+  /** The registry kind id (`ticket`, `lens.nexus/agent`), as `data-kind`. */
+  referenceKind?: string;
+};
+
+type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttributes<HTMLElement>, "children" | "type">;
+/** `button` (opens through its kind), `a` (a file link, keeping its href), `span` (shown only, inside a peek). */
+export type ReferenceChipProps = ChipOwn & { as?: "button" | "a" | "span" } & ElementProps;
+
+export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
+  const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
+  const body = (
+    <>
+      <span className="lens-refchip-mark" aria-hidden="true">{mark}</span>
+      <span className="lens-refchip-written">{written}</span>
+      <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
+      {suffix ? <span className="lens-refchip-suffix" aria-hidden="true" data-label={suffix} /> : null}
+    </>
+  );
+  const shared = {
+    ...rest,
+    ref: ref as never,
+    className: cn("lens-refchip", `lens-refchip--${kind}`, state ? `is-${state}` : null, className),
+    "data-chip": kind,
+    "data-chip-state": state ?? "ready",
+    ...(referenceKind ? { "data-kind": referenceKind } : {}),
+    "aria-roledescription": ROLE[kind],
+    ...(description ? { "aria-description": description } : {}),
+  };
+  if (as === "a") return <a {...shared}>{body}</a>;
+  if (as === "span") return <span {...shared}>{body}</span>;
+  return <button type="button" {...shared}>{body}</button>;
+});
+
+// ---- marks ---------------------------------------------------------------
+
+/** The board's own status ring; while the ticket is read, an empty one. */
+export function TicketMark({ status, scope }: { status: string | null; scope?: string }) {
+  if (!status) return <svg className="lens-board-status-ring" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.5" /></svg>;
+  return <StatusRingGlyph stage={ticketStage({ status, egregoreProjectId: scope ?? "" })} />;
+}
+
+/** A decision's diamond: a dot while open, a check once decided, dashed once withdrawn. */
+export function DecisionMark({ state }: { state: string | null }) {
+  if (state === "decided") {
+    return (
+      <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M7 1.2l5.8 5.8L7 12.8 1.2 7z" fill="currentColor" />
+        <path d="M4.6 7.1l1.7 1.7 3-3.3" fill="none" stroke="var(--lens-bg-primary)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (state === "withdrawn") {
+    return (
+      <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M7 1.6l5.4 5.4L7 12.4 1.6 7z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 2" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
+      <path d="M7 1.6l5.4 5.4L7 12.4 1.6 7z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      <circle cx="7" cy="7" r="1.7" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** The channel mark: the `&` (drawn by CSS, never part of the text). */
+export function ChannelMark() {
+  return <span className="lens-refchip-amp" />;
+}
+
+/** A person or agent: the identicon the rail and board draw for the same name. */
+export function AgentMark({ name }: { name: string }) {
+  return <Identicon seed={name} className="lens-refchip-avatar" />;
+}
+
+export type FileMarkType = "code" | "text" | "image" | "missing" | "folder";
+
+export function FileMark({ type }: { type: FileMarkType }) {
+  const Icon = type === "image" ? FileImage : type === "text" ? FileText : type === "missing" ? FileX2 : type === "folder" ? Folder : FileCode2;
+  return <Icon className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} />;
+}
+
+export function MessageMark() {
+  return <MessageSquare className="lens-refchip-icon" aria-hidden="true" strokeWidth={1.75} />;
+}
+
+// ---- file names ----------------------------------------------------------
+
+const GENERIC_FOLDERS = new Set(["src", "lib", "app", "core", "crates", "records", "reviews", "dist", "build", "ui"]);
+const TEXT_FILE = /\.(md|mdx|txt|rst|adoc|log|csv)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
+
+/** A file chip's text: its name, with its folder when that folder says something (`nexus-pty/tmux.rs`, not `src/tmux.rs`). */
+export function fileChipLabel(path: string): string {
+  const parts = path.replace(/\/+$/, "").split("/").filter(Boolean);
+  const name = parts[parts.length - 1] ?? path;
+  const parent = parts[parts.length - 2] ?? "";
+  if (parent && !GENERIC_FOLDERS.has(parent) && parent.length + name.length <= 24) return `${parent}/${name}`;
+  const grand = parts[parts.length - 3] ?? "";
+  if (parent === "src" && grand && !GENERIC_FOLDERS.has(grand) && grand.length + name.length <= 24) return `${grand}/${name}`;
+  return name;
+}
+
+export function fileMarkType(path: string): FileMarkType {
+  if (IMAGE_FILE.test(path)) return "image";
+  if (TEXT_FILE.test(path)) return "text";
+  return "code";
+}

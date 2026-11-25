@@ -3230,6 +3230,12 @@
     flex: 0 0 auto;
   }
 
+  /* The owner mark in a subtask row, wrapped so it can carry its peek. */
+  .lens-task-owner-peek {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+
   .lens-task-owner-mark {
     display: block;
     width: 1.125rem;

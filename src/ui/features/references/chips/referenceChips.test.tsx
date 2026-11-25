@@ -1,0 +1,391 @@
+// @vitest-environment jsdom
+// Reference chips and their peek (Earl 2026-11-25, approved reference-styles
+// mock-ups, direction A): each kind and state draws its chip; every prefix
+// form parses (!T-n / T-n, !D-n / D-n, &name / #name, @name, full paths);
+// nothing that is not a reference becomes one; a reference in backticks is
+// its chip, inside a longer code span it is marked in place; a streamed
+// message never flickers its chips; nothing from a title, description,
+// message or path can inject markup; peeks load lazily after the delay, are
+// cached, are cancelled when left early, and are reachable by keyboard.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { ReferenceScope, ReferenceText } from "../ReferenceLink";
+import {
+  registerScopedReferenceKind,
+  scanReferences,
+  type ReferencePeekData,
+  type ScopedReferenceEntry,
+} from "../references";
+import { resetProjectFileRootsForTests } from "./localFileGuard";
+import { resetReferenceDataForTests } from "./referenceData";
+
+const opened = vi.hoisted(() => ({ files: [] as string[] }));
+vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => ({
+  ...(await original<object>()),
+  requestExplorerFileOpen: (path: string) => { opened.files.push(path); },
+}));
+
+type Task = Record<string, unknown>;
+const task = (over: Task = {}): Task => ({
+  id: "task-242",
+  ref: "T-242",
+  title: "Message to an agy agent refused",
+  description: "**Now:** PASSED by paul.\n- r5 packaged\n- real timings",
+  status: "in_review",
+  assignee: { type: "profile", id: "neon" },
+  project: "Nexus",
+  egregoreProjectId: "",
+  updatedAt: Date.now() - 7 * 60_000,
+  ...over,
+});
+
+const decision = (over: Task = {}): Task => ({
+  id: "dec-45",
+  ref: "D-45",
+  project_id: "p1",
+  title: "A builder's report inside an agent's lane?",
+  context: "Card T-244 (agent session lane).",
+  options: [{ key: "a", label: "Yes, as a quiet row", description: "" }, { key: "b", label: "No", description: "" }],
+  recommended_key: "a",
+  state: "decided",
+  asked_by: { type: "agent", id: "trisha", label: "trisha" },
+  answer: { option_label: "Yes, as a quiet row", option_key: "a", text: null, note: "have the pm make the report", by: { type: "user", id: "earl", label: "Earl" } },
+  created_at: Date.now() - 3_600_000,
+  decided_at: Date.now() - 3_600_000,
+  ...over,
+});
+
+let records: Record<string, Task | Error> = {};
+type FileReply = { contents: string; size_bytes: number } | Error;
+let files: Record<string, FileReply> = {};
+
+const makeLookup = () => vi.fn(async (ref: string): Promise<unknown> => {
+  const found = records[ref];
+  if (!found || found instanceof Error) throw found ?? new Error("reference not found");
+  return ref.startsWith("T-") ? { ref, kind: "task", task: found } : { ref, kind: "decision", decision: found };
+});
+const makeRead = () => vi.fn(async (path: string, _cwd?: string | null, maxBytes?: number | null): Promise<unknown> => {
+  const reply = files[path];
+  if (!reply) throw new Error(`No file at ${path}`);
+  if (reply instanceof Error) throw reply;
+  const text = maxBytes ? reply.contents.slice(0, maxBytes) : reply.contents;
+  return { path, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
+});
+let lookupRef = makeLookup();
+let readFile = makeRead();
+
+const disposers: Array<() => void> = [];
+
+beforeEach(() => {
+  resetReferenceDataForTests();
+  opened.files.length = 0;
+  records = { "T-242": task(), "D-45": decision() };
+  files = {};
+  lookupRef = makeLookup();
+  readFile = makeRead();
+  resetProjectFileRootsForTests();
+  installLensRuntime(createTestRuntime({
+    projects: {
+      lookupRef: (ref: string) => lookupRef(ref),
+      // The project folders a file chip may read under (localFileGuard).
+      list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
+      get: async () => ({ resources: ["/home/u/nexus", "/home/u/shots", "/home/u/x", "/home/u/proj"].map((path) => ({ kind: "folder", role: "linked", path })) }),
+    },
+    workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
+  } as never));
+});
+
+afterEach(async () => {
+  for (const dispose of disposers.splice(0)) dispose();
+  cleanup();
+  await act(async () => undefined);
+});
+
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+const chips = (root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(".lens-refchip")];
+const chip = (kind: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`.lens-refchip--${kind}`)!;
+const shown = (element: Element) => element.querySelector(".lens-refchip-label")?.getAttribute("data-label");
+
+function hover(element: Element) {
+  fireEvent.pointerEnter(element, { pointerType: "mouse" });
+  fireEvent.pointerMove(element, { pointerType: "mouse" });
+}
+function leave(element: Element) {
+  fireEvent.pointerLeave(element, { pointerType: "mouse" });
+}
+const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+
+// A Nexus-like plugin's agent, channel and message kinds, with their peeks.
+const GATEWAY = { gateway: "http://g" };
+function nexusKinds(peeks: Partial<Record<"agent" | "channel" | "message", (token: string, entry: ScopedReferenceEntry, signal: AbortSignal) => ReferencePeekData | Promise<ReferencePeekData | null> | null>> = {}) {
+  const open = vi.fn(() => true);
+  const kinds = [
+    { id: "test.nexus/agent", grammar: { type: "sigil-name", sigil: "@" } as const, names: { neon: "a_neon", paul: "a_paul" }, peek: peeks.agent },
+    { id: "test.nexus/channel", grammar: { type: "sigil-name", sigil: "#" } as const, names: { Nexus: "g\n#Nexus" }, peek: peeks.channel },
+    { id: "test.nexus/message", grammar: { type: "prefixed-hex", prefix: "m_" } as const, names: { ["ab".repeat(8)]: "m_" + "ab".repeat(8) }, peek: peeks.message },
+  ];
+  for (const kind of kinds) {
+    disposers.push(registerScopedReferenceKind({
+      id: kind.id,
+      grammar: kind.grammar,
+      provider: {
+        index: (scope) => (scope.gateway === GATEWAY.gateway ? new Map(Object.entries(kind.names).map(([token, id]) => [token, { id, label: token }])) : null),
+        confirm: (token) => ({ target: token }),
+        ...(kind.peek ? { peek: (token: string, entry: ScopedReferenceEntry, _scope: unknown, signal: AbortSignal) => kind.peek!(token, entry, signal) } : {}),
+      },
+      open,
+    }));
+  }
+  return open;
+}
+const Scoped = ({ children }: { children: ReactNode }) => <ReferenceScope value={GATEWAY}>{children}</ReferenceScope>;
+
+describe("every prefix form parses; nothing else does", () => {
+  it("tickets and decisions with or without !, the value never carries it", () => {
+    const found = scanReferences("!T-156 and T-156, !D-12 and D-12.").map((span) => [span.ref.kind, span.ref.text, span.ref.value]);
+    expect(found).toEqual([
+      ["ticket", "!T-156", "T-156"], ["ticket", "T-156", "T-156"],
+      ["decision", "!D-12", "D-12"], ["decision", "D-12", "D-12"],
+    ]);
+  });
+
+  it("channels with & and the old #, agents with @ (a plugin's kinds, only what its owner knows here)", async () => {
+    nexusKinds();
+    render(<Scoped><ReferenceText text="plan in &Nexus (was #Nexus), ask @neon; not &Other or @nobody" /></Scoped>);
+    const drawn = chips().map((element) => [element.dataset.chip, element.querySelector(".lens-refchip-written")?.textContent, shown(element)]);
+    expect(drawn).toEqual([["channel", "&Nexus", "Nexus"], ["channel", "#Nexus", "Nexus"], ["agent", "@neon", "neon"]]);
+  });
+
+  it("no false positives: words, paths, versions, hex ids, entities and ampersands", async () => {
+    nexusKinds();
+    const text = "T-shirt a/b src/T-4/x v1.2.3 1.0.0-T-2 f483b093 c8b81b14 T-0 !T-0 xT-3 T-1.md R&D a & b &amp; &&Nexus x&Nexus mail@neon.dev C#Nexus";
+    render(<Scoped><ReferenceText text={text} /></Scoped>);
+    expect(chips()).toEqual([]);
+    expect(scanReferences(text)).toEqual([]);
+  });
+});
+
+describe("each kind and state draws its chip", () => {
+  it("a ticket: the board's ring, the number; done dimmed, cancelled struck, unknown dashed", async () => {
+    records["T-244"] = task({ ref: "T-244", status: "done" });
+    records["T-243"] = task({ ref: "T-243", status: "cancelled" });
+    render(<ReferenceText text="!T-242, T-244, T-243 and T-999" />);
+    await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "done", "cancelled", "missing"]));
+    const [review, done, cancelled, missing] = chips();
+    expect(review.classList.contains("lens-refchip--ticket")).toBe(true);
+    expect(review.querySelector(".lens-refchip-written")?.textContent).toBe("!T-242");
+    expect(shown(review)).toBe("T-242");
+    expect(review.querySelector("svg.lens-board-status-ring")).not.toBeNull();
+    expect(review.getAttribute("aria-description")).toBe("In Review");
+    expect(done.classList.contains("is-done")).toBe(true);
+    expect(cancelled.classList.contains("is-cancelled")).toBe(true);
+    expect(missing.classList.contains("is-missing")).toBe(true);
+    expect(lookupRef).toHaveBeenCalledTimes(4);
+  });
+
+  it("a decision: the pink diamond; withdrawn struck; unknown dashed", async () => {
+    records["D-12"] = decision({ ref: "D-12", state: "withdrawn", answer: null });
+    render(<ReferenceText text="D-45, !D-12 and D-99" />);
+    await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "withdrawn", "missing"]));
+    expect(chips().every((element) => element.dataset.chip === "decision")).toBe(true);
+    expect(chips()[1].querySelector(".lens-refchip-written")?.textContent).toBe("!D-12");
+  });
+
+  it("a file: its telling folder and name, the line; a missing file dashed; an image its own mark", async () => {
+    files["/home/u/nexus/core/crates/nexus-pty/src/tmux.rs"] = { contents: "fn main() {}\n", size_bytes: 52_000 };
+    files["/home/u/shots/today.jpg"] = { contents: "", size_bytes: 140_000 };
+    render(<StreamdownMarkdown content={"The check is in /home/u/nexus/core/crates/nexus-pty/src/tmux.rs:104, gone /home/u/nexus/draft_check.rs, shot /home/u/shots/today.jpg."} />);
+    await waitFor(() => expect(chips().map((element) => element.dataset.chipState)).toEqual(["ready", "missing", "ready"]));
+    const [code, missing, image] = chips();
+    expect(shown(code)).toBe("nexus-pty/tmux.rs");
+    expect(code.querySelector(".lens-refchip-suffix")?.getAttribute("data-label")).toBe(":104");
+    expect(code.textContent).toBe("/home/u/nexus/core/crates/nexus-pty/src/tmux.rs:104");
+    expect(missing.classList.contains("is-missing")).toBe(true);
+    expect(shown(image)).toBe("shots/today.jpg");
+    // The chip's own read is one byte (is it there?); nothing else is read before a hover.
+    expect(readFile.mock.calls.every((call) => call[2] === 1)).toBe(true);
+    fireEvent.click(code);
+    expect(opened.files).toEqual(["/home/u/nexus/core/crates/nexus-pty/src/tmux.rs"]);
+  });
+
+  it("an agent, a channel and a Nexus message are their own chips; a web link stays a link", async () => {
+    nexusKinds();
+    render(<Scoped><StreamdownMarkdown content={`@neon posted in &Nexus (m_${"ab".repeat(8)}); docs https://docs.rs/vt100`} /></Scoped>);
+    await settle();
+    expect(chips().map((element) => element.dataset.chip)).toEqual(["agent", "channel", "link"]);
+    expect(chip("agent").querySelector("svg")).not.toBeNull();
+    expect(shown(chip("link"))).toBe("m_abababab");
+    const web = screen.getByRole("link", { name: "https://docs.rs/vt100" });
+    expect(web.classList.contains("lens-refchip")).toBe(false);
+  });
+});
+
+describe("in inline code", () => {
+  it("a span that is one reference IS the chip; inside a longer span the reference is marked in place, still code", async () => {
+    nexusKinds();
+    render(<Scoped><StreamdownMarkdown content={"Whole: `!T-242`, `#Nexus`, `@neon`. Longer: `nexus post &Nexus \"T-242 r4 is with @paul\"`\n\nEND"} /></Scoped>);
+    await screen.findByText(/END/);
+    await settle();
+    const whole = chips().filter((element) => !element.closest("code"));
+    const inside = chips().filter((element) => element.closest("code"));
+    expect(whole.map((element) => element.dataset.chip)).toEqual(["ticket", "channel", "agent"]);
+    for (const element of whole) expect(element.querySelector("code")).toBeNull();
+    expect(inside.map((element) => element.textContent)).toEqual(["&Nexus", "T-242", "@paul"]);
+    expect(inside[0].closest("code")?.textContent).toBe("nexus post &Nexus \"T-242 r4 is with @paul\"");
+  });
+});
+
+describe("streaming does not flicker", () => {
+  it("once a chip has its data, later renders of the lengthening message draw it ready at once, read once", async () => {
+    const full = "Ready to launch !T-242 r4 Builder the moment D-45 clears; plan in /home/u/proj/plan.md and more words follow here.";
+    files["/home/u/proj/plan.md"] = { contents: "# Plan", size_bytes: 10 };
+    const view = render(<StreamdownMarkdown content={full.slice(0, 40)} mode="streaming" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    const states: string[] = [];
+    for (let end = 41; end <= full.length; end += 3) {
+      view.rerender(<StreamdownMarkdown content={full.slice(0, end)} mode="streaming" />);
+      // Synchronously after each render: never back to loading, never gone.
+      states.push(chip("ticket").dataset.chipState ?? "gone");
+      if (end > 70) await settle();
+    }
+    expect(new Set(states)).toEqual(new Set(["ready"]));
+    expect(lookupRef.mock.calls.filter((call) => call[0] === "T-242")).toHaveLength(1);
+  });
+});
+
+describe("injection safety", () => {
+  it("a title, description, decision text, message and path can never become markup", async () => {
+    const evil = `<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>`;
+    records["T-242"] = task({ title: evil, description: `Now: ${evil}\n\n[x](javascript:alert(1))`, assignee: { type: "profile", id: evil } });
+    records["D-45"] = decision({ title: evil, context: evil, answer: { option_label: evil, note: evil, by: { type: "user", label: evil } } });
+    nexusKinds({ message: () => ({ type: "message", from: evil, where: evil, text: evil }) });
+    const path = `/home/u/proj/"><img src=x onerror=alert(1)>.md`;
+    files[path] = { contents: evil, size_bytes: 10 };
+    render(<Scoped><ReferenceText text={`T-242 D-45 m_${"ab".repeat(8)} ${path}`} /></Scoped>);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    for (const element of chips()) {
+      hover(element);
+      await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      await waitFor(() => expect(document.querySelector(".lens-peek .lens-peek-loading")).toBeNull());
+      leave(element);
+      fireEvent.keyDown(document, { key: "Escape" });
+      await wait(200);
+    }
+    expect(document.querySelectorAll("img[onerror], script, a[href^='javascript']").length).toBe(0);
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+  }, 20_000);
+
+  it("the ticket peek draws the description through the card's own Markdown (bold labels, lists), raw HTML as text", async () => {
+    records["T-242"] = task({ description: "**Now:** PASSED\n- r5 packaged\n<b>raw</b>" });
+    render(<ReferenceText text="T-242" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    hover(chip("ticket"));
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(peek.querySelector(".lens-peek-desc .lens-task-text strong")?.textContent).toBe("Now:"));
+    expect(peek.querySelector(".lens-peek-desc li")?.textContent).toBe("r5 packaged");
+    expect(peek.querySelector(".lens-peek-desc b")).toBeNull();
+    expect(peek.querySelector(".lens-peek-desc")?.textContent).toContain("<b>raw</b>");
+  });
+});
+
+describe("the peek: lazy, cached, cancelled", () => {
+  it("nothing shows or is read before the delay; after it the peek shows; a second hover reads nothing more", async () => {
+    files["/home/u/x/tmux.rs"] = { contents: Array.from({ length: 120 }, (_, i) => `line ${i + 1}`).join("\n"), size_bytes: 1200 };
+    render(<StreamdownMarkdown content="see /home/u/x/tmux.rs:104" />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    const peekReads = () => readFile.mock.calls.filter((call) => call[2] !== 1).length;
+    hover(chip("file"));
+    await wait(200);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(peekReads()).toBe(0);
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(peek.querySelector(".lens-peek-code-line[data-hit='true']")?.textContent).toBe("104line 104"));
+    expect(peekReads()).toBe(1);
+    leave(chip("file"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    hover(chip("file"));
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(peekReads()).toBe(1);
+  });
+
+  it("left before its read answers: the read is aborted and its late answer is not kept", async () => {
+    let answer: (data: ReferencePeekData) => void = () => undefined;
+    const signals: AbortSignal[] = [];
+    nexusKinds({
+      channel: (_token, _entry, signal) => {
+        signals.push(signal);
+        return new Promise((resolve) => { answer = resolve; });
+      },
+    });
+    render(<Scoped><ReferenceText text="plan in &Nexus" /></Scoped>);
+    hover(chip("channel"));
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(signals).toHaveLength(1));
+    leave(chip("channel"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    expect(signals[0].aborted).toBe(true);
+    answer({ type: "channel", name: "Nexus", members: 3, messages: [{ from: "late", text: "late", when: 1 }] });
+    await settle();
+    hover(chip("channel"));
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(signals).toHaveLength(2));
+  });
+
+  it("an agent, a channel and a message peek show their owner's real answer", async () => {
+    nexusKinds({
+      agent: () => ({ type: "agent", name: "neon", harness: "agy", state: "busy", work: "building T-242 round 4" }),
+      channel: () => ({ type: "channel", name: "Nexus", members: 6, messages: [
+        { from: "Earl Tan", when: Date.now() - 60_000, text: "when I hover on a ticket I want the title" },
+        { from: "trisha", when: Date.now(), text: "Right. Ticket hover: the full title" },
+      ] }),
+      message: () => ({ type: "message", from: "paul", where: "DM → trisha", when: Date.now(), text: "Official c41b7476 HELD on three P1s" }),
+    });
+    render(<Scoped><ReferenceText text={`@neon &Nexus m_${"ab".repeat(8)}`} /></Scoped>);
+    const texts: string[] = [];
+    for (const kind of ["agent", "channel", "link"]) {
+      hover(chip(kind));
+      const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
+      texts.push(peek.textContent ?? "");
+      leave(chip(kind));
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    }
+    expect(texts[0]).toMatch(/neon.*agy.*Busy.*building T-242 round 4/);
+    expect(texts[1]).toMatch(/Nexus.*channel.*6 members.*Earl Tan.*when I hover.*trisha.*Right\. Ticket hover/);
+    expect(texts[2]).toMatch(/paul.*DM → trisha.*Official c41b7476 HELD/);
+  });
+});
+
+describe("keyboard", () => {
+  it("focus shows the peek, Escape closes it; P pins it (focus moves in), and the pin closes it", async () => {
+    render(<ReferenceText text="see T-242" />);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    const trigger = chip("ticket");
+    act(() => trigger.focus());
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(peek.textContent).toContain("Message to an agy agent refused"));
+    expect(peek.textContent).toContain("neon");
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+
+    act(() => trigger.blur());
+    act(() => trigger.focus());
+    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    fireEvent.keyDown(trigger, { key: "p" });
+    const pinned = await screen.findByRole("dialog", { name: "T-242 preview" });
+    const pin = screen.getByRole("button", { name: "Close the pinned peek" });
+    await waitFor(() => expect(document.activeElement).toBe(pin));
+    // Pinned, it stays when the pointer and focus go elsewhere, with Open and Copy.
+    leave(trigger);
+    await wait(250);
+    expect(screen.getByRole("dialog")).toBe(pinned);
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+    fireEvent.click(pin);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});

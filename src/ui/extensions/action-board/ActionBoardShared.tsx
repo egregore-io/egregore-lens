@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select } from "@/ui/design/primitives";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
+import { PeekFor } from "@/ui/extensions/host";
 import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
-import type { BuiltInActionStatus } from "@/runtime/types/projects";
 import {
   builtInColumns,
   captureBoardIntent,
@@ -80,7 +80,7 @@ export function CopyAlias({
     const handle = window.setTimeout(() => setCopied(null), 1500);
     return () => window.clearTimeout(handle);
   }, [copied]);
-  return (
+  const control = (
     <button
       type="button"
       className={cn("lens-board-alias", className)}
@@ -104,6 +104,11 @@ export function CopyAlias({
       {alias}
     </button>
   );
+  // Hovering the alias shows the ticket's or decision's peek (Earl: "hover
+  // should work for every chip"); its click still copies.
+  if (/^T-[1-9]\d*$/.test(alias)) return <PeekFor ticket={alias}>{control}</PeekFor>;
+  if (/^D-[1-9]\d*$/.test(alias)) return <PeekFor decision={alias}>{control}</PeekFor>;
+  return control;
 }
 
 /** The column header supplies the visible label for a card's status. */
@@ -227,70 +232,9 @@ export function Pill({
 // Status is a progress ring (empty -> partial -> filled-with-check); priority
 // is a three-bar meter. Both are icon-coded so dense rows stay scannable.
 
-const STATUS_RING: Record<BuiltInActionStatus, { progress: number; tone: string }> = {
-  backlog: { progress: 0, tone: "var(--lens-text-faint)" },
-  todo: { progress: 0, tone: "var(--lens-text-muted)" },
-  in_progress: { progress: 0.45, tone: "var(--lens-warning)" },
-  in_review: { progress: 0.8, tone: "var(--lens-accent)" },
-  blocked: { progress: 0.45, tone: "var(--lens-danger)" },
-  done: { progress: 1, tone: "var(--lens-good)" },
-  cancelled: { progress: 0, tone: "var(--lens-text-faint)" },
-};
-
 export function StatusRing({ status: id, scope = "" }: { status: ActionStatus; scope?: string }) {
   // A custom column draws the ring of its kind's built-in stage.
-  const status = statusStage(id, scope) as keyof typeof STATUS_RING;
-  const meta = STATUS_RING[status];
-  const radius = 5;
-  const circumference = 2 * Math.PI * radius;
-  return (
-    <svg
-      className="lens-board-status-ring"
-      viewBox="0 0 14 14"
-      role="img"
-      aria-hidden="true"
-    >
-      <circle
-        cx="7"
-        cy="7"
-        r={radius}
-        fill="none"
-        stroke={meta.tone}
-        strokeOpacity={status === "done" ? 1 : 0.35}
-        strokeWidth="1.5"
-        strokeDasharray={status === "backlog" ? "2 2.5" : undefined}
-      />
-      {meta.progress > 0 && status !== "done" ? (
-        <circle
-          cx="7"
-          cy="7"
-          r={radius}
-          fill="none"
-          stroke={meta.tone}
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeDasharray={`${meta.progress * circumference} ${circumference}`}
-          transform="rotate(-90 7 7)"
-        />
-      ) : null}
-      {status === "done" ? (
-        <>
-          <circle cx="7" cy="7" r={radius} fill={meta.tone} />
-          <path
-            d="M4.8 7.2l1.6 1.6 2.9-3.4"
-            fill="none"
-            stroke="var(--lens-bg-primary)"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </>
-      ) : null}
-      {status === "blocked" ? (
-        <circle cx="7" cy="7" r="1.6" fill={meta.tone} />
-      ) : null}
-    </svg>
-  );
+  return <StatusRingGlyph stage={statusStage(id, scope)} />;
 }
 
 const PRIORITY_BARS: Record<ActionPriority, number> = {

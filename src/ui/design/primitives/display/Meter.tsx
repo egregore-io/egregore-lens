@@ -9,6 +9,7 @@ export function Meter({
   value,
   max,
   warnAt = 0.8,
+  dangerAt,
   className,
   label,
 }: {
@@ -16,6 +17,8 @@ export function Meter({
   max?: number | null;
   /** Fraction of `max` at which the fill flips to the warning tone. */
   warnAt?: number;
+  /** Optional fraction of `max` at which the fill flips to the danger tone. */
+  dangerAt?: number;
   className?: string;
   /** Accessible name supplied by the feature that owns this measurement. */
   label?: string;
@@ -32,6 +35,9 @@ export function Meter({
       aria-valuemax={reported ? Math.round(max) : undefined}
       data-reported={reported ? "true" : "false"}
       data-warn={reported && ratio >= warnAt ? "true" : "false"}
+      data-danger={
+        reported && dangerAt != null && ratio >= dangerAt ? "true" : "false"
+      }
     >
       <span style={{ width: `${ratio * 100}%` }} />
     </div>

@@ -50,4 +50,22 @@ describe("TelemetrySummary", () => {
     render(<TelemetrySummary telemetry={{ rows: [{ ...row(), summary: "150% used · 0 remaining" }] }} />);
     expect(screen.getByText("150% used · 0 remaining")).toBeTruthy();
   });
+
+  it("flips the context meter to warn at >= 80% used and danger at >= 90% used", () => {
+    const withMeter = (value: number) => ({
+      rows: [{ ...row(), meter: { value, max: 100, label: "Used context · native" } }],
+    });
+    const view = render(<TelemetrySummary telemetry={withMeter(58)} />);
+    const meter = () => screen.getByRole("meter", { name: "Used context · native" });
+    expect(meter().getAttribute("data-warn")).toBe("false");
+    expect(meter().getAttribute("data-danger")).toBe("false");
+
+    view.rerender(<TelemetrySummary telemetry={withMeter(82)} />);
+    expect(meter().getAttribute("data-warn")).toBe("true");
+    expect(meter().getAttribute("data-danger")).toBe("false");
+
+    view.rerender(<TelemetrySummary telemetry={withMeter(94)} />);
+    expect(meter().getAttribute("data-warn")).toBe("true");
+    expect(meter().getAttribute("data-danger")).toBe("true");
+  });
 });

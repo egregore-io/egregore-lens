@@ -30,7 +30,7 @@ export function TelemetrySummary({ telemetry }: { telemetry: SessionBriefTelemet
         </Disclosure>
         {observed && row.meter && <Meter
           value={Math.min(row.meter.max, Math.max(0, row.meter.value))}
-          max={row.meter.max} label={row.meter.label} warnAt={2}
+          max={row.meter.max} label={row.meter.label} warnAt={0.8} dangerAt={0.9}
           className="lens-brief-telemetry-meter"
         />}
       </div>;

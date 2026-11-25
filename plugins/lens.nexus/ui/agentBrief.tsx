@@ -179,19 +179,31 @@ export function AgentBrief({
   );
 
   // Gateway does not yet expose durable artifact groups. The backend reports
-  // explicit unavailability; no local PACT read or commit subscription remains.
+  // explicit unavailability; treat expected unavailability quietly as "Not
+  // reported." instead of firing a red error toast, while still surfacing real
+  // unexpected read failures.
+  const [artifactsUnavailable, setArtifactsUnavailable] = useState(false);
+  useEffect(() => {
+    setArtifactsUnavailable(false);
+  }, [readBinding]);
   const fetchArtifacts = useCallback(
     async (query?: string) => {
       const args = query ? { name, query, limit: 200 } : { name, limit: 200 };
       const read = async () => {
         try {
-          return await ui.ctx.backend.invoke<{
+          const response = await ui.ctx.backend.invoke<{
             groups: readonly SessionArtifactGroup[];
             total: number;
           }>("session_artifacts", args);
+          setArtifactsUnavailable(false);
+          return response;
         } catch (error) {
+          if (isArtifactGroupsUnavailable(error)) {
+            setArtifactsUnavailable(true);
+            return { groups: [], total: 0 };
+          }
           // The shared artifact cache retains its last verified projection on
-          // rejection; report through Lens's visible failure door as well.
+          // rejection; report real unexpected failures through Lens's door.
           ui.ctx.fail(`nexus.session_artifacts(${name})`, error);
           throw error;
         }
@@ -261,6 +273,7 @@ export function AgentBrief({
         model,
         threads: snapshot.threads,
         artifacts,
+        earlierArtifactsUnreported: Boolean(authority) || artifactsUnavailable || artifacts == null,
         liveArtifacts: liveArtifactProjection.artifacts,
         turnActive: liveArtifactProjection.turnActive,
         refreshAfterLifecycle,
@@ -268,6 +281,7 @@ export function AgentBrief({
       }),
     [
       artifacts,
+      artifactsUnavailable,
       avatar,
       member,
       model,
@@ -334,6 +348,7 @@ function buildAgentBriefContract({
   model,
   threads,
   artifacts,
+  earlierArtifactsUnreported,
   liveArtifacts,
   turnActive,
   refreshAfterLifecycle,
@@ -351,6 +366,7 @@ function buildAgentBriefContract({
   model: string | null;
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
+  earlierArtifactsUnreported: boolean;
   liveArtifacts: readonly SessionBriefArtifact[];
   turnActive: boolean;
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
@@ -516,6 +532,7 @@ function buildAgentBriefContract({
         liveArtifacts,
         turnActive,
       ),
+      ...(earlierArtifactsUnreported ? { earlierEmpty: "Not reported." } : {}),
       harnessLink: {
         label: `${descriptor?.name ?? harness} harness · status`,
         open: () =>
@@ -533,6 +550,7 @@ function buildAgentBriefContract({
     tasks: {
       subagents: [],
       background: [],
+      unreported: true,
     },
     session: [
       {
@@ -701,6 +719,24 @@ function runtimesChanged(
       previous?.lastHeartbeat !== runtime.lastHeartbeat
     );
   });
+}
+
+function isArtifactGroupsUnavailable(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "kind" in error &&
+    (error as { kind?: unknown }).kind === "unavailable"
+  ) {
+    return true;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  return /Artifact groups unavailable/i.test(message);
 }
 
 function delay(ms: number): Promise<void> {

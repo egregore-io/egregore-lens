@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+// References inside inline code (Earl 2026-11-25, "parser gets the links
+// wrong if it has back ticks"): agents wrap ticket numbers, decisions, paths
+// and ids in backticks, so `T-242 r4 Research Scout` must link T-242 the way
+// prose does, keeping the code look. Only the reference part links; anything
+// that is not a reference in prose stays plain code; fenced blocks keep their
+// bytes; a code span still being streamed links nothing until it closes.
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { ReferenceText } from "./ReferenceLink";
+import { codeSpanReferences } from "./references";
+
+afterEach(cleanup);
+
+async function rendered(content: string, props: Partial<Parameters<typeof StreamdownMarkdown>[0]> = {}) {
+  const view = render(<StreamdownMarkdown content={`${content}\n\nEND-MARK`} {...props} />);
+  await screen.findByText(/END-MARK/);
+  return view.container;
+}
+
+const refButtons = (root: Element) => [...root.querySelectorAll("button.lens-ref-link")];
+const buttonTexts = (root: Element) => refButtons(root).map((b) => b.textContent);
+// A reference the plugin made, live or still waiting for its row's budget slot.
+const generated = (root: Element) => [...root.querySelectorAll(".lens-ref-slot, .lens-ref-plain")].map((n) => n.textContent);
+const pathLinks = (root: Element) => [...root.querySelectorAll("a[data-lens-local-path-link]")].map((a) => a.textContent);
+const webLinks = (root: Element) =>
+  [...root.querySelectorAll("a[href^='http']")].map((a) => a.getAttribute("href"));
+
+const SCREENSHOT = [
+  "`T-242 r4 Research Scout` (`f483b093`) completed with `paul`'s exact 4 failing sequences and an airtight",
+  "`vte::Parser` **canonical** `DimStreamRewriter` blueprint (`vte 0.11.1` is already in `Cargo.lock` — zero new",
+  "crates; never forwards raw escape bytes so genuine italic can never reach `non_dim`'s `italic` bit).",
+  "",
+  "Ready to launch `T-242 r4 Builder` the moment `T-156 r2 Builder` (`c8b81b14`) clears the Rust slot.",
+].join("\n");
+
+describe("a reference inside an inline code span links, still code", () => {
+  for (const [label, props] of [["streamed blocks", {}], ["settled (static)", { mode: "static" as const }]] as const) {
+    it(`the screenshot's message: T-242 and T-156 link, nothing else does (${label})`, async () => {
+      const root = await rendered(SCREENSHOT, props);
+      expect(buttonTexts(root)).toEqual(["T-242", "T-242", "T-156"]);
+      // Every link sits inside its code span, which keeps its whole text.
+      for (const button of refButtons(root)) expect(button.closest("code")).not.toBeNull();
+      const codes = [...root.querySelectorAll("code")].map((code) => code.textContent);
+      expect(codes).toEqual(expect.arrayContaining(["T-242 r4 Research Scout", "T-242 r4 Builder", "T-156 r2 Builder"]));
+      // The non-references are plain code: no link anywhere near them.
+      for (const plain of ["f483b093", "paul", "vte::Parser", "DimStreamRewriter", "vte 0.11.1", "Cargo.lock", "non_dim", "italic", "c8b81b14"]) {
+        const code = [...root.querySelectorAll("code")].find((node) => node.textContent === plain);
+        expect(code, plain).toBeTruthy();
+        expect(code?.querySelector("a, button"), plain).toBeNull();
+        expect(code?.closest("a, button"), plain).toBeNull();
+      }
+      expect(root.querySelectorAll("a[href]").length).toBe(0);
+      expect(root.textContent).not.toContain("﻿");
+    });
+  }
+
+  it("decisions, absolute paths and web addresses inside a longer code span link only their own part", async () => {
+    const root = await rendered([
+      "Per `D-8 approved` run `cat /home/earl/x/plan.md | wc -l` then `curl https://example.org/api now`.",
+    ].join("\n"));
+    expect(buttonTexts(root)).toEqual(["D-8"]);
+    expect(pathLinks(root)).toEqual(["/home/earl/x/plan.md"]);
+    expect(webLinks(root)).toEqual(["https://example.org/api"]);
+    for (const link of root.querySelectorAll("a[href], button.lens-ref-link")) expect(link.closest("code")).not.toBeNull();
+    const codes = [...root.querySelectorAll("code")].map((code) => code.textContent);
+    expect(codes).toEqual(["D-8 approved", "cat /home/earl/x/plan.md | wc -l", "curl https://example.org/api now"]);
+  });
+
+  it("a code span that is exactly a path or a ticket links whole, as before", async () => {
+    const root = await rendered("Read `/home/earl/x/plan.md` and `T-22`.");
+    expect(root.querySelector("a code")?.textContent).toBe("/home/earl/x/plan.md");
+    expect(screen.getByRole("button", { name: "T-22" }).querySelector("code")?.textContent).toBe("T-22");
+  });
+
+  it("no false links: relative paths, word parts, file names, ids and module paths stay plain code", async () => {
+    const root = await rendered(
+      "`a/b` `src/app.ts` `T-shirt` `T-1.md` `xT-3` `T-0` `/api/v1/users` `vte::Parser` `f483b093` `non_dim` `see a/T-4/b`",
+    );
+    expect(buttonTexts(root)).toEqual([]);
+    expect(root.querySelectorAll("a[href]").length).toBe(0);
+  });
+
+  it("fenced and multi-line code blocks are not touched", async () => {
+    const root = await rendered("```\nT-242 r4 Research Scout\n/home/earl/x/plan.md\n```\n\n````md\n`T-9 inside`\n````");
+    expect(buttonTexts(root)).toEqual([]);
+    expect(root.querySelectorAll("pre a, pre button").length).toBe(0);
+    expect(root.innerHTML).not.toContain("lens-ref");
+  });
+});
+
+describe("streaming: a code span still open links nothing", () => {
+  it("never links a partial ticket while the backtick is unclosed, and links T-242 once it closes", async () => {
+    const full = "Ready to launch `T-242 r4 Builder` the moment `T-156` clears.";
+    const view = render(<StreamdownMarkdown content={full.slice(0, 1)} mode="streaming" parseIncompleteMarkdown />);
+    for (let end = 2; end <= full.length; end += 1) {
+      const prefix = full.slice(0, end);
+      view.rerender(<StreamdownMarkdown content={prefix} mode="streaming" parseIncompleteMarkdown />);
+      const open = (prefix.match(/`/g)?.length ?? 0) % 2 === 1;
+      const texts = generated(view.container);
+      // Only ever whole, final references: never T-2, T-24 or T-15.
+      for (const text of texts) expect(["T-242", "T-156"], `${prefix} -> ${text}`).toContain(text);
+      if (open) {
+        // The span being written links nothing yet (an earlier closed one may).
+        expect(texts.length, prefix).toBe(prefix.includes("Builder`") ? 1 : 0);
+      }
+      expect(view.container.textContent).not.toContain("﻿");
+    }
+    await screen.findByText(/clears\./);
+    await waitFor(() => expect(buttonTexts(view.container)).toEqual(["T-242", "T-156"]));
+  });
+});
+
+describe("plain text (comments, board cards) does the same", () => {
+  it("a backticked span with a reference keeps its code look and links only the reference", () => {
+    const { container } = render(
+      <p><ReferenceText text="Done: `T-242 r4 Research Scout` (`f483b093`) and `vte 0.11.1`." /></p>,
+    );
+    expect(buttonTexts(container)).toEqual(["T-242"]);
+    expect(refButtons(container)[0].closest("code")?.textContent).toBe("T-242 r4 Research Scout");
+    expect(container.textContent).toBe("Done: T-242 r4 Research Scout (`f483b093`) and `vte 0.11.1`.");
+  });
+});
+
+describe("codeSpanReferences", () => {
+  const parts = (value: string) => codeSpanReferences(value).map((span) => value.slice(span.start, span.end));
+
+  it("finds what prose finds, plus absolute paths and web addresses, inside one code span", () => {
+    expect(parts("T-242 r4 Research Scout")).toEqual(["T-242"]);
+    expect(parts("T-156 r2 Builder")).toEqual(["T-156"]);
+    expect(parts("cat /home/earl/x.md")).toEqual(["/home/earl/x.md"]);
+    expect(parts("open https://example.org/x, then")).toEqual(["https://example.org/x"]);
+    expect(parts("see ~/notes/plan.md")).toEqual(["~/notes/plan.md"]);
+    expect(parts("visit lens.localhost:1463/x")).toEqual(["lens.localhost:1463/x"]);
+  });
+
+  it("finds nothing in code that is not a reference in prose", () => {
+    for (const value of ["vte 0.11.1", "Cargo.lock", "non_dim", "f483b093", "vte::Parser", "a/b", "T-shirt", "src/T-4/x", "--file=/home/x/y"]) {
+      expect(parts(value), value).toEqual([]);
+    }
+  });
+});

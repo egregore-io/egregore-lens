@@ -12,7 +12,7 @@ import {
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, PictureInPicture2, Search, User } from "lucide-react";
+import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, PictureInPicture2, Plus, Search, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { IconButton, Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -221,6 +221,13 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
 
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
+  // The header's New: a fresh token in the route opens the New action chooser once.
+  const composeSeen = useRef(params.compose);
+  useEffect(() => {
+    if (!params.compose || params.compose === composeSeen.current) return;
+    composeSeen.current = params.compose;
+    setCaptureMode("chooser");
+  }, [params.compose]);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [assistantRunning, setAssistantRunning] = useState(false);
   const [assistantSessionId, setAssistantSessionId] = useState<string | null>(
@@ -903,6 +910,9 @@ function ActionBoardControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
+      {/* Grouping is the List's (Status, Assignee, Story). The Board is its columns:
+          screen 10 draws the switch above the Board, but no mock-up draws swimlanes,
+          so the Board deliberately has no Group switch rather than one that does nothing. */}
       {view === "list" && lockedProject ? (
         <div className="lens-board-group-seg u-row" role="group" aria-label="Group by">
           <span className="lens-board-group-seg-label">Group</span>
@@ -924,6 +934,14 @@ function ActionBoardControls({
           setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
         }
       />
+      {lockedProject ? (
+        // New (the mock-ups' header): the same chooser as the board's New action button.
+        <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+          onClick={() => writeParams({ ...params, compose: String(Date.now()) })}>
+          <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
+          <span>New</span>
+        </button>
+      ) : null}
     </SectionHeaderCount>
   );
 }

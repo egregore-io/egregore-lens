@@ -235,6 +235,26 @@ try {
         assert.deepEqual(after.selected, [ref]);
         assert.equal(after.inPlace, 0);
       });
+      if (width === 890) {
+        // The collapsed search opens its field over the header, and keeps it while it holds text.
+        await page.locator(".lens-board-search-input").click();
+        await page.keyboard.type("zzz-nothing");
+        await page.locator(".lens-abl").click({ position: { x: 4, y: 4 } }).catch(() => undefined);
+        const search = await page.evaluate(() => {
+          const bar = document.querySelector(".lens-board-project-view-toolbar").getBoundingClientRect();
+          const box = document.querySelector(".lens-board-search-input").getBoundingClientRect();
+          return { width: Math.round(box.width), inside: box.left >= bar.left - 0.5 && box.right <= bar.right + 0.5 };
+        });
+        check(`890: the search icon opens its field over the header, kept while it holds text ${JSON.stringify(search)}`, () => {
+          assert.ok(search.width >= 200 && search.inside);
+        });
+        await page.locator(".lens-board-search-input").fill("");
+        // New opens the New action chooser.
+        await page.locator(".lens-board-new-btn").click();
+        const chooser = await page.locator(".lens-board-chooser").waitFor({ timeout: 2_000 }).then(() => 1, () => 0);
+        check("890: New opens the New action chooser", () => assert.equal(chooser, 1));
+        await page.keyboard.press("Escape");
+      }
       if (shots) await page.screenshot({ path: join(shots, `chromium-tab-${width}.png`), fullPage: false });
 
       if (width === 1400) {

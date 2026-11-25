@@ -9,6 +9,7 @@ import { Inbox } from "lucide-react";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import { Identicon } from "./identicon";
 import { inboxTime, traceLabel, traceSenders, type InboxCategory } from "./laneInbox";
+import "./laneInbox.css";
 
 export const NEXUS_INBOX_TRACE_KIND = "nexus_inbox_trace";
 

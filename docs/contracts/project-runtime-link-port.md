@@ -633,7 +633,13 @@ thread id, count or latest message id), so the plugin keeps it.
   own; a full page of newer messages with no anchor is a dot; an anchor
   that is not where it must be (deleted, or another channel under a reused
   name, since the Gateway exposes no thread id) is unknown. With no anchor
-  yet the same read places the baseline (above). An agent's chat
+  yet the same read places the baseline (above). Messages in the same
+  millisecond are ordered by the page (oldest first), never by their ids:
+  a baseline or a shown message in a tie is the later one, and only an
+  EARLIER message proves the page reaches back past the anchor. A message
+  without a positive integer time makes the mark unknown; a stored anchor
+  that does not parse is skipped and overwritten by the next mark. An
+  agent's chat
   is read as the newest 40 records of its exact saved history: a dot when a
   record after the anchor revision is the agent's own text output
   (`agent.output` text, hook text, or an `agent.update` text occurrence),
@@ -648,8 +654,9 @@ thread id, count or latest message id), so the plugin keeps it.
   is visible and focused; agents are never polled. Answers are bound to the
   source (Gateway, operator and the store's source epoch) and to each
   conversation's seen revision; a late answer for another source, or for a
-  conversation seen or on screen meanwhile, is dropped. State is held only
-  for tracked rows.
+  conversation seen or on screen meanwhile, is dropped. What is on screen
+  is keyed by source and conversation, so #Nexus on one Gateway never
+  hides #Nexus on another. State is held only for tracked rows.
 - **Seen.** A conversation surface on screen in a visible, focused Lens
   window shows no mark for its conversation and records its newest shown
   channel message (rows read bound to the connected Gateway) or the

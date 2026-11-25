@@ -8,6 +8,7 @@
 // delivery whose provider send is a test double.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { addCommentRecipient, closeCommentThread, openCommentThread } from "@/runtime/implementations/tauriDomains";
@@ -284,5 +285,90 @@ describe("useDecisionNoteSender", () => {
     expect(wire("comments.recipient_add")).toEqual([]);
     expect(wire("comments.entry_admit")).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("useDecisionNoteSender: the recipient held from the click", () => {
+  const CHANGED = "Not sent: who this goes to changed after you clicked. Nothing was written.";
+
+  function nothingWritten(host: { send: ReturnType<typeof vi.fn> }) {
+    expect(wire("comments.thread_open")).toEqual([]);
+    expect(wire("comments.entry_append")).toEqual([]);
+    expect(wire("comments.recipient_add")).toEqual([]);
+    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(host.send).not.toHaveBeenCalled();
+  }
+
+  async function sendExpecting(
+    view: { result: { current: ReturnType<typeof useDecisionNoteSender> } },
+    text: string,
+    recipientKey: string | null,
+  ): Promise<Result> {
+    let outcome: Result | undefined;
+    await act(async () => {
+      outcome = await view.result.current.send(text, { recipientKey });
+    });
+    return outcome!;
+  }
+
+  it("sends as before when the recipient is the one held from the click", async () => {
+    const decision = seed();
+    const host = delivery();
+    const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
+    const held = view.result.current.recipientKey;
+    expect(held).not.toBeNull();
+    expect(await sendExpecting(view, "Approved.", held)).toEqual({ ok: true, threadRef: "TH-1" });
+    expect(host.send).toHaveBeenCalledTimes(1);
+    expect((host.send.mock.calls[0] as [CommentDeliveryTarget])[0].linkId).toBe(TRISHA.linkId);
+  });
+
+  it("writes nothing when the default changed to another agent between the click and the send", async () => {
+    const decision = seed();
+    const host = delivery();
+    const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
+    const view = await mounted(props);
+    expect(view.result.current.recipientLabel).toBe("trisha");
+    const held = view.result.current.recipientKey;
+    // The project's manager becomes bob after the click, before the send.
+    view.rerender({ ...props, delivery: { ...host, projectManagerLinkId: BOB.linkId } });
+    await waitFor(() => expect(view.result.current.recipientLabel).toBe("bob"));
+    backend.state.calls.length = 0;
+    expect(await sendExpecting(view, "Approved.", held)).toEqual({ ok: false, saved: false, message: CHANGED });
+    nothingWritten(host);
+  });
+
+  it("writes nothing when nobody was to be told at the click and someone is now", async () => {
+    const decision = seed();
+    const nobody = delivery({ targets: [], projectManagerLinkId: null, unavailableReason: "No agent is linked to this project yet." });
+    const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: nobody };
+    const view = await mounted(props);
+    expect(view.result.current.recipientKey).toBeNull();
+    const host = delivery();
+    view.rerender({ ...props, delivery: host });
+    await waitFor(() => expect(view.result.current.recipientLabel).toBe("trisha"));
+    backend.state.calls.length = 0;
+    expect(await sendExpecting(view, "Noted.", null)).toEqual({ ok: false, saved: false, message: CHANGED });
+    nothingWritten(host);
+    expect(nobody.send).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the same agent would now be added to the thread, which the click did not say", async () => {
+    const decision = seed();
+    const thread = await openCommentThread(subjectOf(decision));
+    await addCommentRecipient(thread.id, stored(BOB));
+    const host = delivery({ projectManagerLinkId: BOB.linkId });
+    const props = { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host };
+    const view = await mounted(props);
+    expect(view.result.current).toMatchObject({ recipientLabel: "bob", registers: false });
+    const held = view.result.current.recipientKey;
+    // Another window closes that thread: the next note would open one and ADD bob.
+    await closeCommentThread(thread.id);
+    window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { threadId: thread.id, subjectKind: "decision", subjectKey: decision.id, change: "closed" },
+    }));
+    await waitFor(() => expect(view.result.current).toMatchObject({ recipientLabel: "bob", registers: true }));
+    backend.state.calls.length = 0;
+    expect(await sendExpecting(view, "Approved.", held)).toEqual({ ok: false, saved: false, message: CHANGED });
+    nothingWritten(host);
   });
 });

@@ -1,0 +1,314 @@
+// The lane inbox (card T-248, Earl 2026-11-25: "nexus comments come as tool
+// chips; I don't want it to look like a tool chip, instead we put it in
+// something like an inbox"). In an agent's session lane, what Nexus delivered
+// to the agent is taken out of the conversation and kept here, in two kinds:
+//
+// - MESSAGES: anything that arrived from a channel or a DM, whoever wrote it;
+// - NOTIFICATIONS: everything else Nexus delivers (kind="notification":
+//   source pushes such as the pull-request watcher, reminders, delivery
+//   reports). `kind` decides before `scope`: notifications arrive marked
+//   scope="dm" as well.
+//
+// The agent program's own events (a task notification, a subagent's report)
+// are not Nexus deliveries: they are harness notices and stay in the
+// conversation. Pure: no rendering, no storage.
+import type { NexusConversationRow } from "./chatContract";
+import type { ConversationMode } from "./runtime";
+import { hasNexusTag, parseNexusSegments, type NexusBlock } from "./signalTile";
+import { parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
+import { parseHarnessNotice } from "./harnessNoticeParser";
+
+export type InboxCategory = "message" | "notification";
+
+/** How a message reached the agent: in its session, waiting because the
+ * agent is busy, or (a delivery report) not delivered at all. */
+export type InboxDelivery = "delivered" | "held" | "failed";
+
+/** A Nexus delivery report about a send that did not arrive. */
+export type InboxFailure = {
+  to: string;
+  session: string | null;
+  error: string;
+  reason: string;
+};
+
+export type InboxItem = {
+  /** The bus message id, else a key made from the turn that carried it. */
+  id: string;
+  /** The transcript row the item arrived in (none for a held message). */
+  rowKey: string | null;
+  from: string;
+  kind: string;
+  scope: string;
+  thread: string | null;
+  category: InboxCategory;
+  body: string;
+  when: number;
+  delivery: InboxDelivery;
+  /** When a held message started waiting. */
+  heldSince?: number;
+  failure?: InboxFailure | null;
+  /** An Action Board comment carried by the message. */
+  discussion?: DiscussionMessage | null;
+};
+
+/** What this viewer has read: items that arrived before `since` (the first
+ * time the inbox saw this agent for the viewer) are not new; after it, an
+ * item is new until opened. A failed delivery needs the viewer until
+ * dismissed. */
+export type InboxReads = {
+  since: number;
+  read: ReadonlySet<string>;
+  dismissed: ReadonlySet<string>;
+};
+
+export const INBOX_PEEK_COUNT = 3;
+
+/** Message or notification, from the block's own marks. */
+export function classifyBusBlock(block: Pick<NexusBlock, "kind" | "scope" | "thread">): InboxCategory {
+  if (block.kind.trim().toLowerCase() === "notification") return "notification";
+  if (block.thread) return "message";
+  const scope = block.scope.trim().toLowerCase();
+  if (scope === "thread" || scope === "dm") return "message";
+  return "notification";
+}
+
+/** A turn Nexus delivered into an agent's session: input (never the agent's
+ * own text), not a tool call, saved evidence or reasoning, carrying at least
+ * one bus block. */
+export function isBusDeliveryRow(row: NexusConversationRow, mode: ConversationMode): boolean {
+  return mode === "session" && row.mine && !row.tool && !row.evidence && row.channel !== "reasoning"
+    && hasNexusTag(row.body) && !parseHarnessNotice(row.body);
+}
+
+const DELIVERY_FAILED = /^Delivery to (.+?)(?: \((s_[\w-]+)\))? failed \(([^)]*)\):?\s*([\s\S]*)$/;
+
+/** A Nexus delivery report ("Delivery to neon (s_…) failed (contract_error):
+ * …"), or null. Only Nexus itself reports deliveries. */
+export function parseDeliveryFailure(from: string, kind: string, body: string): InboxFailure | null {
+  if (from.trim().toLowerCase() !== "nexus" || kind.trim().toLowerCase() !== "notification") return null;
+  const match = DELIVERY_FAILED.exec(body.trim());
+  if (!match) return null;
+  return { to: match[1]!.trim(), session: match[2] ?? null, error: match[3]!.trim(), reason: match[4]!.trim() };
+}
+
+/** The inbox items one turn carries, in order; none for any other row. */
+export function rowInboxItems(row: NexusConversationRow, mode: ConversationMode = "session"): InboxItem[] {
+  if (!isBusDeliveryRow(row, mode)) return [];
+  const items: InboxItem[] = [];
+  let index = 0;
+  for (const segment of parseNexusSegments(row.body)) {
+    if (segment.type !== "nexus") continue;
+    const { block } = segment;
+    const failure = parseDeliveryFailure(block.from, block.kind, block.body);
+    const discussion = parseTaskDiscussion(block.body);
+    items.push({
+      id: block.id || `${row.key}#${index}`,
+      rowKey: row.key,
+      from: block.from,
+      kind: block.kind,
+      scope: block.scope,
+      thread: block.thread,
+      category: classifyBusBlock(block),
+      body: discussion ? discussion.content : block.body,
+      when: row.when,
+      delivery: failure ? "failed" : "delivered",
+      ...(failure ? { failure } : {}),
+      ...(discussion ? { discussion } : {}),
+    });
+    index += 1;
+  }
+  return items;
+}
+
+/** The text a delivered turn carries outside its bus blocks (what the person
+ * typed after a paste), or "". */
+export function rowTextOutsideBlocks(row: NexusConversationRow): string {
+  return parseNexusSegments(row.body)
+    .flatMap((segment) => (segment.type === "text" ? [segment.text] : []))
+    .join("\n\n")
+    .trim();
+}
+
+/** Every inbox item in the lane's rows, oldest first, each once. */
+export function inboxItemsFromRows(rows: readonly NexusConversationRow[], mode: ConversationMode = "session"): InboxItem[] {
+  const seen = new Set<string>();
+  const items: InboxItem[] = [];
+  for (const row of rows) {
+    for (const item of rowInboxItems(row, mode)) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+  }
+  return items;
+}
+
+/** Held messages first wait in Nexus, then arrive: an id that has arrived
+ * is delivered, never held as well. */
+export function mergeHeld(items: readonly InboxItem[], held: readonly InboxItem[]): InboxItem[] {
+  const arrived = new Set(items.map((item) => item.id));
+  return [...items, ...held.filter((item) => !arrived.has(item.id)).map((item) => ({ ...item, delivery: "held" as const }))];
+}
+
+export function isNewItem(item: InboxItem, reads: InboxReads | null): boolean {
+  if (!reads || item.delivery === "held") return false;
+  return item.when > reads.since && !reads.read.has(item.id);
+}
+
+export function needsYou(item: InboxItem, reads: InboxReads | null): boolean {
+  return item.delivery === "failed" && !(reads?.dismissed.has(item.id) ?? false);
+}
+
+export type InboxCounts = {
+  /** New messages (the tab's first number, the only one that pulses). */
+  messages: number;
+  /** New notifications (the tab's quieter number). */
+  notifications: number;
+  /** Messages waiting while the agent is busy. */
+  held: number;
+  /** Failed deliveries still needing the viewer. */
+  failed: number;
+};
+
+export function inboxCounts(items: readonly InboxItem[], reads: InboxReads | null): InboxCounts {
+  const counts: InboxCounts = { messages: 0, notifications: 0, held: 0, failed: 0 };
+  for (const item of items) {
+    if (item.delivery === "held") counts.held += 1;
+    else if (isNewItem(item, reads)) counts[item.category === "message" ? "messages" : "notifications"] += 1;
+    if (needsYou(item, reads)) counts.failed += 1;
+  }
+  return counts;
+}
+
+/** Nothing new and nothing held: the tab is a dim icon (a failed delivery
+ * still keeps its red dot). */
+export function inboxQuiet(counts: InboxCounts): boolean {
+  return counts.messages === 0 && counts.notifications === 0 && counts.held === 0;
+}
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/** The tab's spoken label. */
+export function inboxTabLabel(counts: InboxCounts): string {
+  const parts = ["Inbox"];
+  if (inboxQuiet(counts)) parts.push("nothing new");
+  if (counts.messages) parts.push(plural(counts.messages, "new message", "new messages"));
+  if (counts.held) parts.push(`${counts.held} held`);
+  if (counts.notifications) parts.push(plural(counts.notifications, "notification", "notifications"));
+  if (counts.failed) parts.push(plural(counts.failed, "failed delivery", "failed deliveries"));
+  return parts.join(", ");
+}
+
+const newestFirst = (a: InboxItem, b: InboxItem) => b.when - a.when;
+
+export function itemsOf(items: readonly InboxItem[], category: InboxCategory): InboxItem[] {
+  return items.filter((item) => item.category === category).sort(newestFirst);
+}
+
+/** The peek: the newest few messages (held and delivered). Marks nothing. */
+export function peekItems(items: readonly InboxItem[]): InboxItem[] {
+  return itemsOf(items, "message").slice(0, INBOX_PEEK_COUNT);
+}
+
+export type InboxGroup = {
+  key: string;
+  label: string | null;
+  tone: "plain" | "wait" | "danger" | "highlight";
+  items: InboxItem[];
+};
+
+/** A tab's list in its groups: held messages in their own amber group at the
+ * top; failed deliveries pinned under "Needs you"; items opened from a trace
+ * first, outlined. Each list newest first. */
+export function groupItems(
+  items: readonly InboxItem[],
+  category: InboxCategory,
+  reads: InboxReads | null,
+  owner: string,
+  highlight: { ids: ReadonlySet<string>; when: number | null } | null = null,
+): InboxGroup[] {
+  let rest = itemsOf(items, category);
+  const groups: InboxGroup[] = [];
+  if (highlight && highlight.ids.size) {
+    const marked = rest.filter((item) => highlight.ids.has(item.id));
+    if (marked.length) {
+      groups.push({
+        key: "trace",
+        label: highlight.when !== null ? `${owner} received these at ${inboxTime(highlight.when)}` : `${owner} received these`,
+        tone: "highlight",
+        items: marked,
+      });
+      rest = rest.filter((item) => !highlight.ids.has(item.id));
+    }
+  }
+  if (category === "message") {
+    const held = rest.filter((item) => item.delivery === "held");
+    if (held.length) {
+      groups.push({ key: "held", label: `Held, ${owner} is busy`, tone: "wait", items: held });
+      groups.push({ key: "delivered", label: "Delivered", tone: "plain", items: rest.filter((item) => item.delivery !== "held") });
+      return groups.filter((group) => group.items.length);
+    }
+  } else {
+    const failed = rest.filter((item) => needsYou(item, reads));
+    if (failed.length) {
+      groups.push({ key: "needs", label: "Needs you", tone: "danger", items: failed });
+      groups.push({ key: "earlier", label: "Earlier", tone: "plain", items: rest.filter((item) => !needsYou(item, reads)) });
+      return groups.filter((group) => group.items.length);
+    }
+  }
+  if (rest.length) groups.push({ key: "all", label: groups.length ? "Earlier" : null, tone: "plain", items: rest });
+  return groups;
+}
+
+/** "2:56 PM" (the viewer's locale). */
+export function inboxTime(when: number): string {
+  return new Date(when).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** How long a held message has waited: "40s", "3m", "2h". */
+export function heldFor(since: number, now: number): string {
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h`;
+}
+
+/** Where an item came from, as a mark: "#Nexus", "DM", or the source name. */
+export function inboxPlace(item: InboxItem): { kind: "channel" | "dm" | "source"; label: string } {
+  if (item.category === "notification") return { kind: "source", label: item.from };
+  if (item.thread) return { kind: "channel", label: `#${item.thread}` };
+  return { kind: "dm", label: "DM" };
+}
+
+/** The headline of an item: a delivery report names its failure, a
+ * notification its first line, a message its sender. */
+export function inboxTitle(item: InboxItem): string {
+  if (item.failure) return `Delivery to ${item.failure.to} failed`;
+  if (item.category === "notification") return firstLine(item.body, 80) || item.from;
+  return item.from;
+}
+
+export function firstLine(text: string, max = 160): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** A trace's spoken summary: "trisha received 3 messages here". */
+export function traceLabel(owner: string, items: readonly Pick<InboxItem, "category">[]): string {
+  const messages = items.filter((item) => item.category === "message").length;
+  const notifications = items.length - messages;
+  const parts = [
+    messages ? plural(messages, "message", "messages") : null,
+    notifications ? plural(notifications, "notification", "notifications") : null,
+  ].filter(Boolean);
+  return `${owner || "The agent"} received ${parts.join(" and ")} here`;
+}
+
+/** Senders of a trace with how many each sent, in first-seen order. */
+export function traceSenders(items: readonly Pick<InboxItem, "from">[]): Array<{ from: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(item.from, (counts.get(item.from) ?? 0) + 1);
+  return [...counts].map(([from, count]) => ({ from, count }));
+}

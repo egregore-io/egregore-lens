@@ -2504,6 +2504,8 @@
      subject, and the facts hard right. */
   .lens-projects-widget-rows {
     display: grid;
+    /* A row takes the widget's width, never its longest title's (a narrow window scrolled sideways). */
+    grid-template-columns: minmax(0, 1fr);
     margin: 0;
     padding: 0;
     list-style: none;

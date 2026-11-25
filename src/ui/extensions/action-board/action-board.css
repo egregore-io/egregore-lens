@@ -2464,6 +2464,30 @@
     white-space: nowrap;
   }
 
+  /* A narrow card: the reply field takes its own line, who it goes to and Send the next. */
+  @container task-row (width < 24rem) {
+    .lens-task-open .lens-comments-reply-row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .lens-task-open .lens-comments-reply-row > .lens-comments-reply-input {
+      flex: 1 0 100%;
+    }
+  }
+
+  /* A narrow widget: a closed row's marks go under its title instead of past the column. */
+  @container task-row (width < 24rem) {
+    .lens-project-action-item:not([data-open="true"]) > .lens-project-action-row > .lens-project-action-row-toggle {
+      flex-wrap: wrap;
+      row-gap: 2px;
+    }
+
+    .lens-project-action-item:not([data-open="true"]) > .lens-project-action-row > .lens-project-action-row-toggle > .lens-project-action-title {
+      flex: 1 0 100%;
+    }
+  }
+
   .lens-project-action-rows .lens-project-action-tracker {
     max-width: 40%;
   }
@@ -2933,8 +2957,18 @@
 
   .lens-task-edit-actions {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  /* While editing, the meta line's tail (age, Save, Cancel, More fields) may wrap in a narrow card. */
+  .lens-task-meta-tail:has(> .lens-task-edit-actions) {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    white-space: normal;
   }
 
   /* The row's own title steps aside while the title field takes its place. */

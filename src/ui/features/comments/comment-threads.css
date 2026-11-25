@@ -688,6 +688,23 @@
     white-space: nowrap;
   }
 
+  /* An agent's row with its own membership action at the end (Add or Remove). */
+  .lens-comments-target-member {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-comments-target-member > .lens-comments-target-option {
+    flex: 1 1 auto;
+  }
+
+  .lens-comments-target-member > button {
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+  }
+
   .lens-comments-target-pm {
     display: inline-flex;
     color: var(--lens-accent);

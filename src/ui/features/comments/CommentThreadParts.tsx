@@ -837,18 +837,24 @@ export function targetsInPickerOrder(
 /**
  * The same picker as a checklist (the compact panel): one or several of the
  * project's agents, the project manager first and marked; none chosen is
- * Save only. Presence words stay on hover.
+ * Save only. Presence words stay on hover. On a thread with no recipient
+ * yet (`onAdd`), each agent's row also carries the durable "Add <name> to
+ * thread" (it sends nothing): one agent, one row.
  */
 export function CommentTargetChecklist({
   targets,
   projectManagerLinkId,
   value,
   onChange,
+  onAdd,
+  addBusy = false,
 }: {
   targets: readonly CommentDeliveryTarget[];
   projectManagerLinkId: string | null;
   value: readonly string[] | undefined;
   onChange: (linkIds: string[]) => void;
+  onAdd?: (target: CommentDeliveryTarget) => void;
+  addBusy?: boolean;
 }) {
   const chosen = new Set(value ?? []);
   const ordered = targetsInPickerOrder(targets, projectManagerLinkId);
@@ -856,7 +862,7 @@ export function CommentTargetChecklist({
     <div className="lens-comments-target-list" role="group" aria-label={SEND_TO_LABEL}>
       {ordered.map((target) => {
         const word = targetStateWord(target.state);
-        return (
+        const option = (
           <label key={target.linkId} className="lens-comments-target-option" title={word ? `${target.label}, ${word}` : target.label}>
             <input
               type="checkbox"
@@ -878,6 +884,23 @@ export function CommentTargetChecklist({
               </span>
             ) : null}
           </label>
+        );
+        if (!onAdd) return option;
+        return (
+          <div key={target.linkId} className="lens-comments-target-member">
+            {option}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="lens-comments-target-add"
+              aria-label={`Add ${target.label} to thread`}
+              title={joinsThreadText(target.label)}
+              disabled={addBusy}
+              onClick={() => onAdd(target)}
+            >
+              <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
+            </Button>
+          </div>
         );
       })}
       {/* An explicit Save only (also when no agent is left to tick); it never sends. */}
@@ -998,35 +1021,6 @@ export function CommentMembershipChecklist({
       >
         {SAVE_ONLY_OPTION}
       </Button>
-    </div>
-  );
-}
-
-/** On a thread with no recipient yet: the explicit, durable "Add <name> to thread" actions (they send nothing). */
-export function CommentAddToThread({ targets, busy, onAdd }: {
-  targets: readonly CommentDeliveryTarget[];
-  busy: boolean;
-  onAdd: (target: CommentDeliveryTarget) => void;
-}) {
-  if (!targets.length) return null;
-  return (
-    <div className="lens-comments-target-list" role="group" aria-label="Add to thread">
-      {targets.map((target) => (
-        <Button
-          key={target.linkId}
-          variant="ghost"
-          size="xs"
-          className="lens-comments-target-add"
-          aria-label={`Add ${target.label} to thread`}
-          title={joinsThreadText(target.label)}
-          disabled={busy}
-          onClick={() => onAdd(target)}
-        >
-          <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
-          <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
-          <span>{target.label}</span>
-        </Button>
-      ))}
     </div>
   );
 }

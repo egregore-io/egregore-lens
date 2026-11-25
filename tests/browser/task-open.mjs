@@ -91,7 +91,7 @@ function measure() {
   const text = card.querySelector(".lens-task-text");
   const field = card.querySelector("textarea");
   const edit = card.querySelector("button[aria-label='Edit']");
-  const tail = edit.closest(".lens-task-meta-tail").firstElementChild;
+  const tail = edit?.closest(".lens-task-meta-tail").firstElementChild ?? null;
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
   return {
     past: past.slice(0, 5),
@@ -103,7 +103,7 @@ function measure() {
     textRems: text && text.getBoundingClientRect().width / rem,
     paragraphs: text ? text.querySelectorAll("p").length : 0,
     fieldHeight: field ? Math.round(field.getBoundingClientRect().height) : null,
-    editWithAge: Math.abs(edit.getBoundingClientRect().top + edit.getBoundingClientRect().height / 2 - (tail.getBoundingClientRect().top + tail.getBoundingClientRect().height / 2)) < 6,
+    editWithAge: edit && Math.abs(edit.getBoundingClientRect().top + edit.getBoundingClientRect().height / 2 - (tail.getBoundingClientRect().top + tail.getBoundingClientRect().height / 2)) < 6,
     owner: (() => {
       const name = card.querySelector(".lens-task-meta .lens-task-chip-name");
       const chip = name.closest(".lens-task-chip").getBoundingClientRect();
@@ -162,6 +162,26 @@ function measure() {
       return side.getBoundingClientRect().left >= text.getBoundingClientRect().right - 1;
     })(),
     depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
+    // The widget column (or the tab's view): nothing in it reaches past its right edge or makes it scroll
+    // sideways. Only a scroller of its own inside it (the Board's column track) may hold wider content.
+    column: (() => {
+      const column = document.querySelector(".lens-project-integration-bento") ?? panel;
+      const edgeOf = column.getBoundingClientRect();
+      const ownScroller = (node) => {
+        for (let parent = node.parentElement; parent && parent !== column; parent = parent.parentElement) {
+          if (/(auto|scroll)/.test(getComputedStyle(parent).overflowX)) return true;
+        }
+        return false;
+      };
+      const out = [];
+      for (const node of column.querySelectorAll("*")) {
+        const rect = node.getBoundingClientRect();
+        if (!rect.width || !rect.height || ownScroller(node)) continue;
+        if (/^(absolute|fixed)$/.test(getComputedStyle(node).position)) continue;
+        if (rect.right > edgeOf.right + 0.5) out.push(`${name(node)} ${Math.round(rect.right - edgeOf.left)}px of ${Math.round(edgeOf.width)}`);
+      }
+      return { past: out.slice(0, 6), scrolls: column.scrollWidth > column.clientWidth + 1 };
+    })(),
   };
 }
 
@@ -180,7 +200,7 @@ try {
   const browser = await chromium.launch({ headless: true, timeout: 20_000 });
   try {
     for (const surface of ["widget", "tab"]) {
-      for (const [width, view] of [[360, "list"], [630, "list"], [1400, "list"], [630, "board"], [1400, "board"]]) {
+      for (const [width, view] of [[320, "list"], [360, "list"], [630, "list"], [1400, "list"], [630, "board"], [1400, "board"]]) {
         const at = `${surface} ${view} ${width}px`;
         const page = await browser.newPage({ viewport: { width, height: 900 } });
         page.setDefaultTimeout(8_000);
@@ -197,6 +217,18 @@ try {
           }
         });
         await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}`);
+        // Closed, every row's marks stay inside the column too (a narrow widget wraps them under the title).
+        if (view === "list" && surface === "widget") {
+          await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().waitFor({ state: "attached" });
+          const closedPast = await page.evaluate(() => {
+            const column = document.querySelector(".lens-project-integration-bento") ?? document.querySelector(".lens-project-action-panel, .lens-board-project-view");
+            const edge = column.getBoundingClientRect();
+            return [...column.querySelectorAll(".lens-project-action-row *, .lens-board-triage-row *")]
+              .filter((node) => { const rect = node.getBoundingClientRect(); return rect.width > 0 && rect.right > edge.right + 0.5; })
+              .slice(0, 5).map((node) => `${String(node.className.baseVal ?? node.className).split(" ")[0]} ${Math.round(node.getBoundingClientRect().right - edge.left)}px of ${Math.round(edge.width)}`);
+          });
+          check(`${at} closed: no row's marks reach past the column ${JSON.stringify(closedPast)}`, () => assert.deepEqual(closedPast, []));
+        }
         let opened = true;
         try {
           await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
@@ -224,6 +256,10 @@ try {
           check(`${at} ${state}: the card is inside the panel`, () => assert.ok(seen.cardInPanel));
           check(`${at} ${state}: no row is pushed past the panel ${JSON.stringify(seen.rows)}`, () => assert.deepEqual(seen.rows, []));
           check(`${at} ${state}: the page does not scroll sideways`, () => assert.equal(seen.sideways, false));
+          if (surface === "widget") check(`${at} ${state}: nothing reaches past the widget column ${JSON.stringify(seen.column)}`, () => {
+            assert.deepEqual(seen.column.past, []);
+            assert.equal(seen.column.scrolls, false);
+          });
           return seen;
         };
         const seen = await judge("open");
@@ -250,7 +286,8 @@ try {
         });
         check(`${at}: the reply is one row ${JSON.stringify(seen.reply)}`, () => {
           assert.ok(seen.reply && seen.reply.parts >= 2);
-          if (view === "list") assert.ok(seen.reply.oneLine);
+          // Under about 24rem of card the field takes its own line (who it goes to and Send the next).
+          if (view === "list" && width >= 630) assert.ok(seen.reply.oneLine);
           else assert.ok(seen.reply.height <= 80);
         });
         if (view === "list") {
@@ -274,6 +311,25 @@ try {
         const nested = await judge("nested");
         check(`${at}: cards nest two deep in place (${nested.depths})`, () => assert.equal(nested.depths, "0,1,2"));
         await snap("-nested");
+        // Narrow: editing in place, the full form and a new subtask's field stay inside the column too.
+        if (width <= 360) {
+          const outer = page.locator(".lens-task-open").first();
+          try {
+            await outer.getByRole("button", { name: "Edit", exact: true }).first().click({ timeout: 3_000 });
+            await page.waitForTimeout(200);
+            await judge("editing in place");
+            await outer.getByRole("button", { name: "More fields", exact: true }).click({ timeout: 3_000 });
+            await page.waitForTimeout(200);
+            await judge("the full form");
+            await outer.getByRole("button", { name: "Cancel", exact: true }).last().click({ timeout: 3_000 });
+            await outer.getByRole("button", { name: /^Add subtask to / }).first().click({ timeout: 3_000 });
+            await page.waitForTimeout(200);
+            await judge("adding a subtask");
+            await page.keyboard.press("Escape");
+          } catch (error) {
+            check(`${at}: Edit, More fields and Add subtask can be used`, () => assert.fail(error.message.split("\n")[0]));
+          }
+        }
         await page.close();
       }
     }

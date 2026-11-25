@@ -117,6 +117,16 @@ function measure() {
       descriptionFont: description ? getComputedStyle(description).fontSize : null,
     },
     sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+    // The dashboard page itself never scrolls sideways, and nothing in the widget column reaches past it.
+    dashboardSideways: dashboard.scrollWidth > dashboard.clientWidth + 1,
+    column: (() => {
+      const column = document.querySelector(".lens-project-integration-bento");
+      const edge = column.getBoundingClientRect();
+      return [...column.querySelectorAll("*")].filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && !/^(absolute|fixed)$/.test(getComputedStyle(node).position) && rect.right > edge.right + 0.5;
+      }).slice(0, 6).map((node) => `${name(node)} ${Math.round(node.getBoundingClientRect().right - edge.left)}px of ${Math.round(edge.width)}`);
+    })(),
   };
 }
 
@@ -134,7 +144,7 @@ try {
 
   const browser = await chromium.launch({ headless: true, timeout: 20_000 });
   try {
-    for (const [width, view, suffix] of [[360, "list", ""], [900, "list", "-900-list"], [900, "board", "-900-board"]]) {
+    for (const [width, view, suffix] of [[320, "list", "-320"], [360, "list", ""], [900, "list", "-900-list"], [900, "board", "-900-board"]]) {
       const at = `${width}px ${view}`;
       const page = await browser.newPage({ viewport: { width, height: 760 } });
       page.setDefaultTimeout(8_000);
@@ -205,6 +215,8 @@ try {
         });
       }
       check(`${at}: the page does not scroll sideways`, () => assert.equal(seen.sideways, false));
+      check(`${at}: the dashboard does not scroll sideways`, () => assert.equal(seen.dashboardSideways, false));
+      check(`${at}: nothing reaches past the widget column ${JSON.stringify(seen.column)}`, () => assert.deepEqual(seen.column, []));
 
       // Closed again, the row's title is one line as before.
       await page.getByRole("button", { name: `Close ${TITLE}`, exact: true }).click();

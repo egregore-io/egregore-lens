@@ -6,9 +6,10 @@
 // is clicked; a ticket's row or card stays collapsed and is outlined as the
 // open one. The pop-up is a dedicated overlay over the board (one at a time,
 // drawn by the board instance that opened it: see ActionBoardTicketPopup).
-import { useCallback, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { useOpenTaskTabReplacing } from "@/ui/extensions/host";
 import type { ActionItem } from "./actionBoardModel";
+import { readActionBoardItems } from "./actionBoardStore";
 
 export type TicketTarget = "rail" | "popup";
 
@@ -48,6 +49,18 @@ export function publishTicketOpenCue(cue: TicketOpenCue): void {
 
 /** The rail ticket tab the board opened last: the next click swaps it (one per window). */
 let railTab: string | null = null;
+
+type RailDoor = (taskRef: string, replacing: string | null) => string | null;
+/** The rail doors of the mounted boards (each bound to the workbench layout); the latest opens. */
+const railDoors: RailDoor[] = [];
+
+function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null): "rail" {
+  closeTicketPopup();
+  const surfaceId = door(taskRef, railTab);
+  railTab = surfaceId;
+  publishTicketOpenCue({ taskId: id, taskRef, target: "rail", from, surfaceId });
+  return "rail";
+}
 
 // --- The pop-up -------------------------------------------------------------
 
@@ -121,6 +134,15 @@ export type OpenTicket = (id: string, target?: TicketTarget, from?: Element | nu
  */
 export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions): OpenTicket {
   const openInRail = useOpenTaskTabReplacing();
+  // This board's rail door serves `openTicket` callers that have no layout of their own (links).
+  useEffect(() => {
+    if (!openInRail) return;
+    railDoors.push(openInRail);
+    return () => {
+      const index = railDoors.lastIndexOf(openInRail);
+      if (index >= 0) railDoors.splice(index, 1);
+    };
+  }, [openInRail]);
   return useCallback<OpenTicket>((id, target = "rail", from = null) => {
     const ticket = items.find((item) => item.id === id);
     onOpened?.(id);
@@ -128,21 +150,40 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
       publishTicketOpenCue({ taskId: id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
       return "popup";
     }
-    if (ticket?.ref && openInRail) {
-      closeTicketPopup();
-      const surfaceId = openInRail(ticket.ref, railTab);
-      railTab = surfaceId;
-      publishTicketOpenCue({ taskId: id, taskRef: ticket.ref, target: "rail", from, surfaceId });
-      return "rail";
-    }
+    if (ticket?.ref && openInRail) return openInRailDoor(openInRail, id, ticket.ref, from);
     fallback?.(id);
     return "fallback";
   }, [fallback, items, onOpened, openInRail]);
 }
 
+/**
+ * THE ENTRY POINT for anything that opens a ticket without a board of its own
+ * (a ticket link, a decision card, the inbox): `openTicket(id, target)`.
+ * Keep this signature stable: reference links call `openTicket(id, "popup")`.
+ * `id` is the ticket's id or its alias (`T-25`), read from the board's store.
+ * "popup" opens the dedicated pop-up where a mounted host can draw it, else
+ * the rail; "rail" (the default) opens the ticket's own rail tab through a
+ * mounted board's door, swapping the board's rail tab. Returns where it went;
+ * "fallback" when it could open nowhere (unknown ticket, no board mounted):
+ * the caller keeps its own way to open it.
+ */
+export function openTicket(id: string, target: TicketTarget = "rail", from: Element | null = null): TicketTarget | "fallback" {
+  const items = readActionBoardItems();
+  const ticket = items.find((item) => item.id === id) ?? items.find((item) => item.ref === id);
+  if (!ticket) return "fallback";
+  if (target === "popup" && openTicketPopup(ticket)) {
+    publishTicketOpenCue({ taskId: ticket.id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
+    return "popup";
+  }
+  const door = railDoors[railDoors.length - 1];
+  if (ticket.ref && door) return openInRailDoor(door, ticket.id, ticket.ref, from);
+  return "fallback";
+}
+
 /** Tests only. */
 export function resetTicketOpenForTest(): void {
   railTab = null;
+  railDoors.length = 0;
   popup = null;
   hosts.length = 0;
   cueListeners.clear();

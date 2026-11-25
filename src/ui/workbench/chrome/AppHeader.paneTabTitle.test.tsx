@@ -4,7 +4,7 @@
 // pick that resolves to an EXISTING pane must not overwrite that title with
 // the picker entry's generic label (C14 I9).
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
@@ -185,5 +185,22 @@ describe("side-panel tab titles", () => {
     )!;
     expect(tab.querySelector(".u-truncate")?.textContent).toBe(long);
     expect(tab.querySelector(`[aria-label="Close ${long}"]`)).not.toBeNull();
+  });
+
+  // A ticket opened from the board lands as the newest tab, often past the
+  // strip's edge: the strip brings the active tab into view, so the panel
+  // never seems to show an older tab's name (hand check 2026-11-25).
+  it("brings the active tab into view when it changes", () => {
+    const scrolled: string[] = [];
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) { scrolled.push(this.textContent ?? ""); });
+    try {
+      const { current } = mount();
+      openChooser(current, { title: "ada", target: "ada" });
+      openChooser(current, { title: "T-7 · Untitled action", target: "t7" });
+      expect(scrolled.at(-1)).toBe("T-7 · Untitled action");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
   });
 });

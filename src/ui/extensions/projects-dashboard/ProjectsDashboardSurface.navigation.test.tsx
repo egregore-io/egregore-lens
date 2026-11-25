@@ -127,6 +127,10 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
     useOpenTaskTabReplacing: original.useOpenTaskTabReplacing,
+    projectActionables: original.projectActionables,
+    formatWaited: original.formatWaited,
+    isPersonAssignee: original.isPersonAssignee,
+    PERSON_ASSIGNEES: original.PERSON_ASSIGNEES,
     useTaskDiscussionSummaryMap: original.useTaskDiscussionSummaryMap,
     useTaskDiscussionUnread: original.useTaskDiscussionUnread,
     refreshActionColumns: original.refreshActionColumns,
@@ -1566,11 +1570,14 @@ describe("ProjectsDashboardSurface navigation", () => {
         ["3", "Open actions"],
         ["0", "Draft plans"],
         ["4", "Actions total"],
+        // Actionables: nothing here is the person's; the decisions source is not read in this test.
+        ["—", "need you"],
       ]);
       expect(Array.from(stats.querySelectorAll("li")).map((cell) => cell.getAttribute("data-zero"))).toEqual([
         "true",
         null,
         "true",
+        null,
         null,
       ]);
       const beforeEdit = statPairs(stats);
@@ -1596,6 +1603,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         ["—", "Open actions"],
         ["—", "Draft plans"],
         ["—", "Actions total"],
+        ["—", "need you"],
       ]);
       expect(stats.querySelector("li")?.getAttribute("data-unknown")).toBe("true");
     });

@@ -12,7 +12,7 @@ import {
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, PictureInPicture2, Search, User } from "lucide-react";
+import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, PictureInPicture2, Plus, Search, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { IconButton, Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -221,6 +221,13 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
 
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
+  // The header's New: a fresh token in the route opens the New action chooser once.
+  const composeSeen = useRef(params.compose);
+  useEffect(() => {
+    if (!params.compose || params.compose === composeSeen.current) return;
+    composeSeen.current = params.compose;
+    setCaptureMode("chooser");
+  }, [params.compose]);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [assistantRunning, setAssistantRunning] = useState(false);
   const [assistantSessionId, setAssistantSessionId] = useState<string | null>(
@@ -903,6 +910,9 @@ function ActionBoardControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
+      {/* Grouping is the List's (Status, Assignee, Story). The Board is its columns:
+          screen 10 draws the switch above the Board, but no mock-up draws swimlanes,
+          so the Board deliberately has no Group switch rather than one that does nothing. */}
       {view === "list" && lockedProject ? (
         <div className="lens-board-group-seg u-row" role="group" aria-label="Group by">
           <span className="lens-board-group-seg-label">Group</span>
@@ -924,6 +934,14 @@ function ActionBoardControls({
           setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
         }
       />
+      {lockedProject ? (
+        // New (the mock-ups' header): the same chooser as the board's New action button.
+        <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+          onClick={() => writeParams({ ...params, compose: String(Date.now()) })}>
+          <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
+          <span>New</span>
+        </button>
+      ) : null}
     </SectionHeaderCount>
   );
 }
@@ -957,10 +975,9 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const { task, loaded } = useActionBoardTask(taskRef);
   const taskId = task?.id ?? null;
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
-  // The tab is the ticket's number (v3: "the tab is the ring and the number"),
-  // set at once, also while the ticket loads or when it is not on this board:
-  // never a previous ticket's (hand check 2026-11-25).
-  const title = task?.ref ?? (contract.title === taskRef ? null : taskRef);
+  // The ticket's own rail tab: its number and a short title (the hand check of 2026-11-25);
+  // while the ticket loads or is not on this board, its number: never a previous ticket's.
+  const title = task ? railTabTitle(task) : (contract.title === taskRef ? null : taskRef);
   const { updateParams, close } = contract.actions;
   useEffect(() => {
     if (title && title !== contract.title) updateParams({}, { title });
@@ -1019,6 +1036,13 @@ export function ActionBoardDetailPanel({ selection, onClose, placement }: Detail
       placement={placement} selected={selected} selectedId={selectedId} selection={selection} onClose={onClose}
     />
   );
+}
+
+/** A ticket's rail tab title: "T-7 · Short title", the title cut at a word near 40 characters. */
+export function railTabTitle(task: Pick<ActionItem, "ref" | "title" | "description" | "linearKey" | "linkedFile" | "repo">): string {
+  const full = actionDisplayTitle(task);
+  const short = full.length <= 40 ? full : `${full.slice(0, 40).replace(/\s+\S*$/, "")}…`;
+  return task.ref ? `${task.ref} · ${short}` : short;
 }
 
 /**

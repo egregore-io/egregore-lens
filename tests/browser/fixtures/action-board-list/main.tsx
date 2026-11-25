@@ -18,7 +18,12 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { ActionBoardProjectIntegrationView } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
+import { ActionBoardProjectIntegrationView, createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
+import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { OverviewActionablesBlock, useOverviewActionables } from "@/ui/extensions/projects-dashboard/OverviewActionables";
+import type { ProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
+import "@/ui/extensions/projects-dashboard/projects-dashboard.css";
+import type { ProjectIntegrationRenderProps } from "@/ui/extensions/host";
 import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
@@ -42,7 +47,7 @@ const VERBS = ["never reaps finished child processes", "re-reads a long transcri
   "shows a reply's paragraphs in the wrong order", "holds a send while an observer stalls", "loses history on resume",
   "counts the backlog twice", "keeps its position in the commit", "writes events down first", "refills a gap from the harness transcript"];
 const TAILS = ["", "", " (found 2026-11-25)", ": admin-only routes reachable by an ordinary agent through a double slash", " and the stuck sends", " in the narrow pane"];
-const OWNERS = ["trisha", "neon", "peeta", "paul", "bob", "quill", "vega", "", "earl"];
+const OWNERS = ["trisha", "neon", "peeta", "paul", "helper-agent", "pm-agent", "vega", "", "earl"];
 const TYPES = ["type:bug", "type:feature", "type:chore", "type:improvement", ""];
 const PRIORITIES = ["urgent", "high", "medium", "low", "none"] as const;
 
@@ -61,7 +66,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
     id: `t${ref}`,
     ref: `T-${ref}`,
     title,
-    description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "peeta"} with paul; waits for the daemon build\n\n**Left:**\n- review` : "",
+    description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "peeta"} with paul; waits for !T-12 and @neon, then the daemon build\n\n**Left:**\n- review` : "",
     status,
     priority: pick(PRIORITIES),
     labels: label ? [label] : [],
@@ -122,30 +127,62 @@ window.__expected = {
 const backend = createFakeActionItemsBackend();
 backend.install();
 for (const item of items) backend.table.set(item.id, item);
-installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+const comments = domainCommentsRuntime();
+installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments }));
+// Discussions on the open tickets (the talk column, and a crowded card foot).
+async function seedThreads() {
+  for (const item of items.filter((entry) => entry.status !== "done" && entry.status !== "cancelled").slice(0, 40)) {
+    const thread = await comments.openThread({ kind: "task", v: 1, taskId: item.id } as never);
+    await comments.append(thread.id, { kind: "note", body: `Checking ${item.ref}` } as never);
+  }
+}
 if (query.get("view") === "board") projectTabBoardScope(PROJECT).writeParams({ view: "kanban" });
 
 function Page() {
   if (surface === "tab") {
     return (
       <main className="lens-projects-dashboard" style={{ padding: 0 }}>
-        <ActionBoardProjectView projectId={PROJECT} projectName="Nexus" />
+        <ActionBoardProjectView projectId={PROJECT} projectName={query.get("name") ?? "Lane review"} />
       </main>
     );
   }
+  return <Widget />;
+}
+
+// The Overview's open decisions, as the dashboard's owner gives them (`?empty=1`: none, and no
+// ticket of the person's: the empty line).
+const EMPTY = query.get("empty") === "1";
+const DECISIONS = {
+  view: { state: "current", readAt: now, openTotal: EMPTY ? 0 : 1, decisions: EMPTY ? [] : [{
+    id: "d1", ref: "D-45", projectId: PROJECT, title: "Which recorder owns the rolling window, the daemon or the Gateway, once replay lands?",
+    context: "", recommendation: "", options: [{ key: "a", label: "The daemon", description: "", recommended: true }],
+    askedBy: { type: "agent", id: "trisha", label: "trisha" }, createdAt: now - 26 * HOUR, revision: 1,
+  }] },
+  retry: null, answer: null, remove: null,
+} as unknown as ProjectOpenDecisions;
+const THREADS = EMPTY ? [] : items.filter((item) => item.status === "in_progress").slice(0, 2).map((item, index) => ({
+  taskId: item.id, threadId: `th${index}`, state: "open", count: 2, createdAt: now - 6 * HOUR,
+  latest: { id: `e${index}`, preview: "Is the 4 GB window per agent, or for the whole daemon? It changes the eviction order.", author: { kind: "agent", label: "helper-agent" }, createdAt: now - (3 + index) * HOUR },
+})) as never;
+
+function Widget() {
+  // The Overview's Action Board widget in the real bento (its header and link), with the
+  // Overview's Actionables at the top of its body.
+  const shown = EMPTY ? items.map((item) => ({ ...item, assignee: { type: "user" as const, id: "neon" } })) : items;
+  const actionables = useOverviewActionables({ projectId: PROJECT, actions: shown as never, actionsUnavailable: false, decisions: DECISIONS, discussionThreads: THREADS });
+  const contract = { ...createActionBoardProjectIntegration(), Render: (props: ProjectIntegrationRenderProps) => <ActionBoardProjectIntegrationView {...props} items={shown} /> };
   return (
     <main className="lens-projects-dashboard" style={{ padding: 0 }}>
-      <section className="lens-project-integration-bento" data-slotted="true" data-status="ready">
-        <header className="lens-projects-widget-head">
-          <h2 className="lens-projects-widget-title">Action Board</h2>
-        </header>
-        <div className="lens-project-integration-body">
-          <ActionBoardProjectIntegrationView items={items} mode="expanded" projectId={PROJECT} runtimeLinks={[]}
-            selectedId={null} onSelect={() => undefined} />
-        </div>
-      </section>
+      <ProjectIntegrationBento
+        state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract } as never}
+        expanded projectId={PROJECT} runtimeLinks={[]} selectedId={null}
+        onSelect={() => undefined} onNavigate={() => undefined} onGoTo={() => undefined}
+        bodyTop={<OverviewActionablesBlock actionables={actionables} decisions={DECISIONS} onOpenActionBoardTab={() => undefined} />}
+      />
     </main>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Page />);
+void seedThreads().catch((error) => console.error("seed threads", error)).finally(() => {
+  createRoot(document.getElementById("root")!).render(<Page />);
+});

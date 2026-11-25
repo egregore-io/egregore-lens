@@ -129,15 +129,50 @@ try {
   };
 
   try {
-    for (const width of [1400, 890, 630, 360]) {
+    for (const width of [1400, 1080, 890, 760, 630, 480, 360]) {
       const page = await open(width, "tab");
       const expected = await page.evaluate(() => window.__expected);
+      // The header fits (hand check 2026-11-25 at 890 and 630): title whole, search (a field, or its
+      // icon when narrow), Group switch (gone below 480), List/Board and New, none cut or outside.
+      const header = await page.evaluate(() => {
+        const bar = document.querySelector(".lens-board-project-view-toolbar");
+        const edge = bar.getBoundingClientRect();
+        const part = (selector) => {
+          const node = bar.querySelector(selector);
+          if (!node || getComputedStyle(node).display === "none") return null;
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + Math.min(box.width, 24) / 2 + 1, box.top + box.height / 2);
+          return {
+            inside: box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5 && box.width > 0,
+            reachable: Boolean(hit && node.contains(hit)),
+            width: Math.round(box.width),
+            cut: node.scrollWidth > node.clientWidth + 1,
+          };
+        };
+        return {
+          title: part(".lens-board-header-title"),
+          search: part(".lens-board-search-wrap"),
+          group: part(".lens-board-group-seg"),
+          views: part(".lens-board-view-toggle-group"),
+          newButton: part(".lens-board-new-btn"),
+          overflowing: bar.scrollWidth > bar.clientWidth + 1,
+        };
+      });
+      check(`${width}: the header fits: title whole, search, grouping, List/Board, New ${JSON.stringify(header)}`, () => {
+        assert.ok(header.title?.inside && !header.title.cut && header.title.reachable, "title");
+        assert.ok(header.search?.inside && header.search.reachable && (header.search.width >= 160 || header.search.width <= 40), "search: a field or its icon");
+        if (width > 480) assert.ok(header.group?.inside && header.group.reachable && !header.group.cut, "group switch");
+        assert.ok(header.views?.inside && header.views.reachable && !header.views.cut, "List/Board");
+        assert.ok(header.newButton?.inside && header.newButton.reachable && !header.newButton.cut, "New");
+        assert.equal(header.overflowing, false);
+      });
       // Unfold Done and Cancelled, and the 12-subtask story, so the whole list is measured.
       for (let left = 10; left > 0 && await page.getByRole("button", { name: /^Unfold / }).count(); left -= 1) {
         await page.getByRole("button", { name: /^Unfold / }).first().click();
       }
       const caret = page.getByRole("button", { name: `Show subtasks of ${expected.story12}` });
-      if (width > 479) {
+      const hasCaret = await caret.count() > 0;
+      if (hasCaret) {
         await caret.click();
       } else {
         // 360: the caret column is gone (as the mock-up draws it); the subtasks are one click away in the rail.
@@ -155,8 +190,14 @@ try {
       });
       check(`${width}: groups by attention, with counts`, () => assert.deepEqual(m.groups, expected.groups));
       check(`${width}: Needs you holds the person's open tickets`, () => assert.deepEqual([...m.you].sort(), [...expected.needsYou].sort()));
+      const chips = await page.evaluate(() => {
+        const cells = [...document.querySelectorAll(".lens-abl-row > .lens-abl-now")].filter((cell) => getComputedStyle(cell).display !== "none");
+        const withChip = cells.filter((cell) => cell.querySelector(".lens-refchip"));
+        return { cells: cells.length, withChip: withChip.length, raw: cells.filter((cell) => /(^|\s)!T-\d/.test([...cell.childNodes].map((n) => n.textContent).join("").replace(/\S*refchip\S*/g, ""))).length };
+      });
+      if (width >= 1400) check(`${width}: references in the update column are chips ${JSON.stringify(chips)}`, () => assert.ok(chips.withChip > 0));
       check(`${width}: one line per ticket (two only in Needs you)`, () => {
-        const one = width > 479 ? 34 : 40;
+        const one = width > 480 ? 34 : 40;
         const outside = await_heights(m.heights, one, width);
         assert.deepEqual(outside, [], `row heights ${m.heights.join(", ")}`);
       });
@@ -168,7 +209,7 @@ try {
         assert.equal(ageText, expected.staleAge);
         assert.equal(ageStale, "true");
       });
-      if (width > 479) {
+      if (hasCaret) {
         const kids = await page.evaluate((ref) => {
           const parent = [...document.querySelectorAll(".lens-abl-row")].find((row) => row.querySelector(".lens-abl-ref")?.textContent === ref);
           const node = parent.closest(".lens-abl-node");
@@ -200,6 +241,26 @@ try {
         assert.deepEqual(after.selected, [ref]);
         assert.equal(after.inPlace, 0);
       });
+      if (width === 890) {
+        // The collapsed search opens its field over the header, and keeps it while it holds text.
+        await page.locator(".lens-board-search-input").click();
+        await page.keyboard.type("zzz-nothing");
+        await page.locator(".lens-abl").click({ position: { x: 4, y: 4 } }).catch(() => undefined);
+        const search = await page.evaluate(() => {
+          const bar = document.querySelector(".lens-board-project-view-toolbar").getBoundingClientRect();
+          const box = document.querySelector(".lens-board-search-input").getBoundingClientRect();
+          return { width: Math.round(box.width), inside: box.left >= bar.left - 0.5 && box.right <= bar.right + 0.5 };
+        });
+        check(`890: the search icon opens its field over the header, kept while it holds text ${JSON.stringify(search)}`, () => {
+          assert.ok(search.width >= 200 && search.inside);
+        });
+        await page.locator(".lens-board-search-input").fill("");
+        // New opens the New action chooser.
+        await page.locator(".lens-board-new-btn").click();
+        const chooser = await page.locator(".lens-board-chooser").waitFor({ timeout: 2_000 }).then(() => 1, () => 0);
+        check("890: New opens the New action chooser", () => assert.equal(chooser, 1));
+        await page.keyboard.press("Escape");
+      }
       if (shots) await page.screenshot({ path: join(shots, `chromium-tab-${width}.png`), fullPage: false });
 
       if (width === 1400) {
@@ -256,6 +317,44 @@ try {
       await page.close();
     }
 
+    // The Board card's owner (hand check 2026-11-25: "p.", "no o..."): the whole name, or the
+    // avatar alone when there is no room for it; never a cut name.
+    for (const width of [1400, 1180, 1100, 1040, 980, 940, 890, 630]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.origin !== ORIGIN) return route.abort();
+        try {
+          return route.fulfill({ status: 200, body: await readFile(join(out, decodeURIComponent(url.pathname))), contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+        } catch {
+          return route.fulfill({ status: 404, body: "" });
+        }
+      });
+      await page.goto(`${ORIGIN}/index.html?surface=tab&view=board`);
+      await page.locator(".lens-abc").first().waitFor();
+      await page.waitForTimeout(200);
+      // Every card width from narrow to roomy, whatever this window's columns give.
+      const cardWidth = { 1400: 0, 1180: 180, 1100: 196, 1040: 204, 980: 212, 940: 224, 890: 240, 630: 280 }[width];
+      if (cardWidth) await page.addStyleTag({ content: `.lens-abc-wrap { inline-size: ${cardWidth}px !important; max-inline-size: ${cardWidth}px !important; }` });
+      await page.waitForTimeout(100);
+      const owners = await page.evaluate(() => {
+        let whole = 0, avatarOnly = 0;
+        const cut = [];
+        for (const owner of document.querySelectorAll(".lens-abc .lens-abl-own")) {
+          const name = owner.querySelector(".lens-abl-nm");
+          const box = owner.getBoundingClientRect();
+          const rect = name.getBoundingClientRect();
+          const shown = getComputedStyle(name).display !== "none" && rect.width > 0 && rect.top < box.bottom - 1 && rect.bottom > box.top + 1;
+          if (!shown) { avatarOnly += 1; continue; }
+          if (name.scrollWidth > name.clientWidth + 1 || rect.right > box.right + 0.5) cut.push(name.textContent);
+          else whole += 1;
+        }
+        return { whole, avatarOnly, cut: cut.slice(0, 5) };
+      });
+      check(`board ${width}: owners are a whole name or the avatar alone ${JSON.stringify(owners)}`, () => assert.deepEqual(owners.cut, []));
+      await page.close();
+    }
+
     if (shots) {
       // The Board card face, for the eye (the hand check compares it with mock-up screen 10).
       for (const width of [890, 1400]) {
@@ -283,12 +382,89 @@ try {
       }
     }
 
+    // The Overview's Actionables (Earl 2026-11-25): at the top of the widget, every kind, longest
+    // waiting first, each row one line inside the block with its mark, who, how long and action.
+    for (const width of [360, 630, 1400]) {
+      for (const empty of [false, true]) {
+        const page = await browser.newPage({ viewport: { width, height: 900 } });
+        await page.route("**/*", async (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== ORIGIN) return route.abort();
+          try {
+            return route.fulfill({ status: 200, body: await readFile(join(out, decodeURIComponent(url.pathname))), contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+          } catch {
+            return route.fulfill({ status: 404, body: "" });
+          }
+        });
+        await page.goto(`${ORIGIN}/index.html?surface=widget${empty ? "&empty=1" : ""}`);
+        await page.locator(".lens-actionables").waitFor();
+        await page.waitForTimeout(150);
+        const seen = await page.evaluate(() => {
+          const block = document.querySelector(".lens-actionables");
+          const body = block.closest(".lens-project-integration-body");
+          const edge = block.getBoundingClientRect();
+          const rows = [...block.querySelectorAll(".lens-actionables-row")];
+          const past = [];
+          for (const node of block.querySelectorAll("*")) {
+            const rect = node.getBoundingClientRect();
+            if (rect.width && rect.height && (rect.right > edge.right + 0.5 || rect.left < edge.left - 0.5)) past.push(String(node.className));
+          }
+          return {
+            first: body.firstElementChild === block,
+            kinds: rows.map((row) => row.getAttribute("data-kind")),
+            heights: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height)))],
+            actionsWhole: rows.every((row) => { const chip = row.querySelector(".lens-actionables-action").getBoundingClientRect(); return chip.width > 0 && chip.right <= row.getBoundingClientRect().right + 0.5; }),
+            marks: rows.every((row) => row.querySelector(".lens-actionables-kind").getBoundingClientRect().width > 0),
+            count: block.querySelector(".lens-actionables-count").textContent,
+            empty: block.querySelector(".lens-actionables-empty")?.textContent ?? null,
+            past: past.slice(0, 4),
+            sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+          };
+        });
+        const at = `actionables ${width}${empty ? " empty" : ""}`;
+        check(`${at}: at the very top of the widget, inside it, nothing sideways ${JSON.stringify(seen.past)}`, () => {
+          assert.equal(seen.first, true);
+          assert.deepEqual(seen.past, []);
+          assert.equal(seen.sideways, false);
+        });
+        if (empty) {
+          check(`${at}: one quiet line ${JSON.stringify(seen)}`, () => {
+            assert.equal(seen.empty, "Nothing waiting on you");
+            assert.equal(seen.count, "0");
+          });
+        } else {
+          check(`${at}: every kind, longest waiting first, one line each ${JSON.stringify({ kinds: seen.kinds, heights: seen.heights, count: seen.count })}`, () => {
+            assert.equal(seen.kinds[0], "decision");
+            assert.ok(seen.kinds.includes("ticket") && seen.kinds.includes("discussion"));
+            assert.equal(seen.count, String(seen.kinds.length));
+            assert.ok(seen.heights.every((height) => height <= 36), seen.heights.join(","));
+            assert.ok(seen.actionsWhole && seen.marks);
+          });
+        }
+        if (shots && !empty) await page.screenshot({ path: join(shots, `chromium-actionables-${width}.png`) });
+        await page.close();
+      }
+    }
+
     for (const width of [360, 630]) {
       const page = await open(width, "widget");
+      await page.waitForTimeout(100);
       const state = await page.evaluate(() => ({
         switches: [...document.querySelectorAll("button")].filter((node) => /^(List|Board|Calendar)( view)?$/.test(node.getAttribute("aria-label") ?? node.textContent.trim())).length,
         sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
       }));
+      // The header's link to the tab: a visible "Open board" (hand check 2026-11-25: an icon only at 360).
+      const link = await page.evaluate(() => {
+        const button = document.querySelector(".lens-project-integration-goto");
+        const head = button?.closest("header")?.getBoundingClientRect();
+        const box = button?.getBoundingClientRect();
+        const words = [...(button?.querySelectorAll("span") ?? [])].filter((span) => getComputedStyle(span).display !== "none" && span.getBoundingClientRect().width > 0).map((span) => span.textContent);
+        return { words, inside: Boolean(box && head && box.right <= head.right + 0.5 && box.left >= head.left - 0.5), title: button?.getAttribute("title") };
+      });
+      check(`widget ${width}: the link reads Open board ${JSON.stringify(link)}`, () => {
+        assert.deepEqual(link.words, ["Open board"]);
+        assert.ok(link.inside);
+      });
       check(`widget ${width}: a list, no view switch, nothing sideways`, () => {
         assert.equal(state.switches, 0);
         assert.equal(state.sideways, false);
@@ -314,7 +490,7 @@ try {
 
 /** Row heights other than one line (and the Needs you second line). */
 function await_heights(heights, one, width) {
-  return heights.filter((height) => Math.abs(height - one) > 1 && !(width <= 479 && height <= 2 * one));
+  return heights.filter((height) => Math.abs(height - one) > 1 && !(width <= 480 && height <= 2 * 40));
 }
 
 console.log(`${cases - failures.length}/${cases} checks passed`);

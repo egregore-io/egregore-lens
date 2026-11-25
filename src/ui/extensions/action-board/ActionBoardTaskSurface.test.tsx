@@ -70,8 +70,8 @@ it("opens a task named by reference (T-12 in a document) with no thread selected
   const { updateParams } = taskTab(undefined);
 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
-  // The tab is the ticket's number (v3 rail fixes): already "T-12", so it is not retitled.
-  expect(updateParams).not.toHaveBeenCalledWith({}, expect.objectContaining({ title: expect.stringContaining("·") }));
+  // The ticket's own rail tab: its number and a short title (hand check 2026-11-25).
+  expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -92,8 +92,8 @@ it("opens the independent right surface at its task and thread, with its title, 
   expect(await screen.findByRole("heading", { name: task.title })).toBeTruthy();
   expect(screen.getByText(task.description)).toBeTruthy();
   expect(screen.getByRole("button", { name: /Blocked/ })).toBeTruthy();
-  // The tab is the ticket's number (v3 rail fixes): already "T-12", so it is not retitled.
-  expect(updateParams).not.toHaveBeenCalledWith({}, expect.objectContaining({ title: expect.stringContaining("·") }));
+  // The ticket's own rail tab: its number and a short title (hand check 2026-11-25).
+  expect(updateParams).toHaveBeenCalledWith({}, { title: "T-12 · Verify deployment" });
   // Adapted (task card mock-up): the requested thread is the one on the card; the other is one click away.
   const discussion = await screen.findByRole("article", { name: "Comment thread TH-2" });
   expect(screen.getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
@@ -135,7 +135,8 @@ it("a tab that shows another ticket than its title names is re-titled to that ti
     const Render = surface.Render;
     const view = render(<Render {...props} />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-    expect(updateParams.mock.calls.map((call) => call[1]?.title)).toContain(expected);
+    // The ticket's own number leads the title (its short title follows once it is loaded).
+    expect(updateParams.mock.calls.some((call) => String(call[1]?.title ?? "").startsWith(expected))).toBe(true);
     expect(updateParams.mock.calls.every((call) => !String(call[1]?.title ?? "").startsWith("T-31"))).toBe(true);
     view.unmount();
   }

@@ -97,6 +97,12 @@ span.lens-refchip {
   content: attr(data-label);
 }
 
+/* After the mark (12px and its 4px gap) a long label is cut inside the
+   chip, never laid out past it and past a narrow card. */
+.lens-refchip-mark ~ .lens-refchip-label {
+  max-width: calc(100% - 16px);
+}
+
 .lens-refchip-suffix {
   margin-left: 4px;
   color: var(--lens-text-faint);
@@ -116,7 +122,7 @@ span.lens-refchip {
 }
 
 .lens-refchip--file .lens-refchip-label {
-  max-width: 15em;
+  max-width: min(15em, calc(100% - 16px));
 }
 
 .lens-refchip--channel,

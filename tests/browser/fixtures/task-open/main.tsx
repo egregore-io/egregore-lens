@@ -11,6 +11,7 @@ import "@/app/styles.css";
 import "@/ui/extensions/action-board/action-board.css";
 import "@/ui/extensions/projects-dashboard/projects-dashboard.css";
 import { createRoot } from "react-dom/client";
+import { updateActionItem } from "@/runtime/implementations/tauriDomains";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
@@ -117,6 +118,14 @@ async function seedThread() {
   if (query.get("thread") === "0") return;
   const thread = await comments.openThread({ kind: "task", v: 1, taskId: "t209" } as never);
   await comments.append(thread.id, { kind: "note", body: "Is 4 GB per agent or for the whole daemon? It changes the eviction order." } as never);
+  // `?closed=1`: a second discussion, then the ticket moved to Done, which
+  // closes both (the discussion lifecycle): the closed look, the disabled
+  // new-discussion control and the closed-thread row.
+  if (query.get("closed") === "1") {
+    const second = await comments.openThread({ kind: "task", v: 1, taskId: "t209" } as never);
+    await comments.append(second.id, { kind: "note", body: "Rollout order: the cursor format lands first, then replay." } as never);
+    await updateActionItem("t209", { status: "done" } as never);
+  }
 }
 
 function Page() {

@@ -553,6 +553,27 @@
     cursor: pointer;
   }
 
+  /* A finished Board column's fold control: the List fold's chevron. */
+  .lens-board-kanban-col-fold {
+    display: inline-grid;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 0;
+    border-radius: var(--lens-radius-sm, 4px);
+    padding: 2px;
+    background: transparent;
+    color: var(--lens-text-secondary);
+    cursor: pointer;
+  }
+
+  .lens-board-kanban-col-fold[aria-expanded="false"] .lens-board-triage-fold-icon {
+    transform: rotate(-90deg);
+  }
+
+  .lens-board-kanban-col-header[data-folded="true"] {
+    cursor: pointer;
+  }
+
   .lens-board-triage-fold-icon {
     width: 14px;
     height: 14px;

@@ -118,10 +118,10 @@ describe("Board view: terminal columns start folded", () => {
     expect(folded("Shipping")).toBe(false);
   });
 
-  it("folds the global board's Done and Cancelled too", () => {
+  it("folds the global board's Done too (it has no Cancelled column)", () => {
     board(items(), null);
     expect(folded("Done")).toBe(true);
-    expect(folded("Cancelled")).toBe(true);
+    expect(screen.queryByRole("heading", { level: 2, name: "Cancelled" })).toBeNull();
     expect(folded("Todo")).toBe(false);
   });
 
@@ -137,7 +137,7 @@ describe("Board view: terminal columns start folded", () => {
   it("keeps the column of the task open inline unfolded", () => {
     render(
       <KanbanBoard scope="p1" items={items()} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()}
-        inline={{ openId: "p1-c", content: <div>Open task detail</div> }} />,
+        inline={{ regionId: "task-region", openId: "p1-c", content: <div>Open task detail</div> }} />,
     );
     expect(folded("Done")).toBe(false);
     expect(folded("Cancelled")).toBe(true);

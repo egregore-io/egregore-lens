@@ -88,6 +88,8 @@ it("keeps every task on the tab and bounds its scrollbar to the visible viewport
   render(<KanbanBoard items={tasks} selectedId={null} onSelect={() => {}} onMove={() => {}} onOpenDetail={() => {}} />);
   const lane = screen.getByRole("region", { name: "Status columns" });
   expect(lane.querySelectorAll("article")).toHaveLength(tasks.length);
-  expect(lane.dataset.pages).toBe("3");
+  // Done starts folded to a strip (finished work), so its cards take no page of their own.
+  expect(lane.dataset.pages).toBe("2");
+  expect(lane.querySelector('[data-column="done"]')!.getAttribute("data-collapsed")).toBe("true");
   expect(lane.style.getPropertyValue("--board-available-height")).not.toBe("");
 });

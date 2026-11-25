@@ -1,9 +1,9 @@
-import { BoardColumnsViewport, globalDropTarget, statusColumns } from "./BoardColumnsViewport";
+import { BoardColumnsViewport, globalDropTarget, isTerminalColumn, statusColumns } from "./BoardColumnsViewport";
 import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, RekindColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
 import { StorySubtasks } from "./BoardStoryParts";
 import { backendRefusalText } from "./actionBoardStore";
 import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, columnsFor, doneColumnOf, isDone, itemScope, reportBoardGesture, useActionColumns, useActionColumnScopes, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   ChevronDown,
   CalendarDays,
@@ -144,14 +144,15 @@ function moveOrRefuse(
 // Linear-style triage list: grouped by STATUS (workflow position), one line
 // per action, icon-coded priority and status, full-row hover. Date pressure
 // shows as the due cell, not as the grouping axis.
-// The List view's folded sections, per board, in this browser only: a
-// convenience, never needed for the list to draw (storage may be absent).
+// Folded List sections and Board columns, per board, in this browser only:
+// a convenience, never needed for the view to draw (storage may be absent).
 const FOLDED_GROUPS_KEY = "lens.action-board.list-folded.v1";
+const FOLDED_COLUMNS_KEY = "lens.action-board.board-folded.v1";
 
-/** Every board's folded sections as stored, or an empty record when the value is missing, corrupt or not a plain object. */
-function readAllFolded(): Record<string, unknown> {
+/** Every board's folds as stored under `key`, or an empty record when the value is missing, corrupt or not a plain object. */
+function readAllFolded(key: string): Record<string, unknown> {
   try {
-    const all: unknown = JSON.parse(window.localStorage.getItem(FOLDED_GROUPS_KEY) ?? "{}");
+    const all: unknown = JSON.parse(window.localStorage.getItem(key) ?? "{}");
     if (typeof all !== "object" || all === null || Array.isArray(all)) return Object.create(null);
     return Object.assign(Object.create(null), all) as Record<string, unknown>;
   } catch {
@@ -160,14 +161,14 @@ function readAllFolded(): Record<string, unknown> {
 }
 
 /**
- * The person's own fold choices for a board: section -> folded or not. A
- * section with no choice takes its default (Done sections start folded).
- * An older stored list of folded sections reads as "folded" for each.
+ * The person's own fold choices for a board: section or column -> folded or
+ * not. One with no choice takes its default. An older stored list of folded
+ * sections reads as "folded" for each.
  */
-function readFoldChoices(scope: string | null): ReadonlyMap<string, boolean> {
-  const all = readAllFolded();
-  const key = scope ?? "";
-  const mine = Object.hasOwn(all, key) ? all[key] : null;
+function readFoldChoices(key: string, scope: string | null): ReadonlyMap<string, boolean> {
+  const all = readAllFolded(key);
+  const board = scope ?? "";
+  const mine = Object.hasOwn(all, board) ? all[board] : null;
   const choices = new Map<string, boolean>();
   if (Array.isArray(mine)) {
     for (const entry of mine) if (typeof entry === "string") choices.set(entry, true);
@@ -178,16 +179,38 @@ function readFoldChoices(scope: string | null): ReadonlyMap<string, boolean> {
 }
 
 /** A corrupt stored value is replaced by the first write, so the fold heals. */
-function writeFoldChoices(scope: string | null, choices: ReadonlyMap<string, boolean>): void {
-  const all = readAllFolded();
-  const key = scope ?? "";
-  if (choices.size === 0) delete all[key];
-  else all[key] = Object.fromEntries(choices);
+function writeFoldChoices(key: string, scope: string | null, choices: ReadonlyMap<string, boolean>): void {
+  const all = readAllFolded(key);
+  const board = scope ?? "";
+  if (choices.size === 0) delete all[board];
+  else all[board] = Object.fromEntries(choices);
   try {
-    window.localStorage.setItem(FOLDED_GROUPS_KEY, JSON.stringify(all));
+    window.localStorage.setItem(key, JSON.stringify(all));
   } catch {
     // Not remembered; the fold still works for this view.
   }
+}
+
+/**
+ * Which sections or columns are folded on a board: the person's choice when
+ * they made one (remembered per board in this browser), else the default.
+ * The choices are held with the board they belong to: another board never
+ * shows them, not even for the render in which the board changes.
+ */
+function useFoldChoices(key: string, scope: string | null, foldedByDefault: (status: string) => boolean) {
+  const [state, setState] = useState<{ scope: string | null; choices: ReadonlyMap<string, boolean> }>(() => ({
+    scope,
+    choices: readFoldChoices(key, scope),
+  }));
+  const choices = state.scope === scope ? state.choices : readFoldChoices(key, scope);
+  const isFolded = (status: string) => choices.get(status) ?? foldedByDefault(status);
+  const toggleFold = (status: string) => {
+    const next = new Map(choices);
+    next.set(status, !isFolded(status));
+    setState({ scope, choices: next });
+    writeFoldChoices(key, scope, next);
+  };
+  return { isFolded, toggleFold };
 }
 
 export function TickTickActionList({
@@ -234,23 +257,9 @@ export function TickTickActionList({
   const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
-  // Which sections are folded, remembered per board in this browser only.
-  // The person's choices, held with the board they belong to: another board
-  // never shows them, not even for the render in which the board changes.
-  const [foldState, setFoldState] = useState<{ scope: string | null; choices: ReadonlyMap<string, boolean> }>(() => ({
-    scope,
-    choices: readFoldChoices(scope),
-  }));
-  const choices = foldState.scope === scope ? foldState.choices : readFoldChoices(scope);
   // Done sections start folded: finished work is reference, not the list to work from.
   const doneSections = new Set(groups.filter((group) => group.items.every(isDone)).map((group) => group.status));
-  const isFolded = (status: string) => choices.get(status) ?? doneSections.has(status);
-  const toggleFold = (status: string) => {
-    const next = new Map(choices);
-    next.set(status, !isFolded(status));
-    setFoldState({ scope, choices: next });
-    writeFoldChoices(scope, next);
-  };
+  const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
   return (
     <div className="lens-board-triage">
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
@@ -478,18 +487,41 @@ export function KanbanBoard({
     move(item.id, target, started);
     onSelect(item.id);
   });
+  const columns = statusColumns(cards, scope);
+  // Finished columns (done or dropped kind) start folded on every board, as
+  // the List view's Done does; the person's open or fold is remembered per
+  // board and wins. An empty column is a strip whatever its fold.
+  const terminal = new Set(columns.filter(isTerminalColumn).map((entry) => entry.status));
+  const fold = useFoldChoices(FOLDED_COLUMNS_KEY, scope, (status) => terminal.has(status));
+  // Only finished columns fold; a choice kept for one re-kinded since is ignored.
+  const foldable = (entry: (typeof columns)[number]) => entry.items.length > 0 && terminal.has(entry.status);
+  // The column of the task open inline is never folded away from it.
+  const folded = new Set(columns
+    .filter((entry) => foldable(entry) && fold.isFolded(entry.status) && !entry.items.some((row) => row.id === inline?.openId))
+    .map((entry) => entry.status));
   return (
     <>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
-      columns={statusColumns(cards, scope)} columnProps={drag.columnProps} openId={inline?.openId}
+      columns={columns} folded={folded} columnProps={drag.columnProps} openId={inline?.openId}
       expandedId={admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
       trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
-      {({ status, items: columnItems, column, label }) => (
+      {(entry) => {
+        const { status, items: columnItems, column, label } = entry;
+        const name = column?.name ?? label ?? statusLabel(status);
+        const isFolded = folded.has(status);
+        return (
         <>
           <SectionHeaderCount
             className="lens-board-kanban-col-header"
+            data-folded={isFolded || undefined}
+            // The whole folded strip opens on a click (its control is the keyboard way).
+            onClick={isFolded ? (event: ReactMouseEvent<HTMLElement>) => {
+              const target = event.target as Element;
+              if (!event.currentTarget.contains(target) || target.closest("button, input, [role^='menu']")) return;
+              fold.toggleFold(status);
+            } : undefined}
             leading={<span className="lens-project-action-dot" data-stage={statusStage(status, scope ?? "")} data-colour={column?.colour || undefined} aria-hidden="true" />}
             title={column && admin.renaming === column.id
               ? <ColumnRename column={column} admin={board.admin} state={admin} />
@@ -499,6 +531,20 @@ export function KanbanBoard({
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
           >
+            {foldable(entry) ? (
+              <button
+                type="button"
+                className="lens-board-kanban-col-fold"
+                aria-expanded={!isFolded}
+                aria-label={`${isFolded ? "Unfold" : "Fold"} ${name}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  fold.toggleFold(status);
+                }}
+              >
+                <ChevronDown aria-hidden="true" className="lens-board-triage-fold-icon" />
+              </button>
+            ) : null}
             {column && editable ? <ColumnMenu column={column} board={board} admin={board.admin} state={admin} /> : null}
           </SectionHeaderCount>
           {column && admin.deleting === column.id ? (
@@ -546,7 +592,8 @@ export function KanbanBoard({
             )}
           </div>
         </>
-      )}
+        );
+      }}
     </BoardColumnsViewport>
     </>
   );

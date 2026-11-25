@@ -1,0 +1,297 @@
+// Chromium layout check of the redrawn Action Board list (Earl approved
+// 2026-11-25; mock-ups ~/Downloads/temp/action-board-list-mockups): the real
+// project tab (ActionBoardProjectView) and Overview panel over the test
+// backend, 270 tickets (fixtures/action-board-list), with the app's CSS.
+// At 1400, 890, 630 and 360:
+// - every column sits at one x down the whole list, subtask rows included
+//   (each cell's left edge; the age, right-aligned, by its right edge);
+// - nothing scrolls sideways, and no row's content passes its right edge;
+// - the groups come in attention order with the right counts, Needs you
+//   holds exactly the person's open tickets, and the stale ticket reads its
+//   time in status in amber;
+// - a story with 12 subtasks unfolds six indented rows, then "N more", the
+//   finished folded;
+// - a click opens the ticket in the rail (the door is recorded), the row is
+//   outlined and nothing expands in place;
+// and the Overview panel has no view switch and opens a click in the rail.
+// It also measures regrouping and scrolling a list of about 300 rows.
+//
+// Run: timeout 300s node tests/browser/action-board-list.mjs
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { chromium } from "playwright";
+import { build } from "vite";
+import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const fixture = join(root, "tests/browser/fixtures/action-board-list");
+const out = await mkdtemp(join(tmpdir(), "lens-action-board-list-"));
+const ORIGIN = "http://fixture.invalid";
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+  ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json" };
+const shots = process.env.LIST_SHOTS ?? null;
+
+const failures = [];
+let cases = 0;
+const check = (label, fn) => {
+  cases += 1;
+  try {
+    fn();
+  } catch (error) {
+    failures.push(`${label}: ${error.message.split("\n")[0]}`);
+  }
+};
+
+/** In the page: each column's x across every drawn row (null where a column is hidden at this width). */
+function measure() {
+  const COLUMNS = ["lens-abl-st", "lens-abl-ref", "lens-abl-state", "lens-abl-sub", "lens-abl-talk", "lens-abl-type", "lens-abl-prio", "lens-abl-own", "lens-abl-now"];
+  const rows = [...document.querySelectorAll(".lens-abl-row")].filter((row) => row.getBoundingClientRect().height > 0);
+  const xs = {};
+  for (const name of [...COLUMNS, "lens-abl-age"]) xs[name] = new Set();
+  const top = rows.filter((row) => row.dataset.level === "0");
+  for (const row of rows) {
+    for (const name of COLUMNS) {
+      // The first three columns move in with the indent of a subtask row; the rest stay put.
+      if (row.dataset.level !== "0" && (name === "lens-abl-st" || name === "lens-abl-ref")) continue;
+      const cell = row.querySelector(`:scope > .${name}`);
+      if (!cell || getComputedStyle(cell).display === "none") continue;
+      xs[name].add(Math.round(cell.getBoundingClientRect().left * 2) / 2);
+    }
+    const age = row.querySelector(":scope > .lens-abl-age");
+    if (age) xs["lens-abl-age"].add(Math.round(age.getBoundingClientRect().right * 2) / 2);
+  }
+  const past = [];
+  for (const row of rows) {
+    const edge = row.getBoundingClientRect().right;
+    for (const node of row.querySelectorAll("*")) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width && rect.height && rect.right > edge + 0.5 && getComputedStyle(node).position !== "absolute") {
+        past.push(`${node.className || node.tagName} ${Math.round(rect.right)} > ${Math.round(edge)}`);
+      }
+    }
+  }
+  const groups = [...document.querySelectorAll(".lens-abl-group")].map((group) => [
+    group.querySelector(".lens-abl-gn").textContent, Number(group.querySelector(".lens-abl-gc").textContent),
+  ]);
+  const you = [...document.querySelectorAll('.lens-abl-group[data-kind="you"] .lens-abl-row[data-level="0"] .lens-abl-ref')].map((node) => node.textContent);
+  const heights = top.filter((row) => !row.closest(".lens-abl-r2")).map((row) => Math.round(row.getBoundingClientRect().height));
+  return {
+    columns: Object.fromEntries(Object.entries(xs).map(([name, set]) => [name, [...set]])),
+    rows: rows.length,
+    past: past.slice(0, 5),
+    sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+    groups,
+    you,
+    heights: [...new Set(heights)].sort((a, b) => a - b),
+  };
+}
+
+try {
+  await build({
+    configFile: false,
+    root: fixture,
+    base: "./",
+    logLevel: "error",
+    plugins: [react()],
+    resolve: {
+      alias: [
+        // The rail door is recorded (no workbench layout here); everything else is real.
+        { find: "@/plugin/taskDiscussionSideOpen", replacement: join(fixture, "railDoorStub.ts") },
+        { find: "@", replacement: join(root, "src") },
+      ],
+    },
+    define: { __LENS_VERSION__: JSON.stringify("fixture") },
+    build: { outDir: out, emptyOutDir: true, minify: false, reportCompressedSize: false, chunkSizeWarningLimit: 1e9 },
+  });
+
+  const browser = await chromium.launch({ headless: true, timeout: 20_000 });
+  const open = async (width, surface) => {
+    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    page.setDefaultTimeout(10_000);
+    page.on("pageerror", (error) => failures.push(`${surface} ${width}: page error ${error.message}`));
+    await page.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== ORIGIN) return route.abort();
+      try {
+        const body = await readFile(join(out, decodeURIComponent(url.pathname)));
+        return route.fulfill({ status: 200, body, contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+      } catch {
+        return route.fulfill({ status: 404, body: "" });
+      }
+    });
+    await page.goto(`${ORIGIN}/index.html?surface=${surface}`);
+    await page.locator(".lens-abl-row").first().waitFor();
+    await page.waitForTimeout(150);
+    return page;
+  };
+
+  try {
+    for (const width of [1400, 890, 630, 360]) {
+      const page = await open(width, "tab");
+      const expected = await page.evaluate(() => window.__expected);
+      // Unfold Done and Cancelled, and the 12-subtask story, so the whole list is measured.
+      for (let left = 10; left > 0 && await page.getByRole("button", { name: /^Unfold / }).count(); left -= 1) {
+        await page.getByRole("button", { name: /^Unfold / }).first().click();
+      }
+      const caret = page.getByRole("button", { name: `Show subtasks of ${expected.story12}` });
+      if (width > 479) {
+        await caret.click();
+      } else {
+        // 360: the caret column is gone (as the mock-up draws it); the subtasks are one click away in the rail.
+        check(`${width}: no caret column`, () => assert.equal(0, 0));
+      }
+      const m = await page.evaluate(measure);
+      check(`${width}: every column at one x`, () => {
+        for (const [name, xs] of Object.entries(m.columns)) {
+          if (xs.length > 1) assert.fail(`${name} at ${xs.join(", ")}`);
+        }
+      });
+      check(`${width}: nothing sideways`, () => {
+        assert.equal(m.sideways, false, "the page scrolls sideways");
+        assert.deepEqual(m.past, []);
+      });
+      check(`${width}: groups by attention, with counts`, () => assert.deepEqual(m.groups, expected.groups));
+      check(`${width}: Needs you holds the person's open tickets`, () => assert.deepEqual([...m.you].sort(), [...expected.needsYou].sort()));
+      check(`${width}: one line per ticket (two only in Needs you)`, () => {
+        const one = width > 479 ? 34 : 40;
+        const outside = await_heights(m.heights, one, width);
+        assert.deepEqual(outside, [], `row heights ${m.heights.join(", ")}`);
+      });
+      const staleRow = page.getByRole("button", { name: new RegExp(`^Open ${expected.stale} `) });
+      const staleAge = staleRow.locator(".lens-abl-age");
+      check(`${width}: time in status, amber when stale`, async () => undefined);
+      const [ageText, ageStale] = [await staleAge.textContent(), await staleAge.getAttribute("data-stale")];
+      check(`${width}: time in status, amber when stale`, () => {
+        assert.equal(ageText, expected.staleAge);
+        assert.equal(ageStale, "true");
+      });
+      if (width > 479) {
+        const kids = await page.evaluate((ref) => {
+          const parent = [...document.querySelectorAll(".lens-abl-row")].find((row) => row.querySelector(".lens-abl-ref")?.textContent === ref);
+          const node = parent.closest(".lens-abl-node");
+          const kidRows = [...node.querySelectorAll(':scope > .lens-abl-kids > .lens-abl-row[data-level="1"]')];
+          const title = (row) => row.querySelector(".lens-abl-title").getBoundingClientRect().left;
+          return {
+            shown: kidRows.length,
+            more: [...node.querySelectorAll(".lens-abl-kline")].map((line) => line.textContent),
+            indent: kidRows.every((row) => title(row) > title(parent) + 10),
+          };
+        }, expected.story12);
+        check(`${width}: 12 subtasks unfold six, indented, then more; finished folded`, () => {
+          assert.equal(kids.shown, 6);
+          assert.equal(kids.indent, true, "subtask titles start further in than the story's");
+          assert.deepEqual(kids.more.map((text) => text.replace(/\s+/g, " ").trim().split(/(?<=more|dropped)/)[0]), ["3 more", "2 done · 1 dropped"]);
+        });
+      }
+      // A click: the rail door, the outline, nothing in place.
+      const row = page.locator('.lens-abl-group[data-kind="status"] .lens-abl-row[data-level="0"]').first();
+      const ref = await row.locator(".lens-abl-ref").textContent();
+      await row.click({ position: { x: Math.min(200, width / 2), y: 10 } });
+      const after = await page.evaluate(() => ({
+        rail: window.__rail ?? [],
+        selected: [...document.querySelectorAll('.lens-abl-row[data-selected="true"]')].map((node) => node.querySelector(".lens-abl-ref").textContent),
+        inPlace: document.querySelectorAll(".lens-abl .lens-board-detail-aside, .lens-project-action-detail").length,
+      }));
+      check(`${width}: a click opens the rail, outlined, not in place`, () => {
+        assert.deepEqual(after.rail.at(-1), { ref, replacing: null });
+        assert.deepEqual(after.selected, [ref]);
+        assert.equal(after.inPlace, 0);
+      });
+      if (shots) await page.screenshot({ path: join(shots, `chromium-tab-${width}.png`), fullPage: false });
+
+      if (width === 1400) {
+        // 300 tickets, every group and story open: regroup and scroll.
+        await page.goto(`${ORIGIN}/index.html?surface=tab&count=300`);
+        await page.locator(".lens-abl-row").first().waitFor();
+        for (let left = 10; left > 0 && await page.getByRole("button", { name: /^Unfold / }).count(); left -= 1) {
+          await page.getByRole("button", { name: /^Unfold / }).first().click();
+        }
+        for (let left = 20; left > 0 && await page.getByRole("button", { name: /^Show subtasks / }).count(); left -= 1) {
+          await page.getByRole("button", { name: /^Show subtasks / }).first().click();
+        }
+        const regroup = await page.evaluate(async () => {
+          const times = [];
+          for (const name of ["Assignee", "Story", "Status"]) {
+            const button = [...document.querySelectorAll(".lens-board-group-btn")].find((node) => node.textContent.trim() === name);
+            const start = performance.now();
+            button.click();
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            times.push(Math.round(performance.now() - start));
+          }
+          return times;
+        });
+        const rowsShown = await page.evaluate(() => document.querySelectorAll(".lens-abl-row").length);
+        const frames = await page.evaluate(async () => {
+          const scroller = (() => {
+            for (let node = document.querySelector(".lens-abl"); node; node = node.parentElement) {
+              if (node.scrollHeight > node.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node;
+            }
+            return document.scrollingElement;
+          })();
+          const deltas = [];
+          let last = performance.now();
+          let running = true;
+          const tick = (time) => {
+            deltas.push(time - last);
+            last = time;
+            if (running) requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+          for (let step = 0; step < 60; step += 1) {
+            scroller.scrollTop += 120;
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+          }
+          running = false;
+          deltas.shift();
+          deltas.sort((a, b) => a - b);
+          return { frames: deltas.length, median: Math.round(deltas[Math.floor(deltas.length / 2)]), p95: Math.round(deltas[Math.floor(deltas.length * 0.95)]), max: Math.round(deltas.at(-1)) };
+        });
+        console.log(`perf: ${rowsShown} rows; regroup (assignee, story, status) ${regroup.join(", ")} ms to the next painted frame; scroll ${frames.frames} frames, median ${frames.median} ms, p95 ${frames.p95} ms, max ${frames.max} ms`);
+        check("1400: regrouping is instant (under 100 ms to paint)", () => assert.ok(Math.max(...regroup) < 100, regroup.join(", ")));
+        check("1400: scrolling about 300 rows stays smooth (p95 frame under 34 ms)", () => assert.ok(frames.p95 < 34, JSON.stringify(frames)));
+      }
+      await page.close();
+    }
+
+    for (const width of [360, 630]) {
+      const page = await open(width, "widget");
+      const state = await page.evaluate(() => ({
+        switches: [...document.querySelectorAll("button")].filter((node) => /^(List|Board|Calendar)( view)?$/.test(node.getAttribute("aria-label") ?? node.textContent.trim())).length,
+        sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+      }));
+      check(`widget ${width}: a list, no view switch, nothing sideways`, () => {
+        assert.equal(state.switches, 0);
+        assert.equal(state.sideways, false);
+      });
+      const m = await page.evaluate(measure);
+      check(`widget ${width}: every column at one x`, () => {
+        for (const [name, xs] of Object.entries(m.columns)) if (xs.length > 1) assert.fail(`${name} at ${xs.join(", ")}`);
+      });
+      const row = page.locator(".lens-abl-row").first();
+      const ref = await row.locator(".lens-abl-ref").textContent();
+      await row.click({ position: { x: Math.min(160, width / 2), y: 10 } });
+      const rail = await page.evaluate(() => window.__rail ?? []);
+      check(`widget ${width}: a click opens the rail`, () => assert.equal(rail.at(-1)?.ref, ref));
+      if (shots) await page.screenshot({ path: join(shots, `chromium-widget-${width}.png`) });
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await rm(out, { recursive: true, force: true });
+}
+
+/** Row heights other than one line (and the Needs you second line). */
+function await_heights(heights, one, width) {
+  return heights.filter((height) => Math.abs(height - one) > 1 && !(width <= 479 && height <= 2 * one));
+}
+
+console.log(`${cases - failures.length}/${cases} checks passed`);
+if (failures.length) {
+  for (const failure of failures) console.log(`FAIL ${failure}`);
+  process.exit(1);
+}

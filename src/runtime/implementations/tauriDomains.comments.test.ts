@@ -206,11 +206,13 @@ describe("comments runtime domain", () => {
     await expect(listCommentThreads({ project_id: "p" })).resolves.toStrictEqual({
       threads: [],
       threads_before: null,
+      last_sent: null,
     });
     vi.mocked(invokeBackend).mockResolvedValueOnce({ threads: [{ thread: {} }], threads_before: 3 });
     await expect(listCommentThreads({ project_id: "p" })).resolves.toStrictEqual({
       threads: [{ thread: {} }],
       threads_before: 3,
+      last_sent: null,
     });
     vi.mocked(invokeBackend).mockResolvedValueOnce(null);
     await expect(listCommentEntries("thread-1")).resolves.toStrictEqual({
@@ -222,6 +224,7 @@ describe("comments runtime domain", () => {
     await expect(listCommentRecipients("thread-1")).resolves.toStrictEqual({
       thread_id: "thread-1",
       recipients: [],
+      repliers: [],
     });
   });
 

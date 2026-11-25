@@ -573,12 +573,12 @@ and a capability never answers another thread (`invalid_capability`).
 | `comments.task_summaries` | `{task_ids}`, 1–200 stable task IDs | `{summaries: [{task_id, count, state, only_thread, latest}]}` for tasks with at least one thread |
 | `comments.decision_summaries` | `{decision_ids}`, 1–200 stable decision IDs | `{summaries: [{decision_id, count, open_threads, state, only_thread, latest}]}` for decisions with at least one thread |
 | `comments.reply_status` | `{}` | `{available: boolean, reason: string}` for the current listener |
-| `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before}`, newest first |
+| `comments.threads_list` | `{subject? (key fields), project_id?, entry_limit? (1-100), thread_limit? (1-50), threads_before?}`, at least one filter | `{threads: [{thread, entries, entries_before}], threads_before, last_sent}`, newest first; `last_sent`: the agent of the newest accepted comment send, any thread (`{recipient, label, sent_at}` or null), a suggestion only |
 | `comments.entries_list` | `{thread_id, before?, limit? (1-200)}` | `{thread_id, entries, before}` |
 | `comments.thread_open` | `{subject, title?, recipients?, expect_project_id?}` | `CommentThread` |
 | `comments.entry_append` | `{thread_id, kind, body, author?, metadata?}` | `CommentEntry` |
 | `comments.thread_close` / `comments.thread_reopen` | `{thread_id}` | `CommentThread` (idempotent) |
-| `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients}` |
+| `comments.recipients_list` | `{thread_id, include_removed?}` | `{thread_id, recipients, repliers}`; `repliers`: who replied on the thread, one per way of arriving (`relay`, `local_reply_door`, `local_script`: a relay row under the script provider whose message id is its own entry id) and stored author id, `{source, author_id, author_label, last_reply_at}`, newest first, at most 32 over the newest 500 agent replies. A SUGGESTION source only (Bob 2026-11-24): no identity is bound, and a reply never makes its author a recipient. A read: nobody is registered by it |
 | `comments.recipient_add` | `{thread_id, recipient}` | `CommentThreadRecipient` |
 | `comments.recipient_remove` | `{thread_id, recipient_id}` | the tombstoned recipient |
 | `comments.entry_admit` | `{entry_id, recipients: [{thread_recipient_id, label}]}` (1-32) | `{entry_id, entry_ref, replayed, recipients: [{snapshot_id, recipient, label, delivery_state, message}]}` |

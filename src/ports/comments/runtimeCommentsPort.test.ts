@@ -120,7 +120,7 @@ describe("comments port: wire arguments", () => {
     await port.openThread(taskSubject);
     await port.openThread(taskSubject);
     const runtime = domainCommentsRuntime();
-    const repeating = createRuntimeCommentsPort({ ...runtime, listThreads: async () => ({ threads: [], threads_before: 4 }) });
+    const repeating = createRuntimeCommentsPort({ ...runtime, listThreads: async () => ({ threads: [], threads_before: 4, last_sent: null }) });
     await expect(repeating.listTaskCommentThreads(["a1"])).rejects.toThrow(/cursor/i);
   });
 

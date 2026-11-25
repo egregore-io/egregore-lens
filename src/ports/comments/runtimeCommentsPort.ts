@@ -13,7 +13,9 @@ import {
   type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentFileChange,
+  type CommentLastSent,
   type CommentRecipientIdentity,
+  type CommentReplier,
   type CommentSubject,
   type CommentSubjectFilter,
   type CommentThread,
@@ -26,13 +28,17 @@ import {
   type CommentAuthorKind,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentExpectedMembershipView,
+  type CommentLinkProof,
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
   type CommentProvenance,
   type CommentReceiptStateView,
   type CommentRecipientInput,
+  type CommentLastSentView,
   type CommentRecipientView,
+  type CommentReplierView,
   type CommentSubjectInput,
   type CommentThreadPageView,
   type CommentThreadView,
@@ -197,6 +203,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
         return {
           threads: result.threads.map(threadPageView),
           olderThreads: result.threads_before,
+          lastSent: lastSentView(result.last_sent),
         };
       }),
     listEntries: (threadId, options = {}) =>
@@ -235,7 +242,15 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
       call(async () =>
         (await runtime.listRecipients(threadId)).recipients.map(recipientView),
       ),
-    addRecipient: (threadId, recipient) =>
+    listRecipientContext: (threadId) =>
+      call(async () => {
+        const result = await runtime.listRecipients(threadId, { include_removed: true });
+        return {
+          recipients: result.recipients.map(recipientView),
+          repliers: (Array.isArray(result.repliers) ? result.repliers : []).flatMap(replierView),
+        };
+      }),
+    addRecipient: (threadId, recipient, options) =>
       call(async () =>
         recipientView(
           await runtime.addRecipient(threadId, {
@@ -243,14 +258,14 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             kind: recipient.kind,
             source: recipient.source,
             target_id: recipient.targetId,
-          }),
+          }, expectedWire(options?.expectedMembership), linksWire(options?.expectedLinks)),
         ),
       ),
     removeRecipient: (threadId, recipientId) =>
       call(async () => recipientView(await runtime.removeRecipient(threadId, recipientId))),
     // The user's Send: explicit thread recipients with their frozen labels,
     // no authority, evidence or mention field (the backend builds those).
-    admitForDelivery: (entryId, recipients) =>
+    admitForDelivery: (entryId, recipients, options) =>
       call(async () => {
         const result = await runtime.admit(
           entryId,
@@ -258,6 +273,8 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             thread_recipient_id: recipient.threadRecipientId,
             label: recipient.label,
           })),
+          expectedWire(options?.expectedMembership),
+          linksWire(options?.expectedLinks),
         );
         return {
           entryId: result.entry_id,
@@ -376,6 +393,7 @@ function threadView(thread: CommentThread): CommentThreadView {
     state: thread.state === "closed" ? "closed" : "open",
     title: thread.title ?? null,
     subjectAlias: thread.subject_ref ?? null,
+    ...(typeof thread.project_id === "string" || thread.project_id === null ? { projectId: thread.project_id } : {}),
     entryCount: typeof thread.entry_count === "number" ? thread.entry_count : 0,
     createdAt: thread.created_at,
     closedAt: thread.closed_at ?? null,
@@ -589,6 +607,32 @@ function admittedView(recipient: CommentDeliveryRecipient): CommentAdmittedRecip
   };
 }
 
+const REPLIER_VIA: Record<string, CommentReplierView["via"]> = {
+  relay: "relay",
+  local_reply_door: "reply_door",
+  local_script: "script",
+};
+
+/** A replier as a suggestion source; an unreadable row is dropped. */
+function replierView(replier: CommentReplier): CommentReplierView[] {
+  const via = REPLIER_VIA[replier?.source];
+  if (!via || typeof replier.author_id !== "string" || !replier.author_id || typeof replier.last_reply_at !== "number") return [];
+  return [{
+    via,
+    authorId: replier.author_id,
+    label: typeof replier.author_label === "string" && replier.author_label ? replier.author_label : replier.author_id,
+    lastReplyAt: replier.last_reply_at,
+  }];
+}
+
+/** The last accepted send, only with a complete identity (else no suggestion). */
+function lastSentView(lastSent: CommentLastSent | null | undefined): CommentLastSentView | null {
+  if (!lastSent?.recipient || typeof lastSent.sent_at !== "number") return null;
+  const identity = recipientIdentity(lastSent.recipient);
+  if (!identity.projectId || !identity.kind || !identity.source || !identity.targetId) return null;
+  return { ...identity, label: lastSent.label || identity.targetId, sentAt: lastSent.sent_at };
+}
+
 function recipientView(recipient: CommentThreadRecipient): CommentRecipientView {
   return {
     id: recipient.id,
@@ -675,6 +719,7 @@ function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener):
       subjectKind: typeof record.subjectKind === "string" ? record.subjectKind : null,
       subjectKey: typeof record.subjectKey === "string" ? record.subjectKey : null,
       change: typeof record.change === "string" ? record.change : null,
+      ...(typeof record.recipientId === "string" ? { recipientId: record.recipientId } : {}),
     });
   };
   window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
@@ -686,6 +731,25 @@ function subscribeToChanges(runtime: CommentsRuntime, listener: ChangeListener):
     window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, handler);
     unwatch();
   };
+}
+
+/** The wire form of an expected membership: exact ids, removed `null` when not known. */
+function expectedWire(
+  expected: CommentExpectedMembershipView | undefined,
+): { active: string[]; removed: string[] | null } | undefined {
+  if (!expected) return undefined;
+  return { active: [...expected.active], removed: expected.removed === null ? null : [...expected.removed] };
+}
+
+/** The wire form of the chosen links: each runtime link id with its exact identity. */
+function linksWire(
+  links: readonly CommentLinkProof[] | undefined,
+): { link_id: string; recipient: { project_id: string; kind: string; source: string; target_id: string } }[] | undefined {
+  if (!links) return undefined;
+  return links.map(({ linkId, recipient }) => ({
+    link_id: linkId,
+    recipient: { project_id: recipient.projectId, kind: recipient.kind, source: recipient.source, target_id: recipient.targetId },
+  }));
 }
 
 function clamp(value: number | undefined, high: number): number | undefined {
@@ -728,6 +792,8 @@ function classify(message: string): CommentsPortErrorCode {
   // First: a refused comment store, whatever its reason says ("must",
   // "cannot", "not found" or "is closed" included).
   if (isCommentStoreUnavailableError(message)) return "store_unavailable";
+  if (/\bcomment_membership_changed\b/.test(message)) return "membership_changed";
+  if (/\bcomment_link_changed\b/.test(message)) return "link_changed";
   if (/\bis closed\b/i.test(message)) return "thread_closed";
   if (/\bnot found\b/i.test(message)) return "not_found";
   if (

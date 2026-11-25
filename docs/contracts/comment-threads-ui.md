@@ -389,42 +389,198 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
    writable. Sending is independent of the legacy reply listener and credentials.
 2. The target is explicit and visible before every send. The full panel
    places its "Send to" picker beside Send. The compact presentation names
-   the target on Send and opens the same picker from Change recipient.
-   The first option is "Save only", followed by the targets ("bob (offline)"
-   when not online). The default is the thread's one current
-   recipient that is a target, else the linked project manager, else the
-   exact assignee, else "Save only". The thread recipient is matched by
-   project, kind, source and target id. The user can choose another target
-   or "Save only" even when the project has a manager.
-   Never a silent default. Send's accessible name ends "to <label>" when it
-   will send. No targets: no picker, and the reason as a quiet line under
-   the composer.
-   Several recipients (explicit only): the compact presentation's Change
-   recipient control shows who the comment goes to (avatars, the first name,
-   +N) and opens the same picker as a checklist of the project's linked
-   agents, the project manager first and marked; none ticked is Save only.
-   Choosing several is the only way to send to several: the default above is
-   unchanged. The whole audience is visible before sending (control, Send's
-   accessible name "to a and b"). If an explicitly chosen agent stops being a
-   target, the draft keeps its text and waits for a new choice: never the
-   default instead, never the rest of the choice. A choice belongs to its
-   draft and is cleared when that draft is saved (not when the save fails).
-   Several recipients are admitted in ONE `comments.entry_admit` (frozen),
-   then sent one by one in admission order; each recipient's outcome is its
-   own record (sent, refused, unknown) with its own Retry, which re-admits
-   the same frozen set (the store replays it) and sends to that recipient
-   only, with its original message and key. A refused store stops every
-   further dispatch. An admission that did not complete is said once, and
-   its Retry names and asks for the whole choice.
-3. Send with a target saves the comment (unchanged rules 3, 4, 8), then the
-   SAME owner sends it (an operation chained like open plus first comment;
-   the save's result does not wait for the send). A saved, unsent comment
-   offers a one-click "Send to <PM name>" action whenever the PM is a
-   current target, including after "Save only". A different target chosen
-   in the picker has its own send action. When both refer to the same link
-   the row shows one action. Each button addresses only its named target.
-4. A send: add the target as a thread recipient (idempotent), admit the
-   comment for it with the target's label, and send the admitted message
+   the target on Send (also with marks) and opens the picker from Change
+   recipient. **Who a comment goes to (the explicit-choice cut, Bob
+   2026-11-24).**
+   - **Automatic default:**
+     - The thread's registered rows are counted BEFORE they are filtered to
+       linked targets. ONE row whose agent is a linked target (matched by
+       project, kind, source and target id) is the default.
+     - With no registered recipient, and membership KNOWN: the linked project
+       manager, then the exact assignee, either one only if not removed from
+       the thread; else "Save only". The manager or assignee is OFFERED, never
+       silently substituted: the action reads "Add <name> to thread and send"
+       (successor, ruling 1, Bob 2026-11-24). A hover is not consent to a
+       lasting registration. The same holds for a new thread's first comment
+       and for a saved comment's row action ("Add <name> to thread and send
+       TH-1#1", which sends that saved comment: no second comment).
+     - "No removed record" proves nothing unless removed records were read:
+       with an active-only membership port (no recipient context read), the
+       manager and the assignee are not offered.
+     - With several registered rows (even if only one is linked here): the
+       thread shows them, and each comment needs a choice ("Several agents
+       are on this thread. Choose who this comment goes to."). Never a group
+       send and never a substitute manager.
+     - One registered row whose agent is not linked here: Save only.
+     - Pending, failed or incomplete evidence is never "none": no automatic
+       Send and no saved-row shortcut. The recipient list says why ("Lens
+       could not read who this thread goes to."), never "No one is on this
+       thread". The composer keeps its own "Save only" action meanwhile.
+     - A recipient change from any pane makes that thread's membership
+       unknown until it is read again. A new thread's recipients are read at
+       once.
+     - Plain "Save only" is always there and changes nothing. With no
+       delivery host (or a port that cannot send), Save works in either view
+       whatever the membership read says.
+   - **Explicit membership actions:**
+     - Membership changes only by explicit, durable actions in the recipient
+       checklist: "Add <name> to thread" and "Remove <name> from thread", with
+       the hover "<name> will receive later comments on this thread" or "<name>
+       will no longer receive later comments on this thread". Neither sends.
+     - Never a hidden add, never a removal inferred from an untick, never a
+       temporary add and remove around a send.
+     - On a thread with recipients, the checklist ticks who THIS comment goes
+       to among them: a subset changes no membership. A registered recipient
+       is admitted through its row and is never added again.
+     - Each pick is bound to the exact identity AND the registered row it was
+       picked as. If that row is removed (from any pane), the choice needs
+       renewing ("An agent you chose is no longer linked to this project.
+       Choose who it goes to again."). A choice among registered members
+       never becomes an add-and-send, even when the thread becomes empty.
+     - On a new thread, or one with no recipient, any linked agent can be
+       chosen, and the chosen agents join with the first send ("Add <names>
+       to thread and send"). Such a pick stands only while the thread has no
+       recipient.
+     - The full panel keeps one recipient per comment in its select, and
+       reaches the SAME audience controls from "Thread recipients": several
+       for one comment, Add and Remove (one shared checklist, not a second
+       picker).
+   - **Suggestions:**
+     - Suggestions are "Add <name> to thread" chips. Their sources are:
+       - reply evidence, which is UNBOUND (no relay-time binding): a reply
+         names an author id (relay or reply door, "(suggested from reply
+         id)") or a name (script, "(suggested from reply name)"). Both are
+         explicitly unverified matches, never the factual "replied here".
+         The chip shows the destination's own avatar (seeded by its exact
+         identity, so a namesake on another source looks different) and,
+         on hover, the destination and its source;
+       - the recipients of the newest other thread on the subject, "(on
+         another thread here)";
+       - the agent of the last accepted send, "(last sent)".
+     - Each chip binds to the exact linked identity shown and is checked
+       again when pressed. Missing, ambiguous (a namesake) or unlinked: no
+       chip and no substitute.
+     - A reply chip keeps the exact identity it was first shown for in this
+       panel. When that identity is replaced (a namesake on another source
+       or agent), the chip disappears, and adding someone needs a
+       deliberate new choice from the project's current agents.
+     - A reply never subscribes its author, and nothing adds anyone
+       automatically.
+   - **Unchanged:** if an explicitly chosen agent stops being a target, the
+     draft keeps its text and waits for a new choice: never the default
+     instead, never the rest of the choice. A choice belongs to its draft and
+     is cleared when that draft is saved (not when the save fails).
+   - **Several chosen:** they are admitted in ONE `comments.entry_admit`
+     (frozen), then sent one by one in admission order. Each recipient's
+     outcome is its own record (sent, refused, unknown) with its own Retry,
+     which re-admits the same frozen set (the store replays it) and sends to
+     that recipient only, with its original message and key. A refused store
+     stops every further dispatch. An admission that did not complete is said
+     once, and its Retry names and asks for the whole choice. That Retry
+     keeps the rows already registered for the choice: it never adds anyone
+     again. An accepted (or answered) send whose receipt could not be
+     written says "Receipt unavailable" on that recipient's record, with its
+     known outcome in Details (never "No receipt yet"), and its Retry sends
+     to that recipient only, with the frozen set and key.
+3. Send with a target saves the comment (unchanged rules 3, 4, 8). Then the
+   SAME owner sends it, under ONE rule: the authority (the owner and its
+   refusal epoch), the audience (the exact identities chosen) and the
+   membership baseline (the thread's membership generation, registered rows
+   and, when read, removed rows) are all captured at the CLICK, before any
+   await. They are re-validated after EVERY await, up to and including
+   admission and receipt. No step re-reads the current state as its new
+   baseline or starts a fresh epoch.
+   - **The host's preflight** (a Files "is this still about that line"
+     check) runs after the click is captured. When it answers, the click
+     must still stand: same owner and draft, no refusal since (even one
+     followed by a recovery), and every chosen identity still linked as that
+     identity. Otherwise nothing is opened, appended, added or sent, the
+     draft stays, and a fresh click is needed.
+   - **A held open, admission or provider answer** never resumes after a
+     refusal and recovery, or on another port. It never reaches a second
+     recipient and never writes a receipt; the person clicks again.
+   - **A new thread whose open answered after a refusal** (even one
+     followed by a recovery) keeps the thread. Its first comment is neither
+     saved nor sent, and the draft moves to that thread.
+   - **A new thread's membership baseline** is EMPTY from its creation, never
+     what it became before the open answered. A change on it from another
+     pane before the open's reply stops the first send.
+   - **Membership must stand until ADMISSION.**
+     - Before the first registration, a read proves the thread's rows are
+       exactly the click's baseline.
+     - Right before admission, a read proves they are exactly the baseline
+       plus the rows this click registered ITSELF. That is how the click's
+       own registration is told apart from anyone else's change; a read that
+       fails proves nothing.
+     - A proof read counts only if nothing changed the membership while it
+       was pending: no Add or Remove of this panel running; no membership
+       write of this panel started or settled across it (a per-thread LOCAL
+       generation, moved by every Add, Remove and send registration,
+       whether or not it succeeded or announced anything); and nothing
+       announced since the send began except its own registrations (the
+       added rows the events name). A read crossed only by a local write is
+       renewed, at most 3 reads in all; a read crossed by anyone else's
+       change proves nothing, whatever it returns.
+     - What a send has seen announced is kept only while it runs (at most
+       64 changes, then it proves nothing); nothing is logged for the
+       panel's lifetime.
+     - These reads stop early; they are not the atomic check. The STORE
+       makes it: `comments.recipient_add` and a NEW `comments.entry_admit`
+       carry `expected_membership` (the proved active rows and, when read,
+       the removed rows). Inside the write transaction, before any mutation
+       or event, a thread whose rows differ refuses with
+       `comment_membership_changed`: nothing is added or admitted. A frozen
+       admission's replay (a Retry) is not refused.
+     - If a proof fails or the store refuses, the comment stays saved,
+       nothing more is added or sent, no own add is undone, and the row says
+       "Not sent: who this thread goes to changed before it was sent. Choose
+       who it goes to again." (no Retry).
+   - **The picked link must still be linked, as picked.**
+     - Each pick is the exact runtime link chosen at the click: its link id
+       and identity. A registered member's first send of a comment (from
+       the composer or the saved row) and a Retry before admission carry
+       it with the row; a row alone is only a frozen admission's replay.
+     - Before EACH new registration and before admission, the WHOLE chosen
+       set (not just the next pick) is checked against the host's CURRENT
+       roster, and nothing may have been announced on the thread but the
+       send's own adds. One pick unlinked, or a membership change between
+       two registrations: nothing more is added or admitted; earlier own
+       adds stay.
+     - The STORE checks it too: every new `comments.recipient_add` and a
+       NEW `comments.entry_admit` carry `expected_links` (the whole chosen
+       set's link ids and identities). Inside the write transaction each
+       must still be the project's current link for its identity (a link
+       replaced by another for the same identity is not), and every row
+       added or admitted must have one; otherwise `comment_link_changed`:
+       nothing is added or admitted, and no other link is frozen in its
+       place. A row-only Retry carries no link, so the store replays its
+       frozen admission and refuses a new one. A frozen replay is not
+       refused.
+     - The comment stays saved and the row says "Not sent: <name> is no
+       longer linked to this project. Choose who it goes to again." (or,
+       for a refusal of a set, "an agent you chose was relinked or unlinked
+       since"), with no Retry, no send and no receipt.
+   - **A send that never reached admission** (a failed add, a failed
+     admission) has no frozen audience. Its Retry carries the ORIGINAL
+     click's baseline and own rows. If the thread changed since (say,
+     another pane added someone after a failed first add), the Retry adds
+     and sends nothing and asks for a current choice.
+   - **Once admitted, the frozen audience stands.**
+     - A multi-recipient send whose authority ended after a recipient was
+       dispatched writes no receipt. That recipient says its known outcome,
+       "Receipt unavailable" with its own Retry (the frozen set and key,
+       sends only to it). Recipients not yet dispatched keep their own
+       records. There is no whole-send Retry after admission.
+
+   A saved, unsent comment offers one send action per
+   registered recipient of its thread (through that recipient's row); on a
+   thread with no recipient (membership known), the draft's default or
+   explicit choice (it joins); with unknown membership, none. Each button
+   addresses only its named target.
+4. A send: admit the comment through the recipient's thread row (a target
+   with no row is added first: only the default or a choice on a thread with
+   no recipient, and a new thread's first comment), and send the admitted
+   message
    with the key `lens-comment:<snapshot id>`; then record the provider's
    answer as the receipt (`accepted` → `accepted_by_bus` with the provider
    id and message id; `refused` → `failed` with the reason; `unknown` or any
@@ -695,9 +851,10 @@ this window.", "No agent is linked to this project yet."
   exists." and turns read-only; either way nothing is written, admitted or
   sent and the draft stays. Sending: the host passes
   `useProjectCommentDelivery({projectId})` as `delivery` (core comments
-  cannot build one), so the default recipient is the task rule (the
-  thread's one current recipient, else the project manager, else save only;
-  a decision has no assignee). Without `delivery`, comments are saved only.
+  cannot build one), so who it goes to follows the panel's explicit-choice
+  rules above, as for a task (a new thread's or an empty thread's default is
+  the project manager as "Add <name> to thread and send"; a decision has no
+  assignee). Without `delivery`, comments are saved only.
   Mounting it in an extension means adding `DecisionDiscussion` (and, if
   needed, `type DecisionDiscussionProps`) to the comments door in `host.ts`
   and to the exact list in `commentsBoundary.test.ts`.
@@ -705,20 +862,31 @@ this window.", "No agent is linked to this project yet."
   projectId, delivery})` (`useDecisionNoteSender.ts`, exported from
   `@/ui/features/comments` with `DecisionNoteSender`,
   `DecisionNoteSenderInput`, `DecisionNoteSendResult`) returns `{ready,
-  recipientLabel, send(text)}` for a host with its own note box ("Send to
-  <agent>"). It is the panel's first comment and Send, through the same
-  shared paths: `defaultRecipients` (the default rule above, on the
-  decision's most recent open thread, else as for a new thread) and
-  `runDelivery` (explicit recipient, frozen admission, provider send with
-  key `lens-comment:<snapshot>`, receipt), which the panel's own send calls.
-  `ready` is false until the discussion and the delivery's defaults are
-  read (a failed read stays not ready, never "nobody"); `recipientLabel` is
-  the default's name, null for nobody. `send` captures the decision, shown
-  project and recipient at call time, re-reads the discussion, and refuses
-  with nothing written when not ready, when the default is no longer the one
-  shown, or when the open is refused (another project's or a gone decision,
-  re-checked in the open's transaction); else it reuses the most recent open
-  thread or opens one, appends the note and sends it. Results: `{ok: true,
+  recipientLabel, registers, note, send(text)}` for a host with its own note
+  box. It is the panel's first comment and Send on the panel's own owner
+  (`useCommentThreads` for the decision subject): the default is the shared
+  `defaultDecision` (`recipientDecision.ts`, which the panel's composers
+  use when nobody chose) on the decision's most recent open thread (older
+  pages read until one is found), else as for a new thread; it sends
+  through `appendTo` or `startThread` with the click's authority and the
+  panel's `CommentSendIntent` (registered rows, the host's current roster
+  check), so every explicit-choice rule applies unchanged: the exact link id
+  and identity on every new registration and admission (`expected_links`),
+  the membership proved before each (`expected_membership`), the local
+  generation fence, and the store's in-transaction refusals
+  (`comment_link_changed`, `comment_membership_changed`). `onSent` on the
+  intent hands back the send's own outcome. `registers` is true when the
+  send also adds the recipient (the button must say "Add <name> to thread
+  and send"); `note` says why there is no default (several on the thread,
+  an unreadable membership…). `ready` is false until the discussion, its
+  membership and the delivery's defaults are read and a default stands (a
+  failed read is never "nobody"). `send` uses what was shown at the call;
+  it refuses with nothing written when not ready, when the shown open
+  thread is in another project than shown, or when the open is refused
+  (another project's or a gone decision, re-checked in the open's
+  transaction); else it reuses that thread or opens one, appends the note
+  and sends it; a link or membership changed since it was shown leaves the
+  note saved and sends nothing. Results: `{ok: true,
   threadRef}` only for a recorded `accepted_by_bus` (or an earlier accepted
   admission); `{ok: false, saved: true, message}` for a saved note not sent
   (the provider's reason, or no recipient: "Saved as TH-n#m. Not sent to an

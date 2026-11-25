@@ -70,6 +70,7 @@ from lens.schemas import (
     CommentEntryAppendArgs,
     CommentEntryPreview,
     CommentEntryRecipient,
+    CommentLastSent,
     CommentReceipt,
     CommentReceiptArgs,
     CommentRecipientAddArgs,
@@ -77,6 +78,7 @@ from lens.schemas import (
     CommentRecipientRemoveArgs,
     CommentRecipientsListArgs,
     CommentRecipientsListResult,
+    CommentReplier,
     CommentRelayRef,
     CommentTaskSummariesArgs,
     CommentThread,
@@ -155,6 +157,75 @@ def capabilities() -> Any:
     from lens.domains.comments import capabilities as module
 
     return module
+
+
+class CommentMembershipChanged(RuntimeError):
+    """Who a thread goes to changed since the caller read it (explicit-choice
+    successor 3, Bob 2026-11-24). Raised inside the write transaction, before
+    any mutation or event: nothing is added or admitted."""
+
+    code = "comment_membership_changed"
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(
+            f"{self.code}: who comment thread {thread_id} goes to changed since it was read; "
+            "nothing was added or admitted"
+        )
+
+
+def require_membership(conn: Any, thread_id: str, expected: Any) -> None:
+    """The thread's recipient rows are exactly ``expected`` (its active ids
+    and, when given, its removed ids), checked in the caller's transaction."""
+    if expected is None:
+        return
+    rows = conn.execute(
+        "SELECT id, removed_at FROM comment_thread_recipients WHERE thread_id = ?", (thread_id,)
+    ).fetchall()
+    active = sorted(str(row[0]) for row in rows if row[1] is None)
+    if active != sorted(set(expected.active)):
+        raise CommentMembershipChanged(thread_id)
+    if expected.removed is not None:
+        removed = sorted(str(row[0]) for row in rows if row[1] is not None)
+        if removed != sorted(set(expected.removed)):
+            raise CommentMembershipChanged(thread_id)
+
+
+class CommentLinkChanged(RuntimeError):
+    """A link the person chose is no longer the project's current link for
+    its identity, or a written row has no chosen link (explicit-choice
+    successor 4, Bob 2026-11-24). Raised inside the write transaction, before
+    any mutation or event: nothing is added or admitted, and no other link
+    is frozen in its place."""
+
+    code = "comment_link_changed"
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"{self.code}: {detail}; nothing was added or admitted")
+
+
+def require_links(
+    conn: Any,
+    project_id: str | None,
+    expected: Any,
+    covering: list[tuple[str, ...]],
+) -> None:
+    """Every chosen link (``expected``) is still the project's CURRENT link
+    for its exact identity, and every identity in ``covering`` (the rows this
+    write adds or admits) is one of them; checked in the caller's
+    transaction. ``None``: no precondition."""
+    if expected is None:
+        return
+    proved: dict[tuple[str, ...], str] = {}
+    for proof in expected:
+        identity = _recipient_identity(proof.recipient)
+        if project_id is not None and identity[0] != project_id:
+            raise CommentLinkChanged("a chosen link is not of the thread's project")
+        if _current_link(conn, list(identity)) != proof.link_id:
+            raise CommentLinkChanged(f"link {proof.link_id} is no longer the project's link for that agent")
+        proved[tuple(identity)] = proof.link_id
+    for identity in covering:
+        if tuple(identity) not in proved:
+            raise CommentLinkChanged("a recipient has no chosen link")
 
 
 class CommentSubjectHasThreadsError(RuntimeError):
@@ -628,9 +699,11 @@ async def comment_threads_list_impl(
         for thread in threads:
             entries, entries_before = _entry_page(conn, thread, None, entry_limit)
             pages.append(CommentThreadPage(thread=thread, entries=entries, entries_before=entries_before))
+        last_sent = _last_sent(conn)
     return CommentThreadsListResult(
         threads=pages,
         threads_before=int(threads[-1].ref[3:]) if more and threads else None,
+        last_sent=last_sent,
     )
 
 
@@ -664,9 +737,62 @@ async def comment_recipients_list_impl(
             """,
             (thread_id, 1 if body.include_removed else 0),
         ).fetchall()
+        repliers = _repliers(conn, thread_id)
     return CommentRecipientsListResult(
-        thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows]
+        thread_id=thread_id, recipients=[_recipient_from_row(row) for row in rows], repliers=repliers,
     )
+
+
+#: At most this many of a thread's newest agent replies are read for its repliers.
+_REPLIER_ROWS_MAX = 500
+
+
+def _repliers(conn: Any, thread_id: str) -> list[CommentReplier]:
+    """Who replied on the thread, one per way of arriving and stored author id,
+    with the newest time and label of its own replies; newest first. A
+    SUGGESTION source only (Bob 2026-11-24): nothing here binds an identity,
+    and no reply makes its author a recipient. A script row is a relay row
+    under the script's provider whose message id is its own entry id."""
+    rows = conn.execute(
+        """
+        SELECT id, source, relay_provider_id, relay_message_id, author_id, author_label, created_at
+        FROM comment_entries
+        WHERE thread_id = ? AND author_type = 'agent' AND author_id IS NOT NULL AND author_id <> ''
+        ORDER BY created_at DESC, number DESC
+        LIMIT ?
+        """,
+        (thread_id, _REPLIER_ROWS_MAX),
+    ).fetchall()
+    groups: dict[tuple[str, str], CommentReplier] = {}
+    for entry_id, source, provider, message_id, author_id, label, created_at in rows:
+        how = "local_script" if source == "relay" and provider == SCRIPT_PROVIDER_ID and message_id == entry_id else str(source)
+        key = (how, str(author_id))
+        if key in groups:
+            continue
+        groups[key] = CommentReplier(source=how, author_id=str(author_id), author_label=str(label or ""),
+                                     last_reply_at=_project_ms(created_at))
+        if len(groups) >= _ACTIVE_RECIPIENTS_MAX:
+            break
+    return list(groups.values())
+
+
+def _last_sent(conn: Any) -> CommentLastSent | None:
+    """The newest snapshot recipient whose send the bus accepted (any thread): a suggestion only."""
+    row = conn.execute(
+        """
+        SELECT s.project_id, s.kind, s.source, s.target_id, s.label, r.recorded_at
+        FROM comment_entry_receipts r
+        JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
+        WHERE r.state = 'accepted_by_bus'
+        ORDER BY r.recorded_at DESC, r.rowid DESC
+        LIMIT 1
+        """
+    ).fetchone()
+    if row is None:
+        return None
+    project_id, kind, source, target_id, label, sent_at = row
+    return CommentLastSent(recipient=_identity(project_id, kind, source, target_id), label=str(label or ""),
+                           sent_at=_project_ms(sent_at))
 
 
 # ---------------------------------------------------------------------------
@@ -868,6 +994,10 @@ async def comment_recipient_add_impl(
     identity = _recipient_identity(body.recipient)
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
+        # The membership the registration was decided on, before any write.
+        require_membership(conn, thread_id, body.expected_membership)
+        # The whole chosen set's links, each still current, this one among them.
+        require_links(conn, thread.project_id or identity[0], body.expected_links, [tuple(identity)])
         _adopt_recipient_project(conn, thread, identity[0])
         recipient_id = _insert_recipient(conn, thread_id, identity, time.time())
         row = conn.execute(

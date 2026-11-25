@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 // "Send to <agent>" for a decision's note (C40 decision host): the same
-// thread, append, admission, provider send and receipt a person's first
-// comment and Send take in DecisionDiscussion, through the REAL comments
-// port, runtime bindings and the fake backend, with a host delivery whose
-// provider send is a test double.
+// owner, thread, append, registration, admission, provider send and receipt
+// a person's first comment and Send take in DecisionDiscussion, under the
+// panel's explicit-choice rules (the click's exact link on every new store
+// write, membership proved before each registration and admission), through
+// the REAL comments port, runtime bindings and the fake backend, with a host
+// delivery whose provider send is a test double.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -19,6 +21,7 @@ import type {
   CommentDeliveryOutcome,
   CommentDeliveryTarget,
 } from "@/ports/comments/CommentDeliveryPort";
+import { CHOOSE_SEVERAL } from "./recipientDecision";
 import { useDecisionNoteSender, type DecisionNoteSenderInput } from "./useDecisionNoteSender";
 
 const backend = createFakeActionItemsBackend();
@@ -35,6 +38,14 @@ const BOB: CommentDeliveryTarget = {
   recipient: { projectId: "p1", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "a_bob" },
   state: "online",
 };
+
+/** A target's identity as the store holds it. */
+function stored(target: CommentDeliveryTarget) {
+  const { projectId, kind, source, targetId } = target.recipient;
+  return { project_id: projectId, kind, source, target_id: targetId };
+}
+const TRISHA_LINK = { link_id: TRISHA.linkId, recipient: stored(TRISHA) };
+const BOB_LINK = { link_id: BOB.linkId, recipient: stored(BOB) };
 
 function delivery(
   fields: Partial<CommentDelivery> = {},
@@ -55,14 +66,20 @@ function seed(projectId = "p1") {
   return backend.seedDecision({ project_id: projectId, title: "Pick a database" });
 }
 
+function subjectOf(decision: { id: string }) {
+  return { kind: "decision" as const, v: 1 as const, decisionId: decision.id };
+}
+
+type Result = Awaited<ReturnType<ReturnType<typeof useDecisionNoteSender>["send"]>>;
+
 async function mounted(input: DecisionNoteSenderInput) {
   const view = renderHook((props: DecisionNoteSenderInput) => useDecisionNoteSender(props), { initialProps: input });
   await waitFor(() => expect(view.result.current.ready).toBe(true));
   return view;
 }
 
-async function send(view: Awaited<ReturnType<typeof mounted>>, text: string) {
-  let outcome: Awaited<ReturnType<ReturnType<typeof useDecisionNoteSender>["send"]>> | undefined;
+async function send(view: { result: { current: ReturnType<typeof useDecisionNoteSender> } }, text: string): Promise<Result> {
+  let outcome: Result | undefined;
   await act(async () => {
     outcome = await view.result.current.send(text);
   });
@@ -83,24 +100,27 @@ afterEach(async () => {
 });
 
 describe("useDecisionNoteSender", () => {
-  it("opens a thread when the decision has none and sends the note to the project manager", async () => {
+  it("opens a thread when the decision has none and adds and sends to the project manager with the chosen link", async () => {
     const decision = seed();
     const host = delivery();
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
-    expect(view.result.current.recipientLabel).toBe("trisha");
+    // As the panel's "Add trisha to thread and send": the button must say it adds.
+    expect(view.result.current).toMatchObject({ recipientLabel: "trisha", registers: true, note: null });
 
     expect(await send(view, "Approved: SQLite. Go ahead.")).toEqual({ ok: true, threadRef: "TH-1" });
     expect(wire("comments.thread_open")).toEqual([
-      { subject: { kind: "decision", v: 1, decisionId: decision.id }, expect_project_id: "p1" },
+      { subject: subjectOf(decision), expect_project_id: "p1" },
     ]);
     expect(wire("comments.entry_append")).toEqual([{ thread_id: "thread-1", kind: "note", body: "Approved: SQLite. Go ahead." }]);
+    // The click's exact link (id and identity) and the proved membership on every new store write.
     expect(wire("comments.recipient_add")).toEqual([{
-      thread_id: "thread-1",
-      recipient: { project_id: "p1", kind: "nexus-agent", source: TRISHA.recipient.source, target_id: "a_trisha" },
+      thread_id: "thread-1", recipient: stored(TRISHA),
+      expected_membership: { active: [], removed: [] }, expected_links: [TRISHA_LINK],
     }]);
-    expect(wire("comments.entry_admit")).toEqual([
-      { entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "trisha" }] },
-    ]);
+    expect(wire("comments.entry_admit")).toEqual([{
+      entry_id: "entry-1", recipients: [{ thread_recipient_id: "recipient-1", label: "trisha" }],
+      expected_membership: { active: ["recipient-1"], removed: [] }, expected_links: [TRISHA_LINK],
+    }]);
     expect(host.send).toHaveBeenCalledTimes(1);
     const [target, message] = host.send.mock.calls[0] as [CommentDeliveryTarget, { text: string; key: string }];
     expect(target.linkId).toBe(TRISHA.linkId);
@@ -111,24 +131,44 @@ describe("useDecisionNoteSender", () => {
     expect(backend.comments.receipts.map(({ state, message_id }) => [state, message_id])).toEqual([["accepted_by_bus", "m_42"]]);
   });
 
-  it("reuses the decision's most recent open thread and its one current recipient", async () => {
+  it("reuses the decision's most recent open thread and sends through its one registered row", async () => {
     const decision = seed();
-    const subject = { kind: "decision" as const, v: 1 as const, decisionId: decision.id };
-    await openCommentThread(subject);
-    const recent = await openCommentThread(subject);
-    await addCommentRecipient(recent.id, {
-      project_id: "p1", kind: BOB.recipient.kind, source: BOB.recipient.source, target_id: BOB.recipient.targetId,
-    });
-    await closeCommentThread((await openCommentThread(subject)).id);
+    await openCommentThread(subjectOf(decision));
+    const recent = await openCommentThread(subjectOf(decision));
+    const bob = await addCommentRecipient(recent.id, stored(BOB));
+    await closeCommentThread((await openCommentThread(subjectOf(decision))).id);
     const host = delivery();
     const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
-    expect(view.result.current.recipientLabel).toBe("bob");
+    expect(view.result.current).toMatchObject({ recipientLabel: "bob", registers: false });
     backend.state.calls.length = 0;
 
     expect(await send(view, "Changed to Postgres.")).toEqual({ ok: true, threadRef: recent.ref });
     expect(wire("comments.thread_open")).toEqual([]);
     expect(wire("comments.entry_append")).toEqual([{ thread_id: recent.id, kind: "note", body: "Changed to Postgres." }]);
+    // A registered recipient is admitted through its row, never added again.
+    expect(wire("comments.recipient_add")).toEqual([]);
+    expect(wire("comments.entry_admit")).toEqual([{
+      entry_id: expect.any(String), recipients: [{ thread_recipient_id: bob.id, label: "bob" }],
+      expected_membership: { active: [bob.id], removed: [] }, expected_links: [BOB_LINK],
+    }]);
     expect((host.send.mock.calls[0] as [CommentDeliveryTarget])[0].linkId).toBe(BOB.linkId);
+  });
+
+  it("names no default when several are on the thread and writes nothing", async () => {
+    const decision = seed();
+    const thread = await openCommentThread(subjectOf(decision));
+    await addCommentRecipient(thread.id, stored(BOB));
+    await addCommentRecipient(thread.id, stored(TRISHA));
+    const host = delivery();
+    const view = renderHook((props: DecisionNoteSenderInput) => useDecisionNoteSender(props), {
+      initialProps: { decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host },
+    });
+    await waitFor(() => expect(view.result.current.note).toBe(CHOOSE_SEVERAL));
+    expect(view.result.current).toMatchObject({ ready: false, recipientLabel: null });
+    backend.state.calls.length = 0;
+    expect(await send(view, "Approved.")).toEqual({ ok: false, saved: false, message: CHOOSE_SEVERAL });
+    expect(wire("comments.entry_append")).toEqual([]);
+    expect(host.send).not.toHaveBeenCalled();
   });
 
   it("says saved but not sent, with the provider's reason, and records the refusal as the receipt", async () => {
@@ -165,6 +205,19 @@ describe("useDecisionNoteSender", () => {
     expect(host.send).not.toHaveBeenCalled();
   });
 
+  it("refuses with nothing written when the decision's existing thread is in another project than shown", async () => {
+    const elsewhere = seed("p2");
+    await openCommentThread(subjectOf(elsewhere));
+    const host = delivery();
+    const view = await mounted({ decisionId: elsewhere.id, decisionRef: elsewhere.ref, projectId: "p1", delivery: host });
+    backend.state.calls.length = 0;
+    expect(await send(view, "Approved.")).toEqual({
+      ok: false, saved: false, message: `Not saved: ${elsewhere.ref} belongs to another project.`,
+    });
+    expect(wire("comments.entry_append")).toEqual([]);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
   it("with no recipient names none and saves the note only, saying it was not sent", async () => {
     const decision = seed();
     const reason = "No agent is linked to this project yet.";
@@ -184,7 +237,7 @@ describe("useDecisionNoteSender", () => {
     }
   });
 
-  it("never sends on stale evidence: not before its reads, nor to a recipient that changed since it was shown", async () => {
+  it("writes nothing before its reads", async () => {
     const decision = seed();
     backend.comments.hold("comments.threads_list");
     const host = delivery();
@@ -193,24 +246,43 @@ describe("useDecisionNoteSender", () => {
     };
     const view = renderHook((props: DecisionNoteSenderInput) => useDecisionNoteSender(props), { initialProps });
     expect(view.result.current.ready).toBe(false);
-    let early: Awaited<ReturnType<ReturnType<typeof useDecisionNoteSender>["send"]>> | undefined;
-    await act(async () => {
-      early = await view.result.current.send("Too soon");
-    });
-    expect(early).toMatchObject({ ok: false, saved: false });
+    expect(await send(view, "Too soon")).toMatchObject({ ok: false, saved: false });
     backend.comments.stopHolding("comments.threads_list");
     backend.comments.release("comments.threads_list");
     await waitFor(() => expect(view.result.current.ready).toBe(true));
-    expect(view.result.current.recipientLabel).toBe("trisha");
-
-    // Another window gives the decision a thread addressed to bob after the label was shown.
-    const other = await openCommentThread({ kind: "decision", v: 1, decisionId: decision.id });
-    await addCommentRecipient(other.id, {
-      project_id: "p1", kind: BOB.recipient.kind, source: BOB.recipient.source, target_id: BOB.recipient.targetId,
-    });
-    const stale = await send(view, "Approved.");
-    expect(stale).toMatchObject({ ok: false, saved: false });
+    expect(wire("comments.thread_open")).toEqual([]);
     expect(wire("comments.entry_append")).toEqual([]);
+  });
+
+  it("sends nothing to a link replaced since it was shown: the store refuses, nothing is added or admitted", async () => {
+    const decision = seed();
+    const host = delivery();
+    const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
+    // Trisha is relinked elsewhere: her identity's current link is another id.
+    backend.comments.setLinks([{ linkId: "link-t2", recipient: stored(TRISHA) }, { linkId: BOB.linkId, recipient: stored(BOB) }]);
+    const outcome = await send(view, "Approved.");
+    expect(outcome).toMatchObject({ ok: false, saved: true });
+    expect(outcome.ok === false && outcome.message).toContain("trisha is no longer linked");
+    expect(wire("comments.recipient_add")).toEqual([expect.objectContaining({ expected_links: [TRISHA_LINK] })]);
+    expect([...backend.comments.threads.values()].flatMap((thread) => thread.recipients)).toEqual([]);
+    expect(wire("comments.entry_admit")).toEqual([]);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when someone else changed who the thread goes to since it was shown", async () => {
+    const decision = seed();
+    const thread = await openCommentThread(subjectOf(decision));
+    const host = delivery();
+    const view = await mounted({ decisionId: decision.id, decisionRef: decision.ref, projectId: "p1", delivery: host });
+    expect(view.result.current).toMatchObject({ recipientLabel: "trisha", registers: true });
+    // Another window adds bob to that thread; this view has not seen it.
+    await addCommentRecipient(thread.id, stored(BOB));
+    backend.state.calls.length = 0;
+    const outcome = await send(view, "Approved.");
+    expect(outcome).toMatchObject({ ok: false, saved: true });
+    expect(outcome.ok === false && outcome.message).toContain("who this thread goes to changed");
+    expect(wire("comments.recipient_add")).toEqual([]);
+    expect(wire("comments.entry_admit")).toEqual([]);
     expect(host.send).not.toHaveBeenCalled();
   });
 });

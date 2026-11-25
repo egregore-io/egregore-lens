@@ -53,6 +53,36 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
     )
     authority = host_admission_authority()
     with _comment_write() as conn:
+        # A NEW admission is decided on a membership: it must still be the
+        # thread's, in this transaction. A frozen admission's replay (a Retry)
+        # is not refused: its audience was decided when it was admitted.
+        if body.expected_membership is not None and conn.execute(
+            "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (args.entry_id,)
+        ).fetchone() is None:
+            owner = conn.execute("SELECT thread_id FROM comment_entries WHERE id = ?", (args.entry_id,)).fetchone()
+            if owner is not None:
+                threads.require_membership(conn, str(owner[0]), body.expected_membership)
+        # A NEW admission's rows each have the link the person chose, still
+        # current: a link replaced since (same identity) is never frozen.
+        if body.expected_links is not None and conn.execute(
+            "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (args.entry_id,)
+        ).fetchone() is None:
+            owner = conn.execute(
+                "SELECT e.thread_id, t.project_id FROM comment_entries e JOIN comment_threads t ON t.id = e.thread_id"
+                " WHERE e.id = ?",
+                (args.entry_id,),
+            ).fetchone()
+            if owner is not None:
+                covering = []
+                for part in args.recipients:
+                    row = conn.execute(
+                        "SELECT project_id, kind, source, target_id FROM comment_thread_recipients"
+                        " WHERE id = ? AND thread_id = ?",
+                        (part.thread_recipient_id, str(owner[0])),
+                    ).fetchone()
+                    if row is not None:
+                        covering.append(tuple(str(value) for value in row))
+                threads.require_links(conn, owner[1], body.expected_links, covering)
         thread, replayed = threads.freeze_comment_recipients(conn, args, authority)
         location = None
         if thread.subject_kind == "file":

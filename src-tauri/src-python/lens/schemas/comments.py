@@ -214,9 +214,18 @@ class CommentThreadsListArgs(BaseModel):
     threads_before: int | None = None
 
 
+class CommentLastSent(BaseModel):
+    """The agent of the newest accepted comment send (any thread): a suggestion only."""
+
+    recipient: CommentRecipientIdentity
+    label: str = ""
+    sent_at: int
+
+
 class CommentThreadsListResult(BaseModel):
     threads: list[CommentThreadPage] = []
     threads_before: int | None = None
+    last_sent: CommentLastSent | None = None
 
 
 class CommentTaskSummariesArgs(BaseModel):
@@ -321,9 +330,50 @@ class CommentRecipientsListArgs(BaseModel):
     include_removed: bool = False
 
 
+class CommentReplier(BaseModel):
+    """An agent that replied on a thread: a SUGGESTION source only (the
+    explicit-choice cut, Bob 2026-11-24). No identity is bound here and a
+    reply never makes its author a recipient."""
+
+    #: How the replies arrived: ``relay`` (verified at filing), ``local_reply_door``
+    #: or ``local_script`` (a name given to the board script).
+    source: str
+    author_id: str
+    author_label: str = ""
+    #: The newest reply of this author and way of arriving (epoch ms).
+    last_reply_at: int
+
+
 class CommentRecipientsListResult(BaseModel):
     thread_id: str
     recipients: list[CommentThreadRecipient] = []
+    #: Who replied on the thread, newest first (at most 32, over its newest 500 agent replies).
+    repliers: list[CommentReplier] = []
+
+
+class CommentExpectedMembership(BaseModel):
+    """The thread's recipients as the caller proved them: the exact active
+    thread-recipient ids and, when known (``None`` otherwise), the exact
+    removed ones. The store refuses a write whose thread differs, inside its
+    transaction (``comment_membership_changed``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active: list[str] = Field(default_factory=list, max_length=256)
+    removed: list[str] | None = Field(default=None, max_length=1024)
+
+
+class CommentExpectedLink(BaseModel):
+    """One runtime link the person chose at the click: its row id and its
+    exact identity. The store refuses a write (``comment_link_changed``),
+    inside its transaction, unless that id is still the project's current
+    link for that identity (a link replaced by another for the same identity
+    is not)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    link_id: str = Field(min_length=1, max_length=256)
+    recipient: CommentRecipientIdentity
 
 
 class CommentRecipientAddArgs(BaseModel):
@@ -331,6 +381,11 @@ class CommentRecipientAddArgs(BaseModel):
 
     thread_id: str
     recipient: CommentRecipientIdentity
+    #: Optional precondition: the membership this registration was decided on.
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    #: Optional precondition: the WHOLE chosen set's links (the one added among
+    #: them), each still current. A precondition: never dumped.
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
 
 
 class CommentRecipientRemoveArgs(BaseModel):
@@ -427,6 +482,13 @@ class CommentEntryAdmitArgs(BaseModel):
 
     entry_id: str
     recipients: list[CommentEntryAdmitRecipient] = Field(min_length=1, max_length=32)
+    #: Optional precondition for a NEW admission (a frozen admission's replay
+    #: ignores it): the membership the send was decided on. A precondition,
+    #: not part of the admission request: never dumped.
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    #: Optional precondition for a NEW admission, as on recipient_add: every
+    #: admitted row has its chosen link, still current. Never dumped.
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
 
 
 class CommentDeliveryRecipient(BaseModel):

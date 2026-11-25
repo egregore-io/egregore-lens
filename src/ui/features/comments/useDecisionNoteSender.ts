@@ -1,28 +1,27 @@
 // "Send to <agent>" for a note on a decision (C40 decision host): exactly
 // what a person does in DecisionDiscussion when they type a first comment and
-// press Send to the default recipient, for a host that has its own note box
-// (the decision card's Approve / Discuss / Change). It reuses the panel's
-// code paths: the same default-recipient rule, open and append through the
-// comments port, and the same delivery (`runDelivery`: explicit recipient,
-// frozen admission, provider send, receipt). Nothing here is a new rule.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// press Send to the default recipient, for a host with its own note box (the
+// decision card's Approve / Discuss / Change). It runs on the panel's own
+// owner (`useCommentThreads` for the decision subject) and its paths: the
+// shared default rule (`defaultDecision`), `appendTo` or `startThread` with
+// the click's authority, and the panel's send with every explicit-choice
+// rule (the click's exact link id and identity on every new store write, the
+// whole chosen set and membership proved before each registration and
+// admission, the local-generation fence, expected links and membership
+// checked in the store's transaction). Nothing here is a new rule.
+import { useEffect, useMemo, useRef } from "react";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import type {
-  CommentRecipientView,
-  CommentSubjectInput,
-  CommentThreadView,
-  CommentsPort,
-} from "@/ports/comments/CommentsPort";
+import type { CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { defaultDecision, registeredOf } from "./recipientDecision";
 import {
-  appendFailureNotice,
   canDeliver,
-  contained,
-  defaultRecipients,
-  failure,
-  openFailureNotice,
-  runDelivery,
+  sameRecipient,
+  useCommentThreads,
+  type CommentDeliverResult,
   type CommentNotice,
+  type CommentSendIntent,
+  type CommentWriteResult,
 } from "./useCommentThreads";
 
 export type DecisionNoteSenderInput = {
@@ -40,193 +39,130 @@ export type DecisionNoteSendResult =
 
 export type DecisionNoteSender = {
   /**
-   * The decision's discussion and the delivery's defaults have been read, so
-   * `recipientLabel` is known. While false, `send` writes nothing.
+   * The discussion, its membership and the delivery's defaults are read and
+   * a default stands, so `recipientLabel` is known. While false, `send`
+   * writes nothing (`note` says why when there is a reason).
    */
   ready: boolean;
   /** Who `send` delivers to ("Send to trisha"); null when nobody (then it saves only). */
   recipientLabel: string | null;
+  /**
+   * Sending also adds the recipient to the thread (the panel's "Add <name>
+   * to thread and send"): the host's button must say so.
+   */
+  registers: boolean;
+  /** Why there is no default to send to (several on the thread, an unreadable membership…), else null. */
+  note: string | null;
   send(text: string): Promise<DecisionNoteSendResult>;
 };
-
-/** The decision's most recent open thread and its active recipients. */
-type Basis = { thread: CommentThreadView | null; recipients: CommentRecipientView[] };
-
-const THREAD_PAGE = 50;
-
-function decisionSubject(decisionId: string, decisionRef: string, projectId: string | null): CommentSubjectInput {
-  return { kind: "decision", decisionId, alias: decisionRef, projectId };
-}
-
-/** Read now: the newest open thread (paging past closed ones) and who it is addressed to. */
-async function readBasis(port: CommentsPort, subject: CommentSubjectInput): Promise<Basis> {
-  let before: number | undefined;
-  for (;;) {
-    const page = await contained(() =>
-      port.listThreads(subject, { entryLimit: 1, threadLimit: THREAD_PAGE, olderThan: before }));
-    const open = page.threads.find(({ thread }) => thread.state === "open");
-    if (open) {
-      const recipients = await contained(() => port.listRecipients(open.thread.id));
-      return { thread: open.thread, recipients: recipients.filter((recipient) => !recipient.removed) };
-    }
-    const next = page.olderThreads;
-    if (next === null) return { thread: null, recipients: [] };
-    if (!Number.isSafeInteger(next) || next < 1 || (before !== undefined && next >= before)) {
-      throw new Error("Invalid comment thread page cursor.");
-    }
-    before = next;
-  }
-}
-
-/** The panel's default for a draft on that thread (or a new one): one target, none, or not known yet. */
-function defaultTarget(delivery: CommentDelivery | null, basis: Basis): CommentDeliveryTarget | null | undefined {
-  const chosen = defaultRecipients(
-    delivery,
-    basis.thread ? { recipients: basis.recipients, recipientsLoaded: true } : null,
-  );
-  return chosen === undefined ? undefined : chosen[0] ?? null;
-}
 
 function words(notice: CommentNotice): string {
   return notice.detail ? `${notice.message} ${notice.detail}` : notice.message;
 }
 
-/**
- * Send a note on a decision to its default recipient, as the Discuss panel's
- * first comment and Send would. Every `send` captures the decision, project
- * and the recipient shown at that moment, reads the discussion again, and
- * refuses with nothing written when that recipient is no longer the default
- * (no send on stale evidence); the backend re-checks the decision and its
- * project inside the open's transaction.
- */
+/** `TH-<n>` from a comment's `TH-<n>#<m>`. */
+function threadAliasOf(entryAlias: string): string {
+  return entryAlias.replace(/#\d+$/, "");
+}
+
 export function useDecisionNoteSender({
   decisionId, decisionRef, projectId, delivery,
 }: DecisionNoteSenderInput): DecisionNoteSender {
   const port = useRuntimeCommentsPort();
-  const owner = useMemo(() => ({ port, decisionId, decisionRef, projectId }), [port, decisionId, decisionRef, projectId]);
-  // undefined: reading; null: the read failed (never taken as "no threads").
-  const [read, setRead] = useState<{ owner: typeof owner; basis: Basis | null }>();
-  const refreshRef = useRef<() => void>(() => undefined);
-
-  useEffect(() => {
-    const current = owner.port;
-    if (!current) return;
-    const subject = decisionSubject(owner.decisionId, owner.decisionRef, owner.projectId);
-    let active = true;
-    let latest = 0;
-    const refresh = async () => {
-      const sequence = ++latest;
-      let basis: Basis | null;
-      try {
-        basis = await readBasis(current, subject);
-      } catch {
-        basis = null;
-      }
-      if (active && sequence === latest) setRead({ owner, basis });
-    };
-    refreshRef.current = () => void refresh();
-    let unsubscribe: (() => void) | undefined;
-    try {
-      // Recipient changes move the default too; only this decision's changes count.
-      unsubscribe = current.subscribe(({ subjectKind, subjectKey }) => {
-        if (!active || (subjectKind && subjectKind !== "decision") || (subjectKey && subjectKey !== owner.decisionId)) return;
-        void refresh();
-      });
-    } catch {
-      // A disconnected event stream can still have a readable snapshot.
-    }
-    void refresh();
-    return () => {
-      active = false;
-      refreshRef.current = () => undefined;
-      try {
-        unsubscribe?.();
-      } catch {
-        // A failing unsubscribe never affects the host.
-      }
-    };
-  }, [owner]);
-
-  const basis = read?.owner === owner ? read.basis : undefined;
-  // A port that cannot admit and record receipts cannot send: notes are saved only.
+  const subject = useMemo<CommentSubjectInput>(
+    () => ({ kind: "decision", decisionId, alias: decisionRef, projectId }),
+    [decisionId, decisionRef, projectId],
+  );
+  const threads = useCommentThreads(port, subject);
+  const { state, loadOlderThreads } = threads;
+  // As the panel: sending needs the host's delivery and a port that admits.
   const usable = delivery && port && canDeliver(port) ? delivery : null;
-  const target = basis ? defaultTarget(usable, basis) : undefined;
-  const ready = Boolean(port) && target !== undefined;
-  const recipientLabel = target ? target.label : null;
+  // The most recent open thread (the panel's reply thread); an older page may hold it.
+  const open = state.threads.find((entry) => entry.thread.state === "open") ?? null;
+  const searching = !open && state.olderThreads !== null;
+  useEffect(() => {
+    if (searching && state.phase === "ready" && !state.loadingOlderThreads && !state.loadError && !state.storeUnavailable) {
+      void loadOlderThreads();
+    }
+  }, [searching, state.phase, state.loadingOlderThreads, state.loadError, state.storeUnavailable, loadOlderThreads]);
 
-  const shownRef = useRef({ owner, ready, target, delivery: usable });
-  shownRef.current = { owner, ready, target, delivery: usable };
+  const decision = defaultDecision(usable, open);
+  const settled = port !== null && state.phase === "ready" && !state.loadError && !state.storeUnavailable
+    && !state.unavailable && !searching;
+  const ready = settled && decision.targets !== undefined;
+  const target = ready ? decision.targets![0] ?? null : null;
+  const note = state.storeUnavailable?.reason
+    ?? (state.unavailable ? "This decision is no longer available." : null)
+    ?? (state.loadError ? words(state.loadError) : null)
+    ?? (settled ? decision.note : null);
+
+  // The host's CURRENT roster, read when the send checks it (as the panel's).
+  const targetsRef = useRef<readonly CommentDeliveryTarget[]>(usable?.targets ?? []);
+  targetsRef.current = usable?.targets ?? [];
+  const roster = useMemo(() => ({
+    linked: (candidate: CommentDeliveryTarget) => targetsRef.current.some((linked) =>
+      linked.linkId === candidate.linkId && sameRecipient(linked.recipient, candidate.recipient)),
+  }), []);
+
+  // What the person sees now: a call captures it, as a click does.
+  const shownRef = useRef({ threads, ready, target, usable, delivery, open, note, projectId, decisionRef });
+  shownRef.current = { threads, ready, target, usable, delivery, open, note, projectId, decisionRef };
   const sending = useRef(false);
 
-  const send = useCallback(async (text: string): Promise<DecisionNoteSendResult> => {
-    // Everything is captured now: the decision, its shown project and recipient.
+  const send = useMemo(() => async (text: string): Promise<DecisionNoteSendResult> => {
     const shown = shownRef.current;
-    const current = shown.owner.port;
-    if (!current) return { ok: false, saved: false, message: "Comments are not available in this window." };
     if (!text.trim()) return { ok: false, saved: false, message: "Not saved: the note is empty." };
-    if (!shown.ready || shown.target === undefined) {
-      return { ok: false, saved: false, message: "Not sent: Lens is still reading who this goes to. Try again." };
+    if (!shown.ready) {
+      return { ok: false, saved: false, message: shown.note ?? "Not sent: Lens is still reading who this goes to. Try again." };
+    }
+    const thread = shown.open?.thread ?? null;
+    // A decision's threads are in its own project, which never changes.
+    if (thread && shown.projectId && thread.projectId !== undefined && thread.projectId !== shown.projectId) {
+      return { ok: false, saved: false, message: `Not saved: ${shown.decisionRef} belongs to another project.` };
     }
     if (sending.current) return { ok: false, saved: false, message: "A note on this decision is already being sent." };
     sending.current = true;
     try {
-      const subject = decisionSubject(shown.owner.decisionId, shown.owner.decisionRef, shown.owner.projectId);
-      let basis: Basis;
-      try {
-        basis = await readBasis(current, subject);
-      } catch (error) {
-        return {
-          ok: false, saved: false,
-          message: words({ message: "Not sent: Lens could not read this decision's discussion.", detail: failure(error).message || null }),
-        };
+      const tracked: { sent: Promise<CommentDeliverResult> | null } = { sent: null };
+      // The intent the panel builds for that draft: registered rows go through their rows.
+      const intent: CommentSendIntent | undefined = shown.target && shown.usable
+        ? {
+            targets: [shown.target],
+            delivery: shown.usable,
+            registered: registeredOf(shown.usable.targets, shown.open),
+            ...roster,
+            onSent: (sent) => {
+              tracked.sent = sent;
+            },
+          }
+        : undefined;
+      let result: CommentWriteResult;
+      if (thread) {
+        result = await shown.threads.appendTo(thread.id, text, intent);
+      } else {
+        // The click's authority, taken before any await (as the panel's new thread).
+        const click = shown.threads.captureClick();
+        result = await shown.threads.startThread(text, intent, click);
       }
-      const target = defaultTarget(shown.delivery, basis);
-      if (target === undefined || (target?.linkId ?? null) !== (shown.target?.linkId ?? null)) {
-        return {
-          ok: false, saved: false,
-          message: "Not sent: who this goes to has changed. Check the recipient and send again.",
-        };
+      if (!result.ok) return { ok: false, saved: false, message: words(result.error) };
+      const alias = result.entry?.alias ?? null;
+      const saved = alias ? `Saved as ${alias}.` : "Saved.";
+      const threadRef = alias ? threadAliasOf(alias) : thread?.alias ?? "";
+      if (!intent || !shown.target) {
+        const reason = shown.delivery?.unavailableReason ?? null;
+        return { ok: false, saved: true, message: `${saved} Not sent to an agent${reason ? `: ${reason}` : " yet."}` };
       }
-      let thread = basis.thread;
-      if (!thread) {
-        try {
-          thread = await contained(() => current.openThread(subject));
-        } catch (error) {
-          return { ok: false, saved: false, message: words(openFailureNotice(failure(error))) };
-        }
-      }
-      const threadId = thread.id;
-      let entry;
-      try {
-        entry = await contained(() => current.appendComment(threadId, text));
-      } catch (error) {
-        return { ok: false, saved: false, message: words(appendFailureNotice(failure(error))) };
-      }
-      if (!target || !shown.delivery || !canDeliver(current)) {
-        const reason = shown.delivery?.unavailableReason;
-        return {
-          ok: false, saved: true,
-          message: `Saved as ${entry.alias}. Not sent to an agent${reason ? `: ${reason}` : " yet."}`,
-        };
-      }
-      const run = await runDelivery(current, threadId, entry.id, { kind: "target", target }, shown.delivery, {
-        // A new comment has no earlier admission.
-        frozen: () => [],
-        identityOf: () => null,
-        wrote: () => undefined,
-        refused: () => undefined,
-      });
-      if (run.result.ok) return { ok: true, threadRef: thread.alias };
-      const { error } = run.result;
+      const outcome = tracked.sent ? await tracked.sent.catch((): null => null) : null;
+      if (!outcome) return { ok: false, saved: true, message: `${saved} Not sent to ${shown.target.label}.` };
+      if (outcome.ok) return { ok: true, threadRef };
       return {
         ok: false, saved: true,
-        message: `Saved as ${entry.alias}. Not sent to ${target.label}: ${error.detail || error.message}`,
+        message: `${saved} Not sent to ${shown.target.label}: ${outcome.error.detail || outcome.error.message}`,
       };
     } finally {
       sending.current = false;
-      refreshRef.current();
     }
-  }, []);
+  }, [roster]);
 
-  return { ready, recipientLabel, send };
+  return { ready, recipientLabel: target?.label ?? null, registers: Boolean(target && decision.registers), note, send };
 }

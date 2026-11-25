@@ -56,6 +56,14 @@ export function createFakeCommentsStore({
   /** The legacy reply listener. */
   const door = { listening: true, reason: "" };
   const admissions = new Map<string, string>();
+  /**
+   * The project's current runtime links (identity key -> link id), when a test
+   * models them; `null`: not modelled (a chosen link is then only checked to
+   * cover the rows written, as threads.require_links does).
+   */
+  const links = { current: null as Map<string, string> | null };
+  const identityKey = (who: { project_id: string; kind: string; source: string; target_id: string }) =>
+    [who.project_id, who.kind, who.source, who.target_id].join("\u0000");
 
   function clone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value)) as T;
@@ -134,6 +142,72 @@ export function createFakeCommentsStore({
     return thread;
   }
 
+  // As threads.py `_repliers`: who replied, one per way of arriving and
+  // author id, newest first (a suggestion source only; no binding).
+  function repliersOf(thread: StoredThread) {
+    const rows = thread.entries
+      .filter((entry) => entry.author?.type === "agent" && entry.author.id)
+      .sort((a, b) => b.created_at - a.created_at || b.number - a.number);
+    const found = new Map<string, { source: string; author_id: string; author_label: string; last_reply_at: number }>();
+    for (const entry of rows) {
+      const script = entry.source === "local_script"
+        || (entry.source === "relay" && entry.relay?.provider_id === "lens.thread-script" && entry.relay.message_id === entry.id);
+      const how = script ? "local_script" : entry.source;
+      const key = `${how}\u0000${entry.author!.id}`;
+      if (found.has(key)) continue;
+      found.set(key, { source: how, author_id: entry.author!.id!, author_label: entry.author!.label ?? "", last_reply_at: entry.created_at });
+      if (found.size >= 32) break;
+    }
+    return [...found.values()];
+  }
+
+  // As threads.py `_last_sent`: the newest snapshot recipient the bus accepted, any thread.
+  function lastSent() {
+    let best: { recipient: CommentThreadRecipient["recipient"]; label: string; sent_at: number } | null = null;
+    for (const thread of threads.values()) {
+      for (const entry of thread.entries) {
+        for (const snapshot of entry.recipients) {
+          for (const receipt of receipts) {
+            if (receipt.entry_recipient_id !== snapshot.id || receipt.state !== "accepted_by_bus") continue;
+            if (!best || receipt.recorded_at >= best.sent_at) {
+              best = { recipient: clone(snapshot.recipient), label: snapshot.label ?? "", sent_at: receipt.recorded_at };
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  // The store's chosen-link precondition (threads.require_links): each chosen
+  // link is still current for its identity, and every written row has one.
+  function requireLinks(command: string, expected: unknown, covering: readonly CommentThreadRecipient["recipient"][]) {
+    if (!Array.isArray(expected)) return;
+    const proved = new Set<string>();
+    for (const proof of expected as Array<{ link_id: string; recipient: CommentThreadRecipient["recipient"] }>) {
+      const key = identityKey(proof.recipient);
+      if (links.current && links.current.get(key) !== proof.link_id) {
+        fail(command, `comment_link_changed: link ${proof.link_id} is no longer the project's link for that agent; nothing was added or admitted`);
+      }
+      proved.add(key);
+    }
+    if (covering.some((who) => !proved.has(identityKey(who)))) {
+      fail(command, "comment_link_changed: a recipient has no chosen link; nothing was added or admitted");
+    }
+  }
+
+  // The store's expected-membership precondition (threads.require_membership).
+  function requireMembership(command: string, thread: StoredThread, expected: unknown) {
+    if (!expected || typeof expected !== "object") return;
+    const { active, removed } = expected as { active?: string[]; removed?: string[] | null };
+    const sorted = (ids: readonly string[]) => [...new Set(ids)].sort().join("\u0000");
+    const activeNow = thread.recipients.filter((row) => row.removed_at === null).map((row) => row.id);
+    const removedNow = thread.recipients.filter((row) => row.removed_at !== null).map((row) => row.id);
+    if (sorted(activeNow) !== sorted(active ?? []) || (Array.isArray(removed) && sorted(removedNow) !== sorted(removed))) {
+      fail(command, `comment_membership_changed: who comment thread ${thread.id} goes to changed since it was read; nothing was added or admitted`);
+    }
+  }
+
   function changed(thread: StoredThread | null, change: string, extra: Record<string, unknown> = {}) {
     emitFrame("comment_threads_changed", {
       threadId: thread?.id ?? null,
@@ -210,6 +284,7 @@ export function createFakeCommentsStore({
             };
           }),
           threads_before: more && page.length ? refNumber(page[page.length - 1]) : null,
+          last_sent: lastSent(),
         };
         await maybeHold(command);
         return result;
@@ -335,10 +410,13 @@ export function createFakeCommentsStore({
           recipients: clone(
             thread.recipients.filter((recipient) => args.include_removed || recipient.removed_at === null),
           ),
+          repliers: repliersOf(thread),
         };
       }
       case "comments.recipient_add": {
         const thread = requireThread(command, args.thread_id);
+        requireMembership(command, thread, args.expected_membership);
+        requireLinks(command, args.expected_links, [args.recipient as CommentThreadRecipient["recipient"]]);
         const recipient = addRecipient(thread, args.recipient as CommentThreadRecipient["recipient"]);
         changed(thread, "recipient_added", { recipientId: recipient.id });
         return clone(recipient);
@@ -366,6 +444,15 @@ export function createFakeCommentsStore({
         requireDecision(command, thread);
         const digest = JSON.stringify(recipients);
         const existing = admissions.get(entry.id);
+        // A NEW admission only: a frozen replay is never refused.
+        if (!existing) requireMembership(command, thread, args.expected_membership);
+        if (!existing) {
+          const written = recipients.flatMap((item) => {
+            const row = thread.recipients.find((candidate) => candidate.id === item.thread_recipient_id);
+            return row ? [row.recipient] : [];
+          });
+          requireLinks(command, args.expected_links, written);
+        }
         let replayed = false;
         if (existing) {
           if (existing !== digest) fail(command, "comment already admitted; its recipient snapshot is frozen");
@@ -387,7 +474,7 @@ export function createFakeCommentsStore({
               origin: "thread",
               thread_recipient_id: active.id,
               mention_ordinal: null,
-              link_id: `link-${active.recipient.target_id}`,
+              link_id: links.current?.get(identityKey(active.recipient)) ?? `link-${active.recipient.target_id}`,
               label: item.label,
               recipient: clone(active.recipient),
               agent_id: null,
@@ -681,6 +768,14 @@ export function createFakeCommentsStore({
       door.listening = false;
       door.reason = reason;
     },
+    /** Announce a committed change, as the backend would after a write made elsewhere. */
+    notify(threadId: string, change: string) {
+      changed(requireThread("test.notify", threadId), change);
+    },
+    /** Model the project's current runtime links (`null`: not modelled). */
+    setLinks(rows: ReadonlyArray<{ linkId: string; recipient: CommentThreadRecipient["recipient"] }> | null) {
+      links.current = rows ? new Map(rows.map((row) => [identityKey(row.recipient), row.linkId])) : null;
+    },
     /** Refuse every comments command, as a comment store refused at open. */
     refuse(reason: string) {
       refusal.reason = reason;
@@ -725,6 +820,7 @@ export function createFakeCommentsStore({
       holds.clear();
       holding.clear();
       refusal.reason = null;
+      links.current = null;
     },
   };
 }

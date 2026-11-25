@@ -303,6 +303,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     backend.comments.reset();
   });
 
+  // Adapted (ruling 1, Bob 2026-11-24): a new thread's first send adds its agent, and the action says so.
   it("addresses an unassigned task's first comment to its project manager over Nexus", async () => {
     const invoke = await registerNexus(() => ({ status: "accepted", messageId: "m_pm", reason: "" }));
     installWithLinks({ hasManager: true });
@@ -311,7 +312,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Please coordinate the review." },
     });
-    fireEvent.click(await within(panel()).findByRole("button", { name: "Send to trisha" }));
+    fireEvent.click(await within(panel()).findByRole("button", { name: "Add trisha to thread and send" }));
     await expandPreview("Please coordinate the review.");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
     expect(await within(entry).findByTitle("trisha: Sent · m_pm")).toBeTruthy();
@@ -341,7 +342,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Can you check the query string?" },
     });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Send to trisha" }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add trisha to thread and send" }));
 
     await expandPreview("Can you check the query string?");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });
@@ -400,7 +401,7 @@ describe("Action Board task detail: sending a comment to the task's agent", () =
     fireEvent.click(within(picker).getByRole("checkbox", { name: "trisha" }));
     fireEvent.keyDown(picker, { key: "Escape" });
     fireEvent.change(within(panel()).getByRole("textbox", { name: "Start a comment thread" }), { target: { value: "Ping" } });
-    fireEvent.click(within(panel()).getByRole("button", { name: "Send to trisha" }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Add trisha to thread and send" }));
 
     await expandPreview("Ping");
     const entry = await within(panel()).findByRole("listitem", { name: "Comment TH-1#1" });

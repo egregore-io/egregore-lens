@@ -21,6 +21,9 @@ import { DecisionDiscussion } from "./DecisionDiscussion";
 
 const backend = createFakeActionItemsBackend();
 
+/** A new thread's default adds its recipient: the button says so (explicit-choice cut, Bob 2026-11-24). */
+const ADD_AND_SEND = "Add trisha to thread and send";
+
 const TRISHA: CommentDeliveryTarget = {
   linkId: "link-t",
   label: "trisha",
@@ -165,7 +168,7 @@ describe("DecisionDiscussion: the thread panel", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: "Start a comment thread" }), {
       target: { value: "Please weigh in" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send to trisha" }));
+    fireEvent.click(screen.getByRole("button", { name: ADD_AND_SEND }));
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     const [target, message] = host.send.mock.calls[0] as [CommentDeliveryTarget, { text: string; key: string }];
     expect(target.linkId).toBe(TRISHA.linkId);
@@ -183,7 +186,7 @@ describe("DecisionDiscussion: the thread panel", () => {
     fireEvent.click(discuss());
     const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
     fireEvent.change(draft, { target: { value: "Wrong board" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to trisha" }));
+    fireEvent.click(screen.getByRole("button", { name: ADD_AND_SEND }));
     expect(await screen.findByText(`${decision.ref} belongs to another project`)).toBeTruthy();
     expect(screen.getByText("Could not start a comment thread.")).toBeTruthy();
     expect(backend.comments.threads.size).toBe(0);
@@ -202,7 +205,7 @@ describe("DecisionDiscussion: the thread panel", () => {
     const draft = await screen.findByRole("textbox", { name: "Start a comment thread" });
     backend.decisions.delete(decision.id);
     fireEvent.change(draft, { target: { value: "Still there?" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to trisha" }));
+    fireEvent.click(screen.getByRole("button", { name: ADD_AND_SEND }));
     expect(await screen.findByText("Not saved: this subject no longer exists.")).toBeTruthy();
     expect(screen.getByText("This decision is no longer available. Its comments are read-only.")).toBeTruthy();
     expect(backend.comments.threads.size).toBe(0);

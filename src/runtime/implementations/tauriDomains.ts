@@ -1080,6 +1080,7 @@ export interface CommentThreadPage {
 export interface CommentThreadsListResult {
   threads: CommentThreadPage[];
   threads_before: number | null;
+  last_sent: CommentLastSent | null;
 }
 
 export type CommentEntryPreview = Pick<CommentEntry,
@@ -1113,9 +1114,26 @@ export interface CommentEntriesListResult {
   before: number | null;
 }
 
+/** Who replied on a thread: a suggestion source only (no identity binding). */
+export interface CommentReplier {
+  source: "relay" | "local_reply_door" | "local_script" | string;
+  author_id: string;
+  author_label: string;
+  last_reply_at: number;
+}
+
 export interface CommentRecipientsListResult {
   thread_id: string;
   recipients: CommentThreadRecipient[];
+  /** Newest reply first. */
+  repliers: CommentReplier[];
+}
+
+/** The agent of the newest accepted comment send (any thread): a suggestion only. */
+export interface CommentLastSent {
+  recipient: CommentRecipientIdentity;
+  label: string;
+  sent_at: number;
 }
 
 export interface CommentAppendInput {
@@ -1916,6 +1934,7 @@ export async function listCommentThreads(
   return {
     threads: Array.isArray(result?.threads) ? result.threads : [],
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
+    last_sent: result?.last_sent && typeof result.last_sent === "object" ? result.last_sent : null,
   };
 }
 
@@ -2018,14 +2037,42 @@ export async function listCommentRecipients(
   return {
     thread_id: result?.thread_id ?? thread_id,
     recipients: Array.isArray(result?.recipients) ? result.recipients : [],
+    repliers: Array.isArray(result?.repliers) ? result.repliers : [],
   };
+}
+
+/**
+ * The thread's recipients as the caller proved them (exact active ids; the
+ * removed ids when known, else `null`): the store refuses a write whose
+ * thread differs, inside its transaction (`comment_membership_changed`).
+ */
+export interface CommentExpectedMembership {
+  active: string[];
+  removed: string[] | null;
+}
+
+/**
+ * One runtime link chosen at the click: its row id and exact identity. The
+ * store refuses a write (`comment_link_changed`), inside its transaction,
+ * unless that id is still the project's current link for that identity.
+ */
+export interface CommentExpectedLink {
+  link_id: string;
+  recipient: CommentRecipientIdentity;
 }
 
 export async function addCommentRecipient(
   thread_id: string,
   recipient: CommentRecipientIdentity,
+  expected_membership?: CommentExpectedMembership,
+  expected_links?: CommentExpectedLink[],
 ): Promise<CommentThreadRecipient> {
-  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", { thread_id, recipient });
+  return invokeBackend<CommentThreadRecipient>("comments.recipient_add", {
+    thread_id,
+    recipient,
+    ...(expected_membership ? { expected_membership } : {}),
+    ...(expected_links ? { expected_links } : {}),
+  });
 }
 
 /** Tombstones the recipient; history is kept. */
@@ -2077,6 +2124,8 @@ export type CommentReceiptInput =
 export async function admitComment(
   entry_id: string,
   recipients: CommentAdmitRecipient[],
+  expected_membership?: CommentExpectedMembership,
+  expected_links?: CommentExpectedLink[],
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2084,6 +2133,8 @@ export async function admitComment(
       thread_recipient_id: recipient.thread_recipient_id,
       label: recipient.label,
     })),
+    ...(expected_membership ? { expected_membership } : {}),
+    ...(expected_links ? { expected_links } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

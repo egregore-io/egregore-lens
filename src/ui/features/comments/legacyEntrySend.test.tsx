@@ -77,13 +77,14 @@ it("sends a saved project-less comment once to the agent explicitly chosen, and 
   render(<Bridge><CommentThreads subject={subject} delivery={delivery} presentation="discussion" marks /></Bridge>);
 
   // The saved comment offers the project manager; the person picks bob instead.
-  expect(await screen.findByRole("button", { name: "Send TH-1#1 to trisha" })).toBeTruthy();
+  // Adapted (ruling 1, Bob 2026-11-24): a send that adds the agent says so on the action.
+  expect(await screen.findByRole("button", { name: "Add trisha to thread and send TH-1#1" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
   const list = await screen.findByRole("group", { name: "Send to" });
   fireEvent.click(within(list).getByRole("checkbox", { name: "bob" }));
   fireEvent.click(within(list).getByRole("checkbox", { name: "trisha" }));
   fireEvent.keyDown(list, { key: "Escape" });
-  fireEvent.click(await screen.findByRole("button", { name: "Send TH-1#1 to bob" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add bob to thread and send TH-1#1" }));
 
   const row = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
   const records = await within(row).findByRole("list", { name: "Delivery records for TH-1#1" });
@@ -95,5 +96,5 @@ it("sends a saved project-less comment once to the agent explicitly chosen, and 
   expect(wire("comments.receipt_record")).toHaveLength(1);
   // No new comment: the saved one was sent, and it offers no second send.
   expect(wire("comments.entry_append")).toHaveLength(1); // only the setup's saved comment
-  expect(within(row).queryByRole("button", { name: /^Send TH-1#1 to/ })).toBeNull();
+  expect(within(row).queryByRole("button", { name: /^Send TH-1#1 to|^Add .* to thread and send TH-1#1/ })).toBeNull();
 });

@@ -290,8 +290,8 @@ row is gone takes no comment and admits nothing. Answering, reopening or
 withdrawing a decision writes no comment and sends nothing; a comment never
 answers a decision. A host shows it with the core `DecisionDiscussion`
 control (the project page's Decisions tab is its first host, mounted
-separately), passing the project's comment delivery, so the default
-recipient follows the task rule.
+separately), passing the project's comment delivery, so who a comment goes
+to follows the same explicit-choice rules as a task's (C40).
 
 ## Runtime contract
 

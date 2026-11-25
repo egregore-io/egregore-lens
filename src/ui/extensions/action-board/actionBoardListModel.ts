@@ -110,6 +110,32 @@ export function nowLine(item: Pick<ActionItem, "description">): string | null {
   return null;
 }
 
+// A leading date stamp the update repeats ("2026-11-25 18:22 PHT — ", "2026-11-25: ").
+const DATE_STAMP = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[A-Z]{2,5})?\s*(?:[—–:-]\s*)?/;
+
+/** One line of an update body as plain words: no Markdown marks, no repeated date stamp. */
+function plainLine(raw: string): string {
+  return raw
+    .replace(/^\s*(?:#{1,6}\s*|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|`+|~~)/g, "")
+    .replace(/(^|\s)[*_](\S[^*_]*\S|\S)[*_](?=\s|$|[.,;:!?)])/g, "$1$2")
+    .replace(DATE_STAMP, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * The list's second line: the ticket's latest real update from its Updates
+ * log (not an automatic one), as one plain line, or null (then no second line).
+ */
+export function updateLine(item: Pick<ActionItem, "latestUpdate">): string | null {
+  const latest = item.latestUpdate;
+  if (!latest || latest.auto) return null;
+  const text = latest.body.split(/\r?\n/).map(plainLine).filter(Boolean).join(" · ");
+  return text || null;
+}
+
 export type ListContext = {
   now: number;
   /** A project board's scope, or null for the global board. */

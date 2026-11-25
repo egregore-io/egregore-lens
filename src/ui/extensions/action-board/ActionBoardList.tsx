@@ -10,7 +10,7 @@
 import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Play, Tag, User,
+  Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Tag, User,
 } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
@@ -40,6 +40,7 @@ import {
   listFilterActive,
   listSignals,
   nowLine,
+  updateLine,
   statusGroups,
   storyGroups,
   subtaskProgress,
@@ -206,7 +207,14 @@ export function ActionBoardList({
     else setOpen((current) => toggled(current, key));
   };
 
+  // Stable callbacks for the memoised rows: a selection change re-renders only the two rows it
+  // touches, not all 300 (hand check 2026-11-25: "clicking is clunky").
+  const latest = useRef({ onOpen, onMove, revealed, flip });
+  latest.current = { onOpen, onMove, revealed, flip };
+  const openRow = useCallback<RowProps["onOpen"]>((id, target, from) => latest.current.onOpen(id, target, from), []);
+  const caretRow = useCallback((id: string) => latest.current.flip(id, latest.current.revealed.has(id)), []);
   const move = useCallback((item: ActionItem) => {
+    const onMove = latest.current.onMove;
     if (!onMove) return;
     const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
     const destination = semanticDestination(item, isDone(item));
@@ -217,19 +225,19 @@ export function ActionBoardList({
         ? Promise.reject(new BoardGestureRefused(NO_DONE_COLUMN, false))
         : Promise.resolve(onMove(item.id, destination, intent));
     reportBoardGesture(intent, pending, setError, backendRefusalText);
-  }, [onMove]);
+  }, []);
 
-  const rowProps = { now, signals, discussions, kids, openId, onOpen, onMove: onMove ? move : undefined };
+  const rowProps = { now, signals, discussions, kids, onOpen: openRow, onMove: onMove ? move : undefined };
 
   // A story and, when unfolded, its subtasks: rows in the same columns, a level in.
   const tree = (item: ActionItem, level: number, crumb: boolean, seen: ReadonlySet<string> = new Set(), twoLine = false): ReactNode => {
     const children = (kids.get(item.id) ?? []).filter((child) => !seen.has(child.id));
     const unfolded = children.length > 0 && isOpen(item.id, revealed.has(item.id));
     const row = (
-      <ListRow key={item.id} item={item} level={level} {...rowProps} twoLine={twoLine}
+      <ListRow key={item.id} item={item} level={level} {...rowProps} twoLine={twoLine} selected={openId === item.id}
         parentRef={crumb && item.parent_id ? byId.get(item.parent_id)?.ref ?? null : null}
         caret={children.length ? (unfolded ? "open" : "closed") : null}
-        onCaret={() => flip(item.id, revealed.has(item.id))} />
+        onCaret={caretRow} />
     );
     if (!unfolded) return row;
     const parts = subtaskRows(children);
@@ -478,9 +486,9 @@ type RowProps = {
   signals: ReturnType<typeof listSignals>;
   discussions: ReadonlyMap<string, DiscussionState>;
   kids: ReadonlyMap<string, ActionItem[]>;
-  openId: string | null;
+  selected: boolean;
   caret: "open" | "closed" | null;
-  onCaret(): void;
+  onCaret(id: string): void;
   parentRef?: string | null;
   twoLine?: boolean;
   onOpen(id: string, target: TicketTarget, from: Element | null): void;
@@ -491,7 +499,7 @@ const KIND_WORD: Record<string, string> = { review: "In review", active: "In pro
 
 /** One ticket: the same cells in the same order on every line; an empty field leaves its slot empty. */
 const ListRow = memo(function ListRow({
-  item, level, now, signals, discussions, kids, openId, caret, onCaret, parentRef, twoLine = false, onOpen, onMove,
+  item, level, now, signals, discussions, kids, selected, caret, onCaret, parentRef, twoLine = false, onOpen, onMove,
 }: RowProps) {
   const title = actionDisplayTitle(item);
   const kind = itemKind(item);
@@ -501,10 +509,10 @@ const ListRow = memo(function ListRow({
   const discussion = discussions.get(item.id) ?? null;
   const progress = subtaskProgress(kids.get(item.id) ?? []);
   const update = nowLine(item);
-  const second = twoLine ? (reason === "question" && discussion?.preview ? { text: discussion.preview, icon: "talk" as const } : update ? { text: update, icon: kind } : null) : null;
+  // The second line is the latest real update from the Updates log, plain and one line; none, no line.
+  const second = twoLine ? updateLine(item) : null;
   const age = timeInStatusMs(item, now);
   const done = isDone(item);
-  const selected = openId === item.id;
   const open = (event: ReactMouseEvent<HTMLElement>) => {
     if ((event.target as Element).closest("button, a, input, [role='menu']")) return;
     onOpen(item.id, ticketTargetOf(event), event.currentTarget);
@@ -533,7 +541,7 @@ const ListRow = memo(function ListRow({
       <span className="lens-abl-car">
         {caret ? (
           <button type="button" data-open={caret === "open" || undefined} aria-expanded={caret === "open"}
-            aria-label={`${caret === "open" ? "Hide" : "Show"} subtasks of ${item.ref ?? title}`} onClick={onCaret}>
+            aria-label={`${caret === "open" ? "Hide" : "Show"} subtasks of ${item.ref ?? title}`} onClick={() => onCaret(item.id)}>
             <ChevronRight aria-hidden="true" />
           </button>
         ) : null}
@@ -579,11 +587,8 @@ const ListRow = memo(function ListRow({
   return (
     <div className="lens-abl-r2" data-selected={selected || undefined}>
       {row}
-      <div className="lens-abl-l2">
-        {second.icon === "talk" ? <MessageCircle aria-hidden="true" className="lens-abl-i" />
-          : second.icon === "review" ? <Eye aria-hidden="true" className="lens-abl-i lens-abl-km" data-kind="review" />
-          : second.icon === "active" ? <Play aria-hidden="true" className="lens-abl-i lens-abl-km" data-kind="active" /> : null}
-        <span className="lens-abl-nt"><ReferenceText text={second.text} /></span>
+      <div className="lens-abl-l2" title={second}>
+        <span className="lens-abl-nt">{second}</span>
       </div>
     </div>
   );

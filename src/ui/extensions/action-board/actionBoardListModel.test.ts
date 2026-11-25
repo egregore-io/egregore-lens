@@ -15,6 +15,7 @@ import {
   isStale,
   needsYouReason,
   nowLine,
+  updateLine,
   statusGroups,
   storyGroups,
   subtaskRows,
@@ -119,6 +120,22 @@ describe("the latest-update line", () => {
     expect(nowLine(ticket("todo", { description: "Now: In the backlog; not started." }))).toBe("In the backlog; not started.");
     expect(nowLine(ticket("todo", { description: "Just a description." }))).toBeNull();
     expect(nowLine(ticket("todo", { description: "" }))).toBeNull();
+  });
+});
+
+describe("the second line (hand check 2026-11-25: raw discussion dumps running to the edge)", () => {
+  const update = (body: string, auto = false) => ticket("todo", { latestUpdate: { id: "u", kind: "progress", body, author: "neon", auto, createdAt: NOW } } as never);
+  it("is the latest real update from the Updates log, as one plain line", () => {
+    expect(updateLine(update("2026-11-25 18:22 PHT — Packaged into immutable **Daemon r5** (`f75b5b71`)."))).toBe("Packaged into immutable Daemon r5 (f75b5b71).");
+    expect(updateLine(update("## Revised 100% Standard ACP v1 Mapping\n\n- Per [Earl's rule](https://x.test) try 100%"))).toBe("Revised 100% Standard ACP v1 Mapping · Per Earl's rule try 100%");
+    expect(updateLine(update("2026-11-25: Passed round 4"))).toBe("Passed round 4");
+    expect(updateLine(update("2026-11-25 — Built, sealed"))).toBe("Built, sealed");
+    expect(updateLine(update("> quoted\n\n\n  spaced   out  "))).toBe("quoted · spaced out");
+  });
+  it("is nothing without a real update: no log entry, an automatic one, or an empty body", () => {
+    expect(updateLine(ticket("todo", { description: "**Now:** Round 3" }))).toBeNull();
+    expect(updateLine(update("Moved to In Review", true))).toBeNull();
+    expect(updateLine(update("  ## \n"))).toBeNull();
   });
 });
 

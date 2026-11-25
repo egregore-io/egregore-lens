@@ -37,30 +37,55 @@ function destinationOf(cue: TicketOpenCue): Element | null {
   return surface ?? document.querySelector('[data-region="right"]');
 }
 
+// The cue in flight: a second open cancels it (no two cues racing).
+let current: { animation: Animation; ghost: HTMLElement } | null = null;
+let pending = 0;
+
+export function cancelCue(): void {
+  cancelAnimationFrame(pending);
+  pending = 0;
+  current?.animation.cancel();
+  current?.ghost.remove();
+  current = null;
+}
+
+/**
+ * Smooth at 60 fps with a long list on screen (hand check 2026-11-25: "the
+ * animation is stuttering"): one element, sized once to the destination,
+ * animates only transform and opacity, so the compositor runs it with no
+ * layout or paint per frame. A filled shape, not a border, so the scale does
+ * not thin its edges.
+ */
 export function drawCue(cue: TicketOpenCue): void {
+  cancelCue();
   const from = cue.from;
   if (!from || !from.isConnected || reducedMotion() || typeof document.body.animate !== "function") return;
   const start = from.getBoundingClientRect();
   if (!start.width || !start.height) return;
-  // The destination is drawn after this commit: measure it on the next frames.
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  // The destination is drawn after this commit: measure it on the next frame.
+  pending = requestAnimationFrame(() => {
+    pending = 0;
     const target = destinationOf(cue);
-    const end = target?.getBoundingClientRect();
-    if (!end || !end.width || !end.height) return;
+    const rect = target?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return;
+    const end = { left: rect.left, top: rect.top, width: rect.width, height: Math.min(rect.height, window.innerHeight) };
     const ghost = document.createElement("div");
     ghost.className = "lens-ticket-cue";
     ghost.dataset.target = cue.target;
     ghost.setAttribute("aria-hidden", "true");
+    ghost.style.cssText = `left:${end.left}px;top:${end.top}px;width:${end.width}px;height:${end.height}px`;
     document.body.append(ghost);
-    const box = (rect: DOMRect | DOMRectReadOnly) => ({
-      left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${Math.min(rect.height, window.innerHeight)}px`,
-    });
+    const from = `translate(${start.left - end.left}px, ${start.top - end.top}px) scale(${start.width / end.width}, ${start.height / end.height})`;
     const animation = ghost.animate(
-      [{ ...box(start), opacity: 0.9 }, { opacity: 0.6, offset: 0.6 }, { ...box(end), opacity: 0 }],
+      [{ transform: from, opacity: 0.9 }, { opacity: 0.55, offset: 0.6 }, { transform: "none", opacity: 0 }],
       { duration: CUE_MS, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" },
     );
-    const remove = () => ghost.remove();
+    current = { animation, ghost };
+    const remove = () => {
+      ghost.remove();
+      if (current?.ghost === ghost) current = null;
+    };
     animation.onfinish = remove;
     animation.oncancel = remove;
-  }));
+  });
 }

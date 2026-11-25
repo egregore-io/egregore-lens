@@ -10,12 +10,13 @@
   --lens-refchip-fill: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
   --lens-refchip-ink: var(--lens-text-primary);
   --lens-refchip-mark: currentColor;
+  /* inline-block (not flex), so selecting across chips copies the written
+     text inline, with no line breaks around each chip */
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: inline-block;
   max-width: 100%;
   height: 1.3em;
+  overflow: hidden;
   margin: -0.15em 0;
   padding: 0 5px;
   vertical-align: -0.22em;
@@ -26,7 +27,7 @@
   font: inherit;
   font-size: 0.8667em;
   font-weight: inherit;
-  line-height: 1;
+  line-height: calc(1.3em - 2px);
   letter-spacing: normal;
   text-align: left;
   text-decoration: none;
@@ -60,22 +61,17 @@ span.lens-refchip {
 /* What was written: the chip's text for copying and for assistive
    technology, not shown (the label below is). */
 .lens-refchip-written {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  border: 0;
+  display: inline;
+  font-size: 0;
   white-space: nowrap;
 }
 
 .lens-refchip-mark {
   display: inline-flex;
-  flex: none;
   align-items: center;
+  height: 100%;
+  margin-right: 4px;
+  vertical-align: top;
   color: var(--lens-refchip-mark);
 }
 
@@ -86,22 +82,23 @@ span.lens-refchip {
   flex: none;
 }
 
-.lens-refchip-label {
-  min-width: 0;
+.lens-refchip-label,
+.lens-refchip-suffix {
+  display: inline-block;
+  max-width: 100%;
   overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+  white-space: nowrap;
 }
 
 .lens-refchip-label::after,
 .lens-refchip-suffix::after {
   content: attr(data-label);
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .lens-refchip-suffix {
-  flex: none;
+  margin-left: 4px;
   color: var(--lens-text-faint);
   font-family: var(--lens-font-mono);
   font-size: 0.9em;
@@ -113,14 +110,12 @@ span.lens-refchip {
 .lens-refchip--decision .lens-refchip-label,
 .lens-refchip--file .lens-refchip-label,
 .lens-refchip--link .lens-refchip-label {
-  flex-shrink: 0;
   font-family: var(--lens-font-mono);
   font-size: 0.95em;
   font-weight: 500;
 }
 
 .lens-refchip--file .lens-refchip-label {
-  flex-shrink: 1;
   max-width: 15em;
 }
 
@@ -132,8 +127,11 @@ span.lens-refchip {
 }
 
 .lens-refchip--agent {
-  gap: 5px;
   padding-left: 2px;
+}
+
+.lens-refchip--agent .lens-refchip-mark {
+  margin-right: 5px;
 }
 
 .lens-refchip-avatar {
@@ -148,8 +146,8 @@ span.lens-refchip {
   height: 1.05em;
 }
 
-.lens-refchip--channel {
-  gap: 3px;
+.lens-refchip--channel .lens-refchip-mark {
+  margin-right: 3px;
 }
 
 .lens-refchip-amp::before {
@@ -234,6 +232,7 @@ span.lens-refchip {
    mark and a dotted underline only, the text as written, and it still peeks ---- */
 code .lens-refchip {
   display: inline;
+  overflow: visible;
   height: auto;
   margin: 0;
   padding: 0;
@@ -276,24 +275,19 @@ code .lens-refchip--file {
 }
 
 code .lens-refchip .lens-refchip-written {
-  position: static;
-  width: auto;
-  height: auto;
-  margin: 0;
-  overflow: visible;
-  clip: auto;
-  clip-path: none;
+  font-size: inherit;
   white-space: inherit;
 }
 
 code .lens-refchip .lens-refchip-label,
 code .lens-refchip .lens-refchip-suffix,
-code .lens-refchip--channel .lens-refchip-mark {
+code .lens-refchip.lens-refchip--channel .lens-refchip-mark {
   display: none;
 }
 
 code .lens-refchip .lens-refchip-mark {
   display: inline-block;
+  height: auto;
   margin-right: 2px;
   vertical-align: -1px;
 }

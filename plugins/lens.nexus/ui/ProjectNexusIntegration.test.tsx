@@ -219,16 +219,20 @@ describe("Nexus project integration: where the link chooser opens (T-201)", () =
   const chooser = () => screen.getByRole("dialog", { name: "Link an agent or channel" });
 
   it("opens to the right of the +, its top aligned with the button, shrunk to the room below it", () => {
-    const restore = withHeight(600);
+    const restore = withHeight(900);
     try {
       render(view({ ui: fakeUi({ members: [member({ name: "Ada", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
       atRect(linkButton(), 367);
       openPicker();
+      const picker = document.querySelector(".nx-project-picker");
+      expect(picker).toBe(chooser());
+      expect(picker?.getAttribute("data-side")).toBe("right");
+      expect(picker?.getAttribute("data-align")).toBe("start");
       expect(chooser().getAttribute("data-side")).toBe("right");
       // Never bottom-aligned with the button (which the collision shift then pinned to the window top).
       expect(chooser().getAttribute("data-align")).toBe("start");
       // The list scrolls inside the room below the button's top, in the window's padding.
-      expect(chooser().style.getPropertyValue("--nx-picker-room")).toBe(`${600 - 367 - 8}px`);
+      expect(chooser().style.getPropertyValue("--nx-picker-room")).toBe(`${900 - 367 - 8}px`);
     } finally {
       restore();
     }

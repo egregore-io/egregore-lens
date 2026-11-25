@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Ellipsis, MessageSquare, Plus, Users } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives/controls";
 import { IconButton } from "@/ui/design/primitives/controls/IconButton";
@@ -688,6 +688,27 @@ function pickerChoices({ snapshot, linkedAgentIds, linkedThreadNames }: PickerPr
 
 const triggerLabel = "Link an agent or channel";
 
+/** The chooser keeps this gap from the window's edges (Radix collision padding). */
+const PICKER_EDGE = 8;
+/**
+ * Its top edge also stays below the window's 32 px title bar, so even a
+ * window too short to hold it beside the + never puts it over the title bar.
+ */
+const PICKER_PADDING = { top: 32 + PICKER_EDGE, right: PICKER_EDGE, bottom: PICKER_EDGE, left: PICKER_EDGE };
+/** Below this much room under the +, the chooser keeps its height and moves up instead. */
+const PICKER_MIN_ROOM = 240;
+
+/**
+ * The room from the +'s top to the window's bottom padding, for the chooser
+ * opened beside it (top aligned): its list scrolls within it. Null when that
+ * is too little to use: Radix then moves the chooser up, still inside the window.
+ */
+function pickerRoom(trigger: HTMLElement | null): number | null {
+  if (!trigger || typeof window === "undefined") return null;
+  const room = Math.floor(window.innerHeight - trigger.getBoundingClientRect().top - PICKER_EDGE);
+  return room >= PICKER_MIN_ROOM ? room : null;
+}
+
 function ProjectNexusLinkPicker(props: PickerProps) {
   const { actions, pending, setPending, setNotice, snapshot, ui } = props;
   const [openedSource, setOpenedSource] = useState<string | null>(null);
@@ -700,6 +721,9 @@ function ProjectNexusLinkPicker(props: PickerProps) {
     : null;
   const open = openedSource !== null && openedSource === source && !reason;
   const reasonId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  // Measured when the + is pressed: the room below it at that moment.
+  const [room, setRoom] = useState<number | null>(null);
 
   useEffect(() => {
     if (!open) setOpenedSource(null);
@@ -746,10 +770,13 @@ function ProjectNexusLinkPicker(props: PickerProps) {
   }
 
   return (
-    <Popover open={open} onOpenChange={next => setOpenedSource(next && !reason && !pending ? source ?? null : null)}>
+    <Popover open={open} onOpenChange={next => {
+      if (next) setRoom(pickerRoom(trigger.current));
+      setOpenedSource(next && !reason && !pending ? source ?? null : null);
+    }}>
       <span title={reason ?? triggerLabel}>
         <PopoverTrigger asChild>
-          <Button size="icon-xs" variant="ghost"
+          <Button ref={trigger} size="icon-xs" variant="ghost"
             aria-label={triggerLabel} aria-describedby={reason ? reasonId : undefined}
             disabled={Boolean(reason)} aria-disabled={Boolean(reason) || pending} title={reason ?? triggerLabel}>
             <Plus className="nx-project-glyph" aria-hidden="true" />
@@ -758,7 +785,12 @@ function ProjectNexusLinkPicker(props: PickerProps) {
         {reason && <span id={reasonId} className="nx-project-sr">{reason}</span>}
       </span>
       {open && (
-        <PopoverContent side="right" align="end" collisionPadding={8} className="nx-project-picker" aria-label={triggerLabel}>
+        // Beside the +, its top level with the button's (T-201): "end" put
+        // its bottom there, and a chooser taller than the room above was then
+        // pushed to the window's top padding, far from the button.
+        <PopoverContent side="right" align="start" collisionPadding={PICKER_PADDING} className="nx-project-picker"
+          aria-label={triggerLabel}
+          style={room === null ? undefined : ({ "--nx-picker-room": `${room}px` } as CSSProperties)}>
           <PickerList choices={pickerChoices(props)} onChoose={choice => void link(choice)} />
         </PopoverContent>
       )}

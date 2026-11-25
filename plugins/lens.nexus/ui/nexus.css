@@ -2807,11 +2807,14 @@ button.nx-project-link-main:focus-visible {
 }
 
 .nx-project-picker {
+  /* Beside the + (T-201): the room below the button when it was pressed
+     (set inline when usable), never more than the window allows now. */
+  --nx-picker-height: min(var(--nx-picker-room, 100vh), var(--radix-popover-content-available-height));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   width: min(18rem, var(--radix-popover-content-available-width));
-  max-height: var(--radix-popover-content-available-height);
+  max-height: var(--nx-picker-height);
   padding: var(--lens-space-2);
   gap: var(--lens-space-2);
 }
@@ -2851,7 +2854,7 @@ button.nx-project-link-main:focus-visible {
 
 .nx-project-picker-rows {
   min-height: 0;
-  max-height: clamp(0rem, calc((var(--radix-popover-content-available-height) - 8rem) / 2), 12rem);
+  max-height: clamp(0rem, calc((var(--nx-picker-height) - 8rem) / 2), 12rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

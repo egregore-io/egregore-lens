@@ -90,7 +90,7 @@ function measure() {
   const titleStyle = title ? getComputedStyle(title) : null;
   const row = item.querySelector(":scope > .lens-project-action-row");
   const edit = region.querySelector("button[aria-label='Edit']");
-  const status = region.querySelector(".lens-board-detail-header button, .lens-board-detail-header [role='button']");
+  const status = region.querySelector(".lens-task-meta .lens-board-status-chip");
   const description = region.querySelector(".lens-board-detail-description");
   const sendRow = region.querySelector(".lens-comments-composer-row");
   return {
@@ -195,7 +195,8 @@ try {
         });
         // One compact line of controls right under the title, no band of empty space.
         check(`${at}: the status and Edit sit right under the title (${seen.row.strip}px to the description)`, () => {
-          assert.ok(seen.row.strip !== null && seen.row.strip <= 40);
+          // The meta line (status, type, priority, owner, age, Edit) wraps to a second line in a narrow widget.
+          assert.ok(seen.row.strip !== null && seen.row.strip <= 80);
         });
         check(`${at}: the description is at the row's text size ${seen.row.descriptionFont} vs ${seen.row.rowFont}`, () => {
           assert.equal(seen.row.descriptionFont, seen.row.rowFont);

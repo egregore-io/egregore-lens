@@ -1,0 +1,306 @@
+// The read view of an open task: the one presentation every surface that
+// opens a task draws (the Overview panel's rows and cards, the project tab's
+// List rows and Board cards, the detail companion and a task's own tab).
+// Top to bottom: the path to its parents (only when it stands on its own),
+// one meta line (status, type, priority, owner, age, Edit), the description,
+// acceptance criteria and subtasks when present. The discussion follows it
+// in `ActionDetail`. A subtask is a ticket like any other: it opens in place
+// as the same card, and its own subtasks open in turn.
+import { useState, type ReactNode } from "react";
+import {
+  ArrowUpRight, Bug, ChevronDown, ChevronRight, Clock, CornerLeftUp, Pencil, Sparkles, Tag, TrendingUp, Wrench,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon,
+} from "@/ui/design/primitives";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { ReferenceText } from "@/ui/extensions/host";
+import {
+  PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
+  type ActionItem, type ActionStatus,
+} from "./actionBoardModel";
+import { isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
+import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
+
+/** Subtasks shown before "Show more". */
+export const SUBTASKS_SHOWN = 6;
+/** The deepest card that opens in place when a task can open in a tab of its own instead. */
+export const NESTED_DEPTH_CAP = 2;
+
+const TYPE_MARK: Record<string, { Icon: LucideIcon; label: string }> = {
+  bug: { Icon: Bug, label: "Bug" },
+  feature: { Icon: Sparkles, label: "Feature" },
+  improvement: { Icon: TrendingUp, label: "Improvement" },
+  chore: { Icon: Wrench, label: "Chore" },
+};
+
+function typeMark(item: Pick<ActionItem, "labels">) {
+  const type = taskType(item);
+  if (!type) return null;
+  return TYPE_MARK[type] ?? { Icon: Tag, label: type.charAt(0).toUpperCase() + type.slice(1) };
+}
+
+/** A ticket's type as a glyph; its word is the hover text (closed rows, cards, subtask rows). */
+export function TaskTypeGlyph({ item }: { item: Pick<ActionItem, "labels"> }) {
+  const mark = typeMark(item);
+  if (!mark) return null;
+  return (
+    <span className="lens-task-type" role="img" title={mark.label} aria-label={mark.label}>
+      <mark.Icon aria-hidden="true" className="lens-project-action-glyph" />
+    </span>
+  );
+}
+
+/** A ticket's owner as its avatar, or a dashed ring when nobody owns it. */
+export function TaskOwnerMark({ id }: { id: string }) {
+  return id
+    ? <Identicon seed={id} className="lens-task-owner-mark" />
+    : <span className="lens-task-owner-mark lens-task-owner-none" aria-hidden="true" />;
+}
+
+export type TaskOwnerControl = {
+  /** Names the task can be given to (the project's linked agents). */
+  candidates: readonly string[];
+  busy: boolean;
+  /** "" removes the owner. */
+  assign(id: string): void;
+};
+
+/** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
+export function TaskMetaLine({
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn,
+}: {
+  item: ActionItem;
+  /** The status shown (the stored one). */
+  status: ActionStatus;
+  busy: boolean;
+  /** Edit waits only for a status change in flight. */
+  editBusy: boolean;
+  dirty: boolean;
+  /** A Board card's face already carries its status control, in its status's column. */
+  showStatus?: boolean;
+  /** Absent: the owner is shown and cannot be changed here. */
+  owner?: TaskOwnerControl | null;
+  onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
+  onEdit: () => void;
+  /** A nested card: open it in a tab of its own. */
+  onOpenOwn?: (() => void) | null;
+}) {
+  const type = typeMark(item);
+  const ownerId = item.assignee.id;
+  const ownerFace = (
+    <>
+      <TaskOwnerMark id={ownerId} />
+      <span className={ownerId ? "lens-task-chip-name" : "lens-task-chip-name lens-task-quiet"}>{ownerId || "No owner"}</span>
+    </>
+  );
+  const ownerTitle = ownerId ? `Owner: ${ownerId}` : "No owner";
+  return (
+    <div className="lens-task-meta" role="group" aria-label="Task details">
+      {showStatus ? (
+        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} />
+      ) : null}
+      {type ? (
+        <span className="lens-task-chip" title={`Type: ${type.label}`}>
+          <type.Icon aria-hidden="true" className="lens-project-action-glyph" />
+          <span className="lens-task-chip-word">{type.label}</span>
+        </span>
+      ) : null}
+      <span className="lens-task-chip" title={`${PRIORITY_LABEL[item.priority]} priority`}>
+        <PriorityGlyph priority={item.priority} />
+        <span className="lens-task-chip-word">{PRIORITY_LABEL[item.priority]}</span>
+      </span>
+      {owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
+              title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>
+              {ownerFace}
+              <ChevronDown aria-hidden="true" className="lens-project-action-glyph lens-task-quiet" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            {owner.candidates.map((name) => (
+              <DropdownMenuItem key={name} onSelect={() => owner.assign(name)}>
+                <Identicon seed={name} className="lens-task-owner-mark" />
+                {name}
+              </DropdownMenuItem>
+            ))}
+            {ownerId ? <DropdownMenuItem onSelect={() => owner.assign("")}>No owner</DropdownMenuItem> : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
+      )}
+      <span className="lens-task-meta-tail">
+        <span className="lens-task-chip" title={`Updated ${formatRelativeTime(item.updatedAt)} · created ${formatRelativeTime(item.createdAt)}`}>
+          <Clock aria-hidden="true" className="lens-project-action-glyph" />
+          {formatRelativeTime(item.updatedAt)}
+        </span>
+        {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
+        {onOpenOwn ? (
+          <IconButton className="lens-task-icon" title="Open in its own tab" aria-label="Open in its own tab" size="icon-xs" variant="ghost" onClick={onOpenOwn}>
+            <ArrowUpRight className="lens-board-rail-heading-glyph" />
+          </IconButton>
+        ) : null}
+        <IconButton className="lens-task-icon lens-board-detail-edit" title="Edit" aria-label="Edit" size="icon-xs" variant="ghost" disabled={editBusy} onClick={onEdit}>
+          <Pencil className="lens-board-rail-heading-glyph" />
+        </IconButton>
+      </span>
+    </div>
+  );
+}
+
+/** The description as written: one paragraph per authored line, never one grey run;
+ * references in it (T-n, D-n, paths, addresses) are links. */
+export function TaskDescription({ text }: { text: string }) {
+  const lines = text.split("\n").filter((line) => line.trim());
+  if (!lines.length) return null;
+  return (
+    <div className="lens-board-detail-description lens-task-text">
+      {lines.map((line, index) => <p key={index}><ReferenceText text={line} /></p>)}
+    </div>
+  );
+}
+
+function SectionHead({ label, children }: { label: string; children?: ReactNode }) {
+  return (
+    <div className="lens-task-section-head">
+      <span className="lens-task-section-label">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+/** The card's own acceptance criteria field, as a checklist. Read-only: the field is edited in the form. */
+export function TaskCriteria({ text }: { text: string }) {
+  const lines = criteriaLines(text);
+  if (!lines.length) return null;
+  const met = lines.filter((line) => line.done).length;
+  return (
+    <section className="lens-task-section">
+      <SectionHead label="Acceptance">
+        {met ? <span className="lens-task-count">{met}/{lines.length}</span> : null}
+      </SectionHead>
+      <ul className="lens-task-criteria" aria-label="Acceptance criteria">
+        {lines.map((line, index) => (
+          <li key={index} data-done={line.done ? "true" : "false"}>{line.text}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The tickets above a task that stands on its own, root first: each opens. */
+export function TaskPath({ path, onOpen }: { path: readonly ActionItem[]; onOpen: (item: ActionItem) => void }) {
+  if (!path.length) return null;
+  return (
+    <nav className="lens-task-path" aria-label="Parent tasks">
+      <CornerLeftUp aria-hidden="true" className="lens-project-action-glyph" />
+      {path.map((item) => {
+        const title = actionDisplayTitle(item);
+        return (
+          <button key={item.id} type="button" className="lens-task-path-step" title={title}
+            aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`} onClick={() => onOpen(item)}>
+            {item.ref ? <span className="lens-task-ref">{item.ref}</span> : null}
+            <span className="lens-task-path-title">{title}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/**
+ * A task's subtasks, shown with the card: status, number, title, type and
+ * owner, under their progress. Work in hand comes first; finished ones fold
+ * into one line; past `SUBTASKS_SHOWN` the rest is one click away. A row
+ * opens its ticket in place as a full card (`renderOpen`), one at a time,
+ * unless the card is already `NESTED_DEPTH_CAP` deep and the ticket can open
+ * in a tab of its own (`onOpenOwn`).
+ */
+export function TaskSubtasks({
+  story, subtasks, depth, renderOpen, onOpenOwn,
+}: {
+  story: ActionItem;
+  subtasks: readonly ActionItem[];
+  depth: number;
+  renderOpen: (item: ActionItem) => ReactNode;
+  /** Open a ticket on its own, when the workbench has task tabs; else null. */
+  onOpenOwn: ((item: ActionItem) => void) | null;
+}) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const progress = storyProgress(subtasks);
+  if (!progress) return null;
+  const live = subtasks.filter((item) => !isDone(item) && itemKind(item) !== "dropped");
+  const closed = subtasks.filter((item) => !live.includes(item));
+  // The open ticket stays listed whatever is folded.
+  const keep = (item: ActionItem) => item.id === openId;
+  const shownLive = all ? live : live.filter((item, index) => index < SUBTASKS_SHOWN || keep(item));
+  const shown = [...shownLive, ...(finished ? closed : closed.filter(keep))];
+  const hidden = live.length - shownLive.length;
+  const name = story.ref || actionDisplayTitle(story);
+  return (
+    <section className="lens-task-section">
+      <SectionHead label="Subtasks">
+        <span
+          className="lens-board-story-bar lens-task-progress"
+          role="progressbar"
+          aria-label={`Subtasks of ${name} done`}
+          aria-valuemin={0}
+          aria-valuemax={progress.total}
+          aria-valuenow={progress.done}
+        >
+          <span style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : "0%" }} />
+        </span>
+        <span className="lens-task-count">{progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}</span>
+      </SectionHead>
+      <ul className="lens-task-subtasks" aria-label={`Subtasks of ${name}`}>
+        {shown.map((item) => {
+          const title = actionDisplayTitle(item);
+          const open = item.id === openId;
+          const own = !open && depth >= NESTED_DEPTH_CAP && onOpenOwn && item.ref ? onOpenOwn : null;
+          return (
+            <li key={item.id} className="lens-task-subtask" data-open={open ? "true" : undefined}>
+              <button
+                type="button"
+                className="lens-task-subtask-row"
+                title={title}
+                aria-label={`${open ? "Close" : "Open"} ${title}`}
+                aria-expanded={own ? undefined : open}
+                onClick={() => (own ? own(item) : setOpenId(open ? null : item.id))}
+              >
+                <StatusRing status={item.status} scope={item.egregoreProjectId} />
+                {item.ref ? <span className="lens-task-ref">{item.ref}</span> : null}
+                <span className="lens-task-subtask-title">{title}</span>
+                {open ? null : (
+                  <>
+                    <TaskTypeGlyph item={item} />
+                    <TaskOwnerMark id={item.assignee.id} />
+                  </>
+                )}
+              </button>
+              {open ? renderOpen(item) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {hidden > 0 ? (
+        <button type="button" className="lens-task-more" aria-label={`Show ${hidden} more ${hidden === 1 ? "subtask" : "subtasks"}`} onClick={() => setAll(true)}>
+          <ChevronDown aria-hidden="true" className="lens-project-action-glyph" />
+          Show {hidden} more
+        </button>
+      ) : null}
+      {closed.length && !finished ? (
+        <button type="button" className="lens-task-more" aria-label={`Show ${closed.length} finished ${closed.length === 1 ? "subtask" : "subtasks"}`} onClick={() => setFinished(true)}>
+          <StatusRing status="done" />
+          {closed.length} finished
+          <ChevronRight aria-hidden="true" className="lens-project-action-glyph" />
+        </button>
+      ) : null}
+    </section>
+  );
+}

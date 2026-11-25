@@ -286,7 +286,7 @@ export function TickTickActionList({
           </SectionHeaderCount>
           {isFolded(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
-              <div className="lens-board-triage-item">
+              <div className="lens-board-triage-item" data-open={inline?.openId === item.id ? "true" : undefined}>
                 <TriageRow
                   disclosureProps={disclosure(item, inline)}
                   item={item}
@@ -300,7 +300,8 @@ export function TickTickActionList({
                 />
                 {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
                 {inline?.openId === item.id && inline.content}
-                <StorySubtasks
+                {/* An open task lists its own subtasks: the folded line steps aside. */}
+                {inline?.openId === item.id ? null : <StorySubtasks
                   story={item}
                   subtasks={stories.get(item.id) ?? []}
                   defaultOpen={revealed.has(item.id)}
@@ -310,7 +311,7 @@ export function TickTickActionList({
                     else onSelect(id);
                   }}
                   onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                />
+                />}
               </div>
             </Fragment>
           ))}
@@ -515,6 +516,7 @@ export function KanbanBoard({
                   key={item.id}
                   className="lens-board-kanban-card"
                   data-selected={selectedId === item.id ? "true" : "false"}
+                  data-open={inline?.openId === item.id ? "true" : undefined}
                 >
                   <ActionCardFace
                     dragProps={drag.cardProps(item.id)}
@@ -526,7 +528,7 @@ export function KanbanBoard({
                       onClick: () => onOpenDetail(item.id),
                     }}
                   />
-                  <StorySubtasks
+                  {inline?.openId === item.id ? null : <StorySubtasks
                     story={item}
                     subtasks={stories.get(item.id) ?? []}
                     defaultOpen={revealed.has(item.id)}
@@ -537,7 +539,7 @@ export function KanbanBoard({
                       else onOpenDetail(id);
                     }}
                     onCreate={onCreateSubtask ? (title, intent) => attempt(intent, onCreateSubtask(item, title, intent)) : undefined}
-                  />
+                  />}
                   {inline?.openId === item.id && inline.content}
                 </article>
               ))

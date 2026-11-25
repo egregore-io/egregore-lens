@@ -1,0 +1,218 @@
+// Chromium layout check for the open-task card on the surfaces that open a
+// task: the Overview's Action Board widget (List and Board) and the project
+// page's Action Board tab (List and Board), bundled with the app's shipped
+// CSS (fixtures/task-open). No application, backend or network.
+//
+// The story has a long title, a description with authored line breaks and
+// one unbreakable path, acceptance criteria, twelve subtasks and a comment
+// thread. At 360, 630 and 1400 px, with the story open, then a subtask and
+// its own subtask opened inside it:
+// - nothing of the open task extends past its card, and the card stays
+//   inside the panel: no part is cut at the right edge;
+// - no closed row's marks are pushed past the panel either;
+// - the page never scrolls sideways;
+// - the title is whole; the description is at the row's text size and no
+//   wider than a readable line; an empty reply field is one row (two in a
+//   Board card);
+// - Edit shares its line with the age (never alone on a line);
+// - a long owner name stays inside the meta line, cut with an ellipsis.
+//
+// Run: timeout 300s node tests/browser/task-open.mjs
+// LENS_SHOT=/dir also writes <dir>/<surface>-<view>-<width>[-nested].png
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { chromium } from "playwright";
+import { build } from "vite";
+import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const fixture = join(root, "tests/browser/fixtures/task-open");
+const out = await mkdtemp(join(tmpdir(), "lens-task-open-"));
+const ORIGIN = "http://fixture.invalid";
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+  ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".json": "application/json" };
+const TITLE = "Hooks redesign: write events down first; observers read from the record, and nothing an observer does can hold up a send";
+const shot = process.env.LENS_SHOT || "";
+
+const failures = [];
+let cases = 0;
+const check = (label, fn) => {
+  cases += 1;
+  try {
+    fn();
+  } catch (error) {
+    failures.push(`${label}: ${error.message.split("\n")[0]}`);
+  }
+};
+
+function measure() {
+  const card = document.querySelector(".lens-task-open");
+  if (!card) return { missing: true };
+  const owner = card.closest(".lens-project-action-item, .lens-board-triage-item, article");
+  const panel = document.querySelector(".lens-project-action-panel, .lens-board-project-view");
+  const name = (node) => `${node.tagName.toLowerCase()}.${String(node.className.baseVal ?? node.className).split(" ")[0]}`;
+  const box = owner.getBoundingClientRect();
+  const edge = panel.getBoundingClientRect();
+  // A part scrolled or clipped by a box of its own (the board's sideways scroller) is judged against that box.
+  const scroller = (node) => {
+    for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(parent).overflowX) && parent.scrollWidth > parent.clientWidth + 1) return parent;
+    }
+    return null;
+  };
+  const past = [];
+  for (const node of owner.querySelectorAll("*")) {
+    const rect = node.getBoundingClientRect();
+    if (!rect.width || !rect.height || getComputedStyle(node).position === "absolute") continue;
+    if (rect.right > box.right + 0.5 || rect.left < box.left - 0.5) past.push(`${name(node)} ${Math.round(rect.left)}-${Math.round(rect.right)} of ${Math.round(box.left)}-${Math.round(box.right)}`);
+  }
+  const rows = [];
+  for (const node of panel.querySelectorAll(".lens-project-action-row *, .lens-board-triage-row *")) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width && rect.height && !scroller(node) && rect.right > edge.right + 0.5) rows.push(`${name(node)} ${Math.round(rect.right)} > ${Math.round(edge.right)}`);
+  }
+  const title = owner.querySelector(".lens-project-action-title, .lens-board-triage-title, .lens-board-kanban-card-title");
+  const text = card.querySelector(".lens-task-text");
+  const field = card.querySelector("textarea");
+  const edit = card.querySelector("button[aria-label='Edit']");
+  const tail = edit.closest(".lens-task-meta-tail").firstElementChild;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return {
+    past: past.slice(0, 5),
+    rows: rows.slice(0, 5),
+    cardInPanel: scroller(owner) ? true : box.right <= edge.right + 0.5 && box.left >= edge.left - 0.5,
+    sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+    title: title && { text: title.textContent, cut: title.scrollWidth > title.clientWidth + 1 || title.scrollHeight > title.clientHeight + 1 },
+    textFont: text && getComputedStyle(text).fontSize,
+    textRems: text && text.getBoundingClientRect().width / rem,
+    paragraphs: text ? text.querySelectorAll("p").length : 0,
+    fieldHeight: field ? Math.round(field.getBoundingClientRect().height) : null,
+    editWithAge: Math.abs(edit.getBoundingClientRect().top + edit.getBoundingClientRect().height / 2 - (tail.getBoundingClientRect().top + tail.getBoundingClientRect().height / 2)) < 6,
+    owner: (() => {
+      const name = card.querySelector(".lens-task-meta .lens-task-chip-name");
+      const chip = name.closest(".lens-task-chip").getBoundingClientRect();
+      const meta = card.querySelector(".lens-task-meta").getBoundingClientRect();
+      return { inside: chip.right <= meta.right + 0.5 && chip.left >= meta.left - 0.5, cut: name.scrollWidth > name.clientWidth, ellipsis: getComputedStyle(name).textOverflow };
+    })(),
+    subtasks: card.querySelectorAll(".lens-task-subtasks > li").length,
+    depths: [...document.querySelectorAll(".lens-task-open")].map((node) => node.dataset.depth).join(","),
+  };
+}
+
+try {
+  await build({
+    configFile: false,
+    root: fixture,
+    base: "./",
+    logLevel: "error",
+    plugins: [react()],
+    resolve: { alias: { "@": join(root, "src") } },
+    define: { __LENS_VERSION__: JSON.stringify("fixture") },
+    build: { outDir: out, emptyOutDir: true, minify: false, reportCompressedSize: false, chunkSizeWarningLimit: 1e9 },
+  });
+
+  const browser = await chromium.launch({ headless: true, timeout: 20_000 });
+  try {
+    for (const surface of ["widget", "tab"]) {
+      for (const [width, view] of [[360, "list"], [630, "list"], [1400, "list"], [630, "board"], [1400, "board"]]) {
+        const at = `${surface} ${view} ${width}px`;
+        const page = await browser.newPage({ viewport: { width, height: 900 } });
+        page.setDefaultTimeout(8_000);
+        const errors = [];
+        page.on("pageerror", (error) => errors.push(error.message));
+        await page.route("**/*", async (route) => {
+          const url = new URL(route.request().url());
+          if (url.origin !== ORIGIN) return route.abort();
+          try {
+            const body = await readFile(join(out, decodeURIComponent(url.pathname)));
+            return route.fulfill({ status: 200, body, contentType: TYPES[extname(url.pathname)] ?? "application/octet-stream" });
+          } catch {
+            return route.fulfill({ status: 404, body: "" });
+          }
+        });
+        await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}`);
+        let opened = true;
+        try {
+          await page.getByRole("button", { name: `Open ${TITLE}`, exact: true }).first().click();
+          await page.locator(".lens-task-open textarea").first().waitFor({ state: "visible" });
+        } catch {
+          opened = false;
+        }
+        check(`${at}: the task opens ${errors.join(" | ")}`, () => assert.ok(opened));
+        if (!opened) {
+          await page.close();
+          continue;
+        }
+        await page.waitForTimeout(400);
+        const snap = async (suffix) => {
+          if (!shot) return;
+          const tall = await page.evaluate(() => document.documentElement.scrollHeight);
+          await page.setViewportSize({ width, height: Math.max(900, tall) });
+          await page.waitForTimeout(120);
+          await page.screenshot({ path: `${shot}/${surface}-${view}-${width}${suffix}.png` });
+          await page.setViewportSize({ width, height: 900 });
+        };
+        const judge = async (state) => {
+          const seen = await page.evaluate(measure);
+          check(`${at} ${state}: nothing extends past the open card ${JSON.stringify(seen.past)}`, () => assert.deepEqual(seen.past, []));
+          check(`${at} ${state}: the card is inside the panel`, () => assert.ok(seen.cardInPanel));
+          check(`${at} ${state}: no row is pushed past the panel ${JSON.stringify(seen.rows)}`, () => assert.deepEqual(seen.rows, []));
+          check(`${at} ${state}: the page does not scroll sideways`, () => assert.equal(seen.sideways, false));
+          return seen;
+        };
+        const seen = await judge("open");
+        await snap("");
+        check(`${at}: the title is whole ${JSON.stringify(seen.title)}`, () => {
+          assert.equal(seen.title.text, TITLE);
+          assert.equal(seen.title.cut, false);
+        });
+        check(`${at}: the description keeps its four authored lines (${seen.paragraphs})`, () => assert.equal(seen.paragraphs, 4));
+        check(`${at}: the description is no wider than a readable line (${seen.textRems} rem)`, () => assert.ok(seen.textRems <= 46.1));
+        if (view === "list") check(`${at}: the description is at the row's text size ${seen.textFont}`, () => assert.equal(seen.textFont, "15px"));
+        // A Board card is narrow enough for the field's hint to take a second line.
+        check(`${at}: the empty reply field is one row, two in a card (${seen.fieldHeight}px)`, () => assert.ok(seen.fieldHeight <= (view === "list" ? 40 : 60)));
+        check(`${at}: Edit shares its line with the age`, () => assert.ok(seen.editWithAge));
+        check(`${at}: a long owner name stays inside the meta line, cut with an ellipsis ${JSON.stringify(seen.owner)}`, () => {
+          assert.ok(seen.owner.inside);
+          assert.equal(seen.owner.ellipsis, "ellipsis");
+          if (width <= 630) assert.ok(seen.owner.cut);
+        });
+        check(`${at}: six subtasks show before the rest (${seen.subtasks})`, () => assert.equal(seen.subtasks, 6));
+
+        // A subtask, then its own subtask, opened inside the card.
+        let nestedOpen = true;
+        try {
+          await page.locator(".lens-task-open").first().getByRole("button", { name: "Open C3 Observer cursor and replay", exact: true }).click({ timeout: 3_000 });
+          await page.locator(".lens-task-open").first().getByRole("button", { name: "Open Cursor file format", exact: true }).click({ timeout: 3_000 });
+        } catch (error) {
+          nestedOpen = false;
+          check(`${at}: a subtask can be clicked (nothing covers it)`, () => assert.fail(error.message.split("\n").find((line) => line.includes("intercepts")) ?? error.message.split("\n")[0]));
+        }
+        if (!nestedOpen) {
+          await page.close();
+          continue;
+        }
+        await page.waitForTimeout(250);
+        const nested = await judge("nested");
+        check(`${at}: cards nest two deep in place (${nested.depths})`, () => assert.equal(nested.depths, "0,1,2"));
+        await snap("-nested");
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await rm(out, { recursive: true, force: true });
+}
+
+if (failures.length) {
+  console.error(`FAIL ${fileURLToPath(import.meta.url)}: ${failures.length} of ${cases} cases`);
+  for (const failure of failures) console.error(`  - ${failure}`);
+  process.exitCode = 1;
+} else {
+  console.log(`PASS ${fileURLToPath(import.meta.url)}: ${cases} Chromium open-task cases`);
+}

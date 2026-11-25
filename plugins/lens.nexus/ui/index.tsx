@@ -23,7 +23,6 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
-import { InboxTraceTurn, NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { provideSessionBrief } from "@/ui/features/sessionBrief";
 import { AgentBrief } from "./agentBrief";
@@ -53,7 +52,6 @@ let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
-let unregisterInboxTrace: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
 let unregisterRecordingEvidence: (() => void) | null = null;
 let interactiveDisposers: Array<() => void> = [];
@@ -158,8 +156,6 @@ const plugin: LensPlugin = {
       NEXUS_HARNESS_NOTICE_KIND,
       HarnessNoticeTurn,
     );
-    unregisterInboxTrace?.();
-    unregisterInboxTrace = registerChatRowRenderer(NEXUS_INBOX_TRACE_KIND, InboxTraceTurn);
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
       NEXUS_SIGNAL_KIND,
@@ -313,8 +309,6 @@ const plugin: LensPlugin = {
     unregisterChannelIntro = null;
     unregisterSignalTile?.();
     unregisterSignalTile = null;
-    unregisterInboxTrace?.();
-    unregisterInboxTrace = null;
     unregisterHarnessNotice?.();
     unregisterHarnessNotice = null;
     unregisterConversationResolver?.();

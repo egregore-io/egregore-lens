@@ -29,6 +29,7 @@ import {
   ExternalLink,
   GitPullRequest,
   Inbox,
+  MapPin,
   MessageSquare,
   Reply,
   TriangleAlert,
@@ -47,16 +48,17 @@ import {
   exactTime,
   inboxTitle,
   itemTime,
-  relativeTime,
+  displayTime,
   freshIds,
+  inboxCountsKnown,
   itemsOf,
   needsYou,
   peekItems,
+  traceLabel,
   type InboxCategory,
   type InboxItem,
   type InboxReads,
 } from "./laneInbox";
-import type { LaneInboxController } from "./laneInboxTrace";
 import "./laneInbox.css";
 
 /** Below this lane width the inbox takes its narrow form. */
@@ -76,32 +78,10 @@ export type LaneInboxState = {
 
 const CLOSED: LaneInboxState = { open: false, tab: "message", selectedId: null, traced: null, showingItem: false };
 
-/** The lane's inbox state, shared by the overlay and by trace rows drawn in
- * the conversation (through LaneInboxContext). */
-export function useLaneInboxState(items: readonly InboxItem[]) {
+/** The lane's inbox state (open, tab, selection). */
+export function useLaneInboxState() {
   const [state, setState] = useState<LaneInboxState>(CLOSED);
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-  const openOn = useCallback((ids: readonly string[], when: number | null) => {
-    const wanted = new Set(ids);
-    const first = itemsRef.current.filter((item) => wanted.has(item.id)).sort((a, b) => b.when - a.when)[0];
-    setState({
-      open: true,
-      tab: first?.category ?? "message",
-      selectedId: first?.id ?? null,
-      traced: { ids: wanted, when },
-      showingItem: false,
-    });
-  }, []);
-  const timeOf = useCallback((id: string) => {
-    const item = items.find((candidate) => candidate.id === id);
-    return item ? itemTime(item) : null;
-  }, [items]);
-  const controller = useMemo<LaneInboxController>(
-    () => ({ openOn, tracedIds: state.open ? state.traced?.ids ?? null : null, timeOf }),
-    [openOn, state.open, state.traced, timeOf],
-  );
-  return { state, setState, controller };
+  return { state, setState };
 }
 
 export type LaneInboxProps = {
@@ -118,6 +98,11 @@ export type LaneInboxProps = {
   onOpen(item: InboxItem): void;
   /** Open an agent's lane (a failed delivery's recipient). */
   onOpenLane(name: string): void;
+  /** Show where in the conversation the item arrived (briefly marked). */
+  onShowInConversation?(item: InboxItem): void;
+  /** Each delivery's row key to the drawn message row where it arrived:
+   * a quiet mark sits in the gutter beside that row. */
+  landings?: ReadonlyMap<string, string>;
   now?: () => number;
 };
 
@@ -165,7 +150,7 @@ function When({ item, now }: { item: InboxItem; now: number }) {
   }
   const time = itemTime(item);
   if (time === null) return null;
-  return <span className="nx-inbox-when" title={exactTime(time)}>{relativeTime(time, now)}</span>;
+  return <span className="nx-inbox-when" title={exactTime(time)}>{displayTime(time, now)}</span>;
 }
 
 function Row({
@@ -219,8 +204,9 @@ function Row({
 }
 
 function Detail({
-  item, owner, narrow, now, onBack, onReply, onOpen, onOpenLane, onDismiss, reads,
+  item, owner, narrow, now, onBack, onReply, onOpen, onOpenLane, onDismiss, onShow, reads,
 }: {
+  onShow?: () => void;
   item: InboxItem;
   owner: string;
   narrow: boolean;
@@ -255,7 +241,7 @@ function Detail({
               <>
                 <span className="nx-inbox-sep" aria-hidden="true">·</span>
                 <time dateTime={new Date(itemTime(item)!).toISOString()} title={exactTime(itemTime(item)!)}>
-                  {relativeTime(itemTime(item)!, now)}
+                  {displayTime(itemTime(item)!, now)}
                 </time>
               </>
             ) : null}
@@ -320,6 +306,12 @@ function Detail({
             </button>
           </>
         ) : null}
+        {onShow ? (
+          <button type="button" className="nx-inbox-act" data-quiet="true" onClick={onShow} title="Show where this arrived in the conversation">
+            <MapPin aria-hidden="true" />{narrow ? null : "Show in conversation"}
+            {narrow ? <span className="u-sr-only">Show in conversation</span> : null}
+          </button>
+        ) : null}
         <span className="nx-inbox-fill" />
         {narrow ? null : (
           <span className="nx-inbox-keys" aria-hidden="true">
@@ -346,6 +338,124 @@ function otherOpenLayer(inbox: HTMLElement | null): boolean {
     if (!inbox?.contains(layer)) return true;
   }
   return false;
+}
+
+/** A mark's size and the least gutter it needs (beside the conversation
+ * column, clear of the scroll bar); a narrower gutter shows no marks. */
+const MARK_PX = 14;
+const MARK_MIN_GUTTER_PX = 22;
+/** The least room for the mark's hover peek, else only its spoken label. */
+const MARK_PEEK_MIN_PX = 140;
+
+type InboxMark = {
+  rowId: string;
+  items: InboxItem[];
+  top: number;
+  left: number;
+  /** Room to its right for the peek, inside the gutter. */
+  room: number;
+};
+
+/** Where a drawn message row is (its marker draws no box: its first child). */
+function rowRect(shell: HTMLElement, rowId: string): DOMRect | null {
+  for (const node of shell.querySelectorAll<HTMLElement>("[data-chat-row-id]")) {
+    if (node.dataset.chatRowId !== rowId) continue;
+    if (node.getClientRects().length) return node.getBoundingClientRect();
+    for (const child of node.children) {
+      if (child instanceof HTMLElement && child.getClientRects().length) return child.getBoundingClientRect();
+    }
+    return null;
+  }
+  return null;
+}
+
+/** The quiet marks the inbox leaves beside the conversation (Earl,
+ * 2026-11-25: "on the side ... like an inconspicuous thing, not in the
+ * middle"): one per row where deliveries arrived, in the gutter right of
+ * the conversation column, level with that row. Measured from the drawn
+ * rows; they add nothing to the row flow. */
+function useInboxMarks(
+  rootRef: RefObject<HTMLDivElement | null>,
+  items: readonly InboxItem[],
+  landings: ReadonlyMap<string, string> | undefined,
+  place: { top: number; bottom: number; width: number },
+): InboxMark[] {
+  const [marks, setMarks] = useState<InboxMark[]>([]);
+  const groups = useMemo(() => {
+    const byRow = new Map<string, InboxItem[]>();
+    if (!landings) return byRow;
+    for (const item of items) {
+      const rowId = item.rowKey ? landings.get(item.rowKey) : undefined;
+      if (!rowId) continue;
+      byRow.set(rowId, [...(byRow.get(rowId) ?? []), item]);
+    }
+    return byRow;
+  }, [items, landings]);
+  useLayoutEffect(() => {
+    const shell = rootRef.current?.parentElement;
+    if (!shell || !groups.size) {
+      setMarks([]);
+      return;
+    }
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const box = shell.getBoundingClientRect();
+      const gutter = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--lens-scrollbar-gutter")) || 12;
+      const next: InboxMark[] = [];
+      for (const [rowId, group] of groups) {
+        const rect = rowRect(shell, rowId);
+        if (!rect || !rect.width) continue;
+        const top = rect.top - box.top;
+        // Only rows in view: below the header, above the composer.
+        if (top < place.top || top > box.height - place.bottom - MARK_PX) continue;
+        const gutterLeft = rect.right - box.left;
+        const gutterRight = box.width - gutter;
+        if (gutterRight - gutterLeft < MARK_MIN_GUTTER_PX) continue;
+        const left = gutterLeft + Math.min(8, (gutterRight - gutterLeft - MARK_PX) / 2);
+        next.push({ rowId, items: group, top: Math.round(top + 2), left: Math.round(left), room: Math.floor(gutterRight - left - 4) });
+      }
+      setMarks((previous) => JSON.stringify(previous.map((mark) => [mark.rowId, mark.top, mark.left, mark.items.length]))
+        === JSON.stringify(next.map((mark) => [mark.rowId, mark.top, mark.left, mark.items.length])) && previous.length === next.length
+        ? previous : next);
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(measure);
+    };
+    measure();
+    shell.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    observer?.observe(shell);
+    const history = shell.querySelector(".lens-chat-shell-history");
+    if (history) observer?.observe(history);
+    const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
+    if (history) mutations?.observe(history, { childList: true, subtree: true });
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      shell.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+      observer?.disconnect();
+      mutations?.disconnect();
+    };
+  }, [groups, place.top, place.bottom, place.width, rootRef]);
+  return marks;
+}
+
+function MarkPeek({ mark, owner }: { mark: InboxMark; owner: string }) {
+  const shown = [...mark.items].reverse().slice(0, 3);
+  return (
+    <div className="nx-inbox-mark-peek" role="tooltip" style={{ top: mark.top + MARK_PX + 4, left: mark.left, width: Math.min(mark.room, 260) }}>
+      <span className="nx-inbox-mark-peek-head">{traceLabel(owner, mark.items)}</span>
+      {shown.map((item) => (
+        <span key={item.id} className="nx-inbox-mark-peek-row">
+          <span className="nx-inbox-mark-peek-who">{item.failure ? inboxTitle(item) : item.from}</span>
+          {inboxPlace(item).kind !== "source" ? <span className="nx-inbox-place" data-kind={inboxPlace(item).kind}>{inboxPlace(item).label}</span> : null}
+          <span className="nx-inbox-mark-peek-snip">{firstLine(item.body, 60)}</span>
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>) {
@@ -381,7 +491,7 @@ function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>) {
 }
 
 export function LaneInbox({
-  owner, items, reads, state, setState, onRead, onDismiss, onReply, onOpen, onOpenLane, now: clock,
+  owner, items, reads, state, setState, onRead, onDismiss, onReply, onOpen, onOpenLane, onShowInConversation, landings, now: clock,
 }: LaneInboxProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabRef = useRef<HTMLButtonElement | null>(null);
@@ -389,6 +499,8 @@ export function LaneInbox({
   const returnFocus = useRef<HTMLElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const place = useMeasuredPlace(rootRef);
+  const marks = useInboxMarks(rootRef, items, landings, place);
+  const [markPeek, setMarkPeek] = useState<string | null>(null);
   const narrow = place.width > 0 && place.width < LANE_INBOX_NARROW_PX;
   const now = (clock ?? Date.now)();
   const counts = useMemo(() => inboxCounts(items, reads), [items, reads]);
@@ -401,10 +513,10 @@ export function LaneInbox({
   const [pulse, setPulse] = useState(0);
   const lastMessages = useRef<number | null>(null);
   useEffect(() => {
-    if (reads === null) return;
+    if (!inboxCountsKnown(items, reads)) return;
     if (lastMessages.current !== null && counts.messages > lastMessages.current) setPulse((value) => value + 1);
     lastMessages.current = counts.messages;
-  }, [counts.messages, reads]);
+  }, [counts.messages, items, reads]);
 
   const { open, tab, selectedId, traced, showingItem } = state;
   const list = useMemo(() => groupItems(items, tab, reads, owner, traced), [items, tab, reads, owner, traced]);
@@ -571,11 +683,16 @@ export function LaneInbox({
   const peekList = peekItems(items);
   const messagesTotal = itemsOf(items, "message").length;
   const notificationsTotal = itemsOf(items, "notification").length;
-  const tabLabel = inboxTabLabel(counts);
+  // Until the viewer's read state is known no count is shown at all: every
+  // item would otherwise read as new.
+  const loading = !inboxCountsKnown(items, reads);
+  const tabLabel = loading ? "Inbox, loading" : inboxTabLabel(counts);
   // The peek's notification line: the new ones, else how many there are.
   const peekNotifications = counts.notifications || notificationsTotal;
 
-  const tabContent: ReactNode = quiet ? (
+  const tabContent: ReactNode = loading ? (
+    <Inbox aria-hidden="true" className="nx-inbox-tab-glyph" />
+  ) : quiet ? (
     <>
       <Inbox aria-hidden="true" className="nx-inbox-tab-glyph" />
       {counts.failed ? <span className="nx-inbox-alert" data-alone="true" aria-hidden="true" /> : null}
@@ -610,12 +727,44 @@ export function LaneInbox({
       data-open={open ? "true" : undefined}
       style={{ "--nx-inbox-top": `${place.top}px`, "--nx-inbox-bottom": `${place.bottom}px` } as CSSProperties}
     >
+      {marks.map((mark) => {
+        const newest = [...mark.items].sort((a, b) => b.when - a.when)[0]!;
+        const label = `${traceLabel(owner, mark.items)}. Open in the inbox.`;
+        return (
+          <button
+            key={mark.rowId}
+            type="button"
+            className="nx-inbox-mark"
+            data-testid="nexus-inbox-mark"
+            data-row-id={mark.rowId}
+            aria-label={label}
+            title={mark.room < MARK_PEEK_MIN_PX ? label : undefined}
+            style={{ top: mark.top, left: mark.left }}
+            onMouseEnter={() => setMarkPeek(mark.rowId)}
+            onMouseLeave={() => setMarkPeek((current) => (current === mark.rowId ? null : current))}
+            onFocus={() => setMarkPeek(mark.rowId)}
+            onBlur={() => setMarkPeek((current) => (current === mark.rowId ? null : current))}
+            onClick={() => {
+              setMarkPeek(null);
+              openPanel(newest.category, newest.id);
+            }}
+          >
+            <Identicon name={newest.from} className="nx-inbox-mark-avatar" />
+            {mark.items.length > 1 ? <span className="nx-inbox-mark-n">{mark.items.length}</span> : null}
+          </button>
+        );
+      })}
+      {(() => {
+        const mark = marks.find((candidate) => candidate.rowId === markPeek);
+        return mark && !open && mark.room >= MARK_PEEK_MIN_PX ? <MarkPeek mark={mark} owner={owner} /> : null;
+      })()}
       {open ? <div className="nx-inbox-scrim" data-testid="nexus-inbox-scrim" onMouseDown={close} /> : null}
       <button
         ref={tabRef}
         type="button"
         className="nx-inbox-tab"
-        data-quiet={quiet ? "true" : undefined}
+        data-quiet={quiet || loading ? "true" : undefined}
+        data-loading={loading ? "true" : undefined}
         aria-label={tabLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -624,7 +773,11 @@ export function LaneInbox({
         hidden={open}
         onMouseEnter={peekOn}
         onMouseLeave={peekOff}
-        onFocus={peekOn}
+        onFocus={(event) => {
+          // Focus given back by the panel closing is not a request to peek;
+          // a keyboard visit is.
+          if (event.currentTarget.matches(":focus-visible")) peekOn();
+        }}
         onBlur={peekOff}
         onClick={() => openPanel(counts.messages || !counts.notifications ? "message" : "notification")}
       >
@@ -747,6 +900,7 @@ export function LaneInbox({
               onOpen={() => onOpen(selected)}
               onOpenLane={onOpenLane}
               onDismiss={() => onDismiss(selected.id)}
+              {...(onShowInConversation && selected.rowKey ? { onShow: () => onShowInConversation(selected) } : {})}
             />
           ) : null}
         </div>

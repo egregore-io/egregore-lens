@@ -13,8 +13,11 @@
 // - nothing in the peek or the panel is pushed past its box, and the page
 //   never scrolls sideways;
 // - below 560 px the panel takes the lane and an item replaces the list;
-// - the conversation has no bus tile or tool chip for a delivery, one trace
-//   per arrival, and a trace opens the panel on its items;
+// - the conversation has no row, tile, chip or pill for a delivery; a quiet
+//   mark sits in the gutter beside the row it arrived at (within the gutter,
+//   clear of the column and the scroll bar, adding no height to the rows);
+//   its hover peek stays in the gutter; a click opens the inbox at it; with
+//   no gutter (a narrow lane) there is no mark;
 // - Esc closes the panel and focus returns to the tab.
 //
 // Run: timeout 300s node tests/browser/lane-inbox.mjs
@@ -93,11 +96,38 @@ function measure() {
     panel: box(panel), panelPast: overflowing(panel), panelMode: panel?.dataset.mode ?? null,
     composerClickable: !!composerHit && !!composer && composer.contains(composerHit),
     sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
-    tiles: shell.querySelectorAll(".nx-signal-tile[data-tone]").length,
+    // Bus message tiles only (a harness notice shares the tile shell).
+    tiles: [...shell.querySelectorAll(".nx-signal-tile")].filter((node) => /^Nexus (message|comment) from/.test(node.querySelector("[aria-label]")?.getAttribute("aria-label") ?? "")).length,
     deliveryText: (shell.querySelector(".lens-chat-shell-history")?.textContent ?? "").includes("Official c41b7476"),
-    traces: shell.querySelectorAll("[data-testid='nexus-inbox-trace']").length,
+    marks: [...shell.querySelectorAll("[data-testid='nexus-inbox-mark']")].map((node) => {
+      const rect = node.getBoundingClientRect();
+      const row = [...shell.querySelectorAll("[data-chat-row-id]")].find((candidate) => candidate.dataset.chatRowId === node.dataset.rowId);
+      const child = row && [...row.children].find((candidate) => candidate.getClientRects().length);
+      const rowBox = child?.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, height: rect.height, rowRight: rowBox?.right ?? null, rowTop: rowBox?.top ?? null };
+    }),
+    pills: shell.querySelectorAll("[data-testid='nexus-inbox-trace'], .nx-inbox-trace").length,
+    columnRight: (() => {
+      for (const row of shell.querySelectorAll("[data-chat-row-id]")) {
+        const child = [...row.children].find((candidate) => candidate.getClientRects().length);
+        if (child) return child.getBoundingClientRect().right;
+      }
+      return null;
+    })(),
     transcriptWidth: scroller ? scroller.clientWidth : null,
     focusIsTab: document.activeElement === tab,
+    alertDot: !!tab?.querySelector(".nx-inbox-alert"),
+    report: (() => {
+      const tile = [...shell.querySelectorAll(".nx-signal-tile[data-tone='dm']")].find((node) => /subagent/.test(node.querySelector(".nx-signal-head")?.textContent ?? ""));
+      if (!tile) return null;
+      return {
+        head: tile.querySelector(".nx-signal-head").textContent,
+        folded: !tile.querySelector(".nx-signal-body"),
+        text: tile.textContent.includes("Interim finding on trisha"),
+        asUser: !!tile.closest(".lens-chat-user-text, .lens-chat-user-bubble, [data-role='user'] .lens-chat-user-text"),
+        userTextHolds: [...shell.querySelectorAll(".lens-chat-user-text")].some((node) => node.textContent.includes("Interim finding")),
+      };
+    })(),
     selectedText: shell.querySelector("[data-testid='nexus-inbox-detail']")?.textContent ?? "",
   };
 }
@@ -176,8 +206,28 @@ try {
         assert.equal(seen.tiles, 0);
         assert.equal(seen.deliveryText, false);
       });
-      // Deliveries with nothing between them share one trace: 3 arrivals.
-      check(`${at}: one trace per arrival (${seen.traces})`, () => assert.equal(seen.traces, 3));
+      check(`${at}: no trace pill or line in the conversation`, () => assert.equal(seen.pills, 0));
+      const roomy = seen.columnRight !== null && seen.barLeft - seen.columnRight >= 22;
+      if (!roomy) {
+        check(`${at}: no room in the gutter, no mark (${seen.marks.length})`, () => assert.equal(seen.marks.length, 0));
+      } else {
+        check(`${at}: a quiet mark beside the rows deliveries arrived at (${seen.marks.length})`, () => assert.ok(seen.marks.length >= 1));
+        check(`${at}: each mark sits in the gutter, level with its row ${JSON.stringify(seen.marks)}`, () => {
+          for (const mark of seen.marks) {
+            assert.ok(mark.rowRight !== null && mark.left >= mark.rowRight - 0.5, "left of the column edge");
+            assert.ok(mark.right <= seen.barLeft + 0.5, "over the scroll bar");
+            assert.ok(mark.height <= 16, "not small");
+            assert.ok(Math.abs(mark.top - mark.rowTop) <= 6, "not level with its row");
+          }
+        });
+      }
+      {
+        const flow = await page.evaluate(() => document.querySelector(".lens-chat-shell-history")?.scrollHeight ?? 0);
+        await page.evaluate(() => { document.querySelector(".nx-inbox").style.display = "none"; });
+        const bare = await page.evaluate(() => document.querySelector(".lens-chat-shell-history")?.scrollHeight ?? 0);
+        await page.evaluate(() => { document.querySelector(".nx-inbox").style.display = ""; });
+        check(`${at}: the marks add no height to the row flow (${flow} vs ${bare})`, () => assert.equal(flow, bare));
+      }
       check(`${at}: the tab ${narrow ? "drops" : "keeps"} its second count (${JSON.stringify(seen.tabText)})`,
         () => assert.equal(seen.tabText, narrow ? "3" : "33"));
       const withTab = seen.transcriptWidth;
@@ -185,6 +235,37 @@ try {
       const without = (await page.evaluate(measure)).transcriptWidth;
       await page.evaluate(() => { document.querySelector(".nx-inbox").style.display = ""; });
       check(`${at}: the tab takes no width from the conversation (${withTab} vs ${without})`, () => assert.equal(withTab, without));
+
+      check(`${at}: a failed delivery keeps a red dot on the tab`, () => assert.ok(seen.alertDot));
+      check(`${at}: a builder's report is a quiet folded row, not the user's ${JSON.stringify(seen.report)}`, () => {
+        assert.ok(seen.report, "no report row");
+        assert.match(seen.report.head, /subagent/);
+        assert.match(seen.report.head, /reported/);
+        assert.equal(seen.report.folded, true);
+        assert.equal(seen.report.text, false);
+        assert.equal(seen.report.asUser, false);
+        assert.equal(seen.report.userTextHolds, false);
+      });
+      {
+        const toggle = page.getByRole("button", { name: /Agent message, reported sender/ }).first();
+        let opened = true;
+        try {
+          await toggle.scrollIntoViewIfNeeded();
+          await toggle.click({ timeout: 3_000 });
+          await page.waitForTimeout(300);
+        } catch {
+          opened = false;
+        }
+        const after = await page.evaluate(measure);
+        check(`${at}: the report's text is one click away`, () => {
+          assert.ok(opened);
+          assert.equal(after.report?.folded, false);
+          assert.equal(after.report?.text, true);
+        });
+        if (opened) await toggle.click({ timeout: 3_000 });
+        await page.waitForTimeout(200);
+        await snap("report-open");
+      }
 
       // Peek.
       await page.locator(".nx-inbox-tab").hover();
@@ -234,22 +315,35 @@ try {
         assert.ok(seen.focusIsTab);
       });
 
-      // A trace opens the panel on its items.
-      try {
-        await page.locator("[data-testid='nexus-inbox-trace'] button").nth(1).scrollIntoViewIfNeeded();
-        await page.locator("[data-testid='nexus-inbox-trace'] button").nth(1).click({ timeout: 3_000 });
+      // A mark: its peek stays in the gutter; a click opens the inbox at it.
+      if (roomy && seen.marks.length) {
+        const mark = page.locator("[data-testid='nexus-inbox-mark']").last();
+        // The tab's own peek (it has focus after Esc) closes first.
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.mouse.move(5, 5);
+        await page.waitForTimeout(400);
+        await mark.hover();
+        await page.waitForTimeout(200);
+        const peek = await page.evaluate(() => {
+          const node = document.querySelector(".nx-inbox-mark-peek");
+          const rect = node?.getBoundingClientRect();
+          return rect ? { left: rect.left, right: rect.right } : null;
+        });
+        await snap("mark-peek");
+        const last = seen.marks[seen.marks.length - 1];
+        check(`${at}: the mark's peek stays in the gutter ${JSON.stringify(peek)}`, () => {
+          if (!peek) return; // too narrow a gutter for a peek: its label only
+          assert.ok(peek.left >= last.rowRight - 0.5);
+          assert.ok(peek.right <= seen.barLeft + 0.5);
+        });
+        await mark.click();
         await page.locator(".nx-inbox-panel").waitFor({ state: "visible", timeout: 3_000 });
-      } catch (error) {
-        check(`${at}: a trace can be clicked`, () => assert.fail(error.message.split("\n")[0]));
-        await page.close();
-        continue;
+        await page.waitForTimeout(150);
+        seen = await page.evaluate(measure);
+        await snap("mark-open");
+        clear(seen, "panel", `${at} mark`);
+        check(`${at}: a mark opens the inbox at its item`, () => assert.ok(seen.selectedText.length > 0));
       }
-      await page.waitForTimeout(150);
-      seen = await page.evaluate(measure);
-      await snap("trace");
-      clear(seen, "panel", `${at} trace`);
-      const outlined = await page.locator(".nx-inbox-group[data-tone='highlight'] .nx-inbox-row").count();
-      check(`${at}: the trace opens the inbox on its three messages (${outlined})`, () => assert.equal(outlined, 3));
       await page.close();
     }
   } finally {

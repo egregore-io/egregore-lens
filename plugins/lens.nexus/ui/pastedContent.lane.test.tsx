@@ -12,7 +12,6 @@ import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { NEXUS_SIGNAL_KIND, NexusSignalTurn } from "./signalTile";
-import { InboxTraceTurn, NEXUS_INBOX_TRACE_KIND } from "./laneInboxTrace";
 import {
   PASTED_DM_PAIR_TURN,
   PASTED_PLAIN_TEXT_TURN,
@@ -71,7 +70,6 @@ function projectRows(body: string, extra: Partial<NexusConversationRow> = {}) {
 }
 
 function renderRows(rows: ReturnType<typeof projectRows>) {
-  disposers.push(registerChatRowRenderer(NEXUS_INBOX_TRACE_KIND, InboxTraceTurn));
   disposers.push(registerChatRowRenderer(NEXUS_SIGNAL_KIND, NexusSignalTurn));
   return render(
     <>
@@ -111,33 +109,20 @@ function expectNoEnvelope(container: HTMLElement) {
 }
 
 describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, extra) => {
-  // T-248: what Nexus delivered lives in the lane inbox; the conversation
-  // keeps one thin trace where it arrived, never a tile or a chip.
-  it("leaves the conversation: one trace, no tile, no chip, no envelope", () => {
-    const rows = projectRows(PASTED_THREAD_TURN, extra);
-    expect(rows.map((row) => row.renderKind ?? null)).toEqual([NEXUS_INBOX_TRACE_KIND]);
-    const { container } = renderRows(rows);
-    expectNoEnvelope(container);
-    expect(container.querySelector(".nx-signal-tile")).toBeNull();
-    expect(container.querySelector(".lens-tool-call-row, .lens-tool-group")).toBeNull();
-    expect(container.textContent).not.toContain("alright");
-    const trace = container.querySelector("[data-testid='nexus-inbox-trace']")!;
-    expect(trace.querySelector("button")!.getAttribute("aria-label")).toBe("trisha received 1 message here. Open them in the inbox.");
+  // T-248 (Earl, 2026-11-25): what Nexus delivered lives in the lane inbox
+  // and draws no row in the conversation (its quiet mark sits in the gutter,
+  // an overlay of the inbox): no tile, no chip, no pill, no line.
+  it("leaves the conversation: no row, no tile, no chip, no envelope", () => {
+    expect(projectRows(PASTED_THREAD_TURN, extra)).toEqual([]);
   });
 
-  it("draws a batch as one trace counting each message", () => {
-    const rows = projectRows(PASTED_DM_PAIR_TURN, extra);
-    expect(rows).toHaveLength(1);
-    const { container } = renderRows(rows);
-    expectNoEnvelope(container);
-    expect(container.querySelectorAll("[data-testid='nexus-inbox-trace']")).toHaveLength(1);
-    expect(container.querySelector(".nx-inbox-trace-count")!.textContent).toBe("2");
-    expect(container.textContent).not.toContain("T-219 worker is safely paused");
+  it("a batch draws nothing either", () => {
+    expect(projectRows(PASTED_DM_PAIR_TURN, extra)).toEqual([]);
   });
 
   it("keeps the text typed after the envelope as the user's own text", () => {
     const rows = projectRows(PASTED_WITH_TRAILING_TEXT_TURN, extra);
-    expect(rows.map((row) => row.renderKind ?? null)).toEqual([NEXUS_INBOX_TRACE_KIND, null]);
+    expect(rows.map((row) => row.renderKind ?? null)).toEqual([null]);
     const { container } = renderRows(rows);
     expectNoEnvelope(container);
     expect(container.querySelector(".nx-signal-tile")).toBeNull();

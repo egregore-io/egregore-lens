@@ -60,13 +60,12 @@ import {
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
-import { anchorFor, inboxItemsFromRows, type InboxItem } from "../laneInbox";
+import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
 
 /** How long a lane's rows must stay unchanged before the inbox's first sight
  * places its anchor (a live lane replays its history when it attaches). */
 const INBOX_ANCHOR_SETTLE_MS = 2_000;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
-import { LaneInboxContext } from "../laneInboxTrace";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
 function windowAttended(): boolean {
@@ -927,14 +926,11 @@ export function makeConversation(
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [mode, transcriptRows, inboxTimesVersion, ui],
     );
-    useEffect(() => {
-      if (mode !== "session" || !displayTarget) return;
-      const undated = inboxItems.filter((item) => item.created === undefined && /^m_/.test(item.id));
-      if (undated.length) {
-        ui.inbox.resolveTimes(displayTarget, undated.map((item) => ({ id: item.id, sender: item.from, thread: item.thread })));
-      }
-    }, [displayTarget, inboxItems, mode, ui]);
-    const laneInbox = useLaneInboxState(inboxItems);
+    const laneInbox = useLaneInboxState();
+    // Where each delivery arrived (filled by the contract build below) and
+    // a brief "show in conversation" landing on that row.
+    const inboxLandings = useRef(new Map<string, string>());
+    const [inboxLanding, setInboxLanding] = useState<{ key: string; rowId: string } | null>(null);
     const inboxAgentId = mode === "session" ? sessionAuthority?.agentId ?? null : null;
     const inboxSessionId = mode === "session" ? sessionAuthority?.sessionId ?? null : null;
     const readInboxReads = useCallback(
@@ -942,6 +938,14 @@ export function makeConversation(
       [inboxAgentId, inboxSessionId, ui],
     );
     const inboxReads = useSyncExternalStore(ui.inbox.subscribe, readInboxReads, readInboxReads);
+    useEffect(() => {
+      // Dated after the read state is in: the count comes first.
+      if (mode !== "session" || !displayTarget || inboxReads === null) return;
+      const undated = inboxItems.filter((item) => item.created === undefined && isGatewayMessageId(item.id));
+      if (undated.length) {
+        ui.inbox.resolveTimes(displayTarget, undated.map((item) => ({ id: item.id, sender: item.from, thread: item.thread })));
+      }
+    }, [displayTarget, inboxItems, inboxReads, mode, ui]);
     // Asked once per chat and source; asked again whenever the state is not
     // known under the current source (ensure is idempotent).
     useEffect(() => {
@@ -1096,6 +1100,11 @@ export function makeConversation(
     const contract = useMemo(
       () =>
         buildNexusChatContract({
+          landings: (() => {
+            const landings = new Map<string, string>();
+            inboxLandings.current = landings;
+            return landings;
+          })(),
           chatPlane: ui.ctx.chatPlane!,
           mode,
           target: displayTarget,
@@ -1551,7 +1560,7 @@ export function makeConversation(
         >
           <ReferenceScope value={referenceScope}>
             <ReferenceLanding landingKey={focusKey} rowKey={focusRowKey} container={mainRef} />
-            <LaneInboxContext.Provider value={mode === "session" ? laneInbox.controller : null}>
+            <ReferenceLanding landingKey={inboxLanding?.key ?? null} rowKey={inboxLanding?.rowId ?? null} container={mainRef} />
             <ChatPanel
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
@@ -1568,6 +1577,13 @@ export function makeConversation(
                   onReply={replyToInboxItem}
                   onOpen={openInboxItem}
                   onOpenLane={(name) => ui.openSideChat("session", name)}
+                  landings={inboxLandings.current}
+                  onShowInConversation={(item) => {
+                    const rowId = item.rowKey ? inboxLandings.current.get(item.rowKey) : undefined;
+                    if (!rowId) return;
+                    laneInbox.setState((previous) => ({ ...previous, open: false }));
+                    setInboxLanding({ key: `${item.id}#${Date.now()}`, rowId });
+                  }}
                 />
               ) : undefined}
               // A synthetic agent-viewpoint DM has no authenticated human composer.
@@ -1579,7 +1595,6 @@ export function makeConversation(
                 </>
               )}
             />
-            </LaneInboxContext.Provider>
           </ReferenceScope>
         </InteractiveElementsProvider>
       </div>

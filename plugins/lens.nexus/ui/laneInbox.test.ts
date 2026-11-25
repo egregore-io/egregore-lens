@@ -11,13 +11,14 @@ import {
   heldFor,
   inboxTime,
   itemTime,
-  relativeTime,
+  displayTime,
   inboxCounts,
   inboxItemsFromRows,
   inboxQuiet,
   inboxTabLabel,
   freshIds,
   anchorFor,
+  inboxCountsKnown,
   mergeHeld,
   needsYou,
   parseDeliveryFailure,
@@ -258,8 +259,38 @@ describe("counts and read state", () => {
     expect(inboxCounts(list, reads("m_fail1"))).toMatchObject({ messages: 0, notifications: 0 });
     // Not placed yet: nothing is new.
     expect(freshIds(list, reads(null)).size).toBe(0);
-    // An anchor no longer among the loaded items: arrival after the first sight.
-    expect(freshIds(list, reads("m_gone")).size).toBe(5);
+    // An anchor not (yet) among the loaded items: arrival times prove
+    // nothing (all 9_000 here, a replay), so nothing undated is new.
+    expect(freshIds(list, reads("m_gone")).size).toBe(0);
+  });
+
+  // Candidate a88b70c0 hand check: on every start the tab read "1363 new
+  // messages, 77 notifications" for about ten seconds, while the lane's rows
+  // were still arriving and the anchor was not among them yet.
+  it("while the anchor is not among the loaded items, only an item the Gateway dated after the first sight is new", () => {
+    const list = inboxItemsFromRows([
+      row(batch(DM, THREAD), { key: "a", when: 9_000_000 }),
+      row(batch(REMINDER), { key: "b", when: 9_000_000 }),
+    ]).map((item) => ({ ...item, created: item.id === "m_rem1" ? 6_000 : item.id === "m_dm1" ? 4_000 : undefined }));
+    const reads: InboxReads = { since: 5_000, anchor: "m_not_loaded_yet", read: new Set(), dismissed: new Set() };
+    expect([...freshIds(list, reads)]).toEqual(["m_rem1"]);
+    expect(inboxCounts(list, reads)).toMatchObject({ messages: 0, notifications: 1 });
+  });
+
+  it("the count is not known while the anchor is not among the items and some are not yet dated", () => {
+    const list = inboxItemsFromRows([row(batch(DM, THREAD), { key: "a", when: 9_000_000 })]);
+    const reads: InboxReads = { since: 5_000, anchor: "m_elsewhere", read: new Set(), dismissed: new Set() };
+    expect(inboxCountsKnown(list, null)).toBe(false);
+    expect(inboxCountsKnown(list, reads)).toBe(false);
+    expect(inboxCountsKnown(list.map((item) => ({ ...item, created: null })), reads)).toBe(true);
+    expect(inboxCountsKnown(list, { ...reads, anchor: "m_dm1" })).toBe(true);
+    expect(inboxCountsKnown(list, { ...reads, anchor: null })).toBe(true);
+    // The lane's rows not loaded yet: not "nothing new", not known.
+    expect(inboxCountsKnown([], reads)).toBe(false);
+    // Review of 3530d068: an item without a Gateway id (a key made from its
+    // turn) can never be dated; it must not hold the count unknown forever.
+    const synthetic = list.map((item, index) => ({ ...item, id: `r1#${index}`, created: undefined }));
+    expect(inboxCountsKnown(synthetic, reads)).toBe(true);
   });
 
   it("the anchor placed at first sight is the newest delivered item", () => {
@@ -324,21 +355,18 @@ describe("times", () => {
     expect(itemTime(base)).toBeNull();
   });
 
-  it("a notification that cannot be read back takes the time of the turn that carried it", () => {
+  it("an item the Gateway could not date shows no time, a notification too (the turn's time is when Lens received it)", () => {
     expect(itemTime({ ...note, created: 5_555 })).toBe(5_555);
-    expect(itemTime({ ...note, created: null })).toBe(9_999);
-    expect(itemTime({ ...note, created: null, when: 0 })).toBeNull();
-    // Not yet asked: nothing rather than a guess.
+    expect(itemTime({ ...note, created: null })).toBeNull();
     expect(itemTime(note)).toBeNull();
   });
 
-  it("reads relative, newest as now", () => {
-    const now = Date.UTC(2026, 10, 25, 12, 0);
-    expect(relativeTime(now - 20_000, now)).toBe("now");
-    expect(relativeTime(now - 5 * 60_000, now)).toBe("5m");
-    expect(relativeTime(now - 3 * 3_600_000, now)).toBe("3h");
-    expect(relativeTime(now - 2 * 86_400_000, now)).toBe("2d");
-    expect(relativeTime(now - 40 * 86_400_000, now)).toMatch(/Oct/);
+  it("reads as the design does: relative under an hour, the clock time today, date and time before", () => {
+    const now = new Date(2026, 10, 25, 15, 0).getTime();
+    expect(displayTime(now - 20_000, now)).toBe("now");
+    expect(displayTime(now - 5 * 60_000, now)).toBe("5m");
+    expect(displayTime(new Date(2026, 10, 25, 9, 4).getTime(), now)).toMatch(/^9:04\s?AM$/);
+    expect(displayTime(new Date(2026, 10, 24, 22, 15).getTime(), now)).toMatch(/^Nov 24,? 10:15\s?PM$/);
   });
 });
 

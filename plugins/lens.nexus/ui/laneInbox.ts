@@ -146,6 +146,22 @@ export type SessionDelivery = {
  * conversation, as typed. */
 export function sessionDelivery(row: NexusConversationRow, mode: ConversationMode = "session"): SessionDelivery | null {
   if (mode !== "session" || !row.mine || row.tool || row.evidence || row.channel === "reasoning") return null;
+  // Every transcript change classifies the whole lane (thousands of rows):
+  // a row already seen with the same key, time and text is not parsed again.
+  const cached = DELIVERY_CACHE.get(row.key);
+  if (cached && cached.body === row.body && cached.when === row.when) return cached.result;
+  const result = classifyDelivery(row);
+  DELIVERY_CACHE.set(row.key, { body: row.body, when: row.when, result });
+  if (DELIVERY_CACHE.size > DELIVERY_CACHE_CAPACITY) {
+    DELIVERY_CACHE.delete(DELIVERY_CACHE.keys().next().value!);
+  }
+  return result;
+}
+
+const DELIVERY_CACHE_CAPACITY = 40_000;
+const DELIVERY_CACHE = new Map<string, { body: string; when: number; result: SessionDelivery | null }>();
+
+function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
   const body = unwrapPastedContent(row.body);
   if (!body.includes("<nexus") || parseHarnessNotice(body)) return null;
   const end = envelopeEnd(body);
@@ -246,12 +262,38 @@ export function freshIds(items: readonly InboxItem[], reads: InboxReads | null):
       byTime = false;
     }
   }
+  // An anchor that is placed but not (yet) among the loaded items: only the
+  // Gateway's own time can say an item came after the first sight. Arrival
+  // times are when Lens received a row (a replay stamps them all "now"), so
+  // an undated item is never new. (No anchor at all, as in a plain store
+  // without one, compares arrival times.)
+  const gatewayTime = reads.anchor !== undefined;
   for (const item of delivered.slice(start)) {
-    if (byTime && item.when <= reads.since) continue;
+    if (byTime && gatewayTime && !(typeof item.created === "number" && item.created > reads.since)) continue;
+    if (byTime && !gatewayTime && item.when <= reads.since) continue;
     if (reads.read.has(item.id) || reads.dismissed.has(item.id)) continue;
     fresh.add(item.id);
   }
   return fresh;
+}
+
+/** A Gateway bus message id ("m_…"), the only kind the Gateway can date. */
+export function isGatewayMessageId(id: string): boolean {
+  return /^m_[0-9A-Za-z]+$/.test(id);
+}
+
+/** Whether the counts can be told: the read state is known, and if its
+ * anchor is not among the loaded items, every item has been dated (or found
+ * undatable). Until then the tab shows no number. */
+export function inboxCountsKnown(items: readonly InboxItem[], reads: InboxReads | null): boolean {
+  if (!reads) return false;
+  if (!reads.anchor) return true;
+  if (items.some((item) => item.id === reads.anchor)) return true;
+  // No items loaded yet (the lane's rows are still arriving): not known.
+  const delivered = items.filter((item) => item.delivery !== "held");
+  // Only an item with a Gateway message id can be dated: one without (a key
+  // made from its turn) never waits on a time that cannot come.
+  return delivered.length > 0 && !delivered.some((item) => item.created === undefined && isGatewayMessageId(item.id));
 }
 
 /** The anchor to place at the inbox's first sight: the newest item it has. */
@@ -372,13 +414,11 @@ export function groupItems(
   return groups;
 }
 
-/** The time to show for an item: the Gateway's creation time; for a
- * notification that cannot be read back (a daemon report), the time of the
- * turn that carried it; otherwise none, never a guess. */
+/** The time to show for an item: the Gateway's creation time, else none,
+ * never a guess (the turn's own time is when Lens received it: a replayed
+ * lane stamps every row "now"). */
 export function itemTime(item: InboxItem): number | null {
-  if (typeof item.created === "number" && item.created > 0) return item.created;
-  if (item.created === null && item.category === "notification" && item.when > 0) return item.when;
-  return null;
+  return typeof item.created === "number" && item.created > 0 ? item.created : null;
 }
 
 /** "now", "5m", "3h", "2d", then the date. */
@@ -392,6 +432,19 @@ export function relativeTime(when: number, now: number): string {
   const days = Math.floor(hours / 24);
   if (days < 7) return `${days}d`;
   return new Date(when).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** As the design shows it: relative under an hour ("now", "5m"), the clock
+ * time today ("9:04 AM"), date and time before ("Nov 24, 10:15 PM"). */
+export function displayTime(when: number, now: number): string {
+  if (now - when < 3_600_000 && now >= when - 60_000) return relativeTime(when, now);
+  const date = new Date(when);
+  const today = new Date(now);
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
+  const clock = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (sameDay) return clock;
+  const day = date.toLocaleDateString([], { month: "short", day: "numeric", ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+  return `${day}, ${clock}`;
 }
 
 /** The exact time, for a hover title. */

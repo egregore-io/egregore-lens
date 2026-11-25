@@ -4,7 +4,7 @@
 // viewer opened survives a restart. An unproved operator gets an inbox that
 // works for this run and stores nothing.
 import { describe, expect, it, vi } from "vitest";
-import { LaneInboxReads } from "./laneInboxReads";
+import { INBOX_TIMES_TIMEOUT_MS, LaneInboxReads } from "./laneInboxReads";
 import type { NexusSnapshot } from "./store";
 
 const A = "http://localhost:19999";
@@ -135,8 +135,66 @@ describe("lane inbox read state", () => {
     reads.resolveTimes("trisha", [...items, { id: "m_dated2", sender: "paul", thread: "Nexus" }]);
     await settle();
     const asked = backend.calls.filter(([command]) => command === "inbox_times").map(([, args]) => (args.items as Array<{ id: string }>).map((item) => item.id));
-    expect(asked).toEqual([["m_dated1", "m_undated"], ["m_dated2"]]);
+    // Newest first (the later item in the list is asked first).
+    expect(asked).toEqual([["m_undated", "m_dated1"], ["m_dated2"]]);
     expect(backend.calls.find(([command]) => command === "inbox_times")![1]).toMatchObject({ owner: "trisha", expectedGatewayUrl: A });
+  });
+
+  it("dates the newest items first, one batch in flight at a time (never a burst at lane start)", async () => {
+    const releases: Array<() => void> = [];
+    const asked: string[][] = [];
+    const invoke = vi.fn((command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "inbox_times") return Promise.resolve({});
+      const items = (args.items as Array<{ id: string }>).map((item) => item.id);
+      asked.push(items);
+      return new Promise((resolve) => releases.push(() => resolve({ gatewayUrl: A, times: {} })));
+    });
+    const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
+    const items = Array.from({ length: 600 }, (_, index) => ({ id: `m_${index}`, sender: "paul", thread: null }));
+    reads.resolveTimes("trisha", items);
+    reads.resolveTimes("trisha", items);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]![0]).toBe("m_599");
+    expect(asked[0]).toHaveLength(256);
+    releases.shift()!();
+    await settle();
+    expect(asked).toHaveLength(2);
+    expect(asked[1]![0]).toBe("m_343");
+    releases.shift()!();
+    await settle();
+    releases.shift()!();
+    await settle();
+    expect(asked).toHaveLength(3);
+    expect(asked.flat()).toHaveLength(600);
+  });
+
+  it("a failed dating request marks its items undatable and tells the lane, so nothing waits on it forever", async () => {
+    const invoke = vi.fn(async (command: string) => {
+      if (command === "inbox_times") throw new Error("IPC refused");
+      return {};
+    });
+    const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
+    const listener = vi.fn();
+    reads.subscribe(listener);
+    const before = reads.timesVersion;
+    reads.resolveTimes("trisha", [{ id: "m_1", sender: "paul", thread: null }]);
+    await settle();
+    expect(reads.timeOf("m_1")).toBeNull();
+    expect(reads.timesVersion).toBeGreaterThan(before);
+    expect(listener).toHaveBeenCalled();
+  });
+
+  it("a dating request that never answers is given up after a bounded wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = vi.fn((command: string) => (command === "inbox_times" ? new Promise(() => {}) : Promise.resolve({})));
+      const reads = new LaneInboxReads({ invoke: invoke as never, store: fakeStore(snapshot()) });
+      reads.resolveTimes("trisha", [{ id: "m_1", sender: "paul", thread: null }]);
+      await vi.advanceTimersByTimeAsync(INBOX_TIMES_TIMEOUT_MS + 10);
+      expect(reads.timeOf("m_1")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens made before the stored state arrives are kept and stored", async () => {
@@ -192,6 +250,18 @@ describe("lane inbox read state", () => {
     current = snapshot({}, 1);
     reads.ensure("a1", "s1");
     for (const listener of listeners) listener();
+    await settle();
+    expect(reads.get("a1", "s1")).toMatchObject({ since: 1_500 });
+  });
+
+  it("before any Gateway is connected nothing is known yet: no first sight is taken, it is asked once connected", async () => {
+    const backend = fakeBackend();
+    const store = fakeStore(snapshot({ connected: false, gatewayUrl: null } as never, 0));
+    const reads = new LaneInboxReads({ invoke: backend.invoke, store, now: () => 7_000 });
+    reads.ensure("a1", "s1");
+    expect(reads.get("a1", "s1")).toBeNull();
+    store.set(snapshot({}, 1));
+    reads.ensure("a1", "s1");
     await settle();
     expect(reads.get("a1", "s1")).toMatchObject({ since: 1_500 });
   });

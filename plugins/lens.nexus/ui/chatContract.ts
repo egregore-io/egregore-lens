@@ -37,7 +37,6 @@ import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
-import { NEXUS_INBOX_TRACE_KIND, type InboxTraceMetadata } from "./laneInboxTrace";
 import {
   NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
@@ -355,6 +354,10 @@ export function buildNexusChatContract(options: {
   };
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   surfaceRole?: NexusSurfaceRole;
+  /** Filled with each Nexus delivery's row key and the drawn row where it
+   * arrived (session lanes: deliveries are not drawn; the inbox shows the
+   * place). */
+  landings?: Map<string, string>;
 }) {
   // Message rows keep the 1:1 bubbles; consecutive tool rows collapse into
   // one tool_call_group so the house turn builder renders them as chips.
@@ -374,15 +377,18 @@ export function buildNexusChatContract(options: {
   // as one collapsed line per run of consecutive evidence rows.
   let openRun: RecordingEvidenceRunMetadata | null = null;
   // An agent's session lane: what Nexus delivered to the agent lives in the
-  // lane inbox (T-248), not in the conversation. Where it arrived, one thin
-  // trace is drawn; deliveries with nothing between them share one trace.
-  let openTrace: InboxTraceMetadata | null = null;
+  // lane inbox (T-248) and leaves nothing in the conversation (Earl,
+  // 2026-11-25: no pill, icon or line). Where it arrived is kept as a
+  // landing: the drawn row that follows it (else the one before), so the
+  // inbox can show the place in the conversation.
+  // For each source row: whether it was a delivery and how many rows were
+  // drawn before it (worked into landings after the loop).
+  const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
   for (const sourceRow of options.rows) {
     const row = unwrapSessionInput(sourceRow, options.mode);
     if (row.gapBefore && rows.length > 0) {
       openRun = null;
       openGroup = null;
-      openTrace = null;
       rows.push({
         id: `nexus-history-gap:${row.key}`,
         role: "system",
@@ -396,32 +402,16 @@ export function buildNexusChatContract(options: {
     // The one classification shared with the inbox, made on the row as it
     // came (it removes the paste envelope itself).
     const delivery = sessionDelivery(sourceRow, options.mode);
+    marks.push({ key: row.key, delivery: delivery !== null, before: rows.length });
     if (delivery) {
-      openGroup = null;
-      openRun = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
-      // The transcript keeps the turn as it came; only its drawing changes.
+      // The transcript keeps the turn as it came; it is not drawn.
       messages.push(message);
-      const items = delivery.items.map(({ id, from, category }) => ({ id, from, category }));
-      if (openTrace) {
-        openTrace.items.push(...items);
-        openTrace.when = row.when;
-      } else {
-        openTrace = { items, when: row.when };
-        rows.push({
-          id: `nexus-inbox-trace:${row.key}`,
-          role: "system",
-          content: "",
-          timestamp: row.when,
-          kind: "message" as const,
-          renderKind: NEXUS_INBOX_TRACE_KIND,
-          metadata: { source: "nexus", laneOwner: options.target, inboxTrace: openTrace },
-        });
-      }
       // What the person typed after a paste stays theirs, in the conversation.
       const typed = delivery.typed;
       if (typed) {
-        openTrace = null;
+        openGroup = null;
+        openRun = null;
         rows.push({
           ...message,
           id: `${row.key}:typed`,
@@ -432,7 +422,6 @@ export function buildNexusChatContract(options: {
       }
       continue;
     }
-    openTrace = null;
     if (row.evidence) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
@@ -531,6 +520,22 @@ export function buildNexusChatContract(options: {
       kind: "message" as const,
       ...(renderKind ? { renderKind } : {}),
     });
+  }
+  if (options.landings) {
+    // A delivery lands on the first message row drawn after it (its own
+    // typed text, or the next message), else the last one drawn before it.
+    // Message rows carry the row marker the conversation can find.
+    for (const mark of marks) {
+      if (!mark.delivery) continue;
+      let landing: string | undefined;
+      for (let index = mark.before; landing === undefined && index < rows.length; index += 1) {
+        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+      }
+      for (let index = mark.before - 1; landing === undefined && index >= 0; index -= 1) {
+        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+      }
+      if (landing) options.landings.set(mark.key, landing);
+    }
   }
   // Thread transcripts open with the channel intro hero (#39) — a plugin
   // render kind, sorted strictly before the earliest real message.

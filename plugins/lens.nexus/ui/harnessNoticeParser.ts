@@ -3,11 +3,14 @@
 // when its WHOLE trimmed body parses completely as one supported notice;
 // anything else keeps its ordinary row.
 //
-//   notice   := task | agent | <system-reminder attrs?> (tasks | agent) rclose
+//   notice   := task | agent | queued | <system-reminder attrs?> (tasks | agent) rclose
 //   tasks    := (text | task)*            at least one task
 //   task     := <task-notification attrs?> (ws | child)* </task-notification>
 //   child    := <name attrs?/> | <name attrs?> opaque </name>
 //   agent    := LEAD-A ws ENVELOPE ws PARAGRAPH         (standalone turn)
+//   queued   := ENVELOPE                                (the whole row; a peer
+//               message the harness queued for the next turn arrives in the
+//               user turn as the bare envelope, observed 2026-11-25)
 //   reminder agent := <system-reminder attrs?> ws LEAD-B ws ENVELOPE ws
 //               PARAGRAPH ws AFTER ws rclose               (mid-turn)
 //   ENVELOPE := <agent-message attrs> opaque </agent-message>, exactly one
@@ -70,7 +73,7 @@ class BudgetExceeded extends Error {}
 class NotANotice extends Error {}
 
 const NOTICE_START =
-  /^\s*(?:<(?:task-notification|system-reminder)[\s>]|Another Claude session sent a message:)/;
+  /^\s*(?:<(?:task-notification|system-reminder|agent-message)[\s>]|Another Claude session sent a message:)/;
 const TAG_LIKE = /[A-Za-z/!?]/;
 const SPACE = /\s/;
 const NAME_CHAR = /[A-Za-z0-9_.-]/;
@@ -331,6 +334,21 @@ function readAgent(
   };
 }
 
+/** The queued variant: the whole row is one envelope with exactly one
+ * non-blank `from` attribute and nothing around it. */
+function readQueued(reader: Reader, pos: number, stop: number): HarnessAgentMessage | null {
+  const open = reader.open(pos);
+  if (!open || open.selfClosing || open.name !== "agent-message") return null;
+  const froms = open.attributes.filter((attribute) => attribute.name === "from");
+  const from = froms.length === 1 ? (froms[0]!.value ?? "").trim() : "";
+  if (!from) return null;
+  const closeAt = reader.indexOf("</agent-message", open.end);
+  if (closeAt < 0) return null;
+  const end = reader.close(closeAt, "agent-message");
+  if (end !== stop) return null;
+  return { kind: "agent", attrs: open.attrs, from, body: reader.text.slice(open.end, closeAt) };
+}
+
 function readReminder(reader: Reader, pos: number): { notice: HarnessNotice; end: number } {
   const text = reader.text;
   const open = reader.open(pos);
@@ -387,6 +405,10 @@ export function parseHarnessNotice(
       parsed = { notice: { items: [task.task], wrapper: null, context: "" }, end: task.end };
     } else if (body.startsWith("<system-reminder", start)) {
       parsed = readReminder(reader, start);
+    } else if (body.startsWith("<agent-message", start)) {
+      const agent = readQueued(reader, start, stop);
+      if (!agent) return null;
+      parsed = { notice: { items: [agent], wrapper: null, context: "" }, end: stop };
     } else {
       const agent = readAgent(reader, start, "standalone", stop);
       if (!agent) return null;

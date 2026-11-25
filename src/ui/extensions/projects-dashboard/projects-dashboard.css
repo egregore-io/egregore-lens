@@ -755,8 +755,16 @@
     font-weight: 600;
   }
 
+  .lens-decision-send-row {
+    justify-content: flex-end;
+  }
+
   .lens-decision-send {
     margin-left: auto;
+  }
+
+  .lens-decision-thread:empty {
+    display: none;
   }
 
   .lens-decision-status {

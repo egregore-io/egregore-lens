@@ -1,0 +1,30 @@
+/* A reference in text (ticket, registered kind): reads as a link, opens in a tab. */
+.lens-ref-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--lens-accent);
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.lens-ref-link:hover {
+  text-decoration-style: solid;
+}
+
+.lens-ref-link:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 1px;
+  border-radius: var(--lens-radius-xs, 4px);
+}
+
+/* Where a reference landed (a message row, a decision): marked for a moment, then plain. */
+[data-reference-landed="true"] {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 2px;
+  border-radius: var(--lens-radius-sm, 6px);
+  transition: outline-color 600ms ease-out;
+}

@@ -1,5 +1,6 @@
 import {
   Compartment,
+  EditorSelection,
   Facet,
   RangeSet,
   StateEffect,
@@ -36,6 +37,10 @@ import {
 // The chosen lines are this feature's own decoration state, never the editor
 // selection (vim would enter Visual mode, typing would replace it), and the
 // gutter is outside contentDOM, so it works read-only and with vim alike.
+// The other way round, text the person selects (pointer or keys) chooses its
+// lines at once and goes with the comment as its quote (Earl: selecting text
+// and commenting on exactly that selection); the selection collapsing takes
+// that choice away, never one made on the line numbers.
 // Threads come in as data through an effect. The user's own edits move marks
 // and the choice with their text; host data re-sent unchanged leaves them
 // there, and only new or host-moved threads are placed from the host's line
@@ -69,12 +74,21 @@ export type LineComments = { threads: readonly LineThread[]; blocked?: string | 
 export type LineCommentOptions = {
   /** False while the host offers no comments here: the feature stays inert. */
   enabled: () => boolean;
-  /** Start a new thread on `range` (no aliases), or open these threads by identity. */
-  onLineRangeComment: (range: LineRange, threadAliases?: readonly string[]) => void;
+  /**
+   * Start a new thread on `range` (no aliases; `quote`: the selected text it
+   * was chosen from, if any), or open these threads by identity.
+   */
+  onLineRangeComment: (range: LineRange, threadAliases?: readonly string[], quote?: string) => void;
 };
 
-/** The chosen lines as anchor and head (anchor is where the click started). */
-export type LineChoice = { anchor: number; head: number };
+/**
+ * The chosen lines as anchor and head (anchor is where the click started),
+ * and the selected text they were chosen from (none for line numbers).
+ */
+export type LineChoice = { anchor: number; head: number; quote?: string };
+
+/** The most selected text a choice keeps (the comment stores less). */
+const QUOTE_KEEP = 2000;
 
 /** Click a line (a new choice) or extend the current one to it (shift-click, drag). */
 export function chooseLines(current: LineChoice | null, line: number, extend: boolean): LineChoice {
@@ -87,6 +101,8 @@ export function lineRangeOf(choice: LineChoice): LineRange {
 
 /** Choose lines (or clear the choice with null). */
 export const setLineChoice = StateEffect.define<LineChoice | null>();
+/** The person's text selection chose these lines (null: it collapsed). */
+const setSelectedLines = StateEffect.define<LineChoice | null>();
 /** Replace the threads drawn in the gutter. */
 export const setLineThreads = StateEffect.define<readonly LineThread[]>();
 /** The host's whole offer; null turns comments off here. */
@@ -97,7 +113,8 @@ const lineCommentOptions = Facet.define<LineCommentOptions, LineCommentOptions |
 });
 
 // Kept as document positions so they follow edits; read back as line numbers.
-type ChoiceAt = { anchor: number; head: number };
+// `selected`: made from the text selection (which takes it away again).
+type ChoiceAt = { anchor: number; head: number; quote?: string; selected?: true };
 /** `thread` is the host's data as given; `from`/`to` are where it is now. */
 type ThreadAt = { from: number; to: number; thread: LineThread };
 type ThreadsState = { list: readonly ThreadAt[]; blocked: string | null };
@@ -131,13 +148,19 @@ const choiceField = StateField.define<ChoiceAt | null>({
   update(value, tr) {
     // Line starts: text inserted at one stays on the line above it.
     if (value && tr.docChanged) {
-      value = { anchor: tr.changes.mapPos(value.anchor, 1), head: tr.changes.mapPos(value.head, 1) };
+      value = { ...value, anchor: tr.changes.mapPos(value.anchor, 1), head: tr.changes.mapPos(value.head, 1) };
     }
     for (const effect of tr.effects) {
-      if (effect.is(setLineChoice)) {
-        value = effect.value
-          ? { anchor: lineStart(tr.newDoc, effect.value.anchor), head: lineStart(tr.newDoc, effect.value.head) }
-          : null;
+      if (effect.is(setLineChoice) || effect.is(setSelectedLines)) {
+        const chosen = effect.value;
+        value = chosen
+          ? {
+            anchor: lineStart(tr.newDoc, chosen.anchor),
+            head: lineStart(tr.newDoc, chosen.head),
+            ...(chosen.quote ? { quote: chosen.quote } : {}),
+            ...(effect.is(setSelectedLines) ? { selected: true as const } : {}),
+          }
+          : effect.is(setSelectedLines) && !value?.selected ? value : null;
       } else if (effect.is(setLineComments) && !effect.value) {
         value = null;
       }
@@ -181,6 +204,11 @@ export function chosenLines(state: EditorState): LineRange | null {
   });
 }
 
+/** The selected text the chosen lines were chosen from (null: chosen on the line numbers, or nothing chosen). */
+export function chosenQuote(state: EditorState): string | null {
+  return state.field(choiceField, false)?.quote ?? null;
+}
+
 /** The line the choice ended on (a click, a drag's end, a selection's head): the one in view. */
 export function chosenHead(state: EditorState): number | null {
   const choice = state.field(choiceField, false);
@@ -215,12 +243,35 @@ export function lineCommentsAvailable(view: EditorView): boolean {
 }
 
 /** The selection's lines; a selection that ends at the start of a line does not include it. */
-function selectionLines(state: EditorState): LineRange {
-  const { from, to } = state.selection.main;
-  const first = state.doc.lineAt(from);
-  let last = state.doc.lineAt(to);
-  if (to > from && to === last.from && last.number > first.number) last = state.doc.line(last.number - 1);
+function selectionLines(doc: Text, selection: EditorSelection): LineRange {
+  const { from, to } = selection.main;
+  const first = doc.lineAt(from);
+  let last = doc.lineAt(to);
+  if (to > from && to === last.from && last.number > first.number) last = doc.line(last.number - 1);
   return { start: first.number, end: last.number };
+}
+
+/**
+ * The selection as a choice: its lines (their head where the selection's
+ * head is, so the control shows where the selection ends) and its text.
+ */
+function selectionChoice(doc: Text, selection: EditorSelection): LineChoice {
+  const range = selectionLines(doc, selection);
+  const { from, to, head: at } = selection.main;
+  const head = doc.lineAt(at).number;
+  const backward = head <= range.start && range.start !== range.end;
+  const quote = from < to ? doc.sliceString(from, Math.min(to, from + QUOTE_KEEP)) : "";
+  return {
+    ...(backward ? { anchor: range.end, head: range.start } : { anchor: range.start, head: range.end }),
+    ...(quote.trim() ? { quote } : {}),
+  };
+}
+
+/** A comment on `range`, with the selected text it was chosen from when there is some. */
+function startComment(state: EditorState, range: LineRange, quote: string | null) {
+  const options = state.facet(lineCommentOptions);
+  if (quote) options?.onLineRangeComment(range, undefined, quote);
+  else options?.onLineRangeComment(range);
 }
 
 /**
@@ -229,10 +280,11 @@ function selectionLines(state: EditorState): LineRange {
  */
 export function commentOnSelectedLines(view: EditorView): boolean {
   if (!lineCommentsAvailable(view)) return false;
-  const range = selectionLines(view.state);
-  view.dispatch({ effects: setLineChoice.of({ anchor: range.start, head: range.end }) });
+  const range = selectionLines(view.state.doc, view.state.selection);
+  const { quote } = selectionChoice(view.state.doc, view.state.selection);
+  view.dispatch({ effects: setLineChoice.of({ anchor: range.start, head: range.end, ...(quote ? { quote } : {}) }) });
   if (lineCommentsBlocked(view.state)) return false;
-  view.state.facet(lineCommentOptions)?.onLineRangeComment(range);
+  startComment(view.state, range, quote ?? null);
   return true;
 }
 
@@ -243,12 +295,7 @@ export function commentOnSelectedLines(view: EditorView): boolean {
  */
 export function chooseSelectedLines(view: EditorView): boolean {
   if (!lineCommentsAvailable(view)) return false;
-  const range = selectionLines(view.state);
-  const head = view.state.doc.lineAt(view.state.selection.main.head).number;
-  const backward = head <= range.start && range.start !== range.end;
-  view.dispatch({
-    effects: setLineChoice.of(backward ? { anchor: range.end, head: range.start } : { anchor: range.start, head: range.end }),
-  });
+  view.dispatch({ effects: setLineChoice.of(selectionChoice(view.state.doc, view.state.selection)) });
   const control = view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-open")
     ?? view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-add");
   control?.focus({ preventScroll: true });
@@ -474,8 +521,9 @@ function commentControl(
     row.append(slot);
   }
   const words = `Comment on ${lines}`;
+  // The selected text is read when the control is used: a selection grown within the same lines keeps this control.
   const add = controlButton("cm-lens-line-comment-add", blocked ? `${words}. ${blocked}` : words, ICON_ADD, () => {
-    if (!blocked) options()?.onLineRangeComment(range);
+    if (!blocked) startComment(view.state, range, chosenQuote(view.state));
   });
   if (blocked) {
     add.title = blocked;
@@ -627,6 +675,21 @@ ACTIVE = [
   }),
 ];
 
+/**
+ * Text the person selects (pointer or keys) chooses its lines; their typing
+ * or click collapsing it takes that choice away. A selection set by the
+ * program chooses nothing, and line-number choices are left as they are.
+ */
+const followSelection = EditorState.transactionExtender.of((tr) => {
+  if (!tr.selection || !isActive(tr.startState) || !(tr.startState.facet(lineCommentOptions)?.enabled() ?? false)) return null;
+  if (!tr.isUserEvent("select") && !tr.docChanged) return null;
+  if (tr.effects.some((effect) => effect.is(setLineChoice) || effect.is(setSelectedLines))) return null;
+  if (tr.selection.main.empty) {
+    return tr.startState.field(choiceField, false)?.selected ? { effects: setSelectedLines.of(null) } : null;
+  }
+  return { effects: setSelectedLines.of(selectionChoice(tr.newDoc, tr.selection)) };
+});
+
 /** On/off follows the host's offer: null turns every affordance off, data turns them on. */
 const followOffer = EditorState.transactionExtender.of((tr) => {
   for (const effect of tr.effects) {
@@ -643,6 +706,7 @@ export function lineCommentsFeature(options: LineCommentOptions): Extension {
     choiceField,
     threadsField,
     followOffer,
+    followSelection,
     affordances.of(options.enabled() ? ACTIVE : []),
   ];
 }

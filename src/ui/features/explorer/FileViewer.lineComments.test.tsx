@@ -73,6 +73,36 @@ beforeAll(() => {
 });
 afterEach(() => cleanup());
 
+describe("comments on selected text in a Markdown file's source view", () => {
+  // Earl, 2026-11-25: selecting text and commenting on exactly that selection works in the source view too.
+  it("selected text offers a comment on its own lines with the text as its words, one line or several", async () => {
+    const PATH = "/repo/docs/design.md";
+    const SAVED = ["## 10. Questions", "", "**Q1. After-receipt notes.**", "Question: keep both, or only the Gateway?", "- a. Only the Gateway."].join("\n");
+    const { host, onFocus } = hostFor(PATH, []);
+    const { container } = render(
+      <FileViewer {...baseProps} activePath={PATH} openPaths={[PATH]} file={fileOf(PATH, SAVED)} fileComments={host} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Switch to source view" }));
+    const view = await editorView(container);
+    const { doc } = view.state;
+    act(() => view.dispatch({
+      selection: { anchor: doc.line(4).from + 10, head: doc.line(4).from + 19 }, userEvent: "select.pointer",
+    }));
+    fireEvent.click(await waitFor(() => container.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!));
+    expect(onFocus.mock.lastCall![0]).toMatchObject({
+      kind: "place", path: PATH, exact: true, intent: "create", block: { start: 4, end: 4, kind: "block" },
+      placement: { startLine: 4, endLine: 4, block: "block", anchor: SAVED.split("\n")[3], quote: "keep both" },
+    });
+    act(() => view.dispatch({
+      selection: { anchor: doc.line(3).from + 2, head: doc.line(5).from + 6 }, userEvent: "select.pointer",
+    }));
+    fireEvent.click(container.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!);
+    expect(onFocus.mock.lastCall![0]).toMatchObject({
+      placement: { startLine: 3, endLine: 5, anchor: SAVED.split("\n").slice(2, 5).join("\n"), quote: doc.sliceString(doc.line(3).from + 2, doc.line(5).from + 6) },
+    });
+  });
+});
+
 describe("code line comments in the Files view", () => {
   const PATH = "/repo/app.ts";
   const SAVED = ["const a = 1;", "const b = 2;", "", "export { a, b };"].join("\n");

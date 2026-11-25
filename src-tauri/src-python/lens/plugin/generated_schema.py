@@ -34,7 +34,7 @@ REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "logo", "kernel", "interop", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
-CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
+CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker", "referenceKinds"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "header", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
@@ -48,6 +48,10 @@ PROJECT_INTEGRATION_PROJECT_TAB_LABEL_MAX_LENGTH = 32
 FLEET_LABEL_CONTROL = re.compile(r"[\u0000-\u001f\u007f-\u009f]")
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
 PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
+REFERENCE_KIND_FIELDS = frozenset(("id", "title", "grammar", "prefix", "surface"))
+REFERENCE_KIND_GRAMMARS = frozenset(("at-name", "hash-name", "prefixed-hex"))
+REFERENCE_KIND_ID_PATTERN = re.compile("^[a-z][a-z0-9-]{0,31}$")
+REFERENCE_KIND_PREFIX_PATTERN = re.compile("^[a-z]{1,8}_$")
 SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
 SETTING_RAIL_FIELDS = frozenset(("label", "icon", "group", "order"))
 BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
@@ -185,6 +189,33 @@ GATE_FIXES = {
     "fix": "Add the manifest-declared surface id to open"
   },
   "panePickerSurfaceUnknown": {
+    "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "referenceKindObject": {
+    "violation": "reference kind must be an object",
+    "fix": "Declare { id, title, grammar, surface }"
+  },
+  "referenceKindIdInvalid": {
+    "violation": "reference kind id must be a lowercase letter, then letters, digits or dashes (at most 32)",
+    "fix": "Use an id such as \"agent\""
+  },
+  "referenceKindDuplicate": {
+    "violation": "two reference kinds share an id or a grammar",
+    "fix": "Give each reference kind its own id and its own grammar"
+  },
+  "referenceKindTitleMissing": {
+    "violation": "missing title",
+    "fix": "Add a reference kind title"
+  },
+  "referenceKindGrammarInvalid": {
+    "violation": "grammar must be one of at-name, hash-name, prefixed-hex",
+    "fix": "Use a host grammar; a plugin declares no pattern of its own"
+  },
+  "referenceKindPrefixInvalid": {
+    "violation": "a prefixed-hex kind needs a prefix of 1 to 8 lowercase letters and an underscore; other grammars take none",
+    "fix": "Give prefixed-hex a prefix such as \"m_\", and no other grammar a prefix"
+  },
+  "referenceKindSurfaceUnknown": {
     "fix": "Reference a surface declared under contributes.surfaces"
   },
   "panePickerRegionInvalid": {
@@ -510,6 +541,14 @@ class PanePickerContribution(_Model):
     pane_context: dict | None = Field(default=None, alias="paneContext")
 
 
+class ReferenceKindContribution(_Model):
+    id: str
+    title: str
+    grammar: Literal["at-name", "hash-name", "prefixed-hex"]
+    prefix: str | None = None
+    surface: str
+
+
 class SettingsRailContribution(_Model):
     label: str
     icon: str | None = None
@@ -541,6 +580,9 @@ class Contributions(_Model):
     settings: list[SettingContribution] = Field(default_factory=list)
     pane_picker: list[PanePickerContribution] = Field(
         default_factory=list, alias="panePicker"
+    )
+    reference_kinds: list[ReferenceKindContribution] = Field(
+        default_factory=list, alias="referenceKinds"
     )
 
 
@@ -864,6 +906,47 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     folder,
                     f"{locus}.capabilities",
                     "panePickerCapabilitiesInvalid",
+                )
+
+        seen_reference_kind_ids: set[str] = set()
+        seen_reference_grammars: set[str] = set()
+        for index, kind in enumerate(contributes_record.get("referenceKinds", [])):
+            locus = f"lens-plugin.json#contributes.referenceKinds[{index}]"
+            kind_record = _record(kind)
+            if kind_record is None:
+                return _gate(folder, locus, "referenceKindObject")
+            extra = _extra_key(kind_record, REFERENCE_KIND_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            kind_id = kind_record.get("id")
+            if not isinstance(kind_id, str) or not REFERENCE_KIND_ID_PATTERN.fullmatch(kind_id):
+                return _gate(folder, f"{locus}.id", "referenceKindIdInvalid")
+            if not _string(kind_record.get("title")):
+                return _gate(folder, f"{locus}.title", "referenceKindTitleMissing")
+            grammar = kind_record.get("grammar")
+            if not isinstance(grammar, str) or grammar not in REFERENCE_KIND_GRAMMARS:
+                return _gate(folder, f"{locus}.grammar", "referenceKindGrammarInvalid")
+            prefixed = grammar == "prefixed-hex"
+            prefix = kind_record.get("prefix")
+            if (
+                (not isinstance(prefix, str) or not REFERENCE_KIND_PREFIX_PATTERN.fullmatch(prefix))
+                if prefixed
+                else "prefix" in kind_record
+            ):
+                return _gate(folder, f"{locus}.prefix", "referenceKindPrefixInvalid")
+            grammar_key = f"prefixed-hex:{prefix}" if prefixed else grammar
+            if kind_id in seen_reference_kind_ids or grammar_key in seen_reference_grammars:
+                return _gate(folder, locus, "referenceKindDuplicate")
+            seen_reference_kind_ids.add(kind_id)
+            seen_reference_grammars.add(grammar_key)
+            kind_surface = _string(kind_record.get("surface"))
+            if not kind_surface or kind_surface not in seen_surface_ids:
+                surface_text = kind_record.get("surface")
+                return _gate(
+                    folder,
+                    f"{locus}.surface",
+                    "referenceKindSurfaceUnknown",
+                    f'unknown surface "{surface_text if isinstance(surface_text, str) else ""}"',
                 )
 
         for index, rail in enumerate(contributes_record.get("rail", [])):

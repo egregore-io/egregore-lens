@@ -35,6 +35,7 @@ import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
+import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import {
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
@@ -220,6 +221,16 @@ function parseToolArgs(raw: string): unknown {
  * author metadata at all: a 1:1 lane repeating "faye AGENT claude · s_…"
  * on every turn is noise (Earl, 2026-07-05). Threads and synthetic DM
  * threads keep the byline, including the RAW harness for the avatar mark. */
+/** An agent session lane's input row draws what the harness's paste
+ * envelope holds (a Nexus batch, a pasted text), never the envelope: the
+ * live stream, the Gateway history and the PACT recording all carry the raw
+ * user-turn text and all pass through here. Display only. */
+function unwrapSessionInput(row: NexusConversationRow, mode: ConversationMode): NexusConversationRow {
+  if (mode !== "session" || !row.mine || row.evidence || row.tool) return row;
+  if (!hasPastedContentWrapper(row.body)) return row;
+  return { ...row, body: unwrapPastedContent(row.body) };
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
@@ -356,7 +367,8 @@ export function buildNexusChatContract(options: {
   // Saved evidence stays in the transcript's messages unchanged, but is drawn
   // as one collapsed line per run of consecutive evidence rows.
   let openRun: RecordingEvidenceRunMetadata | null = null;
-  for (const row of options.rows) {
+  for (const sourceRow of options.rows) {
+    const row = unwrapSessionInput(sourceRow, options.mode);
     if (row.evidence) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");

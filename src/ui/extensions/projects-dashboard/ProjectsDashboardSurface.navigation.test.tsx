@@ -482,6 +482,181 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
   });
 
+  // A decision reference (D-3 clicked in a chat or a document) opens this
+  // project's Decisions tab and lands on that decision (Earl 2026-11-25).
+  // Under StrictMode React runs mount effects twice (the tab reset runs again
+  // after the landing); found by hand in the review copy, opening the page from
+  // a channel landed on Overview.
+  it.each([["once", false], ["when mount effects run twice (StrictMode)", true]] as const)("a decision reference opens the Decisions tab and lands on that decision, %s", async (_label, strict) => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    decisionsReader.current = vi.fn();
+    const decision = {
+      id: "d1", ref: "D-3", project_id: "project-1", track_id: null, title: "Ship the rail fix?", context: "", area: "",
+      options: [{ key: "a", label: "Ship now", description: "" }], recommended_key: "a", recommendation: "", state: "open",
+      origin: "local_user", asked_by: { type: "user", id: "user", label: "User" }, answer: null, revision: 1,
+      created_at: 1, updated_at: 1, decided_at: null,
+    };
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", title: "Action Board", contract: "lens.project-action-board", version: 1, goToLabel: "Go to Action Board",
+        Render: () => React.createElement("div", null, "board"),
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        decisions: {
+          subscribe: () => () => undefined,
+          getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: [decision], openTotal: 1, readAt: 1 }),
+          refresh: vi.fn(),
+        },
+      },
+    });
+    const scrolled = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const params = { projectId: "project-1", tab: "decisions", decision: "d1", decisionRef: "D-3", landing: 1 };
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      const surface = (
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId: "project-1" },
+              session: { available: false },
+            },
+            params,
+          } as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params } as any}
+          updateParams={mockUpdateParams}
+        />
+      );
+      render(strict ? <React.StrictMode>{surface}</React.StrictMode> : surface);
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Decisions, 1 open" }).getAttribute("aria-selected")).toBe("true"));
+      const card = await screen.findByRole("article", { name: "D-3 Ship the rail fix?" });
+      await waitFor(() => expect(card.getAttribute("data-reference-landed")).toBe("true"));
+      expect(scrolled).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  // Reviewer hold R4: a decision the page could not find is dropped: after
+  // its tries, on a project switch and on leaving the Decisions tab; it never
+  // lands later on another project's decision of the same alias.
+  describe("an unresolved decision landing", () => {
+    const decisionRow = (id: string, ref: string, projectId: string) => ({
+      id, ref, project_id: projectId, track_id: null, title: `Question ${ref}?`, context: "", area: "",
+      options: [{ key: "a", label: "Yes", description: "" }], recommended_key: "a", recommendation: "", state: "open",
+      origin: "local_user", asked_by: { type: "user", id: "user", label: "User" }, answer: null, revision: 1,
+      created_at: 1, updated_at: 1, decided_at: null,
+    });
+    const list = { current: [] as ReturnType<typeof decisionRow>[] };
+    const listeners = new Set<() => void>();
+    const sleep = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+    const notify = () => act(() => { for (const listener of listeners) listener(); });
+    let scrolled = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+    let original: typeof Element.prototype.scrollIntoView;
+
+    beforeEach(() => {
+      mockGetProject.mockImplementation(async (id: string) => ({
+        project: { id, name: id, color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+        resources: [], runtime_links: [], sessions: [],
+      }));
+      decisionsReader.current = vi.fn();
+      listeners.clear();
+      projectIntegrations.push({
+        extension: { id: "lens.action-board" },
+        integration: {
+          id: "action-board", title: "Action Board", contract: "lens.project-action-board", version: 1, goToLabel: "Go to Action Board",
+          Render: () => React.createElement("div", null, "board"),
+          open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+          decisions: {
+            subscribe: (_owner: unknown, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+            getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: list.current, openTotal: list.current.length, readAt: 1 }),
+            refresh: vi.fn(),
+          },
+        },
+      });
+      scrolled = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+      original = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scrolled;
+    });
+    afterEach(() => {
+      Element.prototype.scrollIntoView = original;
+    });
+
+    const page = (projectId: string, params: Record<string, unknown>) => {
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      return (
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId },
+              session: { available: false },
+            },
+            params: { projectId, ...params },
+          } as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params: { projectId, ...params } } as any}
+          updateParams={mockUpdateParams}
+        />
+      );
+    };
+    const landing = (ref: string) => ({ tab: "decisions", decision: "x", decisionRef: ref, landing: 1 });
+    const decisionsTab = () => screen.getByRole("tab", { name: /^Decisions/ });
+
+    it("is dropped after its tries: the decision arriving later is not landed on", async () => {
+      list.current = [decisionRow("d3", "D-3", "project-1")];
+      render(page("project-1", landing("D-9")));
+      await waitFor(() => expect(decisionsTab().getAttribute("aria-selected")).toBe("true"));
+      await sleep(3500);
+      list.current = [decisionRow("d3", "D-3", "project-1"), decisionRow("d9", "D-9", "project-1")];
+      await notify();
+      const card = await screen.findByRole("article", { name: "D-9 Question D-9?" });
+      await sleep(400);
+      expect(card.getAttribute("data-reference-landed")).toBeNull();
+      expect(scrolled).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it("is dropped on a project switch: another project's decision of the same alias is not landed on", async () => {
+      list.current = [decisionRow("d3", "D-3", "project-1")];
+      const view = render(page("project-1", landing("D-4")));
+      await waitFor(() => expect(decisionsTab().getAttribute("aria-selected")).toBe("true"));
+      list.current = [decisionRow("p2-d4", "D-4", "project-2")];
+      view.rerender(page("project-2", {}));
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true"));
+      fireEvent.click(decisionsTab());
+      const card = await screen.findByRole("article", { name: "D-4 Question D-4?" });
+      await sleep(400);
+      expect(card.getAttribute("data-reference-landed")).toBeNull();
+      expect(scrolled).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it("is dropped on leaving the Decisions tab", async () => {
+      list.current = [decisionRow("d3", "D-3", "project-1")];
+      render(page("project-1", landing("D-9")));
+      await waitFor(() => expect(decisionsTab().getAttribute("aria-selected")).toBe("true"));
+      fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+      list.current = [decisionRow("d3", "D-3", "project-1"), decisionRow("d9", "D-9", "project-1")];
+      await notify();
+      fireEvent.click(decisionsTab());
+      const card = await screen.findByRole("article", { name: "D-9 Question D-9?" });
+      await sleep(400);
+      expect(card.getAttribute("data-reference-landed")).toBeNull();
+      expect(scrolled).not.toHaveBeenCalled();
+    }, 15_000);
+  });
+
   it("counts project comment threads, filters by state, and opens the selected discussion on its task", async () => {
     const { EMPTY_DRAFT } = await import("../action-board/actionBoardModel");
     const { ActionBoardProjectView } = await import("../action-board/ActionBoardSurface");

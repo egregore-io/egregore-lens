@@ -95,14 +95,31 @@ describe("A task open in the Overview panel", () => {
 
   it("wraps the open row's title and keeps a closed row's on one line", () => {
     expect(cssRule(".lens-project-action-title")).toMatch(/white-space:\s*nowrap/);
-    expect(cssRule('.lens-project-action-item[data-open="true"] > .lens-project-action-row .lens-project-action-title'))
-      .toMatch(/white-space:\s*normal/);
-    expect(cssRule('.lens-project-action-column-cards > article[data-selected="true"] .lens-board-kanban-card-title'))
-      .toMatch(/display:\s*block/);
+    expect(cssRule(".lens-board-triage-title")).toMatch(/white-space:\s*nowrap/);
+    const open = css.match(/\.lens-project-action-item\[data-open="true"\] > \.lens-project-action-row \.lens-project-action-title,\s*\.lens-board-triage-item\[data-open="true"\] > \.lens-board-triage-row > \.lens-board-triage-title\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(open).toMatch(/white-space:\s*normal/);
+    expect(open).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\[data-open="true"\] \.lens-board-kanban-card-title\s*\{[^}]*display:\s*block/);
   });
 
-  it("sets the description at the panel's row text size", () => {
-    expect(cssRule(".lens-project-action-panel .lens-board-detail-description")).toContain("font-size: var(--lens-text-sm)");
+  it("sets the description at the row's text size, as paragraphs, within a readable line", () => {
+    expect(cssRule(".lens-task-text")).toContain("font-size: var(--lens-text-sm)");
+    expect(cssRule(".lens-task-text")).toMatch(/white-space:\s*normal/);
+    expect(cssRule(".lens-task-open:not([data-editing]) > .u-stack > .lens-board-detail-body > *")).toMatch(/max-inline-size:/);
+  });
+
+  it("keeps the card inside its panel: every part can shrink and long words break", () => {
+    expect(cssRule(".lens-task-open")).toMatch(/min-width:\s*0/);
+    expect(cssRule(".lens-project-action-expand")).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\)/);
+    expect(cssRule(".lens-task-chip-name")).toMatch(/text-overflow:\s*ellipsis/);
+    expect(cssRule(".lens-task-meta")).toMatch(/flex-wrap:\s*wrap/);
+    expect(cssRule(".lens-task-text")).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(cssRule(".lens-task-subtask-title")).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it("keeps the empty discussion to one row", () => {
+    expect(cssRule(".lens-task-open .lens-comments-input")).toMatch(/min-height:\s*2rem/);
+    expect(cssRule(".lens-task-open .lens-comments-composer")).toMatch(/flex-flow:\s*row wrap/);
   });
 });
 

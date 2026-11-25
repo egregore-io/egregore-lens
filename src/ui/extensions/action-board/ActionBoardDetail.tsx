@@ -1,9 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
   CalendarDays,
-  Pencil,
   Link2,
   Trash2,
 } from "lucide-react";
@@ -41,7 +40,10 @@ import {
 import { columnsFor, type BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
-import { ActionStatusChip, CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
+import { CopyAlias, Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
+import {
+  TaskCriteria, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks, type TaskOwnerControl,
+} from "./ActionBoardTaskOpen";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -111,7 +113,7 @@ function threadCountText(count: number | null): string {
 }
 
 /** A row or card already supplies part of the detail header. */
-export type ActionDetailPlacement = "companion" | "page" | "overview-row" | "list-row" | "card";
+export type ActionDetailPlacement = "companion" | "page" | "overview-row" | "list-row" | "card" | "nested";
 
 const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: label, label }));
 
@@ -142,7 +144,30 @@ export function ActionDetail({
   selected,
   tracks = [],
   tracksUnavailable = false,
+  depth = 0,
+  path = [],
+  subtasks = [],
+  renderSubtask,
+  onOpenOwn = null,
+  onOpenTask,
+  changingOwner = false,
+  onAssign,
 }: {
+  /** How many open cards this one is inside (0: it stands under its own row, card or heading). */
+  depth?: number;
+  /** The tickets above this one, root first. Shown only when it stands on its own with no row above it. */
+  path?: readonly ActionItem[];
+  /** This ticket's own subtasks, in the order shown. */
+  subtasks?: readonly ActionItem[];
+  /** A subtask opened in place: the same card, one level in. */
+  renderSubtask?: (item: ActionItem) => ReactNode;
+  /** Open a ticket in a tab of its own, when the workbench has task tabs. */
+  onOpenOwn?: ((item: ActionItem) => void) | null;
+  /** Open a ticket of the path (a tab of its own, else this detail moves to it). */
+  onOpenTask?: (item: ActionItem) => void;
+  changingOwner?: boolean;
+  /** Give the task to a linked agent ("" for nobody). Absent: the owner is read-only. */
+  onAssign?: (id: string) => void;
   placement?: ActionDetailPlacement;
   initialThreadRef?: string;
   editing: boolean;
@@ -177,7 +202,8 @@ export function ActionDetail({
 }) {
   const inline = placement !== "companion";
   const showHeading = placement === "companion" || placement === "page";
-  const showHeader = placement !== "card" || !editing;
+  // Read: the meta line carries the status and Edit. Edit: this header names the form's status.
+  const showHeader = showHeading || (editing && placement !== "card");
   const [tab, setTab] = useState("Details");
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -196,6 +222,12 @@ export function ActionDetail({
   if (!selected) {
     return null;
   }
+  // The owner changes in place only where the board can name who to give it to: the project's linked agents.
+  const ownerNames = [...new Set((commentDelivery?.targets ?? []).map((target) => target.label).filter(Boolean))];
+  // An owned task can always be given to nobody, also with no other name to offer.
+  const ownerControl: TaskOwnerControl | null = onAssign && (ownerNames.length > 0 || Boolean(stored.assignee.id))
+    ? { candidates: ownerNames.filter((name) => name !== stored.assignee.id), busy: changingOwner, assign: onAssign }
+    : null;
   const waitingOn = waitingOnLabel(draft);
   const alias = selected.ref ?? null;
   const trackOptions = draft.egregoreProjectId
@@ -213,7 +245,13 @@ export function ActionDetail({
   };
 
   return (
-    <aside ref={detailRef} className={cn("lens-board-detail-aside", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}>
+    <aside
+      ref={detailRef}
+      className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
+      data-placement={placement}
+      data-depth={depth}
+      data-editing={editing || undefined}
+    >
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
@@ -237,26 +275,7 @@ export function ActionDetail({
               </h2>
             )}
             {placement !== "card" && editing && <Pill tone={statusTone(draft.status, draft.egregoreProjectId)}>{statusLabel(draft.status, draft)}</Pill>}
-            {placement !== "card" && !editing && (
-              <ActionStatusChip status={stored.status} scope={stored.egregoreProjectId} target={selected?.id ?? ""} disabled={changingStatus || pendingSave} onChange={onStatusChange} />
-            )}
-            {showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
-            {!editing && (
-              <IconButton
-                className="lens-board-detail-edit"
-                title="Edit"
-                aria-label="Edit"
-                size="icon-xs"
-                variant="ghost"
-                disabled={changingStatus}
-                onClick={() => {
-                  setTab("Details");
-                  onEdit();
-                }}
-              >
-                <Pencil className="lens-board-rail-heading-glyph" />
-              </IconButton>
-            )}
+            {editing && showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
           </div>
         </div>
         <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
@@ -658,9 +677,31 @@ export function ActionDetail({
                 )}
               </section>
             </>
-          ) : stored.description ? (
-            <p className="lens-board-detail-description">{stored.description}</p>
-          ) : null}
+          ) : (
+            <>
+              {depth === 0 && showHeading ? <TaskPath path={path} onOpen={(item) => onOpenTask?.(item)} /> : null}
+              <TaskMetaLine
+                item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
+                status={stored.status}
+                busy={changingStatus || pendingSave}
+                editBusy={changingStatus}
+                showStatus={placement !== "card"}
+                dirty={dirty}
+                owner={ownerControl}
+                onStatusChange={onStatusChange}
+                onOpenOwn={depth > 0 && onOpenOwn && selected.ref ? () => onOpenOwn(selected) : null}
+                onEdit={() => {
+                  setTab("Details");
+                  onEdit();
+                }}
+              />
+              <TaskDescription text={stored.description} />
+              <TaskCriteria text={stored.acceptance_criteria} />
+              {renderSubtask ? (
+                <TaskSubtasks story={selected} subtasks={subtasks} depth={depth} renderOpen={renderSubtask} onOpenOwn={onOpenOwn} />
+              ) : null}
+            </>
+          )}
           <div hidden={editing}>
             <CommentThreads
               initialThreadRef={initialThreadRef}

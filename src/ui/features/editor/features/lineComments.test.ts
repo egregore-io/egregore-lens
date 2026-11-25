@@ -8,6 +8,7 @@ import {
   lineCommentsAvailable,
   lineCommentsBlocked,
   chosenLines,
+  chosenQuote,
   lineCommentsFeature,
   lineRangeOf,
   lineThreadsNow,
@@ -161,11 +162,48 @@ describe("the comment control and thread marks", () => {
     const { doc } = view.state;
     view.dispatch({ selection: { anchor: doc.line(3).from + 2, head: doc.line(5).from } });
     expect(commentOnSelectedLines(view)).toBe(true);
-    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 3, end: 4 });
+    expect(onLineRangeComment).toHaveBeenCalledWith({ start: 3, end: 4 }, undefined, "ne 3\nline 4\n");
     expect(chosenLines(view.state)).toEqual({ start: 3, end: 4 });
     view.dispatch({ selection: { anchor: doc.line(6).from + 1 } });
     commentOnSelectedLines(view);
     expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 6, end: 6 });
+  });
+
+  // Earl, 2026-11-25: selecting text and commenting on exactly that selection works in the source view too.
+  it("selected text offers a comment on its lines at once, carrying the text, and a click in the text takes it away", () => {
+    const { view, onLineRangeComment } = mount();
+    const { doc } = view.state;
+    view.dispatch({ selection: { anchor: doc.line(2).from + 5, head: doc.line(4).from + 4 }, userEvent: "select.pointer" });
+    expect(chosenLines(view.state)).toEqual({ start: 2, end: 4 });
+    expect(chosenQuote(view.state)).toBe("2\nline 3\nline");
+    const add = view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!;
+    expect(add.getAttribute("aria-label")).toBe("Comment on lines 2 to 4");
+    expect(view.dom.querySelector<HTMLElement>(".cm-lens-line-comment-tip")!.dataset.line).toBe("4");
+    add.click();
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 2, end: 4 }, undefined, "2\nline 3\nline");
+    // A selection on one line is that line.
+    view.dispatch({ selection: { anchor: doc.line(7).from, head: doc.line(7).from + 4 }, userEvent: "select" });
+    expect([chosenLines(view.state), chosenQuote(view.state)]).toEqual([{ start: 7, end: 7 }, "line"]);
+    // Collapsed by a click: the selection's choice goes with it.
+    view.dispatch({ selection: { anchor: doc.line(9).from }, userEvent: "select.pointer" });
+    expect(chosenLines(view.state)).toBeNull();
+    expect(view.dom.querySelector(".cm-lens-line-comment-add")).toBeNull();
+  });
+
+  it("a choice made on the line numbers stays when the text selection changes, and carries no text", () => {
+    const { view, onLineRangeComment } = mount();
+    numberCell(view, 5).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    view.dispatch({ selection: { anchor: view.state.doc.line(8).from }, userEvent: "select.pointer" });
+    expect([chosenLines(view.state), chosenQuote(view.state)]).toEqual([{ start: 5, end: 5 }, null]);
+    view.dom.querySelector<HTMLButtonElement>(".cm-lens-line-comment-add")!.click();
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 5, end: 5 });
+  });
+
+  it("a selection made by the program (not the person) chooses nothing", () => {
+    const { view } = mount();
+    view.dispatch({ selection: { anchor: 0, head: 12 } });
+    expect(chosenLines(view.state)).toBeNull();
   });
 
   it("a chosen line stays on its text when a whole line is inserted at its start", () => {
@@ -313,7 +351,8 @@ describe("keyboard and assistive technology", () => {
     open.click();
     expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 }, ["TH-1"]);
     add.click();
-    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 });
+    // With the selected text the lines were chosen from.
+    expect(onLineRangeComment).toHaveBeenLastCalledWith({ start: 3, end: 4 }, undefined, "line 3\nl");
     add.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(chosenLines(view.state)).toBeNull();
     expect(document.activeElement).toBe(view.contentDOM);

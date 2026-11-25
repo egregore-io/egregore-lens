@@ -230,6 +230,15 @@ export function ProjectsDashboardSurface({
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
   const [overviewEditing, setOverviewEditing] = useState(false);
+  // A decision landing in progress (a D-n clicked elsewhere, see below): its
+  // alias until the card is reached or the landing is dropped. Dropped after
+  // its tries, on leaving the Decisions tab, and (cleared) on a project switch.
+  const [landingRef, setLandingRef] = useState<{ ref: string; projectId: string } | null>(null);
+  const handledLanding = useRef<{ key: string; done: boolean } | null>(null);
+  const dropLanding = useCallback(() => {
+    setLandingRef(null);
+    if (handledLanding.current) handledLanding.current.done = true;
+  }, []);
   const integrationTabs = useMemo(
     () => projectIntegrationTabs(projectIntegrations),
     [projectIntegrations],
@@ -253,12 +262,14 @@ export function ProjectsDashboardSurface({
     setBoardTarget(null);
     setDashboardTabState({ visit: projectGeneration, tab });
     if (tab !== "overview") setOverviewEditing(false);
-  }, [projectGeneration]);
+    if (tab !== "decisions") dropLanding();
+  }, [dropLanding, projectGeneration]);
   const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
     setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
     setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
     setOverviewEditing(false);
-  }, [projectGeneration]);
+    dropLanding();
+  }, [dropLanding, projectGeneration]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
     setProjectDetail,
@@ -281,7 +292,64 @@ export function ProjectsDashboardSurface({
     setOverviewEditing(false);
     setSelectedActionId(null);
     setBoardTarget(null);
+    // Another project's alias is never searched for here; a landing for THIS
+    // visit (not finished yet) is applied again by the landing effect below.
+    setLandingRef(null);
   }, [projectGeneration]);
+
+  // A decision reference (D-n clicked in a chat or a document) opens this
+  // project's Decisions tab and lands on that decision, once per click.
+  const landingDecision =
+    surfaceParams.tab === "decisions" && typeof surfaceParams.decisionRef === "string"
+      ? surfaceParams.decisionRef
+      : null;
+  const landingKey =
+    landingDecision && surfaceParams.projectId === projectId
+      ? `${landingDecision}#${String(surfaceParams.landing ?? "")}`
+      : null;
+  // Once per click. Until the landing is finished (its card reached, or given
+  // up on), a re-run of the tab reset (a new project visit, or React running
+  // effects twice on mount) is followed by the landing again; once finished it
+  // never applies again.
+  const decisionsPanelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!landingKey) return;
+    const handled = handledLanding.current;
+    if (handled && handled.key === landingKey && handled.done) return;
+    handledLanding.current = { key: landingKey, done: false };
+    setBoardTarget(null);
+    setOverviewEditing(false);
+    setDashboardTabState({ visit: projectGeneration, tab: "decisions" });
+    if (landingDecision) setLandingRef({ ref: landingDecision, projectId });
+  }, [landingDecision, landingKey, projectGeneration, projectId]);
+  useEffect(() => {
+    // Only this project's landing: a switch commits the new project's cards before
+    // the reset clears the old landing, so the project is checked here too.
+    if (!landingRef || landingRef.projectId !== projectId || effectiveDashboardTab !== "decisions") return;
+    // The card is drawn after this commit: look for it a few times (bounded).
+    let tries = 0;
+    let timer = 0;
+    const land = () => {
+      const card = [...(decisionsPanelRef.current?.querySelectorAll<HTMLElement>(".lens-projects-decision-ref") ?? [])]
+        .find((node) => node.textContent?.trim() === landingRef.ref)
+        ?.closest<HTMLElement>("article");
+      if (!card) {
+        tries += 1;
+        if (tries < 30) timer = window.setTimeout(land, 100);
+        else dropLanding();
+        return;
+      }
+      setLandingRef(null);
+      if (handledLanding.current) handledLanding.current.done = true;
+      card.scrollIntoView({ block: "center" });
+      card.dataset.referenceLanded = "true";
+      window.setTimeout(() => {
+        delete card.dataset.referenceLanded;
+      }, 2400);
+    };
+    land();
+    return () => window.clearTimeout(timer);
+  }, [dropLanding, effectiveDashboardTab, landingRef, openDecisions, projectId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -742,7 +810,7 @@ export function ProjectsDashboardSurface({
                 onOpen={openActionBoardTab}
               />
             ) : effectiveDashboardTab === "decisions" ? (
-              <div className="lens-projects-project-decisions">
+              <div className="lens-projects-project-decisions" ref={decisionsPanelRef}>
                 <ProjectNeedsYouPanel
                   key={scope.projectId}
                   decisions={openDecisions}

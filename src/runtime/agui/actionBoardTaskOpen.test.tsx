@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+// One open-task card on every surface that opens a task (the Overview's
+// Action Board panel, the project tab's List rows and Board cards, the
+// detail companion): the meta line, the description, acceptance criteria and
+// subtasks when present, then the discussion. A subtask is a full card: it
+// opens in place with the same component, and its own subtasks open in turn.
+// Store, decoder and bridge are real; the fake backend is behind lensElectron.
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { useMemo, useState, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
+import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
+import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
+import { globalActionBoardSelection, resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
+import { ActionBoardDetailSurface, ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { installLensRuntime } from "../LensRuntimeProvider";
+import { createTestRuntime } from "../implementations/testRuntime";
+import * as domain from "../implementations/tauriDomains";
+import type { PersistedActionItem } from "../implementations/tauriDomains";
+import { createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime } from "./__tests__/fakeActionItemsBackend";
+
+const openTask = vi.fn();
+let taskTabs = false;
+
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
+  useLayoutMax: () => ({ setSlotOpen: vi.fn() }),
+  useOpenExtensionSurface: () => vi.fn(),
+  useOpenTaskTabOptional: () => (taskTabs ? openTask : null),
+  getMessages: async () => [],
+}));
+
+const backend = createFakeActionItemsBackend();
+const PANEL_VIEW = "lens:extension:action-board:overview-panel:view:v1";
+const TITLE = "Hooks redesign: write events down first; observers read from the record, and nothing an observer does can hold up a send";
+
+function Bridge({ children }: { children?: ReactNode }) {
+  useGlobalAguiBridge();
+  return <>{children}</>;
+}
+
+function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedActionItem {
+  return { ...EMPTY_DRAFT, id, title: id, project: "Project One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, ...patch, metadata: {} } as PersistedActionItem;
+}
+
+function Panel() {
+  const contract = useMemo(() => createActionBoardProjectIntegration(), []);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  return (
+    <ProjectIntegrationBento
+      state={{ status: "ready", pluginId: "lens.action-board", version: "1", contract }}
+      expanded projectId="p1" runtimeLinks={[]} selectedId={selectedId} onSelect={setSelectedId}
+      onToggle={() => undefined} onNavigate={vi.fn()} onGoTo={vi.fn()}
+    />
+  );
+}
+
+async function flush() {
+  await act(async () => {
+    for (let round = 0; round < 3; round += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+/** The open card of `title` (the outermost one when cards are nested). */
+const card = (root: HTMLElement) => root.querySelector<HTMLElement>(".lens-task-open")!;
+
+beforeEach(() => {
+  backend.reset();
+  window.localStorage.clear();
+  window.localStorage.setItem(PANEL_VIEW, "list");
+  resetProjectTabBoardScopesForTest();
+  backend.install();
+  openTask.mockClear();
+  taskTabs = false;
+  installLensRuntime(createTestRuntime({
+    actionItems: domainActionItemsRuntime(),
+    comments: domainCommentsRuntime(),
+    projects: { list: domain.listProjects } as unknown as ReturnType<typeof createTestRuntime>["projects"],
+  }));
+  backend.table.set("s", item("s", {
+    ref: "T-1", title: TITLE, updatedAt: 9, priority: "high", labels: ["type:feature"], assignee: { type: "user", id: "neon" },
+    description: "Hard rule: Nexus is a broker.\nDesign: specs/design.md", acceptance_criteria: "- [x] Writes first\n- [ ] Never stalls",
+  }));
+  backend.table.set("c1", item("c1", { ref: "T-2", title: "Child one", parent_id: "s", status: "in_progress", labels: ["type:bug"] }));
+  backend.table.set("c2", item("c2", { ref: "T-3", title: "Child done", parent_id: "s", status: "done" }));
+  backend.table.set("g1", item("g1", { ref: "T-4", title: "Grandchild", parent_id: "c1" }));
+  backend.table.set("h1", item("h1", { ref: "T-5", title: "Great grandchild", parent_id: "g1" }));
+  backend.table.set("i1", item("i1", { ref: "T-6", title: "Fourth level", parent_id: "h1" }));
+  backend.table.set("bare", item("bare", { ref: "T-7", title: "Only a title", updatedAt: 5 }));
+});
+
+afterEach(async () => {
+  cleanup();
+  await flush();
+  delete window.lensElectron;
+  vi.restoreAllMocks();
+});
+
+async function openInPanel(title: string) {
+  render(<Bridge><Panel /></Bridge>);
+  fireEvent.click(await screen.findByRole("button", { name: `Open ${title}` }));
+  await flush();
+  return screen.getByRole("region", { name: title });
+}
+
+describe("the open task card", () => {
+  it("shows the whole title in its row and one meta line: status, type, priority, owner, age and Edit", async () => {
+    const region = await openInPanel(TITLE);
+    const row = region.closest(".lens-project-action-item")!;
+    expect(row.getAttribute("data-open")).toBe("true");
+    expect(row.querySelector(".lens-project-action-title")!.textContent).toBe(TITLE);
+    const meta = within(within(region).getAllByRole("group", { name: "Task details" })[0]);
+    expect(meta.getByRole("button", { name: "Change status: Todo" })).toBeTruthy();
+    expect(meta.getByTitle("Type: Feature").textContent).toContain("Feature");
+    expect(meta.getByTitle("High priority")).toBeTruthy();
+    expect(meta.getByTitle("Owner: neon").textContent).toContain("neon");
+    expect(meta.getByTitle(/^Updated /)).toBeTruthy();
+    expect(meta.getByRole("button", { name: "Edit" })).toBeTruthy();
+  });
+
+  it("sets the description as paragraphs, one per authored line, and the criteria as a checklist", async () => {
+    const region = await openInPanel(TITLE);
+    const text = card(region).querySelector(".lens-board-detail-description")!;
+    expect([...text.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Hard rule: Nexus is a broker.", "Design: specs/design.md"]);
+    const criteria = within(region).getByRole("list", { name: "Acceptance criteria" });
+    const lines = within(criteria).getAllByRole("listitem");
+    expect(lines.map((line) => line.textContent)).toEqual(["Writes first", "Never stalls"]);
+    expect(lines.map((line) => line.getAttribute("data-done"))).toEqual(["true", "false"]);
+  });
+
+  it("shows nothing but the meta line and the discussion for a task with only a title", async () => {
+    const region = await openInPanel("Only a title");
+    expect(within(region).getByRole("group", { name: "Task details" })).toBeTruthy();
+    expect(card(region).querySelector(".lens-board-detail-description")).toBeNull();
+    expect(within(region).queryByRole("list", { name: "Acceptance criteria" })).toBeNull();
+    expect(within(region).queryByRole("list", { name: /^Subtasks/ })).toBeNull();
+    expect(within(region).getByRole("region", { name: "Task comments" })).toBeTruthy();
+  });
+
+  it("lists the subtasks with status, number and progress, finished ones folded, before the discussion", async () => {
+    const region = await openInPanel(TITLE);
+    const list = within(region).getByRole("list", { name: "Subtasks of T-1" });
+    expect(within(list).getAllByRole("listitem").map((line) => line.textContent)).toEqual(["T-2Child one"]);
+    const bar = within(region).getByRole("progressbar", { name: "Subtasks of T-1 done" });
+    expect([bar.getAttribute("aria-valuenow"), bar.getAttribute("aria-valuemax")]).toEqual(["1", "2"]);
+    expect(bar.parentElement!.textContent).toBe("Subtasks1/2");
+    fireEvent.click(within(region).getByRole("button", { name: "Show 1 finished subtask" }));
+    expect(within(list).getAllByRole("listitem").map((line) => line.textContent)).toEqual(["T-2Child one", "T-3Child done"]);
+    const comments = within(region).getByRole("region", { name: "Task comments" });
+    expect(list.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows six subtasks, then the rest on request", async () => {
+    for (let n = 0; n < 8; n += 1) backend.table.set(`m${n}`, item(`m${n}`, { ref: `T-${20 + n}`, title: `More ${n}`, parent_id: "bare" }));
+    const region = await openInPanel("Only a title");
+    const list = within(region).getByRole("list", { name: "Subtasks of T-7" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(6);
+    fireEvent.click(within(region).getByRole("button", { name: "Show 2 more subtasks" }));
+    expect(within(list).getAllByRole("listitem")).toHaveLength(8);
+  });
+
+  it("opens a subtask in place as a full card, and its subtasks in turn, to any depth", async () => {
+    const region = await openInPanel(TITLE);
+    fireEvent.click(within(region).getByRole("button", { name: "Open Child one" }));
+    await flush();
+    const child = region.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    expect(within(child).getByRole("button", { name: "Change status: In Progress" })).toBeTruthy();
+    expect(within(child).getByTitle("Type: Bug")).toBeTruthy();
+    expect(within(child).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(within(child).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    fireEvent.click(within(child).getByRole("button", { name: "Open Grandchild" }));
+    await flush();
+    const grandchild = child.querySelector<HTMLElement>('.lens-task-open[data-depth="2"]')!;
+    fireEvent.click(within(grandchild).getByRole("button", { name: "Open Great grandchild" }));
+    await flush();
+    const great = grandchild.querySelector<HTMLElement>('.lens-task-open[data-depth="3"]')!;
+    expect(within(great).getByRole("button", { name: "Open Fourth level" })).toBeTruthy();
+    // Closing a level closes what is inside it.
+    fireEvent.click(within(child).getByRole("button", { name: "Close Grandchild" }));
+    expect(region.querySelector('.lens-task-open[data-depth="2"]')).toBeNull();
+  });
+
+  it("past the nesting cap, opens the subtask on its own, where its path is the first line", async () => {
+    taskTabs = true;
+    const region = await openInPanel(TITLE);
+    fireEvent.click(within(region).getByRole("button", { name: "Open Child one" }));
+    await flush();
+    fireEvent.click(within(region).getByRole("button", { name: "Open Grandchild" }));
+    await flush();
+    fireEvent.click(within(region).getByRole("button", { name: "Open Great grandchild" }));
+    expect(openTask).toHaveBeenCalledWith("T-5");
+    expect(region.querySelector('.lens-task-open[data-depth="3"]')).toBeNull();
+    cleanup();
+    // On its own (the detail companion): the path back to the root, each step openable.
+    globalActionBoardSelection.write("h1");
+    render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+    await flush();
+    const path = within(screen.getByRole("navigation", { name: "Parent tasks" }));
+    expect(path.getAllByRole("button").map((step) => step.textContent)).toEqual([`T-1${TITLE}`, "T-2Child one", "T-4Grandchild"]);
+    fireEvent.click(path.getByRole("button", { name: "Open T-4 Grandchild" }));
+    expect(openTask).toHaveBeenLastCalledWith("T-4");
+  });
+});
+
+describe("changing the owner in place", () => {
+  const companion = () => render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+
+  it("offers No owner even when there is nobody else to give the task to", async () => {
+    globalActionBoardSelection.write("s");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: neon" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "No owner" }));
+    await flush();
+    expect(backend.table.get("s")!.assignee.id).toBe("");
+    expect(screen.getByTitle("No owner")).toBeTruthy();
+  });
+
+  it("does not stay disabled on the next task when the task changes while a change is in flight", async () => {
+    backend.table.set("other", item("other", { ref: "T-8", title: "Other owned", assignee: { type: "user", id: "peeta" } }));
+    globalActionBoardSelection.write("s");
+    companion();
+    await flush();
+    // The owner change is sent and never answered while the task changes.
+    const invoke = window.lensElectron!.invoke;
+    const sent: Array<() => void> = [];
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
+      if (command !== "projects.action_item_update") return invoke(command, args);
+      return new Promise((resolve) => sent.push(() => resolve(invoke(command, args))));
+    }) as typeof invoke;
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change owner: neon" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "No owner" }));
+    await flush();
+    expect(sent).toHaveLength(1);
+    act(() => globalActionBoardSelection.write("other"));
+    await flush();
+    expect((screen.getByRole("button", { name: "Change owner: peeta" }) as HTMLButtonElement).disabled).toBe(false);
+    window.lensElectron!.invoke = invoke;
+    await act(async () => { for (const answer of sent) answer(); });
+    await flush();
+  });
+});
+
+describe("the same card on every surface", () => {
+  const expectCard = (root: HTMLElement) => {
+    const open = card(root);
+    expect(open).toBeTruthy();
+    expect(within(open).getAllByRole("group", { name: "Task details" }).length).toBeGreaterThan(0);
+    expect(within(open).getByRole("list", { name: "Subtasks of T-1" })).toBeTruthy();
+    expect(within(open).getByRole("list", { name: "Acceptance criteria" })).toBeTruthy();
+  };
+
+  it.each(["list", "kanban"] as const)("the Overview panel (%s)", async (view) => {
+    window.localStorage.setItem(PANEL_VIEW, view);
+    expectCard(await openInPanel(TITLE));
+  });
+
+  it.each(["list", "kanban"] as const)("the project tab (%s)", async (view) => {
+    render(<Bridge><ActionBoardProjectView projectId="p1" projectName="Project One" /></Bridge>);
+    await flush();
+    if (view === "kanban") fireEvent.click(screen.getByRole("button", { name: /Board/ }));
+    fireEvent.click(await screen.findByRole("button", { name: `Open ${TITLE}` }));
+    await flush();
+    expectCard(document.body);
+    const owner = card(document.body).closest(view === "kanban" ? "article" : ".lens-board-triage-item")!;
+    expect(owner.getAttribute("data-open")).toBe("true");
+  });
+
+  it("the detail companion, which carries the title itself", async () => {
+    globalActionBoardSelection.write("s");
+    render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close: vi.fn() } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+    await flush();
+    expectCard(document.body);
+    expect(screen.getByRole("heading", { name: TITLE })).toBeTruthy();
+  });
+});

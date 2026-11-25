@@ -27,6 +27,7 @@ import {
   getMessages,
   listProjects,
   useLayoutMax,
+  useOpenTaskTabOptional,
   type ProjectMeta,
   type RestoredMessage,
 } from "@/ui/extensions/host";
@@ -38,6 +39,8 @@ import {
   filterTitle,
   getActionBoardRouteState,
   normalizeActionItem,
+  taskChildren,
+  taskPath,
   parseActionText,
   projectTracks,
   type ActionFilter,
@@ -108,6 +111,8 @@ const backendText = (error: unknown) => backendRefusalText(error);
 
 /** The tab to show: a track that no longer exists falls back to All tasks. */
 /** A control's intent as it opens now: this visit, the ticket's project and the ticket. */
+const NOOP = () => undefined;
+
 function openedIntentFor(item: Pick<ActionItem, "id" | "egregoreProjectId">): BoardIntent {
   return captureBoardIntent(item.egregoreProjectId || "", item.id);
 }
@@ -964,13 +969,45 @@ export function ActionBoardDetailPanel({ selection, onClose, placement }: Detail
   );
 }
 
+/**
+ * The selection a card opened inside another card reads: always its own
+ * ticket. It is never the board's selection (the outer card stays the open
+ * task), so a write is ignored and a clear only folds it (its `onClose`).
+ * One per ticket, so its unsaved draft is kept while it is folded.
+ */
+const nestedSelections = new Map<string, ActionBoardSelection>();
+
+function nestedSelection(taskId: string): ActionBoardSelection {
+  let pinned = nestedSelections.get(taskId);
+  if (!pinned) {
+    pinned = Object.freeze({
+      read: () => taskId,
+      write: () => undefined,
+      clear: () => undefined,
+      subscribe: () => () => undefined,
+    });
+    nestedSelections.set(taskId, pinned);
+  }
+  return pinned;
+}
+
+const NO_ANCESTORS: ReadonlySet<string> = new Set();
+
 function ActionBoardItemDetail({
-  placement = "companion", selection, selected, selectedId, initialThreadRef, onClose,
+  placement = "companion", selection, selected, selectedId, initialThreadRef, onClose, depth = 0, ancestors = NO_ANCESTORS,
 }: DetailPanelProps & {
   selected: ActionItem | null;
   selectedId: string | null;
   initialThreadRef?: string;
+  /** How many open cards this one is inside. */
+  depth?: number;
+  /** The tickets open above this one: never drawn again below it (a stored cycle cannot loop). */
+  ancestors?: ReadonlySet<string>;
 }) {
+  // The whole board: this ticket's subtasks and parents are read from it.
+  const [items] = usePersistentActionItems();
+  const openTaskTab = useOpenTaskTabOptional();
+  const [changingOwner, setChangingOwner] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
   const editRevision = useRef(0);
@@ -1000,6 +1037,8 @@ function ActionBoardItemDetail({
   useEffect(() => {
     setEditingId(null);
     setChangingStatus(false);
+    // An owner change still in flight belongs to the task it was made on.
+    setChangingOwner(false);
     setSaveError(null);
     setDeleteState({ phase: "idle", error: null });
     editOpened.current = null;
@@ -1155,10 +1194,64 @@ function ActionBoardItemDetail({
     );
   }, [deleteState, finishDelete, selection]);
 
+  // The owner changes through the board's own item update, as the status does.
+  const assign = (id: string) => {
+    if (!selected || changingOwner || id === editor.base.assignee.id) return;
+    const opened = openedIntentFor(selected);
+    const visit = visitRef.current;
+    const itemId = selected.id;
+    const inVisit = () => visitRef.current === visit && selection.read() === itemId;
+    setSaveError(null);
+    setChangingOwner(true);
+    dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, { assignee: { type: "user", id } }, gestureVisit(opened)), {
+      currentScope: () => cachedItemScope(itemId),
+    }).then(
+      (result) => {
+        const saved = normalizeActionItem(result);
+        if (saved) session.update((current) => reconcileDraftEditor(current, saved));
+      },
+      (error: unknown) => {
+        if (!boardIntentCurrent(opened) || (error instanceof BoardGestureRefused && error.silent)) return;
+        if (inVisit()) setSaveError("Not saved: " + backendText(error));
+      },
+    ).finally(() => {
+      if (inVisit()) setChangingOwner(false);
+    });
+  };
+
+  const below = useMemo(() => new Set([...ancestors, ...(selectedId ? [selectedId] : [])]), [ancestors, selectedId]);
+  const subtasks = useMemo(
+    () => (selectedId ? taskChildren(items, selectedId, ancestors) : []),
+    [ancestors, items, selectedId],
+  );
+  const path = useMemo(() => (selected && depth === 0 ? taskPath(items, selected) : []), [depth, items, selected]);
+
   return (
     <ActionDetail
       initialThreadRef={initialThreadRef}
       placement={placement}
+      depth={depth}
+      path={path}
+      subtasks={subtasks}
+      renderSubtask={(item) => (
+        <ActionBoardItemDetail
+          key={item.id}
+          placement="nested"
+          selection={nestedSelection(item.id)}
+          selected={item}
+          selectedId={item.id}
+          depth={depth + 1}
+          ancestors={below}
+          onClose={NOOP}
+        />
+      )}
+      onOpenOwn={openTaskTab ? (item) => { if (item.ref) openTaskTab(item.ref); } : null}
+      onOpenTask={(item) => {
+        if (openTaskTab && item.ref) openTaskTab(item.ref);
+        else selection.write(item.id);
+      }}
+      changingOwner={changingOwner}
+      onAssign={assign}
       editing={editing}
       pendingSave={editor.saves.length > 0}
       changingStatus={changingStatus}

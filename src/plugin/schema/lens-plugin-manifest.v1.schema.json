@@ -228,7 +228,25 @@
           "type": "array",
           "items": { "$ref": "#/$defs/panePicker" },
           "default": []
+        },
+        "referenceKinds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/referenceKind" },
+          "default": []
         }
+      }
+    },
+    "referenceKind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "grammar", "surface"],
+      "description": "A kind of reference this plugin resolves in text it does not own (chat, documents). Presentation only: tokens are found by a host grammar, resolved by the plugin per surface scope, and open only the named surface of this plugin.",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "title": { "type": "string", "minLength": 1 },
+        "grammar": { "type": "string", "enum": ["at-name", "hash-name", "prefixed-hex"] },
+        "prefix": { "type": "string", "pattern": "^[a-z]{1,8}_$" },
+        "surface": { "type": "string", "minLength": 1 }
       }
     },
     "panePickerRegion": { "type": "string", "enum": ["main", "right", "floating"] },

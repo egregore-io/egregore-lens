@@ -6,6 +6,7 @@ import { NexusStore } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
+import { RailUnreadTracker } from "./railUnread";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -268,6 +269,8 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
+  /** Unread marks for the project rail's linked conversations (C35). */
+  readonly unread: RailUnreadTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -437,6 +440,10 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.unread = new RailUnreadTracker({
+      invoke: (command, args) => this.ctx.backend.invoke(command, args),
+      store: this.store,
+    });
     this.sessionStream = new NexusSessionStreamStore(
       (receipt) => this.acceptSessionModelReceipt(receipt),
       (laneKey, command) => {
@@ -506,6 +513,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.unread.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;
     this.submissionRecovery.dispose();
@@ -2345,8 +2353,8 @@ export class NexusUi {
         "Queue dismissal does not match the captured runtime session",
       );
     const selector = this.queueDismissalSelector(command);
-    // What the click acknowledged, captured with the row: an Unconfirmed row
-    // is dismissed as unconfirmed, so real evidence later shows again.
+    // What the row showed when clicked, recorded for diagnostics only: the
+    // dismissal is final whatever evidence arrives later.
     const evidence = UNCONFIRMED_DELIVERY.has(command.deliveryEvidence ?? "")
       ? "unconfirmed"
       : "other";
@@ -4105,7 +4113,7 @@ function makeClientMessageId(target: string): string {
     .slice(2, 10)}`;
 }
 
-/** Delivery evidence shown as Unconfirmed (a dismissal of such a row acknowledges just that). */
+/** Delivery evidence shown as Unconfirmed (recorded on a dismissal for diagnostics). */
 const UNCONFIRMED_DELIVERY: ReadonlySet<string> = new Set([
   "reconciling",
   "ack_pending_uncertain",

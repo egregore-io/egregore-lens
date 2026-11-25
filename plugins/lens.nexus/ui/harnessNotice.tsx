@@ -1,7 +1,7 @@
 // Harness notices in an agent session lane (background-task notifications
 // and agent messages, alone or in a system reminder) render as the SAME
 // D5 signal tile as bus messages: the shared SignalTileShell, collapsed by
-// default. A notice shares the shell, not broker provenance: an agent
+// default (an agent message's own text shows under its head). A notice shares the shell, not broker provenance: an agent
 // message's `from` is reported text (a plain monospace chip, no person
 // chip, no lane link, no side chat). The complete original row is kept
 // once, verbatim, in a `source` row.
@@ -168,18 +168,17 @@ function AgentTile({
       summary={
         <>
           {/* Both shrink in a narrow pane; the full id stays in the title. */}
-          <span className="u-min-w-0 u-truncate">agent message</span>
+          <span className="u-min-w-0 u-truncate">from subagent</span>
           {reported}
         </>
       }
+      // The report reads as a conversation row without opening the tile;
+      // the harness framing and the verbatim row stay behind the toggle.
+      preview={<AssistantMarkdown content={agent.body.trim()} layoutWidth={layoutWidth} />}
       body={() => (
         <dl className="lens-tool-envelope" data-variant="notice">
           <dt>reported</dt>
           <dd className="lens-tool-envelope-sent">{agent.attrs}</dd>
-          <dt>msg</dt>
-          <dd className="lens-tool-envelope-msg">
-            <AssistantMarkdown content={agent.body.trim()} layoutWidth={layoutWidth} />
-          </dd>
           <TrailingRows context={context} layoutWidth={layoutWidth} original={original} />
         </dl>
       )}

@@ -86,9 +86,10 @@ export type NexusQueueDismissal = {
   commandId: string;
   clientMessageId?: string;
   /**
-   * What the stored dismissal acknowledged: `unconfirmed` (the row showed
-   * Unconfirmed; it stops hiding once the command has real evidence) or
-   * `other`. Absent on a selector sent for lookup.
+   * What the row showed when it was dismissed: `unconfirmed` (it showed
+   * Unconfirmed) or `other`. Kept for diagnostics only: a dismissal is
+   * final whatever evidence arrives later. Absent on a selector sent for
+   * lookup.
    */
   evidence?: "unconfirmed" | "other";
 };
@@ -98,25 +99,6 @@ type QueueDismissalMarker = {
   persisted: boolean;
   evidence?: "unconfirmed" | "other";
 };
-
-const UNCONFIRMED_EVIDENCE: ReadonlySet<string> = new Set([
-  "reconciling",
-  "ack_pending_uncertain",
-  "terminal_uncertain",
-]);
-
-/**
- * A dismissal hides its row unless it acknowledged an UNCONFIRMED row that
- * now has real evidence (the daemon holds it, it completed, or it failed for
- * certain): then the real state shows, never the dismissal.
- */
-function dismissalHides(
-  marker: QueueDismissalMarker,
-  command: NexusQueueCommand | undefined,
-): boolean {
-  if (marker.evidence !== "unconfirmed" || !command) return true;
-  return UNCONFIRMED_EVIDENCE.has(command.deliveryEvidence ?? "");
-}
 
 export type NexusTurnObservation = {
   sessionId: string;
@@ -612,7 +594,9 @@ export class NexusSessionStreamStore {
     if (!dismissed) return false;
     const command = this.currentState(session).queueCommands.get(commandId);
     const direct = dismissed.get(commandId);
-    if (direct) return dismissalHides(direct, command);
+    // Final per viewer and command (Earl 2026-11-25: "if I dismiss them ...
+    // they should be dead on the ui"): no later evidence brings it back.
+    if (direct) return true;
     const clientMessageId = command?.clientMessageId;
     if (!command || !clientMessageId || !hasCurrentQueueCorrelation(command))
       return false;
@@ -623,7 +607,7 @@ export class NexusSessionStreamStore {
         true
           ? this.queueOrdering.get(session)?.commands.get(id)?.clientMessageId
           : undefined);
-      if (knownClientId === clientMessageId) return dismissalHides(marker, command);
+      if (knownClientId === clientMessageId) return true;
     }
     return false;
   }

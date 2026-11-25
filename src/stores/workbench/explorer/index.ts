@@ -4,7 +4,9 @@ export {
   useFileEditing,
   type FileEditBinding,
   type FileEditWriter,
+  type FileSaveOutcome,
   type OpenFileEdit,
+  type SavedFileEdit,
   type SaveFileEdit,
 } from "./useFileEditing";
 export {

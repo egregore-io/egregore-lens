@@ -28,6 +28,7 @@ import type {
 } from "./chat-plane";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { ScopedReferenceProvider } from "@/ui/features/references/references";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
 import type { ProjectIntegrationBinding } from "@/ports";
@@ -125,6 +126,14 @@ export interface PluginContext {
   commands: { bind(id: string, run: CommandRun): void };
   projectIntegrations: {
     bind(id: string, contribution: ProjectIntegrationBinding): void;
+  };
+  /**
+   * The owner of a declared `contributes.referenceKinds` entry: what a token
+   * resolves to in one surface's scope, and the params its declared surface
+   * opens with once the owner confirms the same identity on click.
+   */
+  references: {
+    bind(id: string, owner: ScopedReferenceProvider): void;
   };
 
   /** Canonical nav only — self-realization is not expressible. */

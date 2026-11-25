@@ -159,6 +159,11 @@
           "label": "Nexus"
         }
       }
+    ],
+    "referenceKinds": [
+      { "id": "agent", "title": "Agent", "grammar": "at-name", "surface": "nexus-conversation" },
+      { "id": "channel", "title": "Channel", "grammar": "hash-name", "surface": "nexus-conversation" },
+      { "id": "message", "title": "Message", "grammar": "prefixed-hex", "prefix": "m_", "surface": "nexus-conversation" }
     ]
   },
   "interop": {

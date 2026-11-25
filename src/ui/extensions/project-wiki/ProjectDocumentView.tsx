@@ -17,11 +17,11 @@ import {
   MarkdownPathLink,
   boardIntentCurrent,
   captureBoardIntent,
-  linkifyReferences,
   referenceFor,
   referenceFromHref,
   useActionColumnScopes,
   useActionColumnsRevision,
+  referenceMark,
   surfaceUserActionError,
   type ProjectDoc,
   type ProjectDocSummary,
@@ -36,6 +36,8 @@ import {
 import { markdownWithWikiLinks, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
 import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
 import { bodyWithoutTitle, documentOutline } from "./projectDocumentModel";
+import { ReferenceAnchor, ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
 
 export type WikiCommentState = {
   result: ProjectPlanCommentsResult | null;
@@ -78,6 +80,8 @@ export function ProjectDocumentView({
 }) {
   const frameRef = useRef<HTMLElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
+  // References in this document resolve against ITS project (and its links).
+  const referenceScope = useProjectReferenceScope(projectId);
   const [pendingSelection, setPendingSelection] =
     useState<PendingCommentSelection | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
@@ -168,6 +172,7 @@ export function ProjectDocumentView({
   };
 
   return (
+    <ReferenceScope value={referenceScope}>
     <article ref={frameRef} className="lens-project-wiki-doc">
       <header className="lens-project-wiki-doc-header">
         <span className="lens-project-wiki-path">
@@ -182,11 +187,13 @@ export function ProjectDocumentView({
             // The related line names tickets, paths and documents.
             const reference = referenceFor(value);
             if (reference?.kind === "ticket") {
-              return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{value}</TicketLink>;
+              return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
             }
-            if (reference?.kind === "path") {
+            if (reference?.kind === "path" && !reference.text.startsWith("~/")) {
               return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
             }
+            // Any other reference (a decision, a ~/ path, a plugin's kind) is drawn by its kind.
+            if (reference) return <ReferenceAnchor reference={reference}>{value}</ReferenceAnchor>;
             const linked = lookup.get(normalizeWikiTarget(value));
             return linked ? (
               <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
@@ -243,9 +250,10 @@ export function ProjectDocumentView({
             onMouseUp={captureSelection}
           >
             <AssistantMarkdown
-              content={linkifyReferences(markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title)))}
+              content={markdownWithWikiLinks(bodyWithoutTitle(doc.body, doc.title))}
+              referencePathsInCode
               components={{
-                a({ href, children, node, ...rest }) {
+                a({ href, children, node, title, ...rest }) {
                   void node;
                   const target = wikiHrefTarget(href);
                   if (!target) {
@@ -253,9 +261,10 @@ export function ProjectDocumentView({
                     // a web link in the browser (the renderer's own link).
                     const reference = referenceFromHref(href);
                     if (reference?.kind === "ticket") {
-                      return <TicketLink alias={reference.alias} onOpen={onOpenTicket}>{children}</TicketLink>;
+                      return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{children}</TicketLink>;
                     }
-                    return <MarkdownPathLink href={href} {...rest}>{children}</MarkdownPathLink>;
+                    // A reference link's mark (its title) is never shown.
+                    return <MarkdownPathLink href={href} {...rest} title={referenceMark(title) ? undefined : title}>{children}</MarkdownPathLink>;
                   }
                   const resolved = lookup.has(target);
                   return (
@@ -325,6 +334,7 @@ export function ProjectDocumentView({
         <span>Updated {formatDate(doc.updated_at)}</span>
       </footer>
     </article>
+    </ReferenceScope>
   );
 }
 

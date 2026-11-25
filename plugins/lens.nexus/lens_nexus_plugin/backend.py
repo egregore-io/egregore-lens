@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -33,6 +34,7 @@ from lens_nexus import Nexus, NexusAuth
 from lens_nexus.errors import NexusAuthError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer
+from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
 
@@ -42,6 +44,10 @@ _RECOVERY_QUERY_TIMEOUT_S = 2.0
 
 def _recovery_now() -> float:
     return asyncio.get_running_loop().time()
+
+
+def _rail_now_ms() -> int:
+    return int(time.time() * 1000)
 from lens_nexus_plugin.runtime_watches import RuntimeWatchArgs, RuntimeUnwatchArgs, RuntimeWatchRegistry, RUNTIME_EVENT
 from lens_nexus_plugin.projections.observe import (
     FLEET_STATUS_TOPIC,
@@ -99,6 +105,10 @@ from lens_nexus_plugin.bridge_models import (
     NexusQueueDismissArgs,
     NexusQueueDismissResult,
     NexusQueueSnapshotResult,
+    NexusRailSeenArgs,
+    NexusRailSeenResult,
+    NexusRailUnreadArgs,
+    NexusRailUnreadResult,
     NexusSessionModelCatalogResult,
     NexusSessionModelsArgs,
     NexusSessionArtifactsArgs,
@@ -737,6 +747,9 @@ class NexusBackend:
         self._control_scope = None
         self._control_auth_error = None
         self._control_auth_stopped = False
+        # Rail unread answers by (viewer, conversation): reused while the
+        # channel's latest time and the stored anchor are unchanged. Bounded.
+        self._rail_cache: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
@@ -2409,6 +2422,190 @@ class NexusBackend:
         return NexusQueueDismissResult(sourceGeneration=generation,
             sessionId=body.session_id, dismissed=[selector])
 
+    # -- rail unread marks (C35 rail rows) ---------------------------------------
+    _RAIL_CACHE_CAPACITY = 256
+
+    def _read_viewer(self, gateway: str) -> tuple[str, str] | None:
+        """(viewer key, operator name) for the PROVED local operator on this
+        Gateway, else None. Read state belongs to a person, so explicit
+        credentials or an unproved operator get no marks and record none."""
+        scope = getattr(self, "_control_scope", None)
+        if (self._has_explicit_credentials() or scope is None or scope.gateway != gateway
+                or scope.generation != self._session_source_generation):
+            return None
+        identity = self._control_auth.identity(scope)
+        if identity is None:
+            return None
+        return rail_marks.read_viewer(gateway, identity[0], identity[1]), identity[0]
+
+    def _rail_current(self, gateway: str, auth: NexusAuth, generation: str, proved: tuple[str, str]):
+        """The in-transaction check for a rail write: the same Gateway and
+        credentials, the same source generation and the same proved operator
+        as when the mark was captured."""
+        def current() -> bool:
+            scope = getattr(self, "_portable_scope", None)
+            return (scope is not None and scope == (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+                    and generation == self._session_source_generation
+                    and self._read_viewer(gateway) == proved)
+        return current
+
+    def _rail_cached(self, key: tuple[str, str], signal: str) -> dict | None:
+        cached = self._rail_cache.get(key)
+        if cached is None or cached[0] != signal:
+            return None
+        self._rail_cache.move_to_end(key)
+        return cached[1]
+
+    def _rail_remember(self, key: tuple[str, str], signal: str, mark: dict) -> None:
+        self._rail_cache[key] = (signal, mark)
+        self._rail_cache.move_to_end(key)
+        while len(self._rail_cache) > self._RAIL_CACHE_CAPACITY:
+            self._rail_cache.popitem(last=False)
+
+    async def rail_unread(
+        self, body: NexusRailUnreadArgs, app_handle: "AppHandle"
+    ) -> NexusRailUnreadResult:
+        """Unread marks for the rail's linked conversations on ONE Gateway.
+
+        The Gateway has no unread feed. Lens keeps what the operator was last
+        shown (``rail_seen``) and works each mark out here: a channel is read
+        only when it has an anchor, once per change of its latest time (the
+        thread list's ``lastAt``), as its newest page; an agent's chat as the
+        newest page of its exact saved history. Unknown is reported as
+        unknown, never zero. Everything is read through the client captured
+        for ``expectedGatewayUrl``; if the Gateway, credentials or operator
+        moved during the reads, the answer is refused."""
+        client, gateway, auth = await self._captured_source(
+            body.expected_gateway_url, mismatch="rail gateway no longer matches the captured gateway")
+        generation = self._session_source_generation
+        proved = self._read_viewer(gateway)
+        marks: list[dict] = []
+        if proved is None:
+            reason = "operator identity not proved"
+            marks = [{"kind": "thread", "name": name, **rail_marks.unknown(reason)} for name in body.threads]
+            marks += [{"kind": "agent", "agentId": ref.agent_id, "sessionId": ref.session_id,
+                       **rail_marks.unknown(reason)} for ref in body.agents]
+            return NexusRailUnreadResult(gatewayUrl=gateway, marks=marks)
+        viewer, operator = proved
+        current = self._rail_current(gateway, auth, generation, proved)
+        store = rail_marks.ReadMarks(self._host.storage_dir)
+        try:
+            since = store.viewer_since(viewer, now=_rail_now_ms(), current=current)
+        except rail_marks.StaleReadMark:
+            raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user") from None
+        thread_keys = {name: rail_marks.thread_key(name) for name in body.threads}
+        agent_keys = {(ref.agent_id, ref.session_id): rail_marks.agent_key(ref.agent_id, ref.session_id)
+                      for ref in body.agents}
+        anchors = store.anchors(viewer, [
+            *(("thread", key) for key in thread_keys.values()),
+            *(("agent", key) for key in agent_keys.values()),
+        ])
+
+        def first_sight(kind: str, key: str, anchor: dict | None) -> dict | None:
+            # The rail's first sight of this conversation: a baseline, not a
+            # read. Kept only where no anchor exists; None if not recorded.
+            if anchor is None:
+                return None
+            try:
+                return store.baseline(viewer, kind, key, anchor, now=_rail_now_ms(), current=current)
+            except rail_marks.StaleReadMark:
+                return None
+
+        listed: dict[str, int | None] | None = None
+        if thread_keys:
+            try:
+                rows = (await client.threads.list()).threads
+                counts: dict[str, int] = {}
+                for row in rows:
+                    counts[row.name] = counts.get(row.name, 0) + 1
+                # A name listed twice is not one channel: neither is matched.
+                listed = {row.name: row.last_at for row in rows if counts[row.name] == 1}
+            except Exception:  # noqa: BLE001 - an unreadable list proves nothing
+                # (a source change is refused once, after the reads, below)
+                listed = None
+        for name, key in thread_keys.items():
+            anchor = anchors.get(key)
+            if listed is None:
+                mark = rail_marks.unknown("channel list unreadable")
+            elif name not in listed:
+                mark = rail_marks.unknown("not on this Gateway")
+            else:
+                signal = json.dumps([listed[name], anchor], sort_keys=True)
+                mark = self._rail_cached((viewer, key), signal) if anchor is not None else None
+                if mark is None:
+                    try:
+                        page = await client.threads.history(name, limit=rail_marks.THREAD_PAGE_LIMIT)
+                        entries = [entry.model_dump(by_alias=True) for entry in page.entries]
+                        if anchor is None:
+                            anchor = first_sight("thread", key, rail_marks.thread_baseline(entries, since))
+                        mark = rail_marks.thread_unread(entries, anchor, operator,
+                                                        limit=rail_marks.THREAD_PAGE_LIMIT)
+                        if anchor is not None:
+                            self._rail_remember((viewer, key), json.dumps([listed[name], anchor], sort_keys=True), mark)
+                    except Exception:  # noqa: BLE001 - history unreadable: unknown
+                        mark = rail_marks.unknown("history unreadable")
+            marks.append({"kind": "thread", "name": name, **mark})
+        for (agent_id, session_id), key in agent_keys.items():
+            anchor = anchors.get(key)
+            try:
+                page = await self._gateway_session_transcript(NexusSessionTranscriptArgs(
+                    name=agent_id, agentId=agent_id, sessionId=session_id,
+                    expectedGatewayUrl=gateway, direction="before", limit=rail_marks.AGENT_PAGE_LIMIT))
+                if anchor is None:
+                    anchor = first_sight("agent", key, rail_marks.agent_baseline(page))
+                mark = rail_marks.agent_unread(page, anchor)
+            except Exception:  # noqa: BLE001 - saved history unreadable: unknown
+                mark = rail_marks.unknown("saved history unreadable")
+            marks.append({"kind": "agent", "agentId": agent_id, "sessionId": session_id, **mark})
+        await self._check_captured_source(gateway, auth)
+        if generation != self._session_source_generation or self._read_viewer(gateway) != proved:
+            raise PluginCommandError("Gateway or operator changed; discard stale marks", kind="user")
+        return NexusRailUnreadResult(gatewayUrl=gateway, marks=marks)
+
+    async def rail_seen(
+        self, body: NexusRailSeenArgs, app_handle: "AppHandle"
+    ) -> NexusRailSeenResult:
+        """Record what the operator was shown in one conversation, for the
+        rail. Only for the proved local operator on the captured Gateway; the
+        Gateway, credentials and operator are checked again inside the write
+        transaction, and a mark never moves back to an older anchor."""
+        _client, gateway, auth = await self._captured_source(
+            body.expected_gateway_url, mismatch="rail gateway no longer matches the captured gateway")
+        generation = self._session_source_generation
+        proved = self._read_viewer(gateway)
+        if proved is None:
+            return NexusRailSeenResult(recorded=False, reason="operator identity not proved; nothing recorded")
+        viewer, _operator = proved
+        current = self._rail_current(gateway, auth, generation, proved)
+        if body.kind == "thread":
+            key = rail_marks.thread_key(body.name)
+            anchor = {"messageId": body.message_id, "when": body.when}
+        elif body.at_head:
+            # Leaving a live agent chat: what it showed live is in the saved
+            # history by now, so its current head is what was seen.
+            key = rail_marks.agent_key(body.agent_id, body.session_id)
+            try:
+                page = await self._gateway_session_transcript(NexusSessionTranscriptArgs(
+                    name=body.agent_id, agentId=body.agent_id, sessionId=body.session_id,
+                    expectedGatewayUrl=gateway, direction="before", limit=1))
+            except Exception:  # noqa: BLE001 - saved history unreadable: nothing recorded
+                return NexusRailSeenResult(recorded=False, reason="saved history unreadable; nothing recorded")
+            head = rail_marks.agent_baseline(page)
+            if head is None or head == rail_marks.ORIGIN:
+                return NexusRailSeenResult(recorded=False, reason="no saved history; nothing recorded")
+            anchor = head
+        else:
+            key = rail_marks.agent_key(body.agent_id, body.session_id)
+            anchor = {"rootId": body.root_id, "revision": body.revision}
+
+        try:
+            rail_marks.ReadMarks(self._host.storage_dir).record(
+                viewer, body.kind, key, anchor, now=int(time.time() * 1000), current=current)
+        except rail_marks.StaleReadMark:
+            return NexusRailSeenResult(recorded=False, reason="Gateway or operator changed; nothing recorded")
+        self._rail_cache.pop((viewer, key), None)
+        return NexusRailSeenResult(recorded=True)
+
     async def submission_recovery(
         self, body: NexusSubmissionRecoveryArgs, app_handle: "AppHandle"
     ) -> NexusSubmissionRecoveryResult:
@@ -3151,6 +3348,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)
+    host.command(backend.rail_unread)
+    host.command(backend.rail_seen)
     host.command(backend.steer)
     host.command(backend.interrupt)
     host.command(backend.queue_mutate)

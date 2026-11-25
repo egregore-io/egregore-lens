@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Code2, Eye, FileText, History, Pencil, Plus, Search, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { BookOpen, Code2, Eye, FileText, History, Lock, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -25,7 +25,7 @@ import { AddressBar } from "./AddressBar";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
-import { FileEditBar } from "./FileEditBar";
+import { FileEditBar, type PendingLeavePrompt } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
 import {
   CODE_LINE_REFUSALS,
@@ -38,6 +38,19 @@ import {
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
+export type FileViewerLeaveGuard = (request: {
+  targetLabel: string;
+  targetPath?: string;
+  run: () => void;
+}) => void;
+type PendingLeave = PendingLeavePrompt & {
+  path: string;
+  visit: number | undefined;
+  owner: string | null;
+  attemptId: number;
+  run: () => void;
+  onCancel?: () => void;
+};
 export type LocalhostTrackerEntry = Readonly<{
   port: number;
   owner: string;
@@ -87,6 +100,7 @@ export function FileViewer({
   onOpenFileEdit,
   onOpenWorkspaceFileEdit,
   onSaveFile,
+  leaveGuardRef,
   fileComments,
 }: {
   file: WorkspaceFileReadResult | null;
@@ -137,10 +151,14 @@ export function FileViewer({
   /** The workspace route only, for the explicit "save on disk instead" choice. */
   onOpenWorkspaceFileEdit?: OpenFileEdit;
   onSaveFile?: SaveFileEdit;
+  /** Optional ref allowing host surfaces (e.g. file tree) to honor the unsaved-changes guard. */
+  leaveGuardRef?: MutableRefObject<FileViewerLeaveGuard | null>;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
   fileComments?: FileReaderComments | null;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
+  const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
+  const [addressResetCount, setAddressResetCount] = useState(0);
   const displayedFile = versionPreview?.file ?? file;
   const contentType = useMemo(
     () => contentTypeFor(displayedFile?.path ?? ""),
@@ -163,6 +181,38 @@ export function FileViewer({
   });
   // Locked from Save file until the save settles.
   const editorWritable = fileEditing.editing && !fileEditing.savePending;
+  const showingPreview = Boolean(
+    displayedFile && hasPreviewMode && !fileEditing.editing && activeMode === "preview",
+  );
+  const mountedRef = useRef(true);
+  const viewerRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const filePathRef = useRef(file?.path ?? null);
+  filePathRef.current = file?.path ?? null;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const fileVisitRef = useRef(fileVisit);
+  fileVisitRef.current = fileVisit;
+  const fileEditOwnerRef = useRef(fileEditOwner ?? null);
+  fileEditOwnerRef.current = fileEditOwner ?? null;
+  const attemptIdRef = useRef(fileEditing.attemptId);
+  attemptIdRef.current = fileEditing.attemptId;
+  const pendingLeaveRef = useRef(pendingLeave);
+  pendingLeaveRef.current = pendingLeave;
+  const editingRef = useRef(fileEditing.editing);
+  editingRef.current = fileEditing.editing;
+  const dirtyRef = useRef(fileEditing.dirty);
+  dirtyRef.current = fileEditing.dirty;
+  const savePendingRef = useRef(fileEditing.savePending);
+  savePendingRef.current = fileEditing.savePending;
+  const openingRef = useRef(fileEditing.opening);
+  openingRef.current = fileEditing.opening;
+  const savingLeaveRef = useRef(false);
 
   // Comments on lines of the code view: the same file threads as the
   // rendered Markdown margin, on the current file only (never a past version).
@@ -188,7 +238,11 @@ export function FileViewer({
   const codeLineComments = lineCommentHost && displayedFile
     ? {
         lineComments,
-        onLineRangeComment: (range: { start: number; end: number }, threadAliases?: readonly string[]) => {
+        onLineRangeComment: (
+          range: { start: number; end: number },
+          threadAliases?: readonly string[],
+          quote?: string,
+        ) => {
           if (!threadAliases?.length && sourceBlock) return;
           lineCommentHost.onFocus(codeLineFocus({
             path: lineCommentHost.path,
@@ -197,7 +251,7 @@ export function FileViewer({
             marks: lineCommentHost.marks,
             kind: lineCommentKind,
             truncated: savedTruncated,
-            ...(threadAliases?.length ? { threadAliases } : {}),
+            ...(threadAliases?.length ? { threadAliases } : quote ? { quote } : {}),
           }));
         },
       }
@@ -209,9 +263,9 @@ export function FileViewer({
     hostOnSourceBlock(sourceBlock);
     return () => hostOnSourceBlock(null);
   }, [hostOnSourceBlock, sourceBlock]);
-  // In the code view (source mode), a thread asked for elsewhere (the change
-  // log) opens at its lines, and an open thread's panel follows its thread.
-  const sourceShown = activeMode === "source";
+  // In the code view (source mode or active edit), a thread asked for elsewhere
+  // (the change log) opens at its lines, and an open thread's panel follows its thread.
+  const sourceShown = fileEditing.editing || activeMode === "source";
   const hostFocus = lineCommentHost?.focus ?? null;
   const hostPath = lineCommentHost?.path ?? null;
   const hostOnFocus = lineCommentHost?.onFocus;
@@ -230,12 +284,332 @@ export function FileViewer({
     setViewModesByPath((current) => ({ ...current, [displayedFile.path]: mode }));
   };
 
+  // Clear any pending leave prompt as soon as the edit it belongs to is no
+  // longer active, dirty, or owned by the same file/visit/pane-owner/attempt.
+  useEffect(() => {
+    if (!pendingLeave) return;
+    const stillValid =
+      fileEditing.editing &&
+      fileEditing.dirty &&
+      file?.path === pendingLeave.path &&
+      fileVisit === pendingLeave.visit &&
+      (fileEditOwner ?? null) === pendingLeave.owner &&
+      fileEditing.attemptId === pendingLeave.attemptId;
+    if (!stillValid) setPendingLeave(null);
+  }, [
+    file?.path,
+    fileEditOwner,
+    fileEditing.attemptId,
+    fileEditing.dirty,
+    fileEditing.editing,
+    fileVisit,
+    pendingLeave,
+  ]);
+
+  // Normal save confirmation supersedes a pending leave prompt so two
+  // confirmation prompts never compete.
+  useEffect(() => {
+    if (fileEditing.confirmingSave && pendingLeave) setPendingLeave(null);
+  }, [fileEditing.confirmingSave, pendingLeave]);
+
+  const leaveMatchesCurrent = (leave: PendingLeave) =>
+    mountedRef.current &&
+    filePathRef.current === leave.path &&
+    fileVisitRef.current === leave.visit &&
+    fileEditOwnerRef.current === leave.owner;
+
+  const requestLeave = useCallback(
+    (
+      request: PendingLeavePrompt & {
+        cancelReason: string;
+        run: () => void;
+        onCancel?: () => void;
+      },
+    ) => {
+      if (!editingRef.current) {
+        request.run();
+        return;
+      }
+      if (savePendingRef.current || openingRef.current) {
+        return;
+      }
+      if (!dirtyRef.current) {
+        fileEditing.cancel(request.cancelReason);
+        request.run();
+        return;
+      }
+      const path = filePathRef.current;
+      if (!path) return;
+      fileEditing.cancelSaveConfirmation();
+      setPendingLeave({
+        targetLabel: request.targetLabel,
+        discardLabel: request.discardLabel,
+        saveLabel: request.saveLabel,
+        path,
+        visit: fileVisitRef.current,
+        owner: fileEditOwnerRef.current,
+        attemptId: attemptIdRef.current,
+        run: request.run,
+        onCancel: request.onCancel,
+      });
+    },
+    [fileEditing.cancel, fileEditing.cancelSaveConfirmation],
+  );
+
+  useEffect(() => {
+    if (!leaveGuardRef) return;
+    leaveGuardRef.current = ({ targetLabel, targetPath, run }) => {
+      if (
+        targetPath &&
+        (targetPath === filePathRef.current ||
+          (activePathRef.current !== null && targetPath === activePathRef.current))
+      ) {
+        run();
+        return;
+      }
+      const label = fileName(targetLabel);
+      requestLeave({
+        cancelReason: "switched-file",
+        targetLabel: `opening ${label}`,
+        discardLabel: `Discard & open ${label}`,
+        saveLabel: `Save & open ${label}`,
+        run,
+      });
+    };
+    return () => {
+      leaveGuardRef.current = null;
+    };
+  }, [leaveGuardRef, requestLeave]);
+
   const beginEditing = () => {
-    if (file && hasPreviewMode) {
-      setViewModesByPath((current) => ({ ...current, [file.path]: "source" }));
-    }
+    // Do not change Preview/Source before begin() resolves: a declined open
+    // keeps the file in Read mode and its current view.
     void fileEditing.begin();
   };
+
+  const requestReadMode = () => {
+    if (!fileEditing.editing || fileEditing.savePending || fileEditing.opening) return;
+    requestLeave({
+      cancelReason: "switched-to-read",
+      targetLabel: "switching to Read mode",
+      discardLabel: "Discard & switch to Read",
+      saveLabel: "Save & switch to Read",
+      run: () => {},
+    });
+  };
+
+  const requestPreviewView = () => {
+    if (!displayedFile || !hasPreviewMode) return;
+    if (!fileEditing.editing) {
+      setActiveViewMode("preview");
+      return;
+    }
+    if (fileEditing.savePending || fileEditing.opening) return;
+    const targetPath = displayedFile.path;
+    requestLeave({
+      cancelReason: "switched-to-preview",
+      targetLabel: "switching to Preview",
+      discardLabel: "Discard & preview",
+      saveLabel: "Save & preview",
+      run: () => setViewModesByPath((current) => ({ ...current, [targetPath]: "preview" })),
+    });
+  };
+
+  const requestSourceView = () => {
+    if (!displayedFile || !hasPreviewMode) return;
+    if (fileEditing.editing) return;
+    setActiveViewMode("source");
+  };
+
+  const isCurrentPath = (candidate: string) =>
+    candidate === file?.path || (activePath !== null && candidate === activePath);
+
+  const handleSelectFile = (nextPath: string) => {
+    if (isCurrentPath(nextPath) || fileEditing.savePending) {
+      onSelectFile(nextPath);
+      return;
+    }
+    const label = fileName(nextPath);
+    requestLeave({
+      cancelReason: "switched-file",
+      targetLabel: `opening ${label}`,
+      discardLabel: `Discard & open ${label}`,
+      saveLabel: `Save & open ${label}`,
+      run: () => onSelectFile(nextPath),
+    });
+  };
+
+  const handleCloseFile = (path: string) => {
+    if (!isCurrentPath(path) || fileEditing.savePending) {
+      onCloseFile(path);
+      return;
+    }
+    requestLeave({
+      cancelReason: "closed-file",
+      targetLabel: `closing ${fileName(path)}`,
+      discardLabel: "Discard & close",
+      saveLabel: "Save & close",
+      run: () => onCloseFile(path),
+    });
+  };
+
+  const handleNewTab = onNewTab
+    ? () => {
+        if (fileEditing.savePending) {
+          onNewTab();
+          return;
+        }
+        requestLeave({
+          cancelReason: "new-tab",
+          targetLabel: "opening a new tab",
+          discardLabel: "Discard & open new tab",
+          saveLabel: "Save & open new tab",
+          run: () => onNewTab(),
+        });
+      }
+    : undefined;
+
+  const handleOpenPath = (nextPath: string) => {
+    if (isCurrentPath(nextPath) || fileEditing.savePending) {
+      onOpenPath?.(nextPath);
+      return;
+    }
+    const label = fileName(nextPath);
+    requestLeave({
+      cancelReason: "opened-path",
+      targetLabel: `opening ${label}`,
+      discardLabel: `Discard & open ${label}`,
+      saveLabel: `Save & open ${label}`,
+      onCancel: () => setAddressResetCount((count) => count + 1),
+      run: () => onOpenPath?.(nextPath),
+    });
+  };
+
+  const handleOpenFileVersions = onOpenFileVersions
+    ? (path: string) => {
+        // Same-file version preview suspends the edit per C30; another file leaves it.
+        if (isCurrentPath(path) || fileEditing.savePending) {
+          onOpenFileVersions(path);
+          return;
+        }
+        const label = fileName(path);
+        requestLeave({
+          cancelReason: "switched-file",
+          targetLabel: `opening versions of ${label}`,
+          discardLabel: `Discard & open ${label}`,
+          saveLabel: `Save & open ${label}`,
+          run: () => onOpenFileVersions(path),
+        });
+      }
+    : undefined;
+
+  const focusEditor = useCallback(() => {
+    if (!mountedRef.current || !editingRef.current) return;
+    if (typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus()) {
+      return;
+    }
+    const cmContent = viewerRef.current?.querySelector<HTMLElement>(".cm-content");
+    if (cmContent && cmContent.isConnected) {
+      cmContent.focus();
+    }
+  }, []);
+
+  const handleKeepEditing = () => {
+    if (savingLeaveRef.current || savePendingRef.current) return;
+    const leave = pendingLeaveRef.current;
+    setPendingLeave(null);
+    leave?.onCancel?.();
+    focusEditor();
+  };
+
+  const handleCancelSave = () => {
+    fileEditing.cancelSaveConfirmation();
+    focusEditor();
+  };
+
+  const handleDiscardAndLeave = () => {
+    const leave = pendingLeaveRef.current;
+    if (!leave || savingLeaveRef.current || savePendingRef.current || openingRef.current) return;
+    if (!leaveMatchesCurrent(leave) || attemptIdRef.current !== leave.attemptId) {
+      setPendingLeave(null);
+      return;
+    }
+    setPendingLeave(null);
+    fileEditing.cancel("discarded");
+    leave.run();
+  };
+
+  const handleSaveAndLeave = async () => {
+    const leave = pendingLeaveRef.current;
+    if (!leave || savingLeaveRef.current || savePendingRef.current || openingRef.current) return;
+    if (!leaveMatchesCurrent(leave) || attemptIdRef.current !== leave.attemptId) {
+      setPendingLeave(null);
+      return;
+    }
+    savingLeaveRef.current = true;
+    let outcome: Awaited<ReturnType<typeof fileEditing.saveAndConfirm>>;
+    try {
+      outcome = await fileEditing.saveAndConfirm();
+    } finally {
+      savingLeaveRef.current = false;
+    }
+    // Re-check captured state after the await: never navigate on failure,
+    // unknown durability, or a stale visit/owner/prompt.
+    if (pendingLeaveRef.current === leave) setPendingLeave(null);
+    if (outcome !== "saved") return;
+    if (!leaveMatchesCurrent(leave)) return;
+    leave.run();
+  };
+
+  const editUnavailableByProps = !canEditFile || !onSaveFile || !onOpenFileEdit;
+  const anotherFilePending = Boolean(
+    fileEditing.hasPendingEdit && file && fileEditing.pendingPath !== file.path,
+  );
+  const stubFile = isStubPreviewType(fileType);
+  const editDisabled = Boolean(
+    versionPreview ||
+      !file ||
+      editUnavailableByProps ||
+      file.binary ||
+      file.truncated ||
+      stubFile ||
+      fileEditing.opening ||
+      anotherFilePending,
+  );
+  const staticReadOnlyReason = !displayedFile || fileEditing.editing
+    ? null
+    : versionPreview
+      ? "Earlier version — return to Current to edit"
+      : file?.binary
+        ? "Binary file — only complete text files can be edited"
+        : file?.truncated
+          ? "File is truncated (too large) — only complete text files can be edited"
+          : stubFile
+            ? "Preview-only file type"
+            : anotherFilePending
+              ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
+              : editUnavailableByProps
+                ? loading
+                  ? "Loading file…"
+                  : "Editing is not available here"
+                : null;
+  const editTitle = fileEditing.editing
+    ? "Editing file"
+    : versionPreview
+      ? "Earlier version — return to Current to edit"
+      : editUnavailableByProps
+        ? "Editing is not available here"
+        : file?.binary || file?.truncated
+          ? "Only complete text files can be edited"
+          : stubFile
+            ? "Preview-only file type"
+            : anotherFilePending
+              ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
+              : fileEditing.openError
+                ? fileEditing.openError
+                : fileEditWriter === "workspace"
+                  ? "Edit file (saves to the file on disk)"
+                  : "Edit file";
 
   let mainContent: ReactNode;
   let status: ReactNode = null;
@@ -250,7 +624,22 @@ export function FileViewer({
       </div>
     );
   } else if (error) {
-    mainContent = <EmptyState title="Could not open file" body={error} />;
+    // A failed read says so and offers the same read again (never a spinner).
+    const retryPath = activePath;
+    mainContent = (
+      <EmptyState className="file-preview-error" title="Could not open file" body={error}>
+        {retryPath && onOpenPath ? (
+          <Button
+            className="file-preview-retry"
+            onClick={() => onOpenPath(retryPath)}
+            size="xs"
+            variant="secondary"
+          >
+            Try again
+          </Button>
+        ) : null}
+      </EmptyState>
+    );
   } else if (versionPreview && !versionPreview.result.exists) {
     mainContent = (
       <EmptyState
@@ -280,56 +669,36 @@ export function FileViewer({
         <ImageFileViewer file={displayedFile} />
       ) : isStubPreviewType(fileType) ? (
         <RoutedPreviewStub fileType={fileType} />
-      ) : activeMode === "preview" ? (
-          hasPreviewMode ? (
-            fileType === "html" ? (
-              <HtmlFilePreview contents={displayedFile.contents} path={displayedFile.path} />
-            ) : (
-              <MarkdownFilePreview
-                contents={displayedFile.contents}
-                comments={
-                  !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
-                }
-              />
-            )
-          ) : (
-            <Suspense
-              fallback={
-                <LoadingPlaceholder
-                  className="code-editor-loading"
-                  label="Loading editor..."
-                />
-              }
-            >
-              <CodeMirrorViewer
-                contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-                editable={editorWritable}
-                onChange={editorWritable ? fileEditing.setDraft : undefined}
-                onSave={editorWritable ? fileEditing.requestSave : undefined}
-                path={displayedFile.path}
-                {...codeLineComments}
-              />
-            </Suspense>
-          )
+      ) : showingPreview ? (
+        fileType === "html" ? (
+          <HtmlFilePreview contents={displayedFile.contents} path={displayedFile.path} />
         ) : (
-          <Suspense
-            fallback={
-              <LoadingPlaceholder
-                className="code-editor-loading"
-                label="Loading editor..."
-              />
+          <MarkdownFilePreview
+            contents={displayedFile.contents}
+            comments={
+              !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
             }
-          >
-            <CodeMirrorViewer
-              contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-              editable={editorWritable}
-              onChange={editorWritable ? fileEditing.setDraft : undefined}
-              onSave={editorWritable ? fileEditing.requestSave : undefined}
-              path={displayedFile.path}
-              {...codeLineComments}
+          />
+        )
+      ) : (
+        <Suspense
+          fallback={
+            <LoadingPlaceholder
+              className="code-editor-loading"
+              label="Loading editor..."
             />
-          </Suspense>
-        );
+          }
+        >
+          <CodeMirrorViewer
+            contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
+            editable={editorWritable}
+            onChange={editorWritable ? fileEditing.setDraft : undefined}
+            onSave={editorWritable ? fileEditing.requestSave : undefined}
+            path={displayedFile.path}
+            {...codeLineComments}
+          />
+        </Suspense>
+      );
     status = <FilePreviewStatus file={displayedFile} />;
   } else {
     mainContent = (
@@ -345,25 +714,30 @@ export function FileViewer({
       className="file-viewer file-preview"
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={fileEditing.editing ? "true" : "false"}
+      ref={viewerRef}
     >
       <OpenFileTabs
         paths={openPaths}
         activePath={activePath}
         treeOpen={treeOpen}
         onToggleTree={onToggleTree}
-        onSelectFile={onSelectFile}
-        onCloseFile={onCloseFile}
-        onNewTab={onNewTab}
+        onSelectFile={handleSelectFile}
+        onCloseFile={handleCloseFile}
+        onNewTab={handleNewTab}
         syncedPaths={syncedPaths}
         readingPaths={readingPaths}
         onSyncFile={onSyncFile}
         onRemoveFromContext={onRemoveFromContext}
         hasFileVersions={hasFileVersions}
         onPrefetchFileVersions={onPrefetchFileVersions}
-        onOpenFileVersions={onOpenFileVersions}
+        onOpenFileVersions={handleOpenFileVersions}
       />
       <AddressBar
-        key={newFileTabActive ? "new-file-tab" : activePath ?? "empty-file-path"}
+        key={
+          newFileTabActive
+            ? "new-file-tab"
+            : `${activePath ?? "empty-file-path"}:${addressResetCount}`
+        }
         ariaLabel="File path"
         autoFocus={newFileTabActive}
         copiedLabel="File path copied"
@@ -371,22 +745,85 @@ export function FileViewer({
         errorMessage="Enter an absolute path."
         initialValue={activePath ?? file?.path ?? ""}
         onOpenDefault={onOpenDefault}
-        onSubmit={(path) => onOpenPath?.(path)}
+        onSubmit={handleOpenPath}
         openDefaultLabel="Open file in default application"
         placeholder="File path"
         submitLabel="Open file path"
-        trailing={file ? (
-          <div className="file-path-trailing-actions">
-            {hasPreviewMode && !fileEditing.editing ? (
-              <FileViewModeToggle
-                viewMode={activeMode}
-                onViewModeChange={setActiveViewMode}
-              />
+        validate={isAbsolutePath}
+      />
+      {!loading && !error && displayedFile ? (
+        <div
+          className="file-mode-bar"
+          data-file-mode={fileEditing.editing ? "edit" : "read"}
+          data-file-readonly={staticReadOnlyReason || fileEditing.openError ? "true" : "false"}
+        >
+          <div className="file-mode-controls">
+            <div className="file-mode-switch" role="group" aria-label="File mode">
+              <button
+                type="button"
+                className="file-mode-option"
+                aria-pressed={!fileEditing.editing}
+                aria-label="Read mode"
+                disabled={fileEditing.editing && (fileEditing.savePending || fileEditing.opening)}
+                onClick={requestReadMode}
+                title={fileEditing.editing ? "Switch to Read mode" : "Reading file"}
+              >
+                <BookOpen className="file-mode-glyph" aria-hidden="true" />
+                <span>Read</span>
+              </button>
+              <button
+                type="button"
+                className="file-mode-option file-preview-edit-toggle"
+                aria-pressed={fileEditing.editing}
+                aria-busy={fileEditing.opening}
+                aria-label="Edit file"
+                disabled={!fileEditing.editing && editDisabled}
+                onClick={fileEditing.editing ? undefined : beginEditing}
+                title={editTitle}
+              >
+                <Pencil className="file-mode-glyph" aria-hidden="true" />
+                <span>{fileEditing.opening && !fileEditing.editing ? "Opening…" : "Edit"}</span>
+              </button>
+            </div>
+            {hasPreviewMode ? (
+              <div className="file-mode-switch" role="group" aria-label="View format">
+                <button
+                  type="button"
+                  className="file-mode-option file-preview-mode-toggle"
+                  aria-pressed={showingPreview}
+                  aria-label={showingPreview ? "Preview" : "Switch to preview"}
+                  disabled={fileEditing.editing && (fileEditing.savePending || fileEditing.opening)}
+                  onClick={requestPreviewView}
+                  title={showingPreview ? "Previewing rendered file" : "Switch to preview"}
+                >
+                  <FileText className="file-mode-glyph" aria-hidden="true" />
+                  <span>Preview</span>
+                </button>
+                <button
+                  type="button"
+                  className="file-mode-option file-preview-mode-toggle"
+                  aria-pressed={!showingPreview}
+                  aria-label={showingPreview ? "Switch to source view" : "Source view"}
+                  onClick={requestSourceView}
+                  title={showingPreview ? "Switch to source view" : "Viewing source"}
+                >
+                  <Code2 className="file-mode-glyph" aria-hidden="true" />
+                  <span>Source</span>
+                </button>
+              </div>
             ) : null}
-            {!versionPreview && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+          </div>
+          <div className="file-mode-meta">
+            {staticReadOnlyReason ? (
+              <span className="file-readonly-reason" title={staticReadOnlyReason}>
+                <Lock className="file-mode-glyph" aria-hidden="true" />
+                <span>Read-only · {staticReadOnlyReason}</span>
+              </span>
+            ) : null}
+            {!versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
               <IconButton
                 aria-label="Changes to this commented file"
-                className="file-preview-mode-toggle"
+                className="file-comments-changes-toggle"
                 onClick={() => fileComments.onFocus({ kind: "changes", path: file.path })}
                 title="Changes to this commented file"
                 type="button"
@@ -395,44 +832,9 @@ export function FileViewer({
                 <History className="file-preview-mode-glyph" />
               </IconButton>
             ) : null}
-            {!versionPreview && !fileEditing.editing ? (
-              <IconButton
-                aria-label="Edit file"
-                className="file-preview-edit-toggle"
-                aria-busy={fileEditing.opening}
-                disabled={
-                  !canEditFile ||
-                  file.binary ||
-                  file.truncated ||
-                  !onSaveFile ||
-                  !onOpenFileEdit ||
-                  fileEditing.opening ||
-                  (fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path)
-                }
-                onClick={beginEditing}
-                title={
-                  !canEditFile || !onSaveFile || !onOpenFileEdit
-                    ? "Editing is not available here"
-                    : file.binary || file.truncated
-                      ? "Only complete text files can be edited"
-                      : fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path
-                        ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
-                      : fileEditing.openError
-                        ? fileEditing.openError
-                      : fileEditWriter === "workspace"
-                        ? "Edit file (saves to the file on disk)"
-                        : "Edit file"
-                }
-                type="button"
-                variant="ghost"
-              >
-                <Pencil className="file-preview-mode-glyph" />
-              </IconButton>
-            ) : null}
           </div>
-        ) : null}
-        validate={isAbsolutePath}
-      />
+        </div>
+      ) : null}
       {versionPreview && onBackToCurrentVersion && onToggleVersionCompare && onBeginVersionRestore && onCancelVersionRestore && onConfirmVersionRestore ? (
         <FileVersionPreviewBar
           preview={versionPreview}
@@ -479,6 +881,22 @@ export function FileViewer({
           </div>
         </div>
       ))}
+      {!versionPreview && !fileEditing.editing && fileEditing.openError && file ? (
+        <div className="file-readonly-banner" role="alert">
+          <div className="file-readonly-banner-label">
+            <Lock aria-hidden="true" size={13} />
+            <span>{fileEditing.openError}</span>
+          </div>
+          <Button
+            aria-label="Dismiss notice"
+            onClick={fileEditing.dismissOpenError}
+            size="xs"
+            variant="ghost"
+          >
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
       {!fileEditing.editing && fileEditing.diskChoice && file ? (
         <div className="file-edit-bar" role="status">
           <div className="file-edit-label">
@@ -509,13 +927,17 @@ export function FileViewer({
           savePending={fileEditing.savePending}
           writer={fileEditing.writer}
           busy={fileEditing.opening}
+          pendingLeave={pendingLeave}
+          onKeepEditing={handleKeepEditing}
+          onDiscardAndLeave={handleDiscardAndLeave}
+          onSaveAndLeave={() => void handleSaveAndLeave()}
           onChooseWorkspaceSave={
             fileEditing.canChooseWorkspaceSave
               ? () => void fileEditing.chooseWorkspaceSave()
               : undefined
           }
           onCancel={() => fileEditing.cancel()}
-          onCancelSave={fileEditing.cancelSaveConfirmation}
+          onCancelSave={handleCancelSave}
           onConfirmSave={() => void fileEditing.confirmSave()}
           onRequestSave={() => fileEditing.requestSave()}
         />
@@ -532,33 +954,6 @@ export function FileViewer({
       <LocalhostTracker entries={localhostEntries} />
       {status}
     </div>
-  );
-}
-
-function FileViewModeToggle({
-  viewMode,
-  onViewModeChange,
-}: {
-  viewMode: FileViewMode;
-  onViewModeChange: (mode: FileViewMode) => void;
-}) {
-  return (
-    <IconButton
-      aria-label={
-        viewMode === "preview" ? "Switch to source view" : "Switch to preview"
-      }
-      className="file-preview-mode-toggle"
-      onClick={() => onViewModeChange(viewMode === "preview" ? "source" : "preview")}
-      title={viewMode === "preview" ? "Switch to source view" : "Switch to preview"}
-      type="button"
-      variant="ghost"
-    >
-      {viewMode === "preview" ? (
-        <Code2 className="file-preview-mode-glyph" />
-      ) : (
-        <FileText className="file-preview-mode-glyph" />
-      )}
-    </IconButton>
   );
 }
 

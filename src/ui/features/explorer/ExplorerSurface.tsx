@@ -21,7 +21,7 @@ import {
 } from "@/runtime/transports/electronArtifactServer";
 import { useLensRuntime } from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
-import { FileViewer } from "./FileViewer";
+import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
 import { useFileReaderComments } from "./useFileReaderComments";
 import { contentTypeFor } from "./browserTabs";
@@ -77,13 +77,21 @@ export function ExplorerSurface({
   const paneWidthPx = commentsInPane ? commentsWidthPx : treeWidthPx;
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
   const sidePaneOpen = explorer.treeOpen || Boolean(versions.panelPath) || Boolean(comments.panel);
   const openTreeFile = (node: FileTreeNode) => {
-    void openFileWithProjectRoot({
-      path: node.path,
-      openFile: () => explorer.openFile(node),
-      projectRoot: projectRootForPath(node.path),
-    });
+    const run = () => {
+      void openFileWithProjectRoot({
+        path: node.path,
+        openFile: () => explorer.openFile(node),
+        projectRoot: projectRootForPath(node.path),
+      });
+    };
+    if (leaveGuardRef.current) {
+      leaveGuardRef.current({ targetLabel: node.name || node.path, targetPath: node.path, run });
+      return;
+    }
+    run();
   };
   const openPath = (path: string) => {
     void openFileWithProjectRoot({
@@ -166,6 +174,7 @@ export function ExplorerSurface({
           onOpenFileEdit={explorer.openFileEdit}
           onOpenWorkspaceFileEdit={explorer.openWorkspaceFileEdit}
           onSaveFile={explorer.saveFile}
+          leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
           treeResizeHandle={
             sidePaneOpen ? (

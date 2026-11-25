@@ -34,6 +34,13 @@ export type DecisionDiscussionProps = {
    * `null`: comments are saved here only.
    */
   delivery?: CommentDelivery | null;
+  /**
+   * Render nothing until the decision has a comment thread: for a host that
+   * already has its own way to start the discussion (the Needs you card's
+   * Discuss), so there is never a second box and a second Send. A failed
+   * read is not "none": the control is shown.
+   */
+  onlyWhenDiscussed?: boolean;
 };
 
 /** What the control knows of the decision's threads. `unknown` is a failed read, never "none". */
@@ -109,7 +116,13 @@ function threadsText(read: SummaryRead): string {
  * The thread panel stays mounted while the host shows the same decision, so
  * a closed panel keeps its drafts; another decision starts closed.
  */
-export function DecisionDiscussion({ decisionId, decisionRef, projectId, delivery = null }: DecisionDiscussionProps) {
+export function DecisionDiscussion({
+  decisionId,
+  decisionRef,
+  projectId,
+  delivery = null,
+  onlyWhenDiscussed = false,
+}: DecisionDiscussionProps) {
   const port = useRuntimeCommentsPort();
   const read = useDecisionSummary(port, decisionId);
   const [shown, setShown] = useState<{ decisionId: string; open: boolean } | null>(null);
@@ -122,6 +135,7 @@ export function DecisionDiscussion({ decisionId, decisionRef, projectId, deliver
   );
   const summary = read.phase === "ready" ? read.summary : null;
   const latest = summary && summary.openThreads > 0 ? summary.latest : null;
+  if (onlyWhenDiscussed && (read.phase === "reading" || (read.phase === "ready" && !summary))) return null;
   return (
     <div className="lens-comments-decision" data-open={open || undefined}>
       <Button
@@ -148,6 +162,7 @@ export function DecisionDiscussion({ decisionId, decisionRef, projectId, deliver
       </Button>
       {mounted ? (
         <div id={panelId} className="lens-comments-decision-panel" hidden={!open}>
+          <p className="lens-comments-decision-open-cue">Discussing keeps {decisionRef} open.</p>
           <CommentThreads
             subject={subject}
             presentation="discussion"

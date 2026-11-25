@@ -17,6 +17,7 @@ import {
   MAX_NOTICE_PARSE_STEPS,
   parseHarnessNotice,
 } from "./harnessNoticeParser";
+import { QUEUED_AGENT_MESSAGE_TURN } from "./pastedContentFixtures";
 
 describe("harness notice grammar — supported notices", () => {
   it("reads a standalone task notification with every child in source order", () => {
@@ -71,6 +72,28 @@ describe("harness notice grammar — supported notices", () => {
     expect(b.context).toContain("reply via SendMessage");
   });
 
+  it("reads the queued shape: a whole row that is one bare envelope (real turn, 2026-11-25)", () => {
+    const queued = parseHarnessNotice(QUEUED_AGENT_MESSAGE_TURN)!;
+    expect(queued.wrapper).toBeNull();
+    expect(queued.context).toBe("");
+    expect(queued.items).toEqual([
+      expect.objectContaining({ kind: "agent", from: "a92353a51fb90c00c", attrs: 'from="a92353a51fb90c00c"' }),
+    ]);
+    expect((queued.items[0] as { body: string }).body).toMatch(/^\nInterim finding on trisha/);
+    expect(parseHarnessNotice(`\n${AGENT}\n`)).not.toBeNull();
+  });
+
+  it.each([
+    ["text before the envelope", `Look at this:\n${AGENT}`],
+    ["text after the envelope", `${AGENT}\nCan you review my notes?`],
+    ["two envelopes", `${AGENT}\n${AGENT}`],
+    ["an envelope without a sender", "<agent-message>done</agent-message>"],
+    ["an envelope with a blank sender", '<agent-message from=" ">done</agent-message>'],
+    ["an unclosed envelope", '<agent-message from="Ann">done'],
+  ])("keeps a queued-shape row with %s ordinary", (_label, body) => {
+    expect(parseHarnessNotice(body)).toBeNull();
+  });
+
   it("accepts curly quotes and apostrophes in the framing anchors", () => {
     const curly = AGENT_SHAPE_A.replace('"other Claude session"', "\u201cother Claude session\u201d").replace(
       "that's permission laundering.",
@@ -91,7 +114,6 @@ describe("harness notice grammar — agent sender and framing (review of 42beee7
     ["a blank from", agentRow('<agent-message from="  ">done</agent-message>')],
     ["two from attributes", agentRow('<agent-message from="Ann" from="Bob">done</agent-message>')],
     ["no attributes", agentRow("<agent-message>done</agent-message>")],
-    ["a bare envelope with no framing", AGENT],
     ["an envelope followed by the user's question", `${AGENT}\nCan you review my notes?`],
     ["an invented lead-in", AGENT_SHAPE_A.replace(LEAD_A, "Another Claude session sent a message to everyone:")],
     ["the mid-turn lead-in outside a reminder", AGENT_SHAPE_A.replace(LEAD_A, LEAD_B)],

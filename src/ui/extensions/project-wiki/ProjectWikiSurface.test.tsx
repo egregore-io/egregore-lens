@@ -61,8 +61,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
     React.createElement("a", { href, "data-testid": "path-link" }, children),
   useOpenTaskTab: () => openTaskTabMock,
-  AssistantMarkdown: ({ content }: { content: string }) =>
-    React.createElement("div", { "data-testid": "markdown" }, content),
+  AssistantMarkdown: ({ content, referencePathsInCode }: { content: string; referencePathsInCode?: boolean }) =>
+    React.createElement("div", { "data-testid": "markdown", "data-paths-in-code": String(Boolean(referencePathsInCode)) }, content),
   addProjectPlanComment: addProjectPlanCommentMock,
   createActionItem: createActionItemMock,
   createExtensionStorage: vi.fn(() => storageMock),
@@ -358,10 +358,10 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     // A related document opens in its own tab.
     fireEvent.click(within(screen.getByTitle("related: roadmap")).getByRole("button", { name: "Roadmap" }));
     expect(openSurfaceMock).toHaveBeenCalledWith(roadmapTab);
-    // The text the renderer gets: tickets and path code spans as links; other kinds left alone.
-    expect(screen.getByTestId("markdown").textContent).toBe(
-      "Follows [T-24](#lens-ref:ticket:T-24) and [`/home/earl/src/app.ts`](/home/earl/src/app.ts); see TR-3 later.",
-    );
+    // The renderer gets the source as written and links references on its
+    // parsed tree, a path code span too in a document.
+    expect(screen.getByTestId("markdown").textContent).toBe("Follows T-24 and `/home/earl/src/app.ts`; see TR-3 later.");
+    expect(screen.getByTestId("markdown").getAttribute("data-paths-in-code")).toBe("true");
   });
 
   it("names the document's tab by its title", async () => {

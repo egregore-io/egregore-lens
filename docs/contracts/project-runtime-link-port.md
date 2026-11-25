@@ -581,6 +581,98 @@ types in this note.
     open with its one visible failure. The plugin's own thread experience
     outside projects (no `gatewayUrl` param) is unchanged.
 
+## Rail unread marks
+
+The Nexus provider's linked rows (channels and agents, in the Projects bar
+and the Overview widget) show what arrived since the operator last had that
+conversation open. The Gateway has no unread feed and keeps no reader
+position (its thread list carries `name`, `members` and `lastAt` only; no
+thread id, count or latest message id), so the plugin keeps it.
+
+- **Marks.** A count pill when the count is exact, a dot when it is not
+  (hover: "At least N" when a lower bound is known), nothing when the truth
+  is not known. The row's accessible name carries "N unread" or "unread".
+  Unknown is never zero and never read.
+- **Store.** `rail-read-marks.sqlite3` in the plugin's storage directory
+  (created 0600), table `read_marks(viewer, conversation, kind, anchor,
+  seen)`. The viewer is a private digest of the normalized Gateway URL and
+  the PROVED local operator (name and project); explicit credentials or an
+  unproved operator get no marks and record none. The conversation is a
+  channel's exact name or an agent's exact `(agentId, sessionId)`; another
+  session of the same agent is another chat. A channel's anchor is its
+  newest shown message (`messageId`, `when`); an agent chat's is the
+  saved-history `(rootId, revision)` it showed. At most 256 conversations
+  per viewer, the least recently seen dropped. An older anchor never
+  replaces a newer one (a replaced saved-history root starts again).
+- **First sight.** `read_viewers(viewer, since)` keeps when the rail first
+  saw each viewer (at most 64, the oldest dropped with their marks). The
+  first time the rail learns of a conversation for a viewer it stores a
+  BASELINE anchor (`source = 'baseline'`, only where no anchor exists, never
+  over a seen one; not a read by the operator, and opening the conversation
+  replaces it): a channel's newest message, or the `origin` (before its
+  first message) when every message in its newest page is later than
+  `since`, so a channel created since is unread from its first message; an
+  agent chat's saved-history head, or the `origin` when it has no saved
+  history yet. Nothing is stored when the history is unreadable or the
+  operator is not proved.
+- **`nexus.rail_seen`** (`NexusRailSeenArgs`: `expectedGatewayUrl`, `kind`,
+  then `name`, `messageId`, `when` or `agentId`, `sessionId` and either
+  `rootId`, `revision` or `atHead: true`; with `atHead` the backend reads
+  the chat's saved-history head, one record, and records that). Source-fenced like the thread routes; the Gateway,
+  credentials and operator captured at the start are re-checked inside the
+  write transaction, otherwise nothing is stored (`recorded: false`).
+- **`nexus.rail_unread`** (`NexusRailUnreadArgs`: `expectedGatewayUrl`, up
+  to 64 `threads` and 32 `agents`) answers one `NexusRailMark` per
+  conversation (`state` read, unread or unknown; `count` exact or null;
+  `atLeast`; `reason`). Read through the captured client; refused if the
+  Gateway, credentials or operator moved during the reads. A channel with
+  an anchor is read as its newest page of 50, once per change of its
+  `lastAt` (cached per viewer and conversation, at most 256 entries,
+  forgotten when it is seen again): exact while the anchor message is in
+  the page, counting only messages after it that are not the operator's
+  own; a full page of newer messages with no anchor is a dot; an anchor
+  that is not where it must be (deleted, or another channel under a reused
+  name, since the Gateway exposes no thread id) is unknown. With no anchor
+  yet the same read places the baseline (above). Messages in the same
+  millisecond are ordered by the page (oldest first), never by their ids:
+  a baseline or a shown message in a tie is the later one, and only an
+  EARLIER message proves the page reaches back past the anchor. A message
+  without a positive integer time makes the mark unknown; a stored anchor
+  that does not parse is skipped and overwritten by the next mark. An
+  agent's chat
+  is read as the newest 40 records of its exact saved history: a dot when a
+  record after the anchor revision is the agent's own text output
+  (`agent.output` text, hook text, or an `agent.update` text occurrence),
+  read when the page reaches back with none, unknown on a gap, a replaced
+  root or a page that does not reach back. Saved history keeps text in
+  chunks, so an agent chat never has a count. With no anchor yet the same
+  read places the baseline.
+- **Tracker.** `RailUnreadTracker` (`ui/railUnread.ts`, one per `NexusUi`)
+  asks only on change: a newly tracked row, a changed `lastAt` or message
+  revision for a channel, an agent's presence leaving `busy` (after 2 s),
+  the window coming back, and a 30 s poll of the channels while the window
+  is visible and focused; agents are never polled. Answers are bound to the
+  source (Gateway, operator and the store's source epoch) and to each
+  conversation's seen revision; a late answer for another source, or for a
+  conversation seen or on screen meanwhile, is dropped. What is on screen
+  is keyed by source and conversation, so #Nexus on one Gateway never
+  hides #Nexus on another. State is held only for tracked rows.
+- **Seen.** A conversation surface on screen in a visible, focused Lens
+  window shows no mark for its conversation and records its newest shown
+  channel message (rows read bound to the connected Gateway) or the
+  saved-history head its lane applied, debounced. Leaving a live agent chat
+  (unmount, window blur or hidden) records `atHead`, since saved history
+  lags the live stream that already showed the agent's text; a lane only
+  following saved history keeps the exact head it applied. Not attended, no
+  proved operator, rows from another or an unknown Gateway, or no saved
+  history shown: nothing is recorded.
+- **Limits.** A message added with exactly the channel's previous latest
+  time is not noticed until the next change. Text an agent writes in the
+  instant between the operator leaving its chat and the head read is
+  counted as seen. A channel linked long after the rail's first sight is
+  baselined at its newest message then (what it received before is not
+  counted), unless its whole newest page is newer than that first sight.
+
 ## Fleet source
 
 A project's Fleet lists its native sessions and, beside them, the runtime
@@ -1201,6 +1293,14 @@ and Projects still imports no Action Board or Nexus code.
   cookie, real HTTP transport mocked only: foreign and changed sources with
   zero requests, post-read discard, one client for the description update,
   no retry, topic carry-over and reader authority).
+- Rail unread marks: `plugins/lens.nexus/lens_nexus_plugin/read_marks.py`
+  and the `rail_unread` / `rail_seen` commands in `backend.py`, tested in
+  `lens_nexus_plugin/tests/test_rail_read_marks.py` (the mark rules, the
+  store's viewer keys, monotonic anchors, in-transaction identity check and
+  bound, and both commands through the captured transport with only HTTP
+  faked); the tracker in `ui/railUnread.test.ts`; the rows in
+  `ui/railUnreadMarks.test.tsx`; recording from the real conversation
+  surface in `ui/railUnreadSeen.test.tsx`.
 - Comment delivery: adapter `makeLazyCommentDelivery` and
   `readCommentDeliveryResult` (`registerManifestPlugins.test.tsx`, "project
   integration comment delivery": activation and a frozen receipt, offered

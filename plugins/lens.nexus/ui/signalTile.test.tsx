@@ -21,7 +21,7 @@ describe("nexus signal tile (D5)", () => {
     cleanup();
   });
 
-  it("renders each bus block collapsed by default with its sender in the head", () => {
+  it("renders each bus block collapsed by default with its sender in the head and its text under it", () => {
     const { container } = render(
       <SignalTurn content={BATCH} role="user" timestamp={1} />,
     );
@@ -33,11 +33,12 @@ describe("nexus signal tile (D5)", () => {
     const heads = rendered.map((tile) => tile.querySelector(".nx-signal-head"));
     expect(heads[0]?.querySelector(".lens-tool-envelope-person")?.textContent).toContain("Bob");
     expect(heads[1]?.querySelector(".lens-tool-envelope-person")?.textContent).toContain("paul");
-    expect(container.textContent).not.toContain("DM update body");
-    expect(container.textContent).not.toContain("Thread update body");
+    // The message text reads without expanding (Earl, 2026-11-25).
+    expect(rendered[0]!.querySelector(".nx-signal-preview")?.textContent).toBe("DM update body");
+    expect(rendered[1]!.querySelector(".nx-signal-preview")?.textContent).toBe("Thread update body");
   });
 
-  it("expands to the same FROM / MSG / RECVD envelope through a named toggle", async () => {
+  it("expands to the FROM / RECVD envelope through a named toggle", async () => {
     const { container } = render(
       <SignalTurn content={BATCH} role="user" timestamp={1} />,
     );
@@ -54,8 +55,8 @@ describe("nexus signal tile (D5)", () => {
     expect(toggle.getAttribute("aria-controls")).toBe(body?.id);
     expect(
       Array.from(body!.querySelectorAll("dt"), (node) => node.textContent),
-    ).toEqual(["from", "msg", "recvd"]);
-    await waitFor(() => expect(body!.textContent).toContain("Thread update body"));
+    ).toEqual(["from", "recvd"]);
+    await waitFor(() => expect(body!.textContent).toContain("m_thread"));
     // The other tile stays collapsed: state is per tile.
     expect(tiles(container)[0]!.querySelector(".nx-signal-body")).toBeNull();
   });

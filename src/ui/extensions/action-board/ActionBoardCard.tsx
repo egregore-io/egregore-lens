@@ -2,12 +2,13 @@ import type { ButtonHTMLAttributes, HTMLAttributes } from "react";
 import { Clock } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { TaskDiscussionMark } from "@/ui/extensions/host";
+import { ReferenceText, TaskDiscussionMark } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle,
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { ActionStatusChip, CopyAlias, PriorityGlyph } from "./ActionBoardShared";
+import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import type { BoardIntent } from "./actionBoardColumns";
 
 type TaskMetaProps = {
@@ -20,6 +21,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId }: TaskMetaProps
   const assignee = item.assignee.id;
   return (
     <>
+      <TaskTypeGlyph item={item} />
       {assignee && (
         <span className="lens-project-action-avatar" title={assignee}>
           <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
@@ -59,7 +61,7 @@ export function ActionCardFace({
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </div>
-      {item.description && <div className="lens-board-kanban-card-desc">{item.description}</div>}
+      {item.description && <div className="lens-board-kanban-card-desc"><ReferenceText text={item.description} /></div>}
       <div className="lens-project-action-card-meta">
         <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} />
       </div>

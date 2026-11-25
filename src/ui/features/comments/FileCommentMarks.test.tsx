@@ -105,9 +105,11 @@ describe("file comment margin", () => {
     expect(screen.queryByRole("button", { name: "Comment on the selected words" })).toBeNull();
   });
 
-  it("offers nothing for a selection that spans two blocks", async () => {
+  // Earl, 2026-11-25: whatever is selected is what the comment is on, also across sections.
+  it("comments on a selection that spans two blocks, on the lines from the first to the last", async () => {
+    const onFocus = vi.fn();
     const { container } = render(
-      <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={() => undefined}>
+      <FileCommentMarks path={PATH} contents={CONTENTS} marks={[]} focus={null} onFocus={onFocus}>
         <Doc />
       </FileCommentMarks>,
     );
@@ -117,8 +119,11 @@ describe("file comment margin", () => {
     window.getSelection()!.removeAllRanges();
     window.getSelection()!.addRange(range);
     fireEvent.pointerUp(container.querySelector(".lens-file-comments-scroll")!);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(screen.queryByRole("button", { name: "Comment on the selected words" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on the selected words" }));
+    expect(onFocus).toHaveBeenLastCalledWith(expect.objectContaining({
+      block: { start: 1, end: 1, kind: "heading" },
+      placement: { startLine: 1, endLine: 3, block: "heading", anchor: "# Plan\n\nWhy we ship.", quote: "lanWhy" },
+    }));
   });
 
   it("offers no add marks when comments are read-only", () => {

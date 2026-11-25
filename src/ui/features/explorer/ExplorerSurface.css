@@ -210,20 +210,21 @@
 }
 
 .file-preview {
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
-  place-items: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   height: 100%;
   gap: 0;
   padding: 0;
   background: var(--lens-bg-primary);
 }
 
-.file-preview[data-version-preview="true"] {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+.file-preview > * {
+  flex: 0 0 auto;
 }
 
-.file-preview[data-file-editing="true"] {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+.file-preview > .file-preview-body {
+  flex: 1 1 0;
 }
 
 .file-path-bar {
@@ -275,6 +276,7 @@
     minmax(0, 1fr)
     10px
     minmax(180px, var(--explorer-tree-width, 320px));
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -387,6 +389,134 @@
   flex: 0 0 auto;
   align-items: center;
   gap: var(--lens-space-1);
+}
+
+.file-mode-bar {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2) var(--lens-space-3);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-bg-secondary);
+  padding: var(--lens-space-1) var(--lens-space-3);
+}
+
+.file-mode-controls,
+.file-mode-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.file-mode-meta {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
+.file-mode-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-primary);
+  padding: 2px;
+}
+
+.file-mode-option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  border: 0;
+  border-radius: var(--lens-radius-xs);
+  background: transparent;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+  padding: 2px var(--lens-space-2);
+  font-size: var(--lens-text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.file-mode-option:hover:not(:disabled),
+.file-mode-option:focus-visible {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.file-mode-option:focus-visible {
+  outline: var(--lens-border-width) solid var(--lens-border-focus);
+  outline-offset: 1px;
+}
+
+.file-mode-option[aria-pressed="true"] {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+  font-weight: 600;
+}
+
+.file-mode-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.file-mode-glyph {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.file-readonly-reason {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-micro);
+}
+
+.file-readonly-reason span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-readonly-banner {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2) var(--lens-space-3);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-bg-tertiary);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+.file-readonly-banner-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.file-readonly-banner-label svg {
+  flex: 0 0 auto;
+  color: var(--lens-danger);
+}
+
+.file-readonly-banner-label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .file-edit-bar {
@@ -707,6 +837,15 @@
   min-height: 100%;
 }
 
+/* The failure reads as one group: what failed, why, and Try again. */
+.file-preview-main > .lens-empty-state.file-preview-error {
+  align-content: center;
+}
+
+.file-preview-retry {
+  margin-top: var(--lens-space-2);
+}
+
 .routed-preview-stub {
   display: grid;
   place-content: center;
@@ -950,8 +1089,7 @@
   white-space: nowrap;
 }
 
-.file-preview-mode-toggle,
-.file-preview-edit-toggle,
+.file-comments-changes-toggle,
 .file-preview-new-tab,
 .file-preview-tree-toggle {
   flex: 0 0 auto;
@@ -967,10 +1105,8 @@
   box-shadow: none !important;
 }
 
-.file-preview-mode-toggle:hover,
-.file-preview-mode-toggle:focus-visible,
-.file-preview-edit-toggle:hover,
-.file-preview-edit-toggle:focus-visible,
+.file-comments-changes-toggle:hover,
+.file-comments-changes-toggle:focus-visible,
 .file-preview-new-tab:hover,
 .file-preview-new-tab:focus-visible,
 .file-preview-tree-toggle:hover,
@@ -978,10 +1114,6 @@
 .file-preview-tree-toggle[aria-pressed="true"] {
   background: var(--lens-bg-hover) !important;
   color: var(--lens-text-primary);
-}
-
-.file-preview-edit-toggle:disabled {
-  opacity: 0.42;
 }
 
 .code-editor-viewer,

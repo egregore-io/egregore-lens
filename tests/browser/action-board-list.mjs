@@ -129,15 +129,50 @@ try {
   };
 
   try {
-    for (const width of [1400, 890, 630, 360]) {
+    for (const width of [1400, 1080, 890, 760, 630, 480, 360]) {
       const page = await open(width, "tab");
       const expected = await page.evaluate(() => window.__expected);
+      // The header fits (hand check 2026-11-25 at 890 and 630): title whole, search (a field, or its
+      // icon when narrow), Group switch (gone below 480), List/Board and New, none cut or outside.
+      const header = await page.evaluate(() => {
+        const bar = document.querySelector(".lens-board-project-view-toolbar");
+        const edge = bar.getBoundingClientRect();
+        const part = (selector) => {
+          const node = bar.querySelector(selector);
+          if (!node || getComputedStyle(node).display === "none") return null;
+          const box = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + Math.min(box.width, 24) / 2 + 1, box.top + box.height / 2);
+          return {
+            inside: box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5 && box.width > 0,
+            reachable: Boolean(hit && node.contains(hit)),
+            width: Math.round(box.width),
+            cut: node.scrollWidth > node.clientWidth + 1,
+          };
+        };
+        return {
+          title: part(".lens-board-header-title"),
+          search: part(".lens-board-search-wrap"),
+          group: part(".lens-board-group-seg"),
+          views: part(".lens-board-view-toggle-group"),
+          newButton: part(".lens-board-new-btn"),
+          overflowing: bar.scrollWidth > bar.clientWidth + 1,
+        };
+      });
+      check(`${width}: the header fits: title whole, search, grouping, List/Board, New ${JSON.stringify(header)}`, () => {
+        assert.ok(header.title?.inside && !header.title.cut && header.title.reachable, "title");
+        assert.ok(header.search?.inside && header.search.reachable && (header.search.width >= 160 || header.search.width <= 40), "search: a field or its icon");
+        if (width > 480) assert.ok(header.group?.inside && header.group.reachable && !header.group.cut, "group switch");
+        assert.ok(header.views?.inside && header.views.reachable && !header.views.cut, "List/Board");
+        assert.ok(header.newButton?.inside && header.newButton.reachable && !header.newButton.cut, "New");
+        assert.equal(header.overflowing, false);
+      });
       // Unfold Done and Cancelled, and the 12-subtask story, so the whole list is measured.
       for (let left = 10; left > 0 && await page.getByRole("button", { name: /^Unfold / }).count(); left -= 1) {
         await page.getByRole("button", { name: /^Unfold / }).first().click();
       }
       const caret = page.getByRole("button", { name: `Show subtasks of ${expected.story12}` });
-      if (width > 479) {
+      const hasCaret = await caret.count() > 0;
+      if (hasCaret) {
         await caret.click();
       } else {
         // 360: the caret column is gone (as the mock-up draws it); the subtasks are one click away in the rail.
@@ -156,7 +191,7 @@ try {
       check(`${width}: groups by attention, with counts`, () => assert.deepEqual(m.groups, expected.groups));
       check(`${width}: Needs you holds the person's open tickets`, () => assert.deepEqual([...m.you].sort(), [...expected.needsYou].sort()));
       check(`${width}: one line per ticket (two only in Needs you)`, () => {
-        const one = width > 479 ? 34 : 40;
+        const one = width > 480 ? 34 : 40;
         const outside = await_heights(m.heights, one, width);
         assert.deepEqual(outside, [], `row heights ${m.heights.join(", ")}`);
       });
@@ -168,7 +203,7 @@ try {
         assert.equal(ageText, expected.staleAge);
         assert.equal(ageStale, "true");
       });
-      if (width > 479) {
+      if (hasCaret) {
         const kids = await page.evaluate((ref) => {
           const parent = [...document.querySelectorAll(".lens-abl-row")].find((row) => row.querySelector(".lens-abl-ref")?.textContent === ref);
           const node = parent.closest(".lens-abl-node");
@@ -314,7 +349,7 @@ try {
 
 /** Row heights other than one line (and the Needs you second line). */
 function await_heights(heights, one, width) {
-  return heights.filter((height) => Math.abs(height - one) > 1 && !(width <= 479 && height <= 2 * one));
+  return heights.filter((height) => Math.abs(height - one) > 1 && !(width <= 480 && height <= 2 * 40));
 }
 
 console.log(`${cases - failures.length}/${cases} checks passed`);

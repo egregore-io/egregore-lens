@@ -129,7 +129,7 @@ function Page() {
   if (surface === "tab") {
     return (
       <main className="lens-projects-dashboard" style={{ padding: 0 }}>
-        <ActionBoardProjectView projectId={PROJECT} projectName="Nexus" />
+        <ActionBoardProjectView projectId={PROJECT} projectName={query.get("name") ?? "Lane review"} />
       </main>
     );
   }

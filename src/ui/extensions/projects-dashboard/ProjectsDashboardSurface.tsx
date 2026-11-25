@@ -247,18 +247,27 @@ export function ProjectsDashboardSurface({
     surfaceParams.tab === "decisions" && typeof surfaceParams.decisionRef === "string"
       ? surfaceParams.decisionRef
       : null;
-  const landingKey = landingDecision ? `${landingDecision}#${String(surfaceParams.landing ?? "")}` : null;
-  const handledLanding = useRef<string | null>(null);
+  const landingKey =
+    landingDecision && surfaceParams.projectId === projectId
+      ? `${landingDecision}#${String(surfaceParams.landing ?? "")}`
+      : null;
+  // Once per click. Until the landing is finished (its card reached, or given
+  // up on), a re-run of the tab reset (a new project visit, or React running
+  // effects twice on mount) is followed by the landing again; once finished it
+  // never applies again.
+  const handledLanding = useRef<{ key: string; done: boolean } | null>(null);
   const [landingRef, setLandingRef] = useState<string | null>(null);
   const decisionsPanelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!landingKey || handledLanding.current === landingKey) return;
-    handledLanding.current = landingKey;
+    if (!landingKey) return;
+    const handled = handledLanding.current;
+    if (handled && handled.key === landingKey && handled.done) return;
+    handledLanding.current = { key: landingKey, done: false };
     setBoardTarget(null);
     setOverviewEditing(false);
     setDashboardTab("decisions");
     setLandingRef(landingDecision);
-  }, [landingDecision, landingKey]);
+  }, [landingDecision, landingKey, projectGeneration]);
   useEffect(() => {
     if (!landingRef || dashboardTab !== "decisions") return;
     // The card is drawn after this commit: look for it a few times (bounded).
@@ -271,9 +280,11 @@ export function ProjectsDashboardSurface({
       if (!card) {
         tries += 1;
         if (tries < 30) timer = window.setTimeout(land, 100);
+        else if (handledLanding.current) handledLanding.current.done = true;
         return;
       }
       setLandingRef(null);
+      if (handledLanding.current) handledLanding.current.done = true;
       card.scrollIntoView({ block: "center" });
       card.dataset.referenceLanded = "true";
       window.setTimeout(() => {

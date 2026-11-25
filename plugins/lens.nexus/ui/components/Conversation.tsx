@@ -14,6 +14,7 @@ import {
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
 import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences";
 import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features/chat/askUser/AskUserElement";
 import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
@@ -58,6 +59,56 @@ import {
 } from "@/ui/design/primitives/overlays";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
+
+/**
+ * Lands a message reference on its row: asks the transcript to reveal the row
+ * (it may be outside the drawn window), then marks it once drawn. Bounded
+ * tries; once per landing (a second click on the same id lands again).
+ */
+export function ReferenceLanding({
+  landingKey,
+  rowKey,
+  container,
+}: {
+  landingKey: string | null;
+  rowKey: string | null;
+  container: { current: HTMLElement | null };
+}) {
+  const reveal = useChatRowReveal();
+  const landed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!landingKey || !rowKey || landed.current === landingKey) return;
+    let tries = 0;
+    let timer = 0;
+    const land = () => {
+      const element = [...(container.current?.querySelectorAll<HTMLElement>("[data-chat-row-id]") ?? [])].find(
+        (candidate) => candidate.dataset.chatRowId === rowKey,
+      );
+      if (!element) {
+        tries += 1;
+        reveal.reveal(rowKey);
+        if (tries < 30) timer = window.setTimeout(land, 100);
+        return;
+      }
+      landed.current = landingKey;
+      // The row marker draws no box of its own: mark and scroll its first drawn child.
+      const target =
+        element.getClientRects().length > 0
+          ? element
+          : ([...element.children].find(
+              (child): child is HTMLElement => child instanceof HTMLElement && child.getClientRects().length > 0,
+            ) ?? element);
+      target.scrollIntoView({ block: "center" });
+      target.dataset.referenceLanded = "true";
+      window.setTimeout(() => {
+        delete target.dataset.referenceLanded;
+      }, 2400);
+    };
+    land();
+    return () => window.clearTimeout(timer);
+  }, [container, landingKey, reveal, rowKey]);
+  return null;
+}
 
 export function makeConversation(
   ui: NexusUi,
@@ -709,37 +760,13 @@ export function makeConversation(
       } else registry.release(loadedOwner);
     }, [loadedOwner, mode, referenceScope, target, transcriptRows, ui, viewAs]);
     useEffect(() => () => loadedMessagesOf(ui).release(loadedOwner), [loadedOwner, ui]);
-    // A message reference opened here lands on its row once it is drawn.
+    // A message reference opened here lands on its row (ReferenceLanding).
     const mainRef = useRef<HTMLDivElement | null>(null);
-    const landed = useRef<string | null>(null);
     const focusMessage = typeof params.focusMessage === "string" ? params.focusMessage : null;
     const focusKey = focusMessage ? `${focusMessage}#${String(params.focusLanding ?? "")}` : null;
-    useEffect(() => {
-      if (!focusKey || !focusMessage || landed.current === focusKey) return;
-      const row = transcriptRows.find((candidate) => candidate.messageId === focusMessage);
-      if (!row) return;
-      // The row is drawn after this commit: look for it a few times (bounded).
-      let tries = 0;
-      let timer = 0;
-      const land = () => {
-        const element = [...(mainRef.current?.querySelectorAll<HTMLElement>("[data-chat-row-id]") ?? [])].find(
-          (candidate) => candidate.dataset.chatRowId === row.key,
-        );
-        if (!element) {
-          tries += 1;
-          if (tries < 30) timer = window.setTimeout(land, 100);
-          return;
-        }
-        landed.current = focusKey;
-        element.scrollIntoView({ block: "center" });
-        element.dataset.referenceLanded = "true";
-        window.setTimeout(() => {
-          delete element.dataset.referenceLanded;
-        }, 2400);
-      };
-      land();
-      return () => window.clearTimeout(timer);
-    }, [focusKey, focusMessage, transcriptRows]);
+    const focusRowKey = focusMessage
+      ? transcriptRows.find((candidate) => candidate.messageId === focusMessage)?.key ?? null
+      : null;
 
     // Ask-user cards: from the agent's tool calls (session transcripts) and
     // from ask-user Lens commands sent as messages (any conversation).
@@ -1237,6 +1264,7 @@ export function makeConversation(
           elements={elements}
         >
           <ReferenceScope value={referenceScope}>
+            <ReferenceLanding landingKey={focusKey} rowKey={focusRowKey} container={mainRef} />
             <ChatPanel
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}

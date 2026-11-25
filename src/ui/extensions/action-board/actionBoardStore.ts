@@ -1335,10 +1335,15 @@ export interface ActionItemAssociationsHandle {
   removeLink(id: string): Promise<boolean>;
 }
 
+const ASSOCIATIONS_POLL_MS = 3000;
+
 /**
  * Subscribe to a single ticket's associations (linked documents + related
  * tickets) via the current runtime's `actionItems` door. Re-reads automatically
- * on `action_items_changed` and after mutations.
+ * on `action_items_changed`, window focus / visibility, a bounded background
+ * poll (picking up out-of-process SQLite writes such as `lens_links.py`), and
+ * after mutations. Only updates React state when the serialized payload
+ * actually changes.
  */
 export function useActionItemAssociations(itemId: string | null): ActionItemAssociationsHandle {
   const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
@@ -1346,38 +1351,87 @@ export function useActionItemAssociations(itemId: string | null): ActionItemAsso
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
-
-  const refresh = useCallback(async () => {
-    if (!itemId || !actionItems || typeof actionItems.listAssociations !== "function") {
-      setAssociations(null);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-    const seq = ++seqRef.current;
-    setLoading(true);
-    try {
-      const next = await actionItems.listAssociations(itemId);
-      if (seq !== seqRef.current) return;
-      setAssociations(next);
-      setError(null);
-    } catch (err) {
-      if (seq !== seqRef.current) return;
-      setError(failureText(err));
-    } finally {
-      if (seq === seqRef.current) setLoading(false);
-    }
-  }, [actionItems, itemId]);
+  const mountedRef = useRef(true);
+  const lastSigRef = useRef<string | null>(null);
+  const lastSummaryRef = useRef<string | null>(null);
 
   useEffect(() => {
-    void refresh();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const refresh = useCallback(
+    async (silent = false) => {
+      if (!itemId || !actionItems || typeof actionItems.listAssociations !== "function") {
+        lastSigRef.current = null;
+        lastSummaryRef.current = null;
+        setAssociations(null);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+      const seq = ++seqRef.current;
+      if (!silent) setLoading(true);
+      try {
+        const next = await actionItems.listAssociations(itemId);
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        const sig = JSON.stringify(next);
+        const summaryKey = `${next.blocked}|${next.blocked_by_refs.join(",")}|${next.documents.length}|${next.links.length}`;
+        const prevSummary = lastSummaryRef.current;
+        if (sig !== lastSigRef.current) {
+          lastSigRef.current = sig;
+          lastSummaryRef.current = summaryKey;
+          setAssociations(next);
+          if (prevSummary !== null && prevSummary !== summaryKey) {
+            void refreshActionBoardItems();
+          }
+        }
+        setError(null);
+      } catch (err) {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        setError(failureText(err));
+      } finally {
+        if (mountedRef.current && seq === seqRef.current) setLoading(false);
+      }
+    },
+    [actionItems, itemId],
+  );
+
+  useEffect(() => {
+    lastSigRef.current = null;
+    lastSummaryRef.current = null;
+    void refresh(false);
     if (!itemId || typeof window === "undefined") return;
     const onChanged = () => {
-      void refresh();
+      void refresh(true);
+    };
+    const onFocus = () => {
+      void refresh(true);
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void refresh(true);
+      }
     };
     window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+    window.addEventListener("focus", onFocus);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        void refresh(true);
+      }
+    }, ASSOCIATIONS_POLL_MS);
     return () => {
       window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+      window.removeEventListener("focus", onFocus);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      window.clearInterval(timer);
     };
   }, [itemId, refresh]);
 

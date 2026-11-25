@@ -43,8 +43,34 @@ export function ActionItemBlockedChip({
 }
 
 /**
- * Compact document count, link count, and red Blocked indicator for closed
- * list rows and board cards. Renders nothing when all counts are 0 and not blocked.
+ * Red Blocked pill for the board card's top row (right-aligned beside the ref,
+ * matching index-v2.html `.kblk`). Renders nothing when not blocked.
+ */
+export function ActionItemCardBlockedMark({
+  item,
+}: {
+  item: BlockedSummary;
+}) {
+  if (!item.blocked) return null;
+  const firstRef = (item.blockedByRefs ?? []).find(Boolean) ?? "";
+  return (
+    <span
+      className="lens-assoc-card-blocked"
+      data-assoc-blocked="true"
+      role="img"
+      aria-label={blockedTitle(item.blockedByRefs)}
+      title={blockedTitle(item.blockedByRefs)}
+    >
+      <Ban aria-hidden="true" className="lens-assoc-mark-icon" />
+      <span>{firstRef || "Blocked"}</span>
+    </span>
+  );
+}
+
+/**
+ * Compact document count, link count, and (on rows) red Blocked indicator for
+ * closed list rows and board cards. Renders nothing when all counts are 0 and
+ * not blocked.
  */
 export function ActionItemAssociationMeta({
   item,
@@ -55,10 +81,9 @@ export function ActionItemAssociationMeta({
 }) {
   const docs = item.documentCount ?? 0;
   const links = item.linkCount ?? 0;
-  const blocked = Boolean(item.blocked);
-  if (!blocked && docs <= 0 && links <= 0) return null;
+  const showRowBlocked = variant === "row" && Boolean(item.blocked);
+  if (!showRowBlocked && docs <= 0 && links <= 0) return null;
 
-  const firstRef = (item.blockedByRefs ?? []).find(Boolean) ?? "";
   return (
     <>
       {docs > 0 ? (
@@ -85,29 +110,16 @@ export function ActionItemAssociationMeta({
           <span aria-hidden="true">{links}</span>
         </span>
       ) : null}
-      {blocked ? (
-        variant === "card" ? (
-          <span
-            className="lens-assoc-card-blocked"
-            data-assoc-blocked="true"
-            role="img"
-            aria-label={blockedTitle(item.blockedByRefs)}
-            title={blockedTitle(item.blockedByRefs)}
-          >
-            <Ban aria-hidden="true" className="lens-assoc-mark-icon" />
-            <span>{firstRef || "Blocked"}</span>
-          </span>
-        ) : (
-          <span
-            className="lens-assoc-row-blocked"
-            data-assoc-blocked="true"
-            role="img"
-            aria-label={blockedTitle(item.blockedByRefs)}
-            title={blockedTitle(item.blockedByRefs)}
-          >
-            <Ban aria-hidden="true" className="lens-assoc-mark-icon" />
-          </span>
-        )
+      {showRowBlocked ? (
+        <span
+          className="lens-assoc-row-blocked"
+          data-assoc-blocked="true"
+          role="img"
+          aria-label={blockedTitle(item.blockedByRefs)}
+          title={blockedTitle(item.blockedByRefs)}
+        >
+          <Ban aria-hidden="true" className="lens-assoc-mark-icon" />
+        </span>
       ) : null}
     </>
   );

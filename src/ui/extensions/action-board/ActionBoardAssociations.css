@@ -66,6 +66,7 @@
     flex: 0 0 auto;
     align-items: center;
     gap: var(--lens-space-1);
+    margin-inline-start: auto;
     height: 1.25rem;
     padding: 0 0.375rem;
     border-radius: var(--lens-radius-xs);
@@ -77,8 +78,13 @@
     white-space: nowrap;
   }
 
+  .lens-board-kanban-card:has(.lens-project-action-card-head[data-blocked="true"]),
   .lens-project-action-card-head[data-blocked="true"] {
-    border-color: color-mix(in srgb, var(--lens-danger) 30%, transparent);
+    border-color: color-mix(in srgb, var(--lens-danger) 35%, transparent);
+  }
+
+  .lens-board-kanban-card:has(.lens-project-action-card-head[data-blocked="true"]) {
+    border-inline-start: 2px solid var(--lens-danger);
   }
 
   /* ---- Open card drop highlight ---- */
@@ -521,6 +527,14 @@
     box-shadow: var(--lens-shadow-popover);
   }
 
+  .lens-assoc-kind-head {
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
   .lens-assoc-kind-item {
     display: flex;
     align-items: center;
@@ -589,30 +603,117 @@
     align-items: center;
     gap: var(--lens-space-2);
     min-width: 0;
-  }
-
-  .lens-assoc-input {
-    flex: 1 1 auto;
-    min-width: 0;
     height: 2rem;
     padding: 0 var(--lens-space-2);
     border: 1px solid var(--lens-border-focus);
     border-radius: var(--lens-radius-control);
     background: var(--lens-surface-control);
+  }
+
+  .lens-assoc-addin-icon {
+    width: 0.875rem;
+    height: 0.875rem;
+    flex: 0 0 auto;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-assoc-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--lens-text-primary);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-xs);
+    outline: none;
   }
 
-  .lens-assoc-select {
+  .lens-assoc-ksel {
     flex: 0 0 auto;
-    height: 2rem;
-    padding: 0 var(--lens-space-2);
+    height: 1.375rem;
+    padding: 0 var(--lens-space-1);
     border: 1px solid var(--lens-border-default);
-    border-radius: var(--lens-radius-control);
-    background: var(--lens-surface-control);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-bg-secondary);
     color: var(--lens-text-secondary);
+    font-size: var(--lens-text-micro);
+    cursor: pointer;
+  }
+
+  /* ---- Document hover/focus peek card ---- */
+  .lens-assoc-peek-anchor {
+    position: relative;
+  }
+
+  .lens-assoc-peek {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 6px);
+    z-index: 30;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--lens-space-1);
+    width: min(20rem, 100%);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border: 1px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-surface-raised);
+    box-shadow: var(--lens-shadow-popover);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-micro);
+    line-height: 1.4;
+    pointer-events: none;
+  }
+
+  .lens-assoc-peek-top {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  .lens-assoc-peek-name {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-primary);
     font-size: var(--lens-text-xs);
+    font-weight: 600;
+  }
+
+  .lens-assoc-peek-path {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    overflow-wrap: anywhere;
+  }
+
+  .lens-assoc-peek-thumb {
+    display: block;
+    width: 100%;
+    height: 7.5rem;
+    object-fit: cover;
+    object-position: top left;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-sm);
+  }
+
+  .lens-assoc-peek-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding-top: var(--lens-space-1);
+    border-top: 1px solid var(--lens-border-default);
+    color: var(--lens-text-faint);
+  }
+
+  .lens-assoc-peek-who {
+    color: var(--lens-text-muted);
   }
 
   .lens-assoc-suggest {

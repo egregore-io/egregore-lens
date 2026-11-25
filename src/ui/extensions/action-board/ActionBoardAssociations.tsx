@@ -14,9 +14,11 @@ import {
   Ban,
   Check,
   ChevronDown,
+  ChevronUp,
   Copy,
   Flame,
   Globe,
+  Link2,
   Plus,
   X,
 } from "lucide-react";
@@ -36,21 +38,36 @@ import { TaskOwnerMark } from "./ActionBoardTaskOpen";
 
 export const LENS_FILE_PATH_MIME = "application/x-lens-file-path";
 
+const MAX_VISIBLE_DOCS = 5;
 const MAX_VISIBLE_LINKS = 5;
 const MAX_VISIBLE_THUMBS = 7;
+const UNDO_TIMEOUT_MS = 6000;
 
 const LINK_KINDS: ReadonlyArray<{
   kind: ActionItemLinkKind;
   label: string;
 }> = [
-  { kind: "relates_to", label: "relates to" },
-  { kind: "blocks", label: "blocks" },
   { kind: "blocked_by", label: "blocked by" },
+  { kind: "blocks", label: "blocks" },
+  { kind: "relates_to", label: "relates to" },
   { kind: "duplicates", label: "duplicates" },
   { kind: "duplicated_by", label: "duplicated by" },
-  { kind: "causes", label: "causes" },
   { kind: "caused_by", label: "caused by" },
+  { kind: "causes", label: "causes" },
 ];
+
+export function formatAssociationError(error: unknown): string {
+  const raw =
+    error instanceof Error && error.message
+      ? error.message
+      : String(error || "Something went wrong.");
+  const cleaned = raw
+    .replace(/^(?:Error:\s*)?Error invoking remote method '[^']*':\s*(?:[A-Za-z]*Error:\s*)?/, "")
+    .replace(/^[A-Za-z]*Error:\s*/, "")
+    .replace(/^[a-z_]+\.[a-z_]+:\s*/, "")
+    .trim();
+  return cleaned || "Something went wrong.";
+}
 
 const KIND_LABEL: Record<ActionItemLinkKind, string> = {
   relates_to: "relates to",
@@ -184,8 +201,10 @@ export function ActionBoardAssociations({
 
   const [thumbMap, setThumbMap] = useState<Readonly<Record<string, string>>>({});
   const [thumbFailed, setThumbFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAllDocs, setShowAllDocs] = useState(false);
   const [showAllThumbs, setShowAllThumbs] = useState(false);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [peekDocId, setPeekDocId] = useState<string | null>(null);
 
   const [addingDoc, setAddingDoc] = useState(false);
   const [docInput, setDocInput] = useState("");
@@ -206,8 +225,10 @@ export function ActionBoardAssociations({
     activeRef.current = { itemId: item.id, gen: activeRef.current.gen + 1 };
     setThumbMap({});
     setThumbFailed(new Set());
+    setShowAllDocs(false);
     setShowAllThumbs(false);
     setPreviewDocId(null);
+    setPeekDocId(null);
     setAddingDoc(false);
     setDocInput("");
     setDocError(null);
@@ -222,19 +243,33 @@ export function ActionBoardAssociations({
     setShowAllLinks(false);
   }, [item.id]);
 
-  // Close modal / kind menu on Escape.
+  // Auto-dismiss inline Undo rows after UNDO_TIMEOUT_MS (cleared on unmount / switch / manual action).
   useEffect(() => {
-    if (!previewDocId && !kindMenuLinkId) return;
+    if (!undoDoc) return;
+    const timer = window.setTimeout(() => setUndoDoc(null), UNDO_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [undoDoc]);
+
+  useEffect(() => {
+    if (!undoLink) return;
+    const timer = window.setTimeout(() => setUndoLink(null), UNDO_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [undoLink]);
+
+  // Close modal / kind menu / peek on Escape.
+  useEffect(() => {
+    if (!previewDocId && !kindMenuLinkId && !peekDocId) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
       if (previewDocId) setPreviewDocId(null);
       else if (kindMenuLinkId) setKindMenuLinkId(null);
+      else if (peekDocId) setPeekDocId(null);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [previewDocId, kindMenuLinkId]);
+  }, [previewDocId, kindMenuLinkId, peekDocId]);
 
   const documents = useMemo(
     () => (associations && associations.item_id === item.id ? associations.documents : []),
@@ -246,6 +281,9 @@ export function ActionBoardAssociations({
   );
 
   const nonImageDocs = useMemo(() => documents.filter((d) => !d.is_image), [documents]);
+  const visibleNonImageDocs = showAllDocs ? nonImageDocs : nonImageDocs.slice(0, MAX_VISIBLE_DOCS);
+  const hiddenDocCount = nonImageDocs.length - visibleNonImageDocs.length;
+
   const imageDocs = useMemo(() => documents.filter((d) => d.is_image), [documents]);
   const visibleImageDocs = showAllThumbs ? imageDocs : imageDocs.slice(0, MAX_VISIBLE_THUMBS);
   const hiddenThumbCount = imageDocs.length - visibleImageDocs.length;
@@ -302,7 +340,7 @@ export function ActionBoardAssociations({
         setUndoDoc(null);
       } catch (err) {
         if (!isCurrent(expectedId, expectedGen)) return;
-        setDocError(err instanceof Error ? err.message : String(err));
+        setDocError(formatAssociationError(err));
       }
     },
     [addDocument, isCurrent, item.id],
@@ -333,7 +371,7 @@ export function ActionBoardAssociations({
         });
       } catch (err) {
         if (!isCurrent(expectedId, expectedGen)) return;
-        setDocError(err instanceof Error ? err.message : String(err));
+        setDocError(formatAssociationError(err));
       }
     },
     [isCurrent, item.id, previewDocId, removeDocument],
@@ -385,7 +423,7 @@ export function ActionBoardAssociations({
         setUndoLink(null);
       } catch (err) {
         if (!isCurrent(expectedId, expectedGen)) return;
-        setLinkError(err instanceof Error ? err.message : String(err));
+        setLinkError(formatAssociationError(err));
       }
     },
     [addLink, isCurrent, item.id],
@@ -431,7 +469,7 @@ export function ActionBoardAssociations({
         if (!isCurrent(expectedId, expectedGen)) return;
       } catch (err) {
         if (!isCurrent(expectedId, expectedGen)) return;
-        setLinkError(err instanceof Error ? err.message : String(err));
+        setLinkError(formatAssociationError(err));
       }
     },
     [isCurrent, item.id, updateLink],
@@ -453,7 +491,7 @@ export function ActionBoardAssociations({
         });
       } catch (err) {
         if (!isCurrent(expectedId, expectedGen)) return;
-        setLinkError(err instanceof Error ? err.message : String(err));
+        setLinkError(formatAssociationError(err));
       }
     },
     [isCurrent, item.id, removeLink],
@@ -513,7 +551,7 @@ export function ActionBoardAssociations({
       <section className="lens-task-section lens-assoc-section" aria-label="Ticket associations">
         <div className="lens-assoc-error" role="alert">
           <AlertTriangle aria-hidden="true" className="lens-assoc-mark-icon" />
-          <span>Could not load associations: {error}</span>
+          <span>Could not load associations: {formatAssociationError(error)}</span>
           <button type="button" className="lens-assoc-retry-btn" onClick={() => void refresh()}>
             Retry
           </button>
@@ -524,6 +562,31 @@ export function ActionBoardAssociations({
 
   const previewDoc = previewDocId ? imageDocs.find((d) => d.id === previewDocId) ?? null : null;
   const previewDataUrl = previewDoc ? thumbMap[previewDoc.id] ?? null : null;
+
+  const renderDocPeek = (doc: ActionItemDocument, name: string, missing: boolean, imgUrl?: string | null) => {
+    const meta = docTypeMeta(doc);
+    const footText = missing
+      ? "File not found"
+      : doc.kind === "url"
+        ? "Opens in browser"
+        : "Opens in Files";
+    return (
+      <div className="lens-assoc-peek" role="tooltip">
+        <div className="lens-assoc-peek-top">
+          <span className="lens-assoc-fmark" data-ftype={meta.ftype} data-missing={missing ? "true" : undefined}>
+            {meta.isWeb ? <Globe aria-hidden="true" className="lens-assoc-fmark-icon" /> : meta.badge}
+          </span>
+          <span className="lens-assoc-peek-name">{name}</span>
+        </div>
+        <div className="lens-assoc-peek-path">{doc.target}</div>
+        {imgUrl ? <img className="lens-assoc-peek-thumb" src={imgUrl} alt="" aria-hidden="true" /> : null}
+        <div className="lens-assoc-peek-foot">
+          <span>{footText}</span>
+          {doc.created_by ? <span className="lens-assoc-peek-who">{doc.created_by} linked it</span> : null}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -557,12 +620,13 @@ export function ActionBoardAssociations({
         {addingDoc ? (
           <div className="lens-assoc-addbox">
             <div className="lens-assoc-addin">
+              <Link2 aria-hidden="true" className="lens-assoc-addin-icon" />
               <input
                 type="text"
                 autoFocus
                 className="lens-assoc-input"
                 aria-label="Document path or URL"
-                placeholder="/abs/path/file.md or https://..."
+                placeholder="File path or web address"
                 value={docInput}
                 onChange={(event) => setDocInput(event.target.value)}
                 onKeyDown={(event) => {
@@ -586,13 +650,14 @@ export function ActionBoardAssociations({
           </div>
         ) : null}
 
-        {nonImageDocs.length > 0 ? (
+        {visibleNonImageDocs.length > 0 ? (
           <ul className="lens-assoc-list" aria-label="Linked documents">
-            {nonImageDocs.map((doc) => {
+            {visibleNonImageDocs.map((doc) => {
               const meta = docTypeMeta(doc);
               const name = doc.label || doc.file_name || doc.target;
               const missing = doc.kind === "file" && !doc.exists;
               const where = doc.kind === "url" ? "web" : doc.location;
+              const peeking = peekDocId === doc.id;
               const content = (
                 <>
                   <span
@@ -614,8 +679,19 @@ export function ActionBoardAssociations({
               );
 
               return (
-                <li key={doc.id}>
-                  <div className="lens-assoc-row" data-missing={missing ? "true" : undefined} title={doc.target}>
+                <li
+                  key={doc.id}
+                  className="lens-assoc-peek-anchor"
+                  onMouseEnter={() => setPeekDocId(doc.id)}
+                  onMouseLeave={() => setPeekDocId((cur) => (cur === doc.id ? null : cur))}
+                  onFocus={() => setPeekDocId(doc.id)}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setPeekDocId((cur) => (cur === doc.id ? null : cur));
+                    }
+                  }}
+                >
+                  <div className="lens-assoc-row" data-missing={missing ? "true" : undefined}>
                     {missing ? (
                       <div className="lens-assoc-row-main" data-disabled="true">
                         {content}
@@ -635,10 +711,33 @@ export function ActionBoardAssociations({
                       <X aria-hidden="true" className="lens-assoc-mark-icon" />
                     </button>
                   </div>
+                  {peeking ? renderDocPeek(doc, name, missing, null) : null}
                 </li>
               );
             })}
           </ul>
+        ) : null}
+
+        {hiddenDocCount > 0 ? (
+          <button
+            type="button"
+            className="lens-task-more"
+            aria-label={`Show ${hiddenDocCount} more ${hiddenDocCount === 1 ? "document" : "documents"}`}
+            onClick={() => setShowAllDocs(true)}
+          >
+            <ChevronDown aria-hidden="true" className="lens-project-action-glyph" />
+            {hiddenDocCount} more
+          </button>
+        ) : showAllDocs && nonImageDocs.length > MAX_VISIBLE_DOCS ? (
+          <button
+            type="button"
+            className="lens-task-more"
+            aria-label="Show less documents"
+            onClick={() => setShowAllDocs(false)}
+          >
+            <ChevronUp aria-hidden="true" className="lens-project-action-glyph" />
+            Show less
+          </button>
         ) : null}
 
         {imageDocs.length > 0 ? (
@@ -647,13 +746,24 @@ export function ActionBoardAssociations({
               const name = doc.label || doc.file_name || doc.target;
               const dataUrl = thumbMap[doc.id] ?? null;
               const missing = !doc.exists || thumbFailed.has(doc.id);
+              const peeking = peekDocId === doc.id && previewDocId !== doc.id;
               return (
-                <li key={doc.id}>
+                <li
+                  key={doc.id}
+                  className="lens-assoc-peek-anchor"
+                  onMouseEnter={() => setPeekDocId(doc.id)}
+                  onMouseLeave={() => setPeekDocId((cur) => (cur === doc.id ? null : cur))}
+                  onFocus={() => setPeekDocId(doc.id)}
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setPeekDocId((cur) => (cur === doc.id ? null : cur));
+                    }
+                  }}
+                >
                   {missing ? (
                     <div
                       className="lens-assoc-thumb lens-assoc-thumb-missing"
                       data-missing="true"
-                      title={`${name} (missing) · ${doc.target}`}
                     >
                       <AlertTriangle aria-hidden="true" className="lens-assoc-mark-icon" />
                       <span className="lens-assoc-thumb-name">{name}</span>
@@ -662,9 +772,11 @@ export function ActionBoardAssociations({
                     <button
                       type="button"
                       className="lens-assoc-thumb"
-                      title={`${name} · ${doc.target}`}
                       aria-label={`Preview ${name}`}
-                      onClick={() => setPreviewDocId(doc.id)}
+                      onClick={() => {
+                        setPeekDocId(null);
+                        setPreviewDocId(doc.id);
+                      }}
                     >
                       {dataUrl ? (
                         <img className="lens-assoc-thumb-img" src={dataUrl} alt={name} />
@@ -681,6 +793,7 @@ export function ActionBoardAssociations({
                   >
                     <X aria-hidden="true" className="lens-assoc-fmark-icon" />
                   </button>
+                  {peeking ? renderDocPeek(doc, name, missing, missing ? null : dataUrl) : null}
                 </li>
               );
             })}
@@ -731,18 +844,7 @@ export function ActionBoardAssociations({
         {addingLink ? (
           <div className="lens-assoc-addbox">
             <div className="lens-assoc-addin">
-              <select
-                className="lens-assoc-select"
-                aria-label="Link kind"
-                value={linkKind}
-                onChange={(event) => setLinkKind(event.target.value as ActionItemLinkKind)}
-              >
-                {LINK_KINDS.map((entry) => (
-                  <option key={entry.kind} value={entry.kind}>
-                    {entry.label}
-                  </option>
-                ))}
-              </select>
+              <Link2 aria-hidden="true" className="lens-assoc-addin-icon" />
               <input
                 type="text"
                 autoFocus
@@ -753,6 +855,18 @@ export function ActionBoardAssociations({
                 onChange={(event) => setLinkQuery(event.target.value)}
                 onKeyDown={handleLinkKeyDown}
               />
+              <select
+                className="lens-assoc-ksel"
+                aria-label="Link kind"
+                value={linkKind}
+                onChange={(event) => setLinkKind(event.target.value as ActionItemLinkKind)}
+              >
+                {LINK_KINDS.map((entry) => (
+                  <option key={entry.kind} value={entry.kind}>
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
             </div>
             {filteredCandidates.length > 0 ? (
               <div className="lens-assoc-suggest" role="listbox" aria-label="Matching tickets">
@@ -808,7 +922,8 @@ export function ActionBoardAssociations({
                         <span className="lens-assoc-kind-text">{label}</span>
                       </button>
                       {menuOpen ? (
-                        <div className="lens-assoc-kind-menu" role="menu" aria-label="Change link kind">
+                        <div className="lens-assoc-kind-menu" role="menu" aria-label="Kind">
+                          <div className="lens-assoc-kind-head">Kind</div>
                           {LINK_KINDS.map((entry) => {
                             const OptIcon = kindIcon(entry.kind);
                             const current = entry.kind === link.kind;
@@ -880,6 +995,16 @@ export function ActionBoardAssociations({
           >
             <ChevronDown aria-hidden="true" className="lens-project-action-glyph" />
             {hiddenLinkCount} more
+          </button>
+        ) : showAllLinks && links.length > MAX_VISIBLE_LINKS ? (
+          <button
+            type="button"
+            className="lens-task-more"
+            aria-label="Show less related tickets"
+            onClick={() => setShowAllLinks(false)}
+          >
+            <ChevronUp aria-hidden="true" className="lens-project-action-glyph" />
+            Show less
           </button>
         ) : null}
 

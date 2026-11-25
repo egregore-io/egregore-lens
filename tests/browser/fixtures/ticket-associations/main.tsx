@@ -3,6 +3,7 @@ import "@/app/styles.css";
 import "@/ui/extensions/action-board/action-board.css";
 import "@/ui/extensions/action-board/ActionBoardAssociations.css";
 import "@/ui/extensions/projects-dashboard/projects-dashboard.css";
+import "@/ui/features/explorer/ExplorerSurface.css";
 import { createRoot } from "react-dom/client";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
@@ -15,8 +16,11 @@ import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actio
 import { ActionDetail } from "@/ui/extensions/action-board/ActionBoardDetail";
 import { ActionCardFace } from "@/ui/extensions/action-board/ActionBoardCard";
 import { TriageRow } from "@/ui/extensions/action-board/ActionBoardViews";
+import { FileTreePane } from "@/ui/features/explorer/FileTreePane";
+import type { FileTreeNode } from "@/lib/types";
 import type {
   ActionItemAssociationsResult,
+  ActionItemDocument,
   ActionItemDocumentImageResult,
 } from "@/runtime/types/projects";
 
@@ -178,6 +182,27 @@ const assocResult: ActionItemAssociationsResult = {
   ],
 };
 
+const fileTree: FileTreeNode = {
+  name: "docs",
+  path: "/home/user/Projects/lens/docs",
+  is_dir: true,
+  children: [
+    {
+      name: "dragged-spec.md",
+      path: "/home/user/Projects/lens/docs/dragged-spec.md",
+      is_dir: false,
+    },
+    {
+      name: "architecture.md",
+      path: "/home/user/Projects/lens/docs/architecture.md",
+      is_dir: false,
+    },
+  ],
+};
+
+let docsList: ActionItemDocument[] = [...assocResult.documents];
+let nextDocSeq = 100;
+
 const backend = createFakeActionItemsBackend();
 backend.install();
 backend.table.set(story.id, story);
@@ -190,7 +215,33 @@ installLensRuntime(
   createTestRuntime({
     actionItems: {
       ...baseActionItems,
-      listAssociations: async () => assocResult,
+      listAssociations: async () => ({
+        ...assocResult,
+        documents: [...docsList],
+      }),
+      addDocument: async (input) => {
+        const fileName = input.target.split("/").pop() || input.target;
+        const created: ActionItemDocument = {
+          id: `doc_${nextDocSeq++}`,
+          item_id: input.item_id,
+          kind: input.kind,
+          target: input.target,
+          label: input.label ?? "",
+          file_name: fileName,
+          location: input.kind === "url" ? "web" : "lens/docs",
+          exists: true,
+          is_image: false,
+          created_at: Date.now(),
+          created_by: "earl",
+        };
+        docsList = [...docsList, created];
+        (window as unknown as { __lastAddedDoc?: unknown }).__lastAddedDoc = {
+          item_id: input.item_id,
+          kind: input.kind,
+          target: input.target,
+        };
+        return created;
+      },
       readDocumentImage: async (docId: string): Promise<ActionItemDocumentImageResult> => ({
         document_id: docId,
         mime_type: "image/png",
@@ -213,31 +264,53 @@ async function seedAndRender() {
 
   createRoot(document.getElementById("root")!).render(
     <main style={{ padding: 12, display: "grid", gap: 20, minWidth: 0 }}>
-      <section data-fixture="open-card" className="lens-board-triage" style={{ minWidth: 0 }}>
-        <div className="lens-board-triage-item" data-open="true" style={{ minWidth: 0 }}>
-          <ActionDetail
-            placement="list-row"
-            editing={false}
-            pendingSave={false}
-            changingStatus={false}
-            stored={story}
-            draft={story}
-            selected={story}
-            dirty={false}
-            subtasks={[sub1, sub2]}
-            renderSubtask={() => null}
-            projectNameById={new Map([["p1", "Nexus"]])}
-            projects={[]}
-            onEdit={noop}
-            onCancel={noop}
-            onStatusChange={noop}
-            onChange={noop}
-            onClose={noop}
-            onDelete={noop}
-            onSave={noop}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "minmax(0, 1fr)",
+          gap: 16,
+          minWidth: 0,
+        }}
+      >
+        <section
+          data-fixture="file-tree-pane"
+          style={{ minWidth: 0, height: 220, display: "grid", gridTemplateRows: "minmax(0, 1fr)" }}
+        >
+          <FileTreePane
+            tree={fileTree}
+            loading={false}
+            error={null}
+            activePath={null}
+            onOpenFile={noop}
           />
-        </div>
-      </section>
+        </section>
+
+        <section data-fixture="open-card" className="lens-board-triage" style={{ minWidth: 0 }}>
+          <div className="lens-board-triage-item" data-open="true" style={{ minWidth: 0 }}>
+            <ActionDetail
+              placement="list-row"
+              editing={false}
+              pendingSave={false}
+              changingStatus={false}
+              stored={story}
+              draft={story}
+              selected={story}
+              dirty={false}
+              subtasks={[sub1, sub2]}
+              renderSubtask={() => null}
+              projectNameById={new Map([["p1", "Nexus"]])}
+              projects={[]}
+              onEdit={noop}
+              onCancel={noop}
+              onStatusChange={noop}
+              onChange={noop}
+              onClose={noop}
+              onDelete={noop}
+              onSave={noop}
+            />
+          </div>
+        </section>
+      </div>
 
       <section data-fixture="closed-row" className="lens-board-triage" style={{ minWidth: 0 }}>
         <TriageRow

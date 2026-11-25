@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import stat
 import time
 import uuid
@@ -43,6 +44,9 @@ TARGET_MAX = 4096
 LABEL_MAX = 240
 ACTOR_MAX = 120
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MiB ceiling for linked image reads
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_SVG_SCRIPT_RE = re.compile(r"<\s*script\b", re.IGNORECASE)
 
 IMAGE_MIME_BY_EXT: dict[str, str] = {
     ".png": "image/png",
@@ -121,7 +125,7 @@ def canonicalize_link(source_id: str, target_id: str, kind: str) -> tuple[str, s
     if not src or not tgt:
         raise RuntimeError("both source_item_id and target_item_id are required")
     if src == tgt:
-        raise RuntimeError("a ticket cannot be linked to itself")
+        raise RuntimeError("A ticket cannot be linked to itself.")
     if kind not in ALL_LINK_KINDS:
         raise RuntimeError(f"invalid link kind: {kind!r}")
     if kind == "relates_to":
@@ -460,7 +464,7 @@ async def action_item_document_add_impl(
             ).fetchone()
             is not None
         ):
-            raise RuntimeError(f"document is already linked to this ticket: {target}")
+            raise RuntimeError("This document is already linked to the ticket.")
         conn.execute(
             """
             INSERT INTO action_item_documents (id, item_id, kind, target, label, created_at, created_by)
@@ -501,6 +505,105 @@ async def action_item_document_remove_impl(
     return True
 
 
+def _forbidden_image_roots() -> frozenset[str]:
+    candidates = [
+        "/",
+        "/etc",
+        "/var",
+        "/usr",
+        "/tmp",
+        "/root",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/proc",
+        "/sys",
+        "/dev",
+    ]
+    home = os.path.expanduser("~")
+    if home and os.path.isabs(home):
+        candidates.append(home)
+    return frozenset(os.path.realpath(p) for p in candidates)
+
+
+def _allowed_image_roots() -> tuple[list[str], str | None]:
+    from lens.domains.workspace.file_edit import linked_workspace_roots
+    from lens.domains.workspace.project_documents import PolicyUnavailable, projects_root
+
+    forbidden = _forbidden_image_roots()
+    try:
+        raw_roots = [root for root, _trust in linked_workspace_roots()]
+    except PolicyUnavailable as exc:
+        raise RuntimeError("Could not verify linked project folders right now.") from exc
+
+    workspace_roots = [
+        root for root in raw_roots
+        if root and os.path.isabs(root) and root not in forbidden
+    ]
+    proj_home = projects_root()
+    projects_home = proj_home if proj_home and proj_home not in forbidden else None
+    return workspace_roots, projects_home
+
+
+def _match_allowed_root(
+    path_str: str,
+    workspace_roots: list[str],
+    projects_home: str | None,
+) -> tuple[str | None, str | None]:
+    for root in workspace_roots:
+        prefix = root.rstrip(os.sep) + os.sep
+        if path_str.startswith(prefix):
+            return root, os.path.relpath(path_str, root)
+    if projects_home:
+        prefix = projects_home.rstrip(os.sep) + os.sep
+        if path_str.startswith(prefix):
+            rel = os.path.relpath(path_str, projects_home)
+            parts = [p for p in Path(rel).parts if p not in ("", os.sep)]
+            # Must be inside <LENS_DATA_HOME>/projects/<project_id>/...
+            if len(parts) >= 2:
+                return projects_home, rel
+    return None, None
+
+
+def _has_dot_segment(rel_path: str) -> bool:
+    return any(part.startswith(".") for part in Path(rel_path).parts if part not in ("", os.sep))
+
+
+def _read_fd_bounded(fd: int, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = limit
+    while remaining > 0:
+        chunk = os.read(fd, min(remaining, 1024 * 1024))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _sniff_image_mime(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    trimmed = text.lstrip("\ufeff \t\r\n").lower()
+    if trimmed.startswith("<svg") or (trimmed.startswith("<?xml") and "<svg" in trimmed):
+        if _SVG_SCRIPT_RE.search(trimmed):
+            return None
+        return "image/svg+xml"
+    return None
+
+
 async def action_item_document_read_image_impl(
     body: ActionItemDocumentReadImageArgs,
     app_handle: "AppHandle",
@@ -509,9 +612,12 @@ async def action_item_document_read_image_impl(
 
     The renderer never supplies a filesystem path. The server looks up the
     linked row in ``action_item_documents``, verifies its ticket still exists,
-    validates an allowlisted image extension, refuses dotfiles and non-regular
-    files, enforces ``MAX_IMAGE_BYTES``, and returns a ``data:<mime>;base64,...``
-    URL.
+    confines BOTH the raw and canonical path to linked project folders or
+    project document homes, refuses symlinks escaping allowed roots and any
+    dotfile/dotdir segment, opens the canonical path with ``O_NOFOLLOW``,
+    enforces ``S_ISREG`` and ``MAX_IMAGE_BYTES``, sniffs the MIME type by
+    magic bytes (never filename extension), and returns a
+    ``data:<mime>;base64,...`` URL.
     """
     doc_id = str(body.document_id or "").strip()
     if not doc_id:
@@ -527,32 +633,45 @@ async def action_item_document_read_image_impl(
         _require_item_exists(conn, item_id)
 
     if kind != "file":
-        raise RuntimeError("image preview is only available for local file documents")
+        raise RuntimeError("Image preview is only available for local file documents.")
     if not os.path.isabs(target):
-        raise RuntimeError("linked file target is not an absolute path")
+        raise RuntimeError("Linked file target is not an absolute path.")
 
-    path = Path(target)
-    if path.name.startswith("."):
-        raise RuntimeError("refusing to read dotfile image")
-    mime = IMAGE_MIME_BY_EXT.get(path.suffix.lower())
-    if mime is None:
-        raise RuntimeError(f"linked file is not an image: {path.name}")
+    workspace_roots, projects_home = _allowed_image_roots()
+    raw_norm = os.path.abspath(target)
+    canonical = os.path.realpath(target)
+
+    raw_root, raw_rel = _match_allowed_root(raw_norm, workspace_roots, projects_home)
+    canon_root, canon_rel = _match_allowed_root(canonical, workspace_roots, projects_home)
+    if raw_root is None or canon_root is None or raw_rel is None or canon_rel is None:
+        raise RuntimeError("Image preview is only allowed for files inside a linked project folder.")
+    if Path(raw_norm).name.startswith(".") or _has_dot_segment(raw_rel) or _has_dot_segment(canon_rel):
+        raise RuntimeError("Refusing to read hidden or dotfile image.")
+
+    file_name = Path(target).name or target
+    try:
+        fd = os.open(canonical, os.O_RDONLY | _O_NOFOLLOW | _O_CLOEXEC)
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"Linked image file is missing: {file_name}") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Cannot access linked image file: {exc.strerror or exc}") from exc
 
     try:
-        st = os.stat(path)
-    except FileNotFoundError as exc:
-        raise RuntimeError(f"linked image file is missing: {path.name}") from exc
-    except OSError as exc:
-        raise RuntimeError(f"cannot access linked image file: {exc}") from exc
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError("Linked image target is not a regular file.")
+        if st.st_size > MAX_IMAGE_BYTES:
+            raise RuntimeError(f"Linked image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB limit.")
+        data = _read_fd_bounded(fd, MAX_IMAGE_BYTES + 1)
+    finally:
+        os.close(fd)
 
-    if not stat.S_ISREG(st.st_mode):
-        raise RuntimeError("linked image target is not a regular file")
-    if st.st_size > MAX_IMAGE_BYTES:
-        raise RuntimeError(f"linked image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB limit")
-
-    data = path.read_bytes()
     if len(data) > MAX_IMAGE_BYTES:
-        raise RuntimeError(f"linked image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB limit")
+        raise RuntimeError(f"Linked image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MiB limit.")
+
+    mime = _sniff_image_mime(data)
+    if mime is None:
+        raise RuntimeError(f"Linked file is not a valid image: {file_name}")
 
     encoded = base64.b64encode(data).decode("ascii")
     return ActionItemDocumentImageResult(
@@ -578,7 +697,7 @@ async def action_item_link_add_impl(
         _require_item_exists(conn, stored_src)
         _require_item_exists(conn, stored_tgt)
         if _link_pair_exists(conn, stored_src, stored_tgt):
-            raise RuntimeError("these two tickets are already linked")
+            raise RuntimeError("These tickets are already linked.")
         conn.execute(
             """
             INSERT INTO action_item_links (id, source_item_id, target_item_id, kind, created_at, created_by)

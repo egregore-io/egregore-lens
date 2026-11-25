@@ -32,6 +32,10 @@ def _run(coro: Any) -> Any:
 _TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
+# Minimal 1x1 GIF89a bytes
+_TINY_GIF = base64.b64decode(
+    "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+)
 
 
 @pytest.fixture
@@ -48,6 +52,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(appspace_mod, "CACHE_ROOT", cache_dir)
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.projects.folders.emit_change", lambda *a, **k: None)
     recorded: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(
         "lens.domains.projects.action_items.emit_change",
@@ -408,6 +413,13 @@ def test_derived_blocked_clears_when_blocker_finishes(env: dict[str, Any]) -> No
 # ---------------------------------------------------------------------------
 
 
+def _link_folder(project_id: str, folder: Path) -> None:
+    from lens.domains.projects.folders import link_project_folder_impl
+    from lens.schemas import LinkProjectFolderArgs
+
+    _run(link_project_folder_impl(LinkProjectFolderArgs(project_id=project_id, path=str(folder)), _FakeHandle()))
+
+
 def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> None:
     from lens.domains.projects.action_item_associations import (
         action_item_document_add_impl,
@@ -418,7 +430,11 @@ def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> 
     p1 = _project("Alpha")
     t1 = _create("Ticket", egregoreProjectId=p1)
 
-    img = tmp_path / "preview.png"
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    _link_folder(p1, ws)
+
+    img = ws / "preview.png"
     img.write_bytes(_TINY_PNG)
     doc_img = _run(
         action_item_document_add_impl(
@@ -434,12 +450,40 @@ def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> 
     assert res.data_url.startswith("data:image/png;base64,")
     assert base64.b64decode(res.data_url.split(",", 1)[1]) == _TINY_PNG
 
+    # Valid GIF inside linked workspace succeeds and sniffs image/gif
+    gif = ws / "anim.gif"
+    gif.write_bytes(_TINY_GIF)
+    doc_gif = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(gif)),
+            _FakeHandle(),
+        )
+    )
+    res_gif = _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_gif.id), _FakeHandle()))
+    assert res_gif.mime_type == "image/gif"
+    assert res_gif.data_url.startswith("data:image/gif;base64,")
+
+    # Valid PNG inside project document home (<LENS_DATA_HOME>/projects/<id>/docs/) succeeds
+    proj_docs = env["home"] / "projects" / p1 / "docs"
+    proj_docs.mkdir(parents=True, exist_ok=True)
+    proj_img = proj_docs / "diagram.png"
+    proj_img.write_bytes(_TINY_PNG)
+    doc_proj_img = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(proj_img)),
+            _FakeHandle(),
+        )
+    )
+    res_proj = _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_proj_img.id), _FakeHandle()))
+    assert res_proj.mime_type == "image/png"
+    assert res_proj.data_url.startswith("data:image/png;base64,")
+
     # Refuses unknown document_id
     with pytest.raises(RuntimeError, match="not found"):
         _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id="no-such-doc"), _FakeHandle()))
 
     # Refuses non-image file
-    md = tmp_path / "notes.md"
+    md = ws / "notes.md"
     md.write_text("hello")
     doc_md = _run(
         action_item_document_add_impl(
@@ -447,11 +491,11 @@ def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> 
             _FakeHandle(),
         )
     )
-    with pytest.raises(RuntimeError, match="not an image"):
+    with pytest.raises(RuntimeError, match="not a valid image|not an image"):
         _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_md.id), _FakeHandle()))
 
-    # Refuses dotfile image
-    dot_img = tmp_path / ".hidden.png"
+    # Refuses dotfile image inside allowed root
+    dot_img = ws / ".secret.png"
     dot_img.write_bytes(_TINY_PNG)
     doc_dot = _run(
         action_item_document_add_impl(
@@ -459,8 +503,88 @@ def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> 
             _FakeHandle(),
         )
     )
-    with pytest.raises(RuntimeError, match="dotfile"):
+    with pytest.raises(RuntimeError, match="dotfile|hidden"):
         _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_dot.id), _FakeHandle()))
+
+    # Refuses image inside a dot-directory (.git/shot.png)
+    dot_dir = ws / ".git"
+    dot_dir.mkdir()
+    dotdir_img = dot_dir / "shot.png"
+    dotdir_img.write_bytes(_TINY_PNG)
+    doc_dotdir = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(dotdir_img)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="dotfile|hidden"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_dotdir.id), _FakeHandle()))
+
+    # Refuses .png file containing plain text (magic-byte mismatch)
+    fake_png = ws / "spoofed.png"
+    fake_png.write_text("not actually a png, just plain text\n")
+    doc_fake = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(fake_png)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="valid image|not an image"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_fake.id), _FakeHandle()))
+
+    # Refuses SVG containing <script>
+    bad_svg = ws / "xss.svg"
+    bad_svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    doc_svg = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(bad_svg)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="valid image|script|not an image"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_svg.id), _FakeHandle()))
+
+    # Refuses .png symlink pointing to ~/.bashrc
+    bashrc = Path.home() / ".bashrc"
+    if not bashrc.exists():
+        bashrc = tmp_path / ".bashrc"
+        bashrc.write_text("# bashrc\n")
+    sym_bashrc = ws / "evil-bashrc.png"
+    sym_bashrc.symlink_to(bashrc)
+    doc_sym_bashrc = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(sym_bashrc)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="linked project|outside|symlink|dotfile|hidden"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_sym_bashrc.id), _FakeHandle()))
+
+    # Refuses .png symlink pointing to a real PNG outside allowed project roots
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_png = outside_dir / "secret.png"
+    outside_png.write_bytes(_TINY_PNG)
+    sym_outside = ws / "escape.png"
+    sym_outside.symlink_to(outside_png)
+    doc_sym_outside = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(sym_outside)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="linked project|outside|symlink"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_sym_outside.id), _FakeHandle()))
+
+    # Refuses unlinked file outside allowed project roots
+    doc_outside = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(outside_png)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="linked project|outside"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_outside.id), _FakeHandle()))
 
     # Refuses URL document
     doc_url = _run(

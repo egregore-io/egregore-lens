@@ -202,6 +202,26 @@ try {
         assert.ok(report.cardLinks && report.cardLinks.width > 0);
       });
 
+      if (width === 1400) {
+        // Real Playwright drag-and-drop from a real FileTreeRow onto the open ticket card's Documents section.
+        const fileRow = page
+          .locator('[data-fixture="file-tree-pane"] .file-tree-row', { hasText: "dragged-spec.md" })
+          .first();
+        const dropTarget = page.locator('[data-fixture="open-card"] [data-section="documents"]');
+        await fileRow.waitFor({ state: "visible" });
+        await fileRow.dragTo(dropTarget);
+        const addedRow = dropTarget.locator(".lens-assoc-dname", { hasText: "dragged-spec.md" });
+        await addedRow.waitFor({ state: "visible", timeout: 5_000 });
+        const transferred = await page.evaluate(() => window.__lastAddedDoc ?? null);
+        check(`${at}: real FileTreeRow drag-and-drop transfers application/x-lens-file-path and adds document row`, () => {
+          assert.deepEqual(transferred, {
+            item_id: "t242",
+            kind: "file",
+            target: "/home/user/Projects/lens/docs/dragged-spec.md",
+          });
+        });
+      }
+
       await page.close();
     }
   } finally {

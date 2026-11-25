@@ -8,7 +8,7 @@ import {
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { ActionStatusChip, CopyAlias, PriorityGlyph, StatusRing } from "./ActionBoardShared";
-import { ActionItemAssociationMeta } from "./ActionBoardBlockedMark";
+import { ActionItemAssociationMeta, ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import type { BoardIntent } from "./actionBoardColumns";
 import { descriptionPreviewText } from "./taskDescriptionText";
@@ -77,6 +77,7 @@ export function ActionCardFace({
       <div className="lens-board-kanban-card-top">
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
+        <ActionItemCardBlockedMark item={item} />
       </div>
       {preview && <div className="lens-board-kanban-card-desc"><ReferenceText text={preview} /></div>}
       <div className="lens-project-action-card-meta">

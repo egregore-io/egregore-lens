@@ -558,3 +558,173 @@ describe("Open card section order & closed-row / board-card indicators", () => {
     expect(emptyContainer.innerHTML).toBe("");
   });
 });
+
+describe("ActionBoardAssociations — Plain errors, live out-of-process refresh, document folding, and mockup alignments", () => {
+  it("strips Electron/Tauri IPC bridge prefixes from association errors", async () => {
+    const item = makeItem("t1", "T-1", "Main ticket");
+    const other = makeItem("t2", "T-2", "Already linked ticket");
+    installLensRuntime(
+      createTestRuntime({
+        actionItems: createMockActionItemsRuntime({
+          addLink: async () => {
+            throw new Error(
+              "Error invoking remote method 'lens:invoke': Error: projects.action_item_link_add: These tickets are already linked.",
+            );
+          },
+        }),
+      }),
+    );
+
+    render(<ActionBoardAssociations item={item} allItems={[item, other]} />);
+    const addBtn = await screen.findByRole("button", { name: /link a ticket/i });
+    fireEvent.click(addBtn);
+    const input = screen.getByLabelText(/ticket number or title/i);
+    fireEvent.change(input, { target: { value: "T-2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent?.trim()).toBe("These tickets are already linked.");
+  });
+
+  it("picks up out-of-process link additions on an already-open card without closing and reopening", async () => {
+    vi.useFakeTimers();
+    try {
+      const item = makeItem("t1", "T-1", "Open card");
+      let links: ActionItemLink[] = [];
+
+      installLensRuntime(
+        createTestRuntime({
+          actionItems: createMockActionItemsRuntime({
+            listAssociations: async () => ({
+              item_id: "t1",
+              documents: [],
+              links: [...links],
+              blocked: links.some((l) => l.kind === "blocked_by"),
+              blocked_by_refs: links.filter((l) => l.kind === "blocked_by").map((l) => l.target_ref ?? ""),
+            }),
+          }),
+        }),
+      );
+
+      render(<ActionBoardAssociations item={item} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByText("Out-of-process blocker")).toBeNull();
+
+      // Simulate lens_links.py writing directly to SQLite (no action_items_changed event)
+      links = [makeLink("l-ext", "blocked_by", "t99", "T-99", "Out-of-process blocker")];
+
+      await act(async () => {
+        vi.advanceTimersByTime(3100);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText("Out-of-process blocker")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("folds non-image document rows at 5 with a clickable N more / Show less toggle", async () => {
+    const item = makeItem("t1", "T-1", "Many docs");
+    const docs = Array.from({ length: 7 }, (_, i) =>
+      makeDoc(`d${i + 1}`, "t1", {
+        target: `/home/user/docs/doc-${i + 1}.md`,
+        file_name: `doc-${i + 1}.md`,
+        location: "docs",
+      }),
+    );
+
+    installLensRuntime(
+      createTestRuntime({
+        actionItems: createMockActionItemsRuntime({
+          listAssociations: async () => ({
+            item_id: "t1",
+            documents: docs,
+            links: [],
+            blocked: false,
+            blocked_by_refs: [],
+          }),
+        }),
+      }),
+    );
+
+    render(<ActionBoardAssociations item={item} />);
+    expect(await screen.findByText("doc-1.md")).toBeTruthy();
+    expect(screen.getByText("doc-5.md")).toBeTruthy();
+    expect(screen.queryByText("doc-6.md")).toBeNull();
+    expect(screen.queryByText("doc-7.md")).toBeNull();
+
+    const moreBtn = screen.getByRole("button", { name: /2 more/i });
+    fireEvent.click(moreBtn);
+    expect(screen.getByText("doc-6.md")).toBeTruthy();
+    expect(screen.getByText("doc-7.md")).toBeTruthy();
+
+    const lessBtn = screen.getByRole("button", { name: /show less/i });
+    fireEvent.click(lessBtn);
+    expect(screen.queryByText("doc-6.md")).toBeNull();
+  });
+
+  it("renders kind menu with Kind header in exact mockup order and auto-dismisses Undo after 6s", async () => {
+    vi.useFakeTimers();
+    try {
+      const item = makeItem("t1", "T-1", "Main");
+      let links: ActionItemLink[] = [makeLink("l1", "relates_to", "t2", "T-2", "Peer")];
+      installLensRuntime(
+        createTestRuntime({
+          actionItems: createMockActionItemsRuntime({
+            listAssociations: async () => ({
+              item_id: "t1",
+              documents: [],
+              links: [...links],
+              blocked: false,
+              blocked_by_refs: [],
+            }),
+            removeLink: async (id) => {
+              links = links.filter((l) => l.id !== id);
+              return true;
+            },
+          }),
+        }),
+      );
+
+      render(<ActionBoardAssociations item={item} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const kindBtn = screen.getByRole("button", { name: /relates to.*change/i });
+      fireEvent.click(kindBtn);
+      const menu = screen.getByRole("menu", { name: /kind/i });
+      expect(within(menu).getByText("Kind")).toBeTruthy();
+      const labels = within(menu)
+        .getAllByRole("menuitem")
+        .map((el) => el.textContent?.trim());
+      expect(labels).toEqual([
+        "blocked by",
+        "blocks",
+        "relates to",
+        "duplicates",
+        "duplicated by",
+        "caused by",
+        "causes",
+        "Remove link",
+      ]);
+
+      // Remove link and verify Undo auto-dismisses after 6s
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /remove link/i }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: /^undo$/i })).toBeTruthy();
+
+      await act(async () => {
+        vi.advanceTimersByTime(6100);
+      });
+      expect(screen.queryByRole("button", { name: /^undo$/i })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

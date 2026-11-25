@@ -179,8 +179,10 @@ const pathKind: ReferenceKind = {
 // A local address without its scheme (`nexus.localhost`, `lens.localhost:1463/x`,
 // `localhost:4100`, `127.0.0.1:4100`; a bare `localhost` or IP needs its port).
 // With a scheme, an http(s) URL is already a link (opened in the in-app browser).
+// A real port only (1 to 65535), never the start of a longer number.
+const PORT = "(?:6553[0-5]|655[0-2]\\d|65[0-4]\\d{2}|6[0-4]\\d{3}|[1-5]\\d{4}|[1-9]\\d{0,3})(?!\\d)";
 const LOCAL_HOST =
-  "(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+localhost(?::\\d{1,5})?|(?:localhost|127\\.0\\.0\\.1):\\d{1,5})";
+  `(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+localhost(?::${PORT}|(?![:\\w]))|(?:localhost|127\\.0\\.0\\.1):${PORT})`;
 const LOCAL_ADDRESS = new RegExp(`^${LOCAL_HOST}(?:/[^\\s<>"'\`]*)?$`, "i");
 const LOCAL_ADDRESS_IN_TEXT = new RegExp(`(?<![\\w.@/:-])${LOCAL_HOST}(?:/[^\\s<>"'\`()[\\]{}]*)?`, "gi");
 
@@ -336,21 +338,31 @@ export function registerScopedReferenceKind(input: {
   const unregister = registerReferenceKind(kind);
   const behaviour: ScopedBehaviour = { grammar, provider, open };
   scoped.set(id, behaviour);
+  let bound = true;
+  // The owner's notifications count only while bound.
+  const notify = () => {
+    if (bound) scopedChanged();
+  };
   let unsubscribe: (() => void) | undefined;
   try {
-    unsubscribe = provider.subscribe?.(scopedChanged);
+    const result = provider.subscribe?.(notify);
+    unsubscribe = typeof result === "function" ? result : undefined;
   } catch {
     unsubscribe = undefined;
   }
   scopedChanged();
-  let bound = true;
   return () => {
     if (!bound) return;
     bound = false;
-    unsubscribe?.();
-    if (scoped.get(id) === behaviour) scoped.delete(id);
-    unregister();
-    scopedChanged();
+    try {
+      unsubscribe?.();
+    } catch {
+      // An owner's failing cleanup stays with the owner: the grammar is given back regardless.
+    } finally {
+      if (scoped.get(id) === behaviour) scoped.delete(id);
+      unregister();
+      scopedChanged();
+    }
   };
 }
 
@@ -359,12 +371,20 @@ export function isScopedReferenceKind(kind: string): boolean {
   return scoped.has(kind);
 }
 
-/** What a plugin kind's owner resolves this reference to in this scope; null: plain text. */
+/**
+ * What a plugin kind's owner resolves this reference to in this scope, as a
+ * frozen snapshot (a non-empty string id and a string label, read once);
+ * anything else, or an owner that throws, is null: plain text.
+ */
 export function resolveScopedReference(ref: Reference, scope: ReferenceScope | null): ScopedReferenceEntry | null {
   const behaviour = scoped.get(ref.kind);
   if (!behaviour || !scope) return null;
   try {
-    return behaviour.provider.index(scope)?.get(ref.value) ?? null;
+    const raw: unknown = behaviour.provider.index(scope)?.get(ref.value);
+    if (!raw || typeof raw !== "object") return null;
+    const { id, label } = raw as { id?: unknown; label?: unknown };
+    if (typeof id !== "string" || id.length === 0 || typeof label !== "string") return null;
+    return Object.freeze({ id, label });
   } catch {
     return null;
   }

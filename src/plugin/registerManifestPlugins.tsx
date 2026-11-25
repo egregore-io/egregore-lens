@@ -211,7 +211,11 @@ const referenceKindBindings = new Map<string, () => void>();
 function unbindReferenceKinds(pluginId: string): void {
   const unbind = referenceKindBindings.get(pluginId);
   referenceKindBindings.delete(pluginId);
-  unbind?.();
+  try {
+    unbind?.();
+  } catch (error) {
+    console.error(`[plugin-gate] ${pluginId}: reference kinds unbind failed`, error);
+  }
 }
 
 // Only plain values open a surface: never a function, an object or a reference to one.
@@ -278,7 +282,14 @@ function bindReferenceKinds(
     }
   }
   referenceKindBindings.set(manifest.id, () => {
-    for (const unbind of unbinds) unbind();
+    // Every kind is unbound, whatever one of them throws.
+    for (const unbind of unbinds) {
+      try {
+        unbind();
+      } catch (error) {
+        console.error(`[plugin-gate] ${manifest.id}: a reference kind unbind failed`, error);
+      }
+    }
   });
 }
 

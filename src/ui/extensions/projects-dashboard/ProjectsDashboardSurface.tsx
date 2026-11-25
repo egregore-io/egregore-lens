@@ -195,16 +195,27 @@ export function ProjectsDashboardSurface({
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
   const [overviewEditing, setOverviewEditing] = useState(false);
+  // A decision landing in progress (a D-n clicked elsewhere, see below): its
+  // alias until the card is reached or the landing is dropped. Dropped after
+  // its tries, on leaving the Decisions tab, and (cleared) on a project switch.
+  const [landingRef, setLandingRef] = useState<{ ref: string; projectId: string } | null>(null);
+  const handledLanding = useRef<{ key: string; done: boolean } | null>(null);
+  const dropLanding = useCallback(() => {
+    setLandingRef(null);
+    if (handledLanding.current) handledLanding.current.done = true;
+  }, []);
   const chooseDashboardTab = useCallback((tab: ProjectDashboardTab) => {
     setBoardTarget(null);
     setDashboardTab(tab);
     if (tab !== "overview") setOverviewEditing(false);
-  }, []);
+    if (tab !== "decisions") dropLanding();
+  }, [dropLanding]);
   const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
     setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
     setDashboardTab("action-board");
     setOverviewEditing(false);
-  }, []);
+    dropLanding();
+  }, [dropLanding]);
   // One visit token per project visit, derived during render (so a render
   // that never commits publishes nothing) and published at commit time by
   // <ProjectVisitFence>. Runtime link writes and detail reads captured for an
@@ -239,6 +250,9 @@ export function ProjectsDashboardSurface({
     setSelectedActionId(null);
     setSelectedThreadId(null);
     setBoardTarget(null);
+    // Another project's alias is never searched for here; a landing for THIS
+    // visit (not finished yet) is applied again by the landing effect below.
+    setLandingRef(null);
   }, [projectGeneration]);
 
   // A decision reference (D-n clicked in a chat or a document) opens this
@@ -255,8 +269,6 @@ export function ProjectsDashboardSurface({
   // up on), a re-run of the tab reset (a new project visit, or React running
   // effects twice on mount) is followed by the landing again; once finished it
   // never applies again.
-  const handledLanding = useRef<{ key: string; done: boolean } | null>(null);
-  const [landingRef, setLandingRef] = useState<string | null>(null);
   const decisionsPanelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!landingKey) return;
@@ -266,21 +278,23 @@ export function ProjectsDashboardSurface({
     setBoardTarget(null);
     setOverviewEditing(false);
     setDashboardTab("decisions");
-    setLandingRef(landingDecision);
-  }, [landingDecision, landingKey, projectGeneration]);
+    if (landingDecision) setLandingRef({ ref: landingDecision, projectId });
+  }, [landingDecision, landingKey, projectGeneration, projectId]);
   useEffect(() => {
-    if (!landingRef || dashboardTab !== "decisions") return;
+    // Only this project's landing: a switch commits the new project's cards before
+    // the reset clears the old landing, so the project is checked here too.
+    if (!landingRef || landingRef.projectId !== projectId || dashboardTab !== "decisions") return;
     // The card is drawn after this commit: look for it a few times (bounded).
     let tries = 0;
     let timer = 0;
     const land = () => {
       const card = [...(decisionsPanelRef.current?.querySelectorAll<HTMLElement>(".lens-projects-decision-ref") ?? [])]
-        .find((node) => node.textContent?.trim() === landingRef)
+        .find((node) => node.textContent?.trim() === landingRef.ref)
         ?.closest<HTMLElement>("article");
       if (!card) {
         tries += 1;
         if (tries < 30) timer = window.setTimeout(land, 100);
-        else if (handledLanding.current) handledLanding.current.done = true;
+        else dropLanding();
         return;
       }
       setLandingRef(null);
@@ -293,7 +307,7 @@ export function ProjectsDashboardSurface({
     };
     land();
     return () => window.clearTimeout(timer);
-  }, [dashboardTab, landingRef, openDecisions]);
+  }, [dashboardTab, dropLanding, landingRef, openDecisions, projectId]);
 
   useEffect(() => {
     let cancelled = false;

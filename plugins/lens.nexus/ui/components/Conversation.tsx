@@ -279,6 +279,9 @@ export function makeConversation(
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
+    // The Gateway the shown channel or DM rows were read from (null: unknown).
+    // Their message ids are linkable only under that Gateway.
+    const [rowsGateway, setRowsGateway] = useState<string | null>(null);
     // The source visit the shown CHANNEL rows were read in: the Gateway their
     // history read was bound to, and the visit that read started in. Answers
     // to list items are bound to it. (DM reads and sends carry no Gateway
@@ -573,6 +576,13 @@ export function makeConversation(
             : null;
         setRows(nextRows);
         setRowsSource(stamped);
+        // The Gateway these rows were read from: the bound or linked one, else
+        // the connected one if it did not change during the read; else none.
+        setRowsGateway(
+          readBoundTo ??
+            linkedThreadGateway ??
+            (after.visit === visit.visit && after.gateway === visit.gateway ? visit.gateway : null),
+        );
         setLoadError(null);
       } catch (error) {
         if (!isCurrent()) return;
@@ -590,6 +600,7 @@ export function makeConversation(
         if (mode !== "session") {
           setRows([]);
           setRowsSource(null);
+          setRowsGateway(null);
         }
       }
     }, [
@@ -619,6 +630,7 @@ export function makeConversation(
     useEffect(() => {
       setRows(null);
       setRowsSource(null);
+      setRowsGateway(null);
       setLoadError(null);
       setReplyTarget(null);
     }, [mode, sessionLaneKey, target, ui]);
@@ -751,14 +763,21 @@ export function makeConversation(
     const loadedOwner = useMemo(() => ({}), []);
     useEffect(() => {
       const registry = loadedMessagesOf(ui);
-      if ((mode === "thread" || mode === "dm") && !viewAs && referenceScope?.gateway) {
+      // Only rows read from the scope's own Gateway: after a switch from A to
+      // B, A's rows stay on screen until B's read returns, never under B.
+      if (
+        (mode === "thread" || mode === "dm") &&
+        !viewAs &&
+        referenceScope?.gateway &&
+        rowsGateway === referenceScope.gateway
+      ) {
         registry.publish(
           loadedOwner,
           referenceScope.gateway,
           transcriptRows.flatMap((row) => (row.messageId ? [{ messageId: row.messageId, mode, target }] : [])),
         );
       } else registry.release(loadedOwner);
-    }, [loadedOwner, mode, referenceScope, target, transcriptRows, ui, viewAs]);
+    }, [loadedOwner, mode, referenceScope, rowsGateway, target, transcriptRows, ui, viewAs]);
     useEffect(() => () => loadedMessagesOf(ui).release(loadedOwner), [loadedOwner, ui]);
     // A message reference opened here lands on its row (ReferenceLanding).
     const mainRef = useRef<HTMLDivElement | null>(null);

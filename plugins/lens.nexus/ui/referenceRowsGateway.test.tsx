@@ -75,10 +75,12 @@ async function harness() {
 
 const ids = (ui: NexusUi, gateway: string) => [...loadedMessagesOf(ui).forGateway(gateway).keys()];
 
+// A channel reads its history again for the new Gateway (its rows then link
+// under B); a DM pane keeps the rows it has until its next read, linking none.
 describe.each([
-  ["a channel", { mode: "thread", target: "lens" }],
-  ["a direct message", { mode: "dm", target: "trisha" }],
-])("%s pane bound to no Gateway", (_label, params) => {
+  ["a channel", { mode: "thread", target: "lens" }, true],
+  ["a direct message", { mode: "dm", target: "trisha" }, false],
+] as const)("%s pane bound to no Gateway", (_label, params, rereads) => {
   it("never lists the old Gateway's message ids under the new one", async () => {
     const { ui, switchTo, held } = await harness();
     const Conversation = makeConversation(ui);
@@ -90,7 +92,7 @@ describe.each([
     expect(ids(ui, B)).toEqual([]);
     for (const release of held.splice(0)) release();
     await act(async () => {});
-    await waitFor(() => expect(ids(ui, B)).toEqual([ID_B]));
+    if (rereads) await waitFor(() => expect(ids(ui, B)).toEqual([ID_B]));
     expect(ids(ui, B)).not.toContain(ID_A);
   });
 });

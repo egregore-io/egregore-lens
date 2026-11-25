@@ -171,6 +171,11 @@ function uniqueBy<T>(items: readonly T[], name: (item: T) => string, identity: (
   return entries;
 }
 
+/** A person, not an agent: "human" or a namespaced human kind ("local.human", "remote.human"). */
+function isHumanKind(kind: string | null | undefined): boolean {
+  return kind === "human" || (typeof kind === "string" && kind.endsWith(".human"));
+}
+
 function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; members: NexusMember[] } | null {
   const gateway = readGateway(snapshot);
   if (!gateway) return null;
@@ -179,7 +184,7 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
     return {
       gateway,
       members: visibleMembers(snapshot.members).filter(
-        (member) => member.agent !== "human" && member.kind !== "human" && Boolean(member.agentId && member.sessionId?.trim() && member.name.trim()),
+        (member) => member.agent !== "human" && !isHumanKind(member.kind) && Boolean(member.agentId && member.sessionId?.trim() && member.name.trim()),
       ),
     };
   }
@@ -188,7 +193,14 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
   for (const link of scope.links) {
     if (link.kind !== NEXUS_AGENT_LINK_KIND) continue;
     const resolution = resolveNexusLink(asRuntimeLink(link, scope.projectId), snapshot);
-    if (resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND) members.push(resolution.member);
+    if (
+      resolution.state === "resolved" &&
+      resolution.kind === NEXUS_AGENT_LINK_KIND &&
+      resolution.member.agent !== "human" &&
+      !isHumanKind(resolution.member.kind)
+    ) {
+      members.push(resolution.member);
+    }
   }
   return { gateway, members };
 }

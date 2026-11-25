@@ -46,6 +46,39 @@ describe("file comment placement", () => {
     expect(selectionPlacement(DOC, block, "why we ship the reader")).toMatchObject({ startLine: 3, endLine: 4 });
   });
 
+  it("places words that hold mark characters of their own, entities, links and inline HTML", () => {
+    const lines = sourceLines([
+      "after_receipt runs `Map<K, V>` once", // 1
+      "Fish &amp; chips at [the pier](https://example.com/pier).", // 2
+      "one<br>two | three", // 3
+    ].join("\n"));
+    const block = { start: 1, end: 3, kind: "paragraph" as const };
+    expect(selectionPlacement(lines, block, "after_receipt runs Map<K, V>")).toMatchObject({ startLine: 1, endLine: 1 });
+    expect(selectionPlacement(lines, block, "Fish & chips at the pier")).toMatchObject({ startLine: 2, endLine: 2 });
+    expect(selectionPlacement(lines, block, "one\ntwo | three")).toMatchObject({ startLine: 3, endLine: 3 });
+  });
+
+  it("places words in a code block on its own lines, as shown (a # or - line too)", () => {
+    const lines = sourceLines(["```sh", "# install it", "- removed line", "```"].join("\n"));
+    const block = { start: 1, end: 4, kind: "code" as const };
+    expect(selectionPlacement(lines, block, "# install it")).toMatchObject({ startLine: 2, endLine: 2 });
+    expect(selectionPlacement(lines, block, "- removed")).toMatchObject({ startLine: 3, endLine: 3 });
+  });
+
+  it("places repeated words on the copy after the text before the selection", () => {
+    const lines = sourceLines(["We ship it.", "Then we **ship it** again."].join("\n"));
+    const block = { start: 1, end: 2, kind: "paragraph" as const };
+    expect(selectionPlacement(lines, block, "ship it")).toMatchObject({ startLine: 1, endLine: 1 });
+    expect(selectionPlacement(lines, block, "ship it", "We ship it.\nThen we ")).toMatchObject({ startLine: 2, endLine: 2 });
+  });
+
+  it("places words across sections on the lines from the first word to the last, past list and quote markers", () => {
+    const lines = sourceLines(["Question: keep both?", "- a. Only the Gateway.", "", "> Earl: a."].join("\n"));
+    const block = { start: 1, end: 4, kind: "paragraph" as const };
+    expect(selectionPlacement(lines, block, "keep both?\n\na. Only")).toMatchObject({ startLine: 1, endLine: 2 });
+    expect(selectionPlacement(lines, block, "Gateway.\nEarl")).toMatchObject({ startLine: 2, endLine: 4 });
+  });
+
   it("keeps the quote on the whole block when the words cannot be placed", () => {
     const block = { start: 3, end: 4, kind: "paragraph" as const };
     expect(selectionPlacement(DOC, block, "words that are not there")).toMatchObject({

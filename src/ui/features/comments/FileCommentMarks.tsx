@@ -73,13 +73,17 @@ type MeasuredBlock = SourceBlock & { key: string; top: number; height: number; p
 type PlaceFocus = Extract<FileCommentFocus, { kind: "place" }>;
 
 /**
- * Selected words inside one section (a block, or one table row), or a
- * selection across rows of one table (`rows`, their first and last lines),
- * and where the selection ends.
+ * Selected words: inside one section (a block, or one table row), or from
+ * the first section they touch to the last (`block` then spans them, as the
+ * first one's kind); or a selection across rows of one table (`rows`, their
+ * first and last lines). `before`: the first section's rendered text ahead
+ * of the selection (which copy of repeated words it is). And where the
+ * selection ends.
  */
 type PendingSelection = {
   block: SourceBlock;
   text: string;
+  before: string;
   top: number;
   left: number;
   rows?: { first: number; last: number };
@@ -98,6 +102,37 @@ function sourceElement(node: Node, content: Element): Element | null {
   const element = node instanceof Element ? node : node.parentElement;
   const found = element?.closest(SOURCE_BLOCK_SELECTOR) ?? null;
   return found && content.contains(found) ? found : null;
+}
+
+/**
+ * The first and last rendered sections a selection touches: the ones its
+ * ends are in, else (an end outside every section, such as a gap between
+ * two) the nearest section inside it.
+ */
+function selectedSections(range: Range, content: Element): { first: Element; last: Element } | null {
+  let first = sourceElement(range.startContainer, content);
+  let last = sourceElement(range.endContainer, content);
+  if (!first || !last) {
+    const touched = [...content.querySelectorAll(SOURCE_BLOCK_SELECTOR)].filter((element) => {
+      try {
+        return range.intersectsNode(element);
+      } catch {
+        return false;
+      }
+    });
+    first ??= touched[0] ?? null;
+    last ??= touched.at(-1) ?? null;
+  }
+  return first && last ? { first, last } : null;
+}
+
+/** The rendered text of `section` ahead of where `range` starts (empty when it starts before it). */
+function textBefore(range: Range, section: Element): string {
+  if (!section.contains(range.startContainer) || typeof document === "undefined") return "";
+  const lead = document.createRange();
+  lead.setStart(section, 0);
+  lead.setEnd(range.startContainer, range.startOffset);
+  return lead.toString();
 }
 
 /** The table row `node` is in, inside `section`. */
@@ -350,8 +385,11 @@ export function FileCommentMarks({
       return rows && rows[0].start === start && rows[rows.length - 1].end === end && table ? { table } : null;
     }
     if (choice.kind === "section") return sectionAt({ ...choice, start, end }) ? {} : null;
-    const holder = layout.find((entry) => !entry.parent && entry.kind === choice.stored && entry.start <= start && entry.end >= end);
-    return holder ? {} : null;
+    // Words: they start in a section of their kind, and end in it or in a later section.
+    const top = layout.filter((entry) => !entry.parent);
+    const holder = top.find((entry) => entry.kind === choice.stored && entry.start <= start && entry.end >= start);
+    if (!holder) return null;
+    return end <= holder.end || top.some((entry) => entry.start <= end && entry.end >= end) ? {} : null;
   }, [layout, rowsBetween, sectionAt]);
 
   /**
@@ -595,13 +633,14 @@ export function FileCommentMarks({
       if (!location?.quote || location.path !== path || location.state === "drifted" || mark.thread.state !== "open") continue;
       const home = threadHome(layout, location);
       const element = home ? elementFor(home) : null;
-      const range = element ? findTextRange(element, location.quote) : null;
+      // Words may run on into later sections: found from the one they start in.
+      const range = element ? findTextRange(content, location.quote, element) : null;
       if (home && range) found.push({ range, section: home, alias: mark.thread.alias });
     }
     highlighted.current = found;
     const pendingQuote = focus?.kind === "place" && focus.path === path ? focus.placement.quote : undefined;
     const pendingElement = pendingQuote && focus?.kind === "place" ? elementFor(focus.block) : null;
-    const pending = pendingElement && pendingQuote ? findTextRange(pendingElement, pendingQuote) : null;
+    const pending = pendingElement && pendingQuote ? findTextRange(content, pendingQuote, pendingElement) : null;
     const clearSaved = paintHighlight(SAVED_HIGHLIGHT, found.map((entry) => entry.range));
     const clearPending = paintHighlight(PENDING_HIGHLIGHT, pending ? [pending] : []);
     return () => {
@@ -638,14 +677,20 @@ export function FileCommentMarks({
       return;
     }
     const range = selected.getRangeAt(0);
-    const start = sourceElement(range.startContainer, content);
-    const end = sourceElement(range.endContainer, content);
-    const span = start && start === end ? readSourceBlock(start) : null;
+    const sections = selectedSections(range, content);
+    const start = sections?.first ?? null;
+    const opening = start ? readSourceBlock(start) : null;
+    const closing = sections ? readSourceBlock(sections.last) : null;
     const text = selected.toString().trim();
-    if (!start || !span || !text) {
+    if (!start || !opening || !closing || closing.end < opening.start || !text) {
       setSelection(null);
       return;
     }
+    // Words in one section are placed within it; words running on into
+    // later sections, within all of them up to the last.
+    const span: SourceBlock = sections!.last === start
+      ? opening
+      : { start: opening.start, end: Math.max(opening.end, closing.end), kind: opening.kind };
     // Inside a table: words in one row are that row's; across rows of one
     // table, the rows themselves.
     const firstRow = rowElement(range.startContainer, start);
@@ -679,7 +724,7 @@ export function FileCommentMarks({
     const width = content.clientWidth || origin.width;
     const left = Math.min(Math.max(ending.right - origin.left, 0), width);
     const top = Math.max(ending.top - origin.top, 0);
-    setSelection({ block: target, text, top, left, ...(rows ? { rows } : {}) });
+    setSelection({ block: target, text, before: textBefore(range, start), top, left, ...(rows ? { rows } : {}) });
   }, []);
   // The button sits to the left of where the selection ends: never past the
   // document's left edge either, once its drawn width is known.
@@ -714,7 +759,7 @@ export function FileCommentMarks({
       const next = focusFor(picked);
       if (next) onFocus(next);
     } else {
-      const placement = selectionPlacement(lines, selection.block, selection.text);
+      const placement = selectionPlacement(lines, selection.block, selection.text, selection.before);
       const picked = placement.quote
         ? pickChoice({
           kind: "words", stored: placement.block, start: placement.startLine, end: placement.endLine,

@@ -622,6 +622,9 @@ export function createFakeActionItemsBackend() {
         state.clock += 1000;
         patch.updatedAt = state.clock;
         if (patch.status === "done" && !patch.completedAt) patch.completedAt = state.clock;
+        // As the store: time in status is its own, restarted only by a change of column.
+        delete patch.statusChangedAt;
+        if (typeof patch.status === "string" && patch.status !== previous.status) patch.statusChangedAt = state.clock;
         const item = { ...previous, ...patch, id } as PersistedActionItem;
         item.trackId = resolveUpdateTrack(command, previous, patch, item.egregoreProjectId ?? "");
         const wasTerminal = comments.terminal("task", id) !== null;

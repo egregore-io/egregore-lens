@@ -195,7 +195,8 @@ function railAllCount(): string | null {
 
 function boardTitles(): string[] {
   const board = screen.getByRole("region", { name: "project board" });
-  return Array.from(board.querySelectorAll(".lens-project-action-title")).map(
+  // The Overview panel's rows (the redrawn list, Earl 2026-11-25).
+  return Array.from(board.querySelectorAll(".lens-abl-tt")).map(
     (node) => node.textContent ?? "",
   );
 }

@@ -79,10 +79,15 @@ export interface ActionItem {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /**
+   * When the ticket last changed column (epoch ms): its time in status, from
+   * the store (`normalizeActionItem` always sets it). Read through `statusSince`.
+   */
+  statusChangedAt?: number;
   metadata: Record<string, ActionMetadataValue>;
 }
 
-export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
+export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt" | "statusChangedAt">;
 
 export const STATUS_LABEL: Record<BuiltInActionStatus, string> = {
   backlog: "Backlog",
@@ -253,6 +258,12 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : now,
     completedAt:
       typeof record.completedAt === "number" ? record.completedAt : null,
+    // As the store reads a row from before the field: when it was done, else its last write.
+    statusChangedAt: typeof record.statusChangedAt === "number"
+      ? record.statusChangedAt
+      : typeof record.completedAt === "number"
+        ? record.completedAt
+        : typeof record.updatedAt === "number" ? record.updatedAt : now,
     metadata: normalizeFlatMetadata(record.metadata),
   };
 }
@@ -406,6 +417,7 @@ export function actionToDraft(item: ActionItem): DraftAction {
     id: _id,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
+    statusChangedAt: _statusChangedAt,
     ...draft
   } = item;
   return draft;
@@ -826,6 +838,11 @@ export function taskPath(all: readonly ActionItem[], item: ActionItem): ActionIt
     path.unshift(parent);
   }
   return path;
+}
+
+/** When the ticket entered its column: the store's time, else (an older row) when it was done, else its last write. */
+export function statusSince(item: Pick<ActionItem, "statusChangedAt" | "completedAt" | "updatedAt">): number {
+  return item.statusChangedAt ?? item.completedAt ?? item.updatedAt;
 }
 
 /** The ticket's type from its `type:<name>` label (bug, feature, improvement, chore, ...), else null. */

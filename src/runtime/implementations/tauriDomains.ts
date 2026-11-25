@@ -606,6 +606,11 @@ export interface PersistedActionItem {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /**
+   * When the ticket last changed column (epoch ms): its time in status.
+   * Owned by the store; ignored when sent. Absent on an older backend.
+   */
+  statusChangedAt?: number | null;
   metadata: Record<string, string | number | boolean | null>;
 }
 

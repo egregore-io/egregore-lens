@@ -158,6 +158,9 @@ def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: 
         }
         if target is not None:
             fields["status"] = target
+            # Its time in status restarts when the column it shows changes.
+            if after.serve(target) != served:
+                fields["statusChangedAt"] = now_ms
         _patch_stored_item(conn, str(row[1]), payload, fields)
         if old_kind != new_kind:
             was_terminal = old_kind in TASK_TERMINAL_KINDS

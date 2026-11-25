@@ -184,6 +184,17 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["createdAt"] = item.get("createdAt") if isinstance(item.get("createdAt"), int) else now
     item["updatedAt"] = item.get("updatedAt") if isinstance(item.get("updatedAt"), int) else now
     item["completedAt"] = item.get("completedAt") if isinstance(item.get("completedAt"), int) else None
+    # When the item last changed column ("time in status"). Owned by the
+    # store: stamped on create and on every write that changes the column
+    # (``_status_after_update``, the column rewrites). A row stored before
+    # the field existed reads it from its best stored time: when it was done
+    # (exact for a finished ticket), else its last write (the latest moment
+    # its column could have changed, so its time in status is never
+    # overstated). The next write stores that value.
+    changed = item.get("statusChangedAt")
+    if not isinstance(changed, int) or isinstance(changed, bool):
+        changed = item["completedAt"] if item["completedAt"] is not None else item["updatedAt"]
+    item["statusChangedAt"] = changed
     # The display alias lives only in the ref_number column, never in item_json.
     item.pop("ref", None)
     return item
@@ -374,15 +385,22 @@ def _stored_item(row: Any) -> dict[str, Any]:
 def _patch_stored_item(conn: Any, row_id: str, payload: dict[str, Any], fields: dict[str, Any]) -> None:
     """Write only `fields` into a stored item and their SQL mirrors; every other byte of
     the item is kept (a bulk write owns its fields, nothing else)."""
+    if not isinstance(payload.get("statusChangedAt"), int) and "statusChangedAt" not in fields:
+        # A row from before the field: its time in status is fixed from the
+        # times it has NOW, before this write moves its last-write time.
+        fields = {**fields, "statusChangedAt": _normalize_action_item_dict(payload)["statusChangedAt"]}
     payload = {**payload, **fields}
-    mirrors = {"status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id"}
+    mirrors = {
+        "status": "status", "completedAt": "completed_at", "updatedAt": "updated_at", "trackId": "track_id",
+        "statusChangedAt": "status_changed_at",
+    }
     sets = ["item_json = ?"]
     values: list[Any] = [_json_text(payload)]
     for key, column in mirrors.items():
         if key not in fields:
             continue
         value = fields[key]
-        if key in ("completedAt", "updatedAt"):
+        if key in ("completedAt", "updatedAt", "statusChangedAt"):
             value = float(value) / 1000 if isinstance(value, int) else None
         sets.append(f"{column} = ?")
         values.append(value)
@@ -438,9 +456,10 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             id, title, description, status, priority,
             assignee_json, acceptance_criteria, origin_json, parent_id,
             project_id, repo, metadata_json, item_json,
-            created_at, updated_at, completed_at, track_id, ref_number
+            created_at, updated_at, completed_at, track_id, ref_number,
+            status_changed_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             description = excluded.description,
@@ -456,7 +475,8 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             item_json = excluded.item_json,
             updated_at = excluded.updated_at,
             completed_at = excluded.completed_at,
-            track_id = excluded.track_id
+            track_id = excluded.track_id,
+            status_changed_at = excluded.status_changed_at
         """,
         (
             item["id"],
@@ -477,6 +497,7 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
             float(completed) / 1000 if isinstance(completed, int) else None,
             item["trackId"],
             ref_number,
+            float(item["statusChangedAt"]) / 1000,
         ),
     )
     return ref_number
@@ -526,6 +547,8 @@ async def action_item_create_impl(
         item["completedAt"] = completion_after(
             None, scope.kind_of(item["status"]), None, item.get("completedAt"), item["updatedAt"]
         )
+        # Its time in status starts now: a caller's value is never taken.
+        item["statusChangedAt"] = item["updatedAt"]
         if track_id is not None:
             _require_track_of_project(conn, track_id, item["egregoreProjectId"])
         ref_number = _upsert_action_item(conn, item)
@@ -582,6 +605,9 @@ def _status_after_update(
             item["status"] = kept
     new_served = new_scope.serve(item["status"])
     new_kind = new_scope.kind_of(new_served)
+    # Time in status restarts only when the column the ticket shows changes
+    # (a move that keeps its column, or any other edit, keeps it).
+    item["statusChangedAt"] = now_ms if new_served != old_served else previous["statusChangedAt"]
     item["completedAt"] = completion_after(
         old_kind, new_kind, previous.get("completedAt"), patch.get("completedAt"), now_ms
     )
@@ -617,6 +643,8 @@ async def action_item_update_impl(
             raise ActionItemProjectMismatchError(action_id)
         patch = dict(body.patch or {})
         patch.pop("statusRaw", None)
+        # Owned by the store: a client's echo (it sends whole items) is never a request.
+        patch.pop("statusChangedAt", None)
         patch["id"] = action_id
         patch["updatedAt"] = int(time.time() * 1000)
         item = _normalize_action_item_dict({**previous, **patch})

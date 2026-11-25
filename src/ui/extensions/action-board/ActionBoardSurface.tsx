@@ -4,17 +4,17 @@ import {
   captureBoardIntent,
   dispatchBoardGesture,
   isDone,
-  isDropped,
+  isOpen as isOpenTicket,
   reportBoardGesture,
   useActionColumnScopes,
   type BoardIntent,
 } from "./actionBoardColumns";
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Columns3, CalendarDays, List, ListTree, Lock, Search } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, PictureInPicture2, Search, User } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Input } from "@/ui/design/primitives";
+import { IconButton, Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
 import type {
   ExtensionHeaderControlsProps,
@@ -106,6 +106,11 @@ import {
   KanbanBoard,
   TickTickActionList,
 } from "./ActionBoardViews";
+import { ActionBoardList, listGrouping, type ListGrouping } from "./ActionBoardList";
+export { listGrouping };
+import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
+import { hasTicketPopupHost, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
+import { useTicketOpenCue } from "./actionBoardTicketCue";
 
 // Read at call time, so importing this module touches no store export.
 const backendText = (error: unknown) => backendRefusalText(error);
@@ -534,8 +539,9 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const captureShown = captureBoardIntent(projectDefaults.egregoreProjectId || "", "");
   const regionId = useId();
   const openItem = tabDetail?.open ? projectItems.find((item) => item.id === selectedId) : null;
-  const rowOwnsDetail = Boolean(openItem && !isDropped(openItem) && trackTab !== "overview" &&
-    (view === "list" || view === "kanban") && filteredItems.some((item) => item.id === selectedId));
+  // Rows and cards never expand in place (a click opens the rail or the
+  // pop-up); the tab's own detail, where there is no rail, stands above the board.
+  const rowOwnsDetail = false;
   const closeTabDetail = () => {
     tabDetail?.close();
     document.getElementById(`${regionId}-row-${selectedId}`)?.focus({ preventScroll: true });
@@ -567,13 +573,28 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
       />
     </section>
   );
-  const inline = tabDetail && { regionId, openId: openItem?.id ?? null, content: detail };
   const toggleDetail = (id: string) => {
     if (openItem?.id === id) closeTabDetail();
     else openActionDetail(id);
   };
 
   const summaryTasks = routeProjectId && trackTab === "overview" ? [] : projectsView ? items : filteredItems;
+
+  // A click opens the ticket in the right rail (Ctrl or middle click: the
+  // pop-up), never in place: its row or card stays collapsed, outlined as
+  // the open one (Earl 2026-11-25). Where there is no rail (no workbench, a
+  // ticket with no alias yet), the pop-up, else the board's own detail.
+  const openTicket = useOpenTicket({
+    items,
+    onOpened: selectAction,
+    fallback: (id) => {
+      const ticket = items.find((item) => item.id === id);
+      if (ticket && openTicketPopup(ticket)) return;
+      if (tabDetail) toggleDetail(id);
+      else openActionDetail(id);
+    },
+  });
+  const grouping = listGrouping(params.group);
 
   return (
     <div
@@ -584,6 +605,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
       style={lockedProject ? undefined : { height: "100%" }}
     >
       <main className="u-stack u-min-w-0 u-flex-1">
+        <ActionBoardTicketPopupHost />
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
             {routeProjectId ? (
@@ -652,24 +674,34 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onCreate={() => createAction(captureShown)}
                     onCreateLinear={() => createAction(captureShown, "linear")}
                   />
-                ) : view === "list" ? (
+                ) : view === "list" && !lockedProject ? (
+                  // The global board keeps its list (the redesign is the project's tab, Earl 2026-11-25).
                   <TickTickActionList
-                    compact={Boolean(lockedProject)}
-                    inline={inline}
                     items={filteredItems}
                     projects={projects}
                     selectedId={selectedId}
-                    onSelect={toggleDetail}
+                    onSelect={openActionDetail}
                     onMove={moveAction}
                     scope={boardScope}
                     allItems={items}
                     onCreateSubtask={createSubtask}
                   />
+                ) : view === "list" ? (
+                  <ActionBoardList
+                    items={filteredItems}
+                    allItems={items}
+                    scope={boardScope}
+                    grouping={grouping}
+                    tracks={tracksOfProject}
+                    openId={selectedId}
+                    onOpen={(id, target, from) => void openTicket(id, target, from)}
+                    onMove={moveAction}
+                  />
                 ) : view === "kanban" ? (
                   <KanbanBoard
-                    inline={inline}
                     items={filteredItems}
                     selectedId={selectedId}
+                    onOpenTicket={lockedProject ? (id, target, from) => void openTicket(id, target, from) : undefined}
                     onOpenDetail={toggleDetail}
                     onSelect={selectAction}
                     onMove={moveAction}
@@ -783,6 +815,12 @@ export function ActionBoardHeaderControls({
   return <ActionBoardControls params={surfaceParams} writeParams={writeParams} lockedProject={null} />;
 }
 
+const GROUPINGS: readonly { id: ListGrouping; Icon: typeof List; label: string }[] = [
+  { id: "status", Icon: CircleDot, label: "Status" },
+  { id: "assignee", Icon: User, label: "Assignee" },
+  { id: "story", Icon: Layers, label: "Story" },
+];
+
 /** Title, count, search and view switcher of one board instance (the pane header, or the project tab's toolbar). */
 function ActionBoardControls({
   params,
@@ -803,6 +841,8 @@ function ActionBoardControls({
   );
   // Filters that read kinds run again when the boards' columns land (C37).
   const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
+  const grouping = listGrouping(params.group);
+  const openCount = countedItems(filteredItems, items).filter((item) => isOpenTicket(item)).length;
 
   const setActionRoute = useCallback(
     (
@@ -812,22 +852,24 @@ function ActionBoardControls({
         projectId: string;
         q: string;
         view: ActionView;
+        group: ListGrouping;
       }>,
     ) => {
       // A locked board's route never carries its project: the lock does.
       const nextParams = lockedProject
-        ? { filter, q: search, view, ...patch }
+        ? { filter, q: search, view, group: grouping, ...patch }
         : {
             filter,
             project: routeProject,
             projectId: routeProjectId,
             q: search,
             view,
+            group: grouping,
             ...patch,
           };
       writeParams(nextParams);
     },
-    [filter, lockedProject, routeProject, routeProjectId, search, view, writeParams],
+    [filter, grouping, lockedProject, routeProject, routeProjectId, search, view, writeParams],
   );
   const toggles = lockedProject ? VIEW_TOGGLES.filter((toggle) => toggle.id !== "projects") : VIEW_TOGGLES;
 
@@ -849,7 +891,7 @@ function ActionBoardControls({
       title={routeProject || filterTitle(filter)}
       titleAs={lockedProject ? "h2" : "h1"}
       titleClassName="lens-board-header-title u-min-w-0 u-truncate"
-      count={countedItems(filteredItems, items).length}
+      count={lockedProject ? `${openCount} open` : countedItems(filteredItems, items).length}
       countClassName="lens-board-header-count"
     >
       <div className="lens-board-search-wrap u-relative">
@@ -861,6 +903,19 @@ function ActionBoardControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
+      {view === "list" && lockedProject ? (
+        <div className="lens-board-group-seg u-row" role="group" aria-label="Group by">
+          <span className="lens-board-group-seg-label">Group</span>
+          {GROUPINGS.map(({ id, Icon, label }) => (
+            <button key={id} type="button" className="lens-board-group-btn" aria-pressed={grouping === id}
+              data-active={grouping === id ? "true" : "false"} title={`Group by ${label.toLowerCase()}`}
+              onClick={() => setActionRoute({ group: id })}>
+              <Icon aria-hidden="true" className="lens-board-rail-heading-glyph" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       <ActionBoardViewToggles
         toggles={toggles}
         view={view}
@@ -902,23 +957,40 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   const { task, loaded } = useActionBoardTask(taskRef);
   const taskId = task?.id ?? null;
   const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
-  const title = task ? `${task.ref} · ${actionDisplayTitle(task)}` : null;
+  // The tab is the ticket's number; its title is in the panel (v3: "the tab is the ring and the number").
+  const title = task?.ref ?? null;
   const { updateParams, close } = contract.actions;
   useEffect(() => {
     if (title && title !== contract.title) updateParams({}, { title });
   }, [title, contract.title, updateParams]);
+  useTicketOpenCue();
+  const panel = useRef<HTMLDivElement>(null);
 
   if (!task) {
     return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
   }
+  // Pop out (v4): the ticket leaves the rail for the pop-up over the board;
+  // the rail goes back to what it showed. Only where a board can draw it.
+  const popOut = hasTicketPopupHost() ? () => {
+    if (!openTicketPopup(task)) return;
+    publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? null, target: "popup", from: panel.current, surfaceId: null });
+    close();
+  } : null;
   return (
-    <ActionBoardItemDetail
-      selected={task}
-      selectedId={task.id}
-      selection={selection}
-      initialThreadRef={threadRef}
-      onClose={close}
-    />
+    <div ref={panel} className="lens-board-task-tab u-stack u-min-h-0">
+      <ActionBoardItemDetail
+        selected={task}
+        selectedId={task.id}
+        selection={selection}
+        initialThreadRef={threadRef}
+        onClose={close}
+        headerActions={popOut ? (
+          <IconButton type="button" variant="ghost" size="icon" aria-label="Pop out" title="Pop out: show it as a pop-up over the board" onClick={popOut}>
+            <PictureInPicture2 className="lens-board-rail-heading-glyph" />
+          </IconButton>
+        ) : null}
+      />
+    </div>
   );
 }
 
@@ -944,6 +1016,27 @@ export function ActionBoardDetailPanel({ selection, onClose, placement }: Detail
     <ActionBoardItemDetail
       placement={placement} selected={selected} selectedId={selectedId} selection={selection} onClose={onClose}
     />
+  );
+}
+
+/**
+ * One ticket, by id, as the rail shows it (the same component), with its own
+ * selection and draft: the pop-up's content (v4: "both places use the same
+ * ticket component; headers differ only in controls").
+ */
+export function ActionBoardTicketDetail({ taskId, headerActions, showBack = true, onClose }: {
+  taskId: string;
+  headerActions?: ReactNode;
+  showBack?: boolean;
+  onClose(): void;
+}) {
+  const [items] = usePersistentActionItems();
+  const task = items.find((item) => item.id === taskId) ?? null;
+  const selection = useMemo(() => createMemoryBoardScope(taskId).selection, [taskId]);
+  if (!task) return <p role="status" className="lens-ticket-popup-status">This ticket is no longer on the board.</p>;
+  return (
+    <ActionBoardItemDetail selected={task} selectedId={task.id} selection={selection} onClose={onClose}
+      headerActions={headerActions} showBack={showBack} />
   );
 }
 
@@ -1004,7 +1097,10 @@ const NO_ANCESTORS: ReadonlySet<string> = new Set();
 
 function ActionBoardItemDetail({
   placement = "companion", selection, selected, selectedId, initialThreadRef, onClose, depth = 0, ancestors = NO_ANCESTORS,
+  headerActions = null, showBack = true,
 }: DetailPanelProps & {
+  headerActions?: ReactNode;
+  showBack?: boolean;
   selected: ActionItem | null;
   selectedId: string | null;
   initialThreadRef?: string;
@@ -1239,6 +1335,8 @@ function ActionBoardItemDetail({
 
   return (
     <ActionDetail
+      headerActions={headerActions}
+      showBack={showBack}
       initialThreadRef={initialThreadRef}
       placement={placement}
       depth={depth}

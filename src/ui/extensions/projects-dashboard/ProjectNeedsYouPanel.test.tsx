@@ -200,7 +200,7 @@ describe("ProjectNeedsYouPanel", () => {
 
   describe("answering", () => {
     type Sent = Awaited<ReturnType<DecisionNoteSender["send"]>>;
-    type TestSender = { recipientLabel: string | null; send: Mock<(text: string) => Promise<Sent>> };
+    type TestSender = { recipientLabel: string | null; adds?: boolean; reason?: string | null; send: Mock<(text: string) => Promise<Sent>> };
     const sender = (over: Partial<TestSender> = {}): TestSender => ({
       recipientLabel: "trisha",
       send: vi.fn(async (_text: string): Promise<Sent> => ({ ok: true, threadRef: "D-3/TH-1" })),
@@ -300,6 +300,17 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.click(tile(/Ship now/));
       fireEvent.click(screen.getByRole("button", { name: "Record and send to trisha" }));
       expect((await screen.findByRole("alert")).textContent).toBe("D-3 recorded. Telling trisha failed: trisha is offline");
+    });
+
+    it("says when sending adds the agent to the thread, and why there is nobody to send to", () => {
+      const view = actionable(vi.fn<Answer>(async () => ({ ok: true })), { ...sender(), adds: true } as TestSender);
+      expect(screen.getByText("trisha will be added to this decision's thread.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Discuss" }));
+      expect(screen.getByRole("button", { name: "Add trisha to thread and send" })).toBeTruthy();
+      void view;
+      cleanup();
+      actionable(vi.fn<Answer>(async () => ({ ok: true })), { ...sender({ recipientLabel: null }), reason: "Several agents are on this thread; choose one in Discuss." } as TestSender);
+      expect(screen.getByText("Several agents are on this thread; choose one in Discuss.")).toBeTruthy();
     });
 
     it("with no agent to tell, records and says so; Discuss has nowhere to go", async () => {

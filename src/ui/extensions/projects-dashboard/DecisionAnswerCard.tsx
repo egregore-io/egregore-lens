@@ -169,14 +169,24 @@ export function DecisionAnswerCard({
     }
   }, [decision, onRecorded, remove]);
 
+  const adds = Boolean(recipient && sender?.adds);
   const sendLabel =
     mode === "discuss"
       ? recipient
-        ? `Send to ${recipient}`
+        ? adds
+          ? `Add ${recipient} to thread and send`
+          : `Send to ${recipient}`
         : "Send"
       : recipient
         ? `Record and send to ${recipient}`
         : "Record";
+  // Said under the controls: who a recorded answer also reaches, or why nobody.
+  const hint =
+    mode !== "discuss" && adds
+      ? `${recipient} will be added to this decision's thread.`
+      : !recipient && sender?.reason
+        ? sender.reason
+        : null;
 
   return (
     <article className="lens-decision-card" aria-labelledby={`${refId} ${titleId}`}>
@@ -288,6 +298,7 @@ export function DecisionAnswerCard({
             {sendLabel}
           </Button>
         </div>
+        {hint ? <p className="lens-decision-status lens-decision-hint">{hint}</p> : null}
         <p
           className="lens-decision-status"
           data-tone={status?.tone}

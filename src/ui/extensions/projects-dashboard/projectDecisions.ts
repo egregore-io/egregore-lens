@@ -64,6 +64,10 @@ export type DecisionAnswer =
  */
 export type DecisionNoteSender = Readonly<{
   recipientLabel: string | null;
+  /** Sending also adds the recipient to the decision's thread; the Send control says so. */
+  adds?: boolean;
+  /** Why there is nobody to send to (several on the thread, membership unreadable…), when there is a reason. */
+  reason?: string | null;
   send(text: string): Promise<
     Readonly<{ ok: true; threadRef: string }> | Readonly<{ ok: false; message: string; saved: boolean }>
   >;

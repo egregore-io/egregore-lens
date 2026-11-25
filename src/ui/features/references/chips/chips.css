@@ -7,9 +7,9 @@
 /* ---- shared geometry: shorter than the line box, so a line with chips is
    exactly as tall as a line without ---- */
 .lens-refchip {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
-  --lens-refchip-ink: var(--lens-text-primary);
-  --lens-refchip-mark: currentColor;
+  --refchip-fill: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
+  --refchip-ink: var(--lens-text-primary);
+  --refchip-mark: currentColor;
   /* inline-block (not flex), so selecting across chips copies the written
      text inline, with no line breaks around each chip */
   position: relative;
@@ -22,8 +22,8 @@
   vertical-align: -0.22em;
   border: 1px solid transparent;
   border-radius: var(--lens-radius-sm);
-  background: var(--lens-refchip-fill);
-  color: var(--lens-refchip-ink);
+  background: var(--refchip-fill);
+  color: var(--refchip-ink);
   font: inherit;
   font-size: 0.8667em;
   font-weight: inherit;
@@ -72,7 +72,7 @@ span.lens-refchip {
   height: 100%;
   margin-right: 4px;
   vertical-align: top;
-  color: var(--lens-refchip-mark);
+  color: var(--refchip-mark);
 }
 
 .lens-refchip-mark svg,
@@ -158,43 +158,43 @@ span.lens-refchip {
 }
 
 .lens-refchip--decision {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-project-pink) 16%, transparent);
-  --lens-refchip-ink: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
-  --lens-refchip-mark: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
+  --refchip-fill: color-mix(in srgb, var(--lens-project-pink) 16%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--lens-project-pink) 62%, var(--lens-text-primary));
+  --refchip-mark: color-mix(in srgb, var(--lens-project-pink) 80%, var(--lens-text-primary));
 }
 
 .lens-refchip--channel {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-tool-nexus) 22%, transparent);
-  --lens-refchip-ink: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
-  --lens-refchip-mark: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
+  --refchip-fill: color-mix(in srgb, var(--lens-tool-nexus) 22%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--lens-tool-nexus) 50%, var(--lens-text-primary));
+  --refchip-mark: color-mix(in srgb, var(--lens-tool-nexus) 70%, var(--lens-text-primary));
 }
 
 .lens-refchip--file {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-md-code) 12%, transparent);
-  --lens-refchip-ink: var(--lens-md-code);
+  --refchip-fill: color-mix(in srgb, var(--lens-md-code) 12%, transparent);
+  --refchip-ink: var(--lens-md-code);
 }
 
 .lens-refchip--link {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
-  --lens-refchip-ink: var(--lens-text-muted);
-  --lens-refchip-mark: var(--lens-text-faint);
+  --refchip-fill: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+  --refchip-ink: var(--lens-text-muted);
+  --refchip-mark: var(--lens-text-faint);
   vertical-align: -0.17em;
 }
 
 :root[data-theme="light"] .lens-refchip--decision {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-project-pink) 12%, transparent);
-  --lens-refchip-ink: color-mix(in srgb, var(--lens-project-pink) 78%, var(--lens-text-primary));
-  --lens-refchip-mark: var(--lens-project-pink);
+  --refchip-fill: color-mix(in srgb, var(--lens-project-pink) 12%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--lens-project-pink) 78%, var(--lens-text-primary));
+  --refchip-mark: var(--lens-project-pink);
 }
 
 :root[data-theme="light"] .lens-refchip--channel {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-tool-nexus) 13%, transparent);
-  --lens-refchip-ink: color-mix(in srgb, var(--lens-tool-nexus) 80%, var(--lens-text-primary));
-  --lens-refchip-mark: var(--lens-tool-nexus);
+  --refchip-fill: color-mix(in srgb, var(--lens-tool-nexus) 13%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--lens-tool-nexus) 80%, var(--lens-text-primary));
+  --refchip-mark: var(--lens-tool-nexus);
 }
 
 :root[data-theme="light"] .lens-refchip--file {
-  --lens-refchip-fill: color-mix(in srgb, var(--lens-md-code) 11%, transparent);
+  --refchip-fill: color-mix(in srgb, var(--lens-md-code) 11%, transparent);
 }
 
 /* ---- states ---- */

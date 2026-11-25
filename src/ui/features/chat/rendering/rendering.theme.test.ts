@@ -15,6 +15,6 @@ describe("Markdown local-path link theme", () => {
     expect(rule).toContain("var(--lens-md-link) 38%");
     const file = chips.match(/\.lens-refchip--file \{([^}]*)\}/)?.[1];
     expect(file).toContain("var(--lens-md-code) 12%");
-    expect(file).toContain("--lens-refchip-ink: var(--lens-md-code)");
+    expect(file).toContain("--refchip-ink: var(--lens-md-code)");
   });
 });

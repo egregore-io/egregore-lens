@@ -59,20 +59,23 @@ const decision = (over: Task = {}): Task => ({
 });
 
 let records: Record<string, Task | Error> = {};
-let lookupRef = vi.fn(async (ref: string): Promise<unknown> => {
+type FileReply = { contents: string; size_bytes: number } | Error;
+let files: Record<string, FileReply> = {};
+
+const makeLookup = () => vi.fn(async (ref: string): Promise<unknown> => {
   const found = records[ref];
   if (!found || found instanceof Error) throw found ?? new Error("reference not found");
   return ref.startsWith("T-") ? { ref, kind: "task", task: found } : { ref, kind: "decision", decision: found };
 });
-type FileReply = { contents: string; size_bytes: number } | Error;
-let files: Record<string, FileReply> = {};
-let readFile = vi.fn(async (path: string, _cwd?: string | null, maxBytes?: number | null): Promise<unknown> => {
+const makeRead = () => vi.fn(async (path: string, _cwd?: string | null, maxBytes?: number | null): Promise<unknown> => {
   const reply = files[path];
   if (!reply) throw new Error(`No file at ${path}`);
   if (reply instanceof Error) throw reply;
-  const contents = maxBytes ? reply.contents.slice(0, maxBytes) : reply.contents;
-  return { path, contents, lines: contents.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, truncated: false, binary: false };
+  const text = maxBytes ? reply.contents.slice(0, maxBytes) : reply.contents;
+  return { path, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
 });
+let lookupRef = makeLookup();
+let readFile = makeRead();
 
 const disposers: Array<() => void> = [];
 
@@ -81,18 +84,8 @@ beforeEach(() => {
   opened.files.length = 0;
   records = { "T-242": task(), "D-45": decision() };
   files = {};
-  lookupRef = vi.fn(async (ref: string): Promise<unknown> => {
-    const found = records[ref];
-    if (!found || found instanceof Error) throw found ?? new Error("reference not found");
-    return ref.startsWith("T-") ? { ref, kind: "task", task: found } : { ref, kind: "decision", decision: found };
-  });
-  readFile = vi.fn(async (path: string, _cwd?: string | null, maxBytes?: number | null): Promise<unknown> => {
-    const reply = files[path];
-    if (!reply) throw new Error(`No file at ${path}`);
-    if (reply instanceof Error) throw reply;
-    const contents = maxBytes ? reply.contents.slice(0, maxBytes) : reply.contents;
-    return { path, contents, lines: contents.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, truncated: false, binary: false };
-  });
+  lookupRef = makeLookup();
+  readFile = makeRead();
   installLensRuntime(createTestRuntime({
     projects: { lookupRef: (ref: string) => lookupRef(ref) },
     workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
@@ -240,7 +233,7 @@ describe("in inline code", () => {
 });
 
 describe("streaming does not flicker", () => {
-  it("once a chip has its data, later renders of the growing message draw it ready at once, read once", async () => {
+  it("once a chip has its data, later renders of the lengthening message draw it ready at once, read once", async () => {
     const full = "Ready to launch !T-242 r4 Builder the moment D-45 clears; plan in /home/u/plan.md and more words follow here.";
     files["/home/u/plan.md"] = { contents: "# Plan", size_bytes: 10 };
     const view = render(<StreamdownMarkdown content={full.slice(0, 40)} mode="streaming" />);

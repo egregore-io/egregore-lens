@@ -3,7 +3,7 @@
 // where the thing lives"; "hover should work for every chip too"). It rides
 // the app's one hover primitive (HoverCard: open delay, leave grace, focus
 // opens it, Escape closes it, viewport-aware placement) and adds the pin:
-// pinned, it stays while you keep working, the text grows to the whole card
+// pinned, it stays while you keep working, the whole card text shows (scrolling)
 // and Open / Copy appear; Escape or the pin closes it.
 //
 // The peek's content is read only once it opens (never before the delay),

@@ -859,6 +859,12 @@
     min-width: 0;
   }
 
+  .lens-comments-decision-open-cue {
+    margin: 0 0 var(--lens-space-1);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
   .lens-comments-decision-toggle {
     align-self: flex-start;
     gap: var(--lens-space-1);

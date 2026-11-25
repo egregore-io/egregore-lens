@@ -246,7 +246,8 @@ describe("ProjectNeedsYouPanel", () => {
       );
       return { shown, given };
     }
-    const tile = (name: RegExp) => screen.getByRole("button", { name });
+    // A tile, never the Send button that names it.
+    const tile = (name: RegExp) => within(screen.getByRole("group", { name: /^Options for / })).getByRole("button", { name });
 
     it("shows the question in full with its options as tiles, the recommended one marked, and no text box", () => {
       actionable(vi.fn<Answer>(async (_d, _a, once) => {
@@ -499,7 +500,7 @@ describe("ProjectNeedsYouPanel", () => {
       let now: DecisionNoteSender = { recipientLabel: "trisha", recipientKey: "link-trisha", send: sendTrisha };
       const useNoteSender: UseDecisionNoteSender = () => now;
       const view = render(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
-      fireEvent.click(screen.getByRole("button", { name: /Ship now/ }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Options for D-3" })).getByRole("button", { name: /Ship now/ }));
       fireEvent.click(screen.getByRole("button", { name: "Approve A: Ship now" }));
       // The default changes to bob while the answer is being recorded.
       now = { recipientLabel: "bob", recipientKey: "link-bob", send: sendBob };
@@ -522,7 +523,7 @@ describe("ProjectNeedsYouPanel", () => {
       let now: DecisionNoteSender = { recipientLabel: null, recipientKey: null, reason: "No agent linked", send };
       const useNoteSender: UseDecisionNoteSender = () => now;
       const view = render(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
-      fireEvent.click(screen.getByRole("button", { name: /Ship now/ }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Options for D-3" })).getByRole("button", { name: /Ship now/ }));
       fireEvent.click(screen.getByRole("button", { name: "Approve A: Ship now" }));
       now = { recipientLabel: "trisha", recipientKey: "link-trisha", send };
       view.rerender(<Harness base={base(answer)} useNoteSender={useNoteSender} />);

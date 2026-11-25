@@ -128,11 +128,38 @@
   min-width: 0;
 }
 
+/* Pane control row: hidden at rest, the active pane included (Earl
+   2026-11-25: "should only be seen on hover"). Opacity only, so the row keeps
+   its space (no jump) and stays in the tab order. Shown while the pointer is
+   anywhere over the pane (header strip included), while one of its controls
+   has keyboard focus, and while one of its menus is open. A mouse click does
+   not match :focus-visible, so the row does not stick after a click. */
 .lens-tile-frame-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.lens-tile-frame:hover > .lens-tile-frame-chrome > .lens-tile-frame-actions,
+.lens-tile-frame-actions:has(:focus-visible),
+.lens-tile-frame-actions:has([aria-expanded="true"], [data-state="open"]) {
+  opacity: 1;
+}
+
+/* Touch has no hover: keep the row visible. */
+@media (hover: none), (pointer: coarse) {
+  .lens-tile-frame-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-tile-frame-actions {
+    transition: none;
+  }
 }
 
 .lens-tile-frame-action {
@@ -146,16 +173,9 @@
   background: none;
   color: var(--color-muted-foreground, var(--lens-text-muted));
   cursor: pointer;
-  opacity: 0;
   transition:
-    opacity 120ms ease,
     background-color 120ms ease,
     color 120ms ease;
-}
-
-.lens-tile-frame:hover .lens-tile-frame-action,
-.lens-tile-frame-active .lens-tile-frame-action {
-  opacity: 1;
 }
 
 .lens-tile-frame-action:hover {
@@ -494,12 +514,6 @@
   display: inline-flex;
   gap: 2px;
   flex: 0 0 auto;
-}
-
-/* Reused tile action buttons are hidden until hover inside a tile frame; in the
-   floating bar they must always show. */
-.lens-floating-surface-actions .lens-tile-frame-action {
-  opacity: 1;
 }
 
 .lens-floating-surface-body {

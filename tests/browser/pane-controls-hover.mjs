@@ -52,7 +52,7 @@ const opacity = (page, id) => page.evaluate((frameId) => Number(getComputedStyle
 const geometry = (page) => page.evaluate(() => [...document.querySelectorAll(
   ".lens-tile-frame-chrome, .lens-tile-frame-title, .lens-tile-frame-actions, .lens-tile-frame-action, .lens-tile-frame-body")]
   .map((node) => { const r = node.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(","); }));
-const away = (page) => page.mouse.move(1100, 590);
+const away = (page) => page.mouse.move(1190, 630);
 
 try {
   const context = await browser.newContext({ viewport: { width: 1200, height: 640 } });

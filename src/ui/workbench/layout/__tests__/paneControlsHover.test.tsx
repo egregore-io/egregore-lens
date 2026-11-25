@@ -32,7 +32,9 @@ function rules(): FoundRule[] {
         ? String((parent as { params?: string }).params)
         : null;
     const decls = new Map<string, string>();
-    rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+    rule.walkDecls((decl) => {
+      decls.set(decl.prop, decl.value);
+    });
     found.push({ selectors: rule.selectors.map((s) => s.replace(/\s+/g, " ").trim()), decls, media });
   });
   return found;

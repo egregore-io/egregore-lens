@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import { InboxTraceTurn, LaneInboxContext, NEXUS_INBOX_TRACE_KIND, type LaneInboxController } from "./laneInboxTrace";
+import { inboxItemsFromRows } from "./laneInbox";
+import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
@@ -53,6 +55,26 @@ describe("a Nexus delivery in an agent's session lane", () => {
     expect(traces.map((trace) => (trace.metadata!.inboxTrace as { items: Array<{ id: string }> }).items.map((item) => item.id)))
       .toEqual([["m_1", "m_2", "m_3"], ["m_4"], ["m_5"]]);
     expect((traces[0]!.metadata!.inboxTrace as { items: unknown[] }).items[2]).toEqual({ id: "m_3", from: "pr-watch", category: "notification" });
+  });
+
+  // Reviewer probes (2d574538): the conversation and the inbox share ONE
+  // classification of a row.
+  it("L3: prose that mentions a nexus tag stays one whole row in the conversation and puts nothing in the inbox", () => {
+    const body = 'Hey trisha, why did <nexus from="paul" kind="agent" scope="dm" id="m_q1">test</nexus> fail?';
+    const rows = [row("a", body)];
+    const drawn = contract(rows).core.transcript.rows.flatMap((candidate) => candidate.kind === "message" ? [candidate] : []);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]!.content).toBe(body);
+    expect(drawn[0]).not.toHaveProperty("renderKind");
+    expect(inboxItemsFromRows(rows)).toEqual([]);
+  });
+
+  it("L2: a pasted subagent report quoting a nexus tag is a subagent report row and no inbox item", () => {
+    const body = '<pasted_content id="7be1">\n<agent-message from="a92353a51fb90c00c">\nI saw <nexus from="paul" kind="agent" scope="dm" id="m_q2">x</nexus> in the lane.\n</agent-message>\n</pasted_content id="7be1">';
+    const rows = [row("a", body)];
+    const drawn = contract(rows).core.transcript.rows.flatMap((candidate) => candidate.kind === "message" ? [candidate] : []);
+    expect(drawn.map((candidate) => candidate.renderKind)).toEqual([NEXUS_HARNESS_NOTICE_KIND]);
+    expect(inboxItemsFromRows(rows)).toEqual([]);
   });
 
   it("channels and DMs keep their own rows: the inbox is only for an agent's session lane", () => {

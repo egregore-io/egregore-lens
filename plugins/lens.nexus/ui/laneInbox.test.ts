@@ -24,6 +24,7 @@ import {
   peekItems,
   rowInboxItems,
   rowTextOutsideBlocks,
+  sessionDelivery,
   traceLabel,
   traceSenders,
   type InboxItem,
@@ -115,6 +116,50 @@ describe("classification: message, notification, or neither", () => {
       row(batch(DM, THREAD), { key: "c", when: 3 }),
     ]);
     expect(items.map((item) => [item.id, item.rowKey])).toEqual([["m_dm1", "a"], ["m_thread1", "c"]]);
+  });
+});
+
+// Reviewer probes (2d574538, L2 and L3) and the rule they led to: a row is a
+// Nexus delivery only when it IS the envelope the daemon writes (a
+// nexus-batch wrapper, or nothing but nexus elements), after the paste
+// envelope is removed, anchored at its start. Text the person typed after it
+// on its own line is cleanly separable and stays theirs; anything else keeps
+// the whole turn in the conversation.
+describe("only the daemon's envelope is a delivery", () => {
+  const TAG = '<nexus from="paul" kind="agent" scope="dm" id="m_q1">test</nexus>';
+
+  it("L3: a tag mentioned mid-sentence keeps the turn whole in the conversation", () => {
+    const body = `Hey trisha, why did ${TAG} fail?`;
+    expect(rowInboxItems(row(body))).toEqual([]);
+    expect(sessionDelivery(row(body))).toBeNull();
+  });
+
+  it.each([
+    ["inside a code block", "```\n" + batch(DM) + "\n```"],
+    ["inside an indented code block", "    " + TAG],
+    ["inside a quote", "> " + TAG],
+    ["after the person's own words", "look at this:\n" + batch(DM)],
+    ["with words straight after it on the same line", batch(DM) + " and also this"],
+  ])("a delivery %s is not one", (_label, body) => {
+    expect(rowInboxItems(row(body))).toEqual([]);
+  });
+
+  it("L2: a pasted subagent report that quotes a nexus tag is a subagent report, never an inbox item", () => {
+    const body = `<pasted_content id="7be1">\n<agent-message from="a92353a51fb90c00c">\nI saw ${TAG} in the lane.\n</agent-message>\n</pasted_content id="7be1">`;
+    expect(sessionDelivery(row(body))).toBeNull();
+    expect(inboxItemsFromRows([row(body)])).toEqual([]);
+  });
+
+  it("a whole batch, bare elements, and a pasted batch are deliveries", () => {
+    expect(rowInboxItems(row(batch(DM, THREAD))).map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
+    expect(rowInboxItems(row(`${DM}\n${THREAD}`)).map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
+    expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["message"]);
+  });
+
+  it("a batch with the person's own text after it on its own line: the batch to the inbox, the text stays theirs", () => {
+    const delivery = sessionDelivery(row(PASTED_WITH_TRAILING_TEXT_TURN))!;
+    expect(delivery.items).toHaveLength(1);
+    expect(delivery.typed).toContain("can you run two subagents?");
   });
 });
 

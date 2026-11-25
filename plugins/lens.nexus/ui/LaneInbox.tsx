@@ -331,6 +331,23 @@ function Detail({
   );
 }
 
+/** Places that type or keep their own keys (outside the inbox itself). */
+const OWN_KEYS = "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='dialog'], [role='alertdialog'], .cm-editor, .monaco-editor";
+
+function keysBelongElsewhere(target: EventTarget | null, inbox: HTMLElement | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const owner = target.closest(OWN_KEYS);
+  return owner !== null && !(inbox?.contains(owner) ?? false);
+}
+
+/** Another open dialog or menu above the lane: Esc is its. */
+function otherOpenLayer(inbox: HTMLElement | null): boolean {
+  for (const layer of document.querySelectorAll("[role='dialog'][aria-modal='true'], [role='alertdialog'], [role='menu']")) {
+    if (!inbox?.contains(layer)) return true;
+  }
+  return false;
+}
+
 function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>) {
   const [place, setPlace] = useState<{ top: number; bottom: number; width: number }>({ top: 0, bottom: 0, width: 0 });
   useLayoutEffect(() => {
@@ -460,30 +477,37 @@ export function LaneInbox({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Alt+I from anywhere in the lane (a plain letter would type into the composer).
+  // Alt+I from the lane (a plain letter would type into the composer). Never
+  // from a place that types or holds its own keys: an input, a textarea, a
+  // select, an editable or editor surface, or another dialog. Bubble phase,
+  // so whatever has focus sees the key first.
   useEffect(() => {
     const shell = rootRef.current?.parentElement;
     if (!shell) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.code !== "KeyI") return;
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.code !== "KeyI" || event.defaultPrevented) return;
+      if (keysBelongElsewhere(event.target, rootRef.current)) return;
       event.preventDefault();
-      event.stopPropagation();
       if (open) close();
       else openPanel();
     };
-    shell.addEventListener("keydown", onKey, true);
-    return () => shell.removeEventListener("keydown", onKey, true);
+    shell.addEventListener("keydown", onKey);
+    return () => shell.removeEventListener("keydown", onKey);
   }, [open, close, openPanel]);
 
-  // Esc also closes when focus was left on nothing (a list replaced by an
-  // item, a removed row) or elsewhere in the inbox; the panel handles its own.
+  // Esc closes the inbox only when the inbox has focus (the panel handles
+  // that itself) or focus was left on nothing while it is the topmost open
+  // layer (a list replaced by an item). Esc from the composer, an editor or
+  // another dialog is theirs: never taken.
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target as Node | null;
       if (panelRef.current?.contains(target)) return;
-      if (target !== document.body && !rootRef.current?.contains(target)) return;
+      const inInbox = rootRef.current?.contains(target) ?? false;
+      if (!inInbox && target !== document.body) return;
+      if (!inInbox && otherOpenLayer(rootRef.current)) return;
       event.preventDefault();
       close();
     };

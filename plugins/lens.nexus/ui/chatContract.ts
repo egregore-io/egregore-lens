@@ -31,12 +31,12 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
-import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
-import { isBusDeliveryRow, rowInboxItems, rowTextOutsideBlocks } from "./laneInbox";
+import { sessionDelivery } from "./laneInbox";
 import { NEXUS_INBOX_TRACE_KIND, type InboxTraceMetadata } from "./laneInboxTrace";
 import {
   NEXUS_RECORDING_EVIDENCE_KIND,
@@ -375,13 +375,16 @@ export function buildNexusChatContract(options: {
   let openTrace: InboxTraceMetadata | null = null;
   for (const sourceRow of options.rows) {
     const row = unwrapSessionInput(sourceRow, options.mode);
-    if (isBusDeliveryRow(row, options.mode)) {
+    // The one classification shared with the inbox, made on the row as it
+    // came (it removes the paste envelope itself).
+    const delivery = sessionDelivery(sourceRow, options.mode);
+    if (delivery) {
       openGroup = null;
       openRun = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
       // The transcript keeps the turn as it came; only its drawing changes.
       messages.push(message);
-      const items = rowInboxItems(row, options.mode).map(({ id, from, category }) => ({ id, from, category }));
+      const items = delivery.items.map(({ id, from, category }) => ({ id, from, category }));
       if (openTrace) {
         openTrace.items.push(...items);
         openTrace.when = row.when;
@@ -398,7 +401,7 @@ export function buildNexusChatContract(options: {
         });
       }
       // What the person typed after a paste stays theirs, in the conversation.
-      const typed = rowTextOutsideBlocks(row);
+      const typed = delivery.typed;
       if (typed) {
         openTrace = null;
         rows.push({
@@ -492,18 +495,17 @@ export function buildNexusChatContract(options: {
     }
     messages.push(message);
     // Threads and DM threads keep the channel renderer. In SESSION lanes the
-    // turns Nexus delivered were drawn as inbox traces above; an agent's own
-    // text quoting a <nexus …> block keeps the D5 signal tile, and input rows
-    // that are wholly one supported harness notice get the notice tile
-    // (presentation only, never authority).
+    // turns Nexus delivered were drawn as inbox traces above; any other row
+    // that merely mentions a <nexus …> tag (prose, a code block, a quote, the
+    // agent's own text) stays whole as typed. Input rows that are wholly one
+    // supported harness notice get the notice tile (presentation only, never
+    // authority).
     const renderKind =
       row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
         ? "provider_reasoning"
         : options.mode === "thread" || options.mode === "dm"
         ? NEXUS_CHANNEL_MESSAGE_KIND
-        : hasNexusTag(row.body)
-          ? NEXUS_SIGNAL_KIND
-          : row.mine && parseHarnessNotice(row.body)
+        : row.mine && parseHarnessNotice(row.body)
             ? NEXUS_HARNESS_NOTICE_KIND
             : null;
     rows.push({

@@ -28,8 +28,14 @@ Earl: "nexus comments come as tool chips; I don't want it to look like a
 tool chip, instead we put it in something like an inbox". This supersedes
 0.a for the turns Nexus DELIVERS into an agent's session lane:
 
-- A delivered turn (an input row carrying `<nexus …>` bus blocks, never a
-  harness notice) is no longer drawn as a D5 signal tile. Its items move to
+- A delivered turn is an input row whose text, once the paste envelope is
+  removed, IS the daemon's envelope (a `<nexus-batch>` wrapper, or nothing
+  but `<nexus …>` elements), anchored at its start; text after it counts as
+  the person's own only on a new line. A harness notice, or any row that
+  merely mentions a tag (prose, a code block, a quote, the agent's own text),
+  is not one and stays whole as written. One classification
+  (`sessionDelivery`) feeds both the conversation and the inbox. A delivered
+  turn is no longer drawn as a D5 signal tile. Its items move to
   the lane inbox, and the conversation keeps one thin TRACE row where they
   arrived (the plugin render kind `nexus_inbox_trace`; deliveries with
   nothing between them share one trace). Text typed after a paste stays the
@@ -48,6 +54,10 @@ tool chip, instead we put it in something like an inbox". This supersedes
   drawn as the person's text.
 - An agent's own text quoting a bus block keeps the D5 signal tile;
   channels and DMs are unchanged.
+- Keys: Alt+I opens and closes the inbox from the lane, never from a place
+  that types or keeps its own keys (input, textarea, select, editable or
+  editor surface, another dialog); Esc closes it only when the inbox has
+  focus or focus was left on nothing with no other layer open.
 - Read state is per viewer (Gateway and proved local operator), kept beside
   the rail unread marks (`rail-read-marks.sqlite3`; commands
   `nexus.inbox_marks`, `nexus.inbox_seen`) and survives a restart.

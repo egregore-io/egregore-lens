@@ -66,6 +66,11 @@ function Harness({ items = ITEMS, reads = READS, children, handlers = {} }: Harn
       <LaneInboxContext.Provider value={controller}>
         {children}
         <textarea aria-label="Prompt" />
+        <input aria-label="Field" />
+        <select aria-label="Choice"><option>a</option></select>
+        <div data-testid="editable" contentEditable suppressContentEditableWarning tabIndex={0}>notes</div>
+        <div className="cm-editor"><div className="cm-content" data-testid="cm-content" tabIndex={0}>code</div></div>
+        <div role="dialog" aria-label="Other dialog"><button type="button">In a dialog</button></div>
         <button type="button" data-testid="mark" onClick={() => setCurrent(reads)}>refresh</button>
         <LaneInbox
           owner="trisha"
@@ -194,7 +199,7 @@ describe("the panel", () => {
     expect(panel.contains(document.activeElement)).toBe(true);
     expect(screen.getByTestId("nexus-lane-inbox").querySelector<HTMLButtonElement>(".nx-inbox-tab")!.hidden).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
     expect(document.activeElement).toBe(tab());
   });
 
@@ -202,18 +207,50 @@ describe("the panel", () => {
     render(<Harness />);
     fireEvent.click(tab());
     screen.getByRole("textbox", { name: "Composer" }).focus();
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" })).toBeTruthy();
     fireEvent.mouseDown(screen.getByTestId("nexus-inbox-scrim"));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
   });
 
-  it("Alt+I opens and closes it from anywhere in the lane, even the composer", () => {
+  it("Alt+I opens and closes it from the lane, the tab or the panel", () => {
     render(<Harness />);
-    const composer = screen.getByRole("textbox", { name: "Composer" });
-    fireEvent.keyDown(composer, { key: "i", code: "KeyI", altKey: true });
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    fireEvent.keyDown(composer, { key: "i", code: "KeyI", altKey: true });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const lane = screen.getByTestId("shell");
+    fireEvent.keyDown(lane, { key: "i", code: "KeyI", altKey: true });
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "i", code: "KeyI", altKey: true });
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
+  });
+
+  // Reviewer probe L1 (2d574538): Alt+I was taken in the capture phase from
+  // wherever focus was. Typing places keep their keys.
+  it.each([
+    ["the composer", () => screen.getByRole("textbox", { name: "Composer" })],
+    ["an input", () => screen.getByRole("textbox", { name: "Field" })],
+    ["a select", () => screen.getByRole("combobox", { name: "Choice" })],
+    ["a contenteditable editor", () => screen.getByTestId("editable")],
+    ["an editor surface", () => screen.getByTestId("cm-content")],
+    ["another dialog", () => screen.getByRole("button", { name: "In a dialog" })],
+  ])("Alt+I typed in %s is left alone: no inbox, the key not taken", (_label, target) => {
+    render(<Harness />);
+    const event = new KeyboardEvent("keydown", { key: "i", code: "KeyI", altKey: true, bubbles: true, cancelable: true });
+    target().dispatchEvent(event);
+    expect(screen.queryByRole("dialog", { name: "trisha's inbox" })).toBeNull();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("Esc pressed in the composer, an editor or another dialog never closes the inbox or is swallowed", () => {
+    render(<Harness />);
+    fireEvent.click(tab());
+    for (const target of [
+      screen.getByRole("textbox", { name: "Composer" }),
+      screen.getByTestId("cm-content"),
+      screen.getByRole("button", { name: "In a dialog" }),
+    ]) {
+      const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      expect(screen.getByRole("dialog", { name: "trisha's inbox" })).toBeTruthy();
+      expect(event.defaultPrevented).toBe(false);
+    }
   });
 
   it("Messages holds only what came from a channel or a DM; Notifications everything else", () => {
@@ -242,7 +279,7 @@ describe("the panel", () => {
     expect(onRead).toHaveBeenLastCalledWith(["m_neon"]);
     fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: /Notifications/ }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "trisha's inbox" }), { key: "ArrowLeft" });
     expect(screen.getByRole("tab", { name: /Messages/ }).getAttribute("aria-selected")).toBe("true");
   });
 
@@ -267,7 +304,7 @@ describe("the panel", () => {
     const held = message("m_held", "Earl Tan", 61, { delivery: "held", heldSince: T0 + 61 * minute, thread: "Nexus", scope: "thread", rowKey: null });
     render(<Harness items={[...ITEMS, held]} handlers={{ onRead: vi.fn() }} />);
     fireEvent.click(tab());
-    const row = (id: string) => screen.getByRole("dialog").querySelector<HTMLElement>(`[data-item-id='${id}']`)!;
+    const row = (id: string) => screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}']`)!;
     expect(row("m_neon").dataset.new).toBe("true");
     expect(row("m_bob1").dataset.new).toBeUndefined();
     expect(row("m_held").dataset.delivery).toBe("held");
@@ -309,7 +346,7 @@ describe("times", () => {
     ];
     render(<Harness items={items} />);
     fireEvent.click(tab());
-    const row = (id: string) => screen.getByRole("dialog").querySelector<HTMLElement>(`[data-item-id='${id}'] .nx-inbox-when`);
+    const row = (id: string) => screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector<HTMLElement>(`[data-item-id='${id}'] .nx-inbox-when`);
     expect(row("m_a")!.textContent).toBe("6m");
     expect(row("m_a")!.getAttribute("title")).toMatch(/2026/);
     expect(row("m_b")).toBeNull();
@@ -330,10 +367,10 @@ describe("a narrow lane", () => {
     expect(tab().querySelector("[data-kind='notifications']")!.textContent).toBe("");
     expect(tab().querySelector(".nx-inbox-alert")).not.toBeNull();
     fireEvent.click(tab());
-    expect(screen.getByRole("dialog").dataset.mode).toBe("list");
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" }).dataset.mode).toBe("list");
     expect(screen.queryByTestId("nexus-inbox-detail")).toBeNull();
     fireEvent.click(screen.getByRole("list").querySelector("[data-item-id='m_bob2']")!);
-    expect(screen.getByRole("dialog").dataset.mode).toBe("item");
+    expect(screen.getByRole("dialog", { name: "trisha's inbox" }).dataset.mode).toBe("item");
     expect(screen.queryByRole("list")).toBeNull();
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back to the list" }));
@@ -354,7 +391,7 @@ describe("a trace in the conversation", () => {
       </Harness>,
     );
     fireEvent.click(screen.getByRole("button", { name: /trisha received 2 messages here/ }));
-    const group = screen.getByRole("dialog").querySelector(".nx-inbox-group[data-tone='highlight']")!;
+    const group = screen.getByRole("dialog", { name: "trisha's inbox" }).querySelector(".nx-inbox-group[data-tone='highlight']")!;
     expect([...group.querySelectorAll(".nx-inbox-row")].map((row) => row.getAttribute("data-item-id"))).toEqual(["m_neon", "m_bob2"]);
     expect(group.textContent).toMatch(/trisha received these at/);
     expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("Never received the review request");

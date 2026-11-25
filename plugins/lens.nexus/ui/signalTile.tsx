@@ -18,6 +18,13 @@ export const NEXUS_SIGNAL_KIND = "nexus_signal";
 // contain "</nexus>". Other bus messages end at the ordinary closing tag.
 const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
 
+/** One bus block starting exactly at `at` (sticky), or null. */
+export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
+  const sticky = new RegExp(NEXUS_BLOCK.source, "y");
+  sticky.lastIndex = at;
+  return sticky.exec(content);
+}
+
 export function hasNexusTag(content: string): boolean {
   return /<nexus(?![\w-])[^>]*>[\s\S]*?<\/nexus>/.test(content);
 }

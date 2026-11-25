@@ -185,6 +185,7 @@ export function FileViewer({
     displayedFile && hasPreviewMode && !fileEditing.editing && activeMode === "preview",
   );
   const mountedRef = useRef(true);
+  const viewerRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -498,11 +499,28 @@ export function FileViewer({
       }
     : undefined;
 
+  const focusEditor = useCallback(() => {
+    if (!mountedRef.current || !editingRef.current) return;
+    if (typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus()) {
+      return;
+    }
+    const cmContent = viewerRef.current?.querySelector<HTMLElement>(".cm-content");
+    if (cmContent && cmContent.isConnected) {
+      cmContent.focus();
+    }
+  }, []);
+
   const handleKeepEditing = () => {
     if (savingLeaveRef.current || savePendingRef.current) return;
     const leave = pendingLeaveRef.current;
     setPendingLeave(null);
     leave?.onCancel?.();
+    focusEditor();
+  };
+
+  const handleCancelSave = () => {
+    fileEditing.cancelSaveConfirmation();
+    focusEditor();
   };
 
   const handleDiscardAndLeave = () => {
@@ -692,6 +710,7 @@ export function FileViewer({
       className="file-viewer file-preview"
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={fileEditing.editing ? "true" : "false"}
+      ref={viewerRef}
     >
       <OpenFileTabs
         paths={openPaths}
@@ -914,7 +933,7 @@ export function FileViewer({
               : undefined
           }
           onCancel={() => fileEditing.cancel()}
-          onCancelSave={fileEditing.cancelSaveConfirmation}
+          onCancelSave={handleCancelSave}
           onConfirmSave={() => void fileEditing.confirmSave()}
           onRequestSave={() => fileEditing.requestSave()}
         />

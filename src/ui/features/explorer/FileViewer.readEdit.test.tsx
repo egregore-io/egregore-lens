@@ -502,4 +502,40 @@ describe("FileViewer visible Read | Edit switch", () => {
     await waitFor(() => expect(onSelectFile).toHaveBeenCalledTimes(1));
     expect(onSelectFile).toHaveBeenCalledWith("/repo/other.ts");
   });
+
+  it("returns focus to the editor (.cm-content) after clicking Keep editing from unsaved-changes guard or save confirmation", async () => {
+    const file = fileOf("/repo/focus.ts", "const x = 1;");
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        file={file}
+        openPaths={[file.path]}
+        onOpenFileEdit={workspaceOpen}
+        onSaveFile={vi.fn(async (_b, contents) => ({ ...file, contents }))}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await typeInEditor(container, " // edited");
+    const cmContent = container.querySelector<HTMLElement>(".cm-content")!;
+
+    // 1. Unsaved-changes guard -> Keep editing restores focus to .cm-content.
+    fireEvent.click(screen.getByRole("button", { name: "Read mode" }));
+    const guardKeepBtn = screen.getByRole("button", { name: "Keep editing" });
+    guardKeepBtn.focus();
+    fireEvent.click(guardKeepBtn);
+    await waitFor(() => {
+      expect(cmContent.contains(document.activeElement)).toBe(true);
+    });
+
+    // 2. Save confirmation -> Keep editing restores focus to .cm-content.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const saveKeepBtn = screen.getByRole("button", { name: "Keep editing" });
+    saveKeepBtn.focus();
+    fireEvent.click(saveKeepBtn);
+    await waitFor(() => {
+      expect(cmContent.contains(document.activeElement)).toBe(true);
+    });
+  });
 });

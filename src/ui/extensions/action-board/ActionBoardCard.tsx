@@ -10,6 +10,7 @@ import {
 import { ActionStatusChip, CopyAlias, PriorityGlyph } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import type { BoardIntent } from "./actionBoardColumns";
+import { descriptionPreviewText } from "./taskDescriptionText";
 
 type TaskMetaProps = {
   item: ActionItem;
@@ -52,6 +53,8 @@ export function ActionCardFace({
   dragProps: HTMLAttributes<HTMLDivElement>;
 }) {
   const title = actionDisplayTitle(item);
+  // Folded, the description is one line of clean text: no Markdown marks.
+  const preview = descriptionPreviewText(item.description);
   return (
     <div className="lens-project-action-card-head" {...dragProps}>
       <button type="button" {...toggleProps} title={title} className="lens-board-kanban-card-disclosure">
@@ -61,7 +64,7 @@ export function ActionCardFace({
         <ActionStatusChip status={item.status} scope={item.egregoreProjectId} target={item.id} cardTitle={title} onChange={onMove} />
         {item.ref && <CopyAlias alias={item.ref} what="task" />}
       </div>
-      {item.description && <div className="lens-board-kanban-card-desc"><ReferenceText text={item.description} /></div>}
+      {preview && <div className="lens-board-kanban-card-desc"><ReferenceText text={preview} /></div>}
       <div className="lens-project-action-card-meta">
         <ActionItemMeta item={item} ownerLabelId={ownerLabelId} ageLabelId={ageLabelId} />
       </div>

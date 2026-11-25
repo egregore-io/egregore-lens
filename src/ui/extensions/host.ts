@@ -109,7 +109,7 @@ export {
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
-export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
 export { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";

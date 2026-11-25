@@ -5,12 +5,10 @@
 // description with no Markdown looks as before (a paragraph per authored
 // line). The folded preview on a closed card is clean text.
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { TaskDescription } from "./ActionBoardTaskOpen";
 import { authoredLineBreaks, descriptionPreviewText } from "./taskDescriptionText";
 
-vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
-vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
 
 afterEach(async () => {
   cleanup();
@@ -104,7 +102,7 @@ describe("authored line breaks", () => {
 describe("the folded preview", () => {
   it("is clean text: no asterisks, list dashes, backticks or heading marks", () => {
     const text = descriptionPreviewText(`# Title\n${FOUR_PART}\n> quoted`);
-    expect(text).not.toMatch(/[*`#>]|(^|\s)- /);
+    expect(text).not.toMatch(/[*`#]|(^|\s)[->] /);
     expect(text.startsWith("Title Now: Fix built")).toBe(true);
     expect(text).toContain("Left: Gateway package passes paul's check, see T-185 confirm on /home/");
     expect(text).toContain("/api/v1//<route>");

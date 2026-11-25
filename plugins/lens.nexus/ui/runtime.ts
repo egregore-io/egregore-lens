@@ -160,6 +160,8 @@ type HistoryRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
   markdownSettled?: boolean;
+  /** Saved history this lane has not read lies just before this row. */
+  gapBefore?: boolean;
 };
 
 type NexusTranscriptPageWire = {
@@ -1617,13 +1619,23 @@ export class NexusUi {
     me: string,
     authority: NexusSessionLaneAuthority | undefined,
     events: readonly NexusStreamRow[],
+    breaks: ReadonlySet<string> = new Set(),
   ): HistoryRow[] {
     const member = this.memberForAgent(target, authority);
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
+    // An unread stretch of history before a record marks the next drawn row
+    // (the record itself may draw nothing, such as a turn end).
+    let gapPending = false;
+    const push = (row: HistoryRow) => {
+      if (gapPending) row.gapBefore = true;
+      gapPending = false;
+      rows.push(row);
+    };
     for (const event of events) {
       if (!event.evidence) continue;
+      if (rows.length > 0 && breaks.has(rowIdentity(event))) gapPending = true;
       const document = savedHookDocument(event);
       if (!document) continue;
       const { kind, data } = document;
@@ -1643,9 +1655,9 @@ export class NexusUi {
         currentWork: member?.currentWork ?? null,
       };
       if (kind === "text" && typeof data.text === "string") {
-        rows.push({ ...base, ...agentFields, body: data.text, tool: null });
+        push({ ...base, ...agentFields, body: data.text, tool: null });
       } else if (kind === "user_input" && typeof data.text === "string") {
-        rows.push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
+        push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         const existing = tools.get(data.id);
@@ -1665,7 +1677,7 @@ export class NexusUi {
         }
         const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
         tools.set(data.id, row);
-        rows.push(row);
+        push(row);
       }
     }
     return rows;
@@ -1679,9 +1691,14 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
     const events = [...state.rows.values()];
-    if (state.followingHistory) return this.historyFollowRows(target, me, authority, events);
+    // Saved rows after an unread stretch of history: one divider each, drawn
+    // between the windows, never a seamless run of old and new rows.
+    const breaks = this.sessionStream.historyBreaks(key);
+    if (state.followingHistory) return this.historyFollowRows(target, me, authority, events, breaks);
     const member = this.memberForAgent(target, authority);
     return events.map((event) => ({
+      // A marked row always has a saved row before it (historyBreaks).
+      ...(breaks.has(rowIdentity(event)) ? { gapBefore: true } : {}),
       key: observeEventKey(event),
       ...(event.evidence
         ? { evidence: event.evidence }

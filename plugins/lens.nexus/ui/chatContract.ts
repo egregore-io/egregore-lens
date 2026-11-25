@@ -37,6 +37,7 @@ import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import {
+  NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
   type RecordingEvidence,
@@ -47,6 +48,9 @@ import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/u
 
 export type NexusConversationRow = {
   evidence?: RecordingEvidence;
+  /** Saved history the lane has not read lies just before this row: drawn as
+   * one quiet divider, so rows on either side never read as one run. */
+  gapBefore?: boolean;
   projection?: "live-aggregate";
   key: string;
   channel?: "reasoning" | null;
@@ -369,6 +373,19 @@ export function buildNexusChatContract(options: {
   let openRun: RecordingEvidenceRunMetadata | null = null;
   for (const sourceRow of options.rows) {
     const row = unwrapSessionInput(sourceRow, options.mode);
+    if (row.gapBefore && rows.length > 0) {
+      openRun = null;
+      openGroup = null;
+      rows.push({
+        id: `nexus-history-gap:${row.key}`,
+        role: "system",
+        content: "",
+        timestamp: row.when,
+        kind: "message" as const,
+        renderKind: NEXUS_HISTORY_GAP_KIND,
+        metadata: { source: "nexus-history-gap" },
+      });
+    }
     if (row.evidence) {
       openGroup = null;
       const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");

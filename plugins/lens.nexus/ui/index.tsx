@@ -8,6 +8,8 @@ import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/fe
 import { registerInteractiveElementType } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND } from "./interactiveElements";
 import {
+  HistoryGapDivider,
+  NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
   NEXUS_RECORDING_EVIDENCE_RUN_KIND,
   RecordingEvidenceRun,
@@ -74,9 +76,11 @@ const plugin: LensPlugin = {
     unregisterRecordingEvidence?.();
     const unregisterEvidenceTurn = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn);
     const unregisterEvidenceRun = registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_RUN_KIND, RecordingEvidenceRun);
+    const unregisterHistoryGap = registerChatRowRenderer(NEXUS_HISTORY_GAP_KIND, HistoryGapDivider);
     unregisterRecordingEvidence = () => {
       unregisterEvidenceTurn();
       unregisterEvidenceRun();
+      unregisterHistoryGap();
     };
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,

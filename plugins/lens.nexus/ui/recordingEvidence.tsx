@@ -4,6 +4,8 @@ import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/c
 import "./recordingEvidence.css";
 
 export const NEXUS_RECORDING_EVIDENCE_KIND = "nexus_recording_evidence";
+/** One quiet divider where saved history the lane has not read sits between two rows. */
+export const NEXUS_HISTORY_GAP_KIND = "nexus_history_gap";
 /** One collapsed line standing for a run of consecutive saved-evidence rows. */
 export const NEXUS_RECORDING_EVIDENCE_RUN_KIND = "nexus_recording_evidence_run";
 
@@ -94,6 +96,18 @@ export function RecordingEvidenceRun({ metadata }: SpecialChatRowRendererProps) 
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Between two stretches of a lane that do not join (older rows the lane kept,
+ * newer rows read since): one quiet line, so neither side reads as the other.
+ */
+export function HistoryGapDivider(_props: SpecialChatRowRendererProps) {
+  return (
+    <div className="nx-history-gap" role="separator" aria-label="Earlier history not loaded here">
+      <span className="nx-history-gap__label">Earlier history not loaded here</span>
     </div>
   );
 }

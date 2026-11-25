@@ -26,6 +26,7 @@ export function hasNexusTag(content: string): boolean {
 type NexusBlock = {
   from: string;
   kind: string;
+  scope: string;
   thread: string | null;
   id: string | null;
   body: string;
@@ -56,6 +57,7 @@ function parseSegments(content: string): Segment[] {
       block: {
         from: attrs.from ?? "?",
         kind: attrs.kind ?? "",
+        scope: attrs.scope ?? "",
         thread: attrs.thread ?? null,
         id: attrs.id ?? null,
         body: match[2]!.trim(),
@@ -188,7 +190,8 @@ function SignalTile({
   // (from, received) stay collapsed by default (Earl, 2026-11-22). The shell
   // (glyph, head toggle, caret button, body) is shared with the harness
   // notice tiles.
-  const isDm = /\bdm\b/i.test(block.kind) && !block.thread;
+  // Today's bus marks a DM by scope="dm" (kind is the sender's kind).
+  const isDm = (block.scope === "dm" || /\bdm\b/i.test(block.kind)) && !block.thread;
   const lane = block.thread ? `# ${block.thread}` : isDm ? "DM" : "post";
   const initials = block.from.slice(0, 2).toUpperCase();
   const received = [block.id, when].filter(Boolean).join(" · ");

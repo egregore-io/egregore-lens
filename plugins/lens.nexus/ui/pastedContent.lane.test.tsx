@@ -103,6 +103,8 @@ describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, e
     expectNoEnvelope(container);
     const tiles = container.querySelectorAll(".nx-signal-tile");
     expect(tiles).toHaveLength(2);
+    // scope="dm": each says where it came from.
+    for (const tile of tiles) expect(tile.querySelector(".nx-signal-head")!.textContent).toContain("DM");
     expect(tiles[0]!.textContent).toContain("here");
     expect(tiles[1]!.textContent).toContain("T-219 worker is safely paused");
   });

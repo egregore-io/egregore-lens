@@ -607,6 +607,70 @@ export interface PersistedActionItem {
   updatedAt: number;
   completedAt: number | null;
   metadata: Record<string, string | number | boolean | null>;
+  /** Output only: derived from linked tickets (unfinished `blocked_by`). */
+  blocked?: boolean;
+  /** Output only: count of unfinished `blocked_by` tickets. */
+  blockedByCount?: number;
+  /** Output only: refs of unfinished `blocked_by` tickets (e.g. `["T-156"]`). */
+  blockedByRefs?: string[];
+  /** Output only: number of documents linked to this ticket. */
+  documentCount?: number;
+  /** Output only: number of ticket-to-ticket links on this ticket. */
+  linkCount?: number;
+}
+
+export type ActionItemDocumentKind = "file" | "url";
+
+export type ActionItemLinkKind =
+  | "relates_to"
+  | "blocks"
+  | "blocked_by"
+  | "duplicates"
+  | "duplicated_by"
+  | "causes"
+  | "caused_by";
+
+export interface ActionItemDocument {
+  id: string;
+  item_id: string;
+  kind: ActionItemDocumentKind;
+  target: string;
+  label: string;
+  file_name: string;
+  location: string;
+  exists: boolean;
+  is_image: boolean;
+  created_at: number;
+  created_by: string;
+}
+
+export interface ActionItemLink {
+  id: string;
+  kind: ActionItemLinkKind;
+  target_item_id: string;
+  target_ref: string | null;
+  target_title: string;
+  target_status: ActionTicketStatus;
+  target_status_kind: ActionColumnKind;
+  target_assignee: ActionItemAssignee;
+  target_project_id: string;
+  created_at: number;
+  created_by: string;
+}
+
+export interface ActionItemAssociationsResult {
+  item_id: string;
+  documents: ActionItemDocument[];
+  links: ActionItemLink[];
+  blocked: boolean;
+  blocked_by_refs: string[];
+}
+
+export interface ActionItemDocumentImageResult {
+  document_id: string;
+  mime_type: string;
+  byte_length: number;
+  data_url: string;
 }
 
 export interface ActionItemsListResult {
@@ -1569,6 +1633,73 @@ export async function deleteActionItem(
     id,
     ...(options.delete_threads !== undefined ? { delete_threads: options.delete_threads } : {}),
   });
+}
+
+export async function listActionItemAssociations(
+  item_id: string,
+): Promise<ActionItemAssociationsResult> {
+  return invokeBackend<ActionItemAssociationsResult>("projects.action_item_associations_list", {
+    item_id,
+  });
+}
+
+export async function addActionItemDocument(input: {
+  item_id: string;
+  kind: ActionItemDocumentKind;
+  target: string;
+  label?: string;
+  created_by?: string;
+}): Promise<ActionItemDocument> {
+  return invokeBackend<ActionItemDocument>("projects.action_item_document_add", {
+    item_id: input.item_id,
+    kind: input.kind,
+    target: input.target,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.created_by !== undefined ? { created_by: input.created_by } : {}),
+  });
+}
+
+export async function removeActionItemDocument(id: string): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_document_remove", { id });
+}
+
+export async function readActionItemDocumentImage(
+  document_id: string,
+): Promise<ActionItemDocumentImageResult> {
+  return invokeBackend<ActionItemDocumentImageResult>(
+    "projects.action_item_document_read_image",
+    { document_id },
+  );
+}
+
+export async function addActionItemLink(input: {
+  source_item_id: string;
+  target_item_id: string;
+  kind: ActionItemLinkKind;
+  created_by?: string;
+}): Promise<ActionItemLink> {
+  return invokeBackend<ActionItemLink>("projects.action_item_link_add", {
+    source_item_id: input.source_item_id,
+    target_item_id: input.target_item_id,
+    kind: input.kind,
+    ...(input.created_by !== undefined ? { created_by: input.created_by } : {}),
+  });
+}
+
+export async function updateActionItemLink(input: {
+  id: string;
+  kind: ActionItemLinkKind;
+  item_id?: string;
+}): Promise<ActionItemLink> {
+  return invokeBackend<ActionItemLink>("projects.action_item_link_update", {
+    id: input.id,
+    kind: input.kind,
+    ...(input.item_id !== undefined ? { item_id: input.item_id } : {}),
+  });
+}
+
+export async function removeActionItemLink(id: string): Promise<boolean> {
+  return invokeBackend<boolean>("projects.action_item_link_remove", { id });
 }
 
 /**

@@ -1,0 +1,534 @@
+"""Ticket associations: linked documents, ticket-to-ticket links, derived blocked,
+safe image reads by document_id, and the agent CLI (lens_links.py).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+
+class _FakeHandle:
+    pass
+
+
+def _run(coro: Any) -> Any:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+# Minimal 1x1 PNG bytes
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cache_dir / "ui-cache.sqlite3"
+    import lens.appspace as appspace_mod
+    import lens.domains.projects._helpers as helpers_mod
+    import lens.stores.scaffold_cache as sc_mod
+
+    monkeypatch.setattr(sc_mod, "UI_CACHE_DB_PATH", db_path)
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(appspace_mod, "CACHE_ROOT", cache_dir)
+    monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "lens.domains.projects.action_items.emit_change",
+        lambda _handle, name, payload: recorded.append((name, payload)),
+    )
+    monkeypatch.setattr(
+        "lens.domains.projects.action_item_associations.emit_change",
+        lambda _handle, name, payload: recorded.append((name, payload)),
+    )
+    return {"home": tmp_path, "db": db_path, "events": recorded}
+
+
+def _project(name: str) -> str:
+    from lens.domains.projects.crud import create_project_impl
+    from lens.schemas import CreateProjectArgs
+
+    return _run(create_project_impl(CreateProjectArgs(name=name), _FakeHandle())).id
+
+
+def _create(title: str = "Task", **fields: Any) -> Any:
+    from lens.domains.projects.action_items import action_item_create_impl
+    from lens.schemas import ActionItem, ActionItemCreateArgs
+
+    now = int(time.time() * 1000)
+    item = ActionItem(id="", title=title, createdAt=now, updatedAt=now, **fields)
+    return _run(action_item_create_impl(ActionItemCreateArgs(item=item), _FakeHandle()))
+
+
+def _update(item_id: str, patch: dict[str, Any]) -> Any:
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    return _run(action_item_update_impl(ActionItemUpdateArgs(id=item_id, patch=patch), _FakeHandle()))
+
+
+def _delete(item_id: str) -> bool:
+    from lens.domains.projects.action_items import action_item_delete_impl
+    from lens.schemas import ActionItemDeleteArgs
+
+    return _run(action_item_delete_impl(ActionItemDeleteArgs(id=item_id), _FakeHandle()))
+
+
+def _list_items() -> list[Any]:
+    from lens.domains.projects.action_items import action_items_list_impl
+
+    return _run(action_items_list_impl(_FakeHandle())).items
+
+
+# ---------------------------------------------------------------------------
+# Documents
+# ---------------------------------------------------------------------------
+
+
+def test_document_add_list_remove_and_validation(env: dict[str, Any], tmp_path: Path) -> None:
+    from lens.domains.projects.action_item_associations import (
+        action_item_associations_list_impl,
+        action_item_document_add_impl,
+        action_item_document_remove_impl,
+    )
+    from lens.schemas import (
+        ActionItemAssociationsListArgs,
+        ActionItemDocumentAddArgs,
+        ActionItemDocumentRemoveArgs,
+    )
+
+    p1 = _project("Alpha")
+    t1 = _create("Ticket 1", egregoreProjectId=p1)
+
+    docs_dir = tmp_path / "specs" / "sub"
+    docs_dir.mkdir(parents=True)
+    md_file = docs_dir / "design.md"
+    md_file.write_text("# Design\n")
+    img_file = docs_dir / "shot.png"
+    img_file.write_bytes(_TINY_PNG)
+    missing_file = docs_dir / "gone.md"
+
+    d_md = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(md_file), label="Spec"),
+            _FakeHandle(),
+        )
+    )
+    assert d_md.kind == "file"
+    assert d_md.target == str(md_file)
+    assert d_md.label == "Spec"
+    assert d_md.exists is True
+    assert d_md.is_image is False
+    assert d_md.file_name == "design.md"
+    assert "specs/sub" in d_md.location
+
+    d_img = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(img_file)),
+            _FakeHandle(),
+        )
+    )
+    assert d_img.is_image is True
+    assert d_img.exists is True
+
+    d_gone = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(missing_file)),
+            _FakeHandle(),
+        )
+    )
+    assert d_gone.exists is False
+    assert d_gone.is_image is False
+
+    d_url = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="url", target="https://example.com/docs/v1"),
+            _FakeHandle(),
+        )
+    )
+    assert d_url.kind == "url"
+    assert d_url.exists is True
+    assert d_url.is_image is False
+    assert d_url.file_name == "example.com/docs/v1"
+    assert d_url.location == "web"
+
+    # Duplicate target on same item refused
+    with pytest.raises(RuntimeError, match="already linked"):
+        _run(
+            action_item_document_add_impl(
+                ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(md_file)),
+                _FakeHandle(),
+            )
+        )
+
+    # Relative path refused
+    with pytest.raises(RuntimeError, match="absolute"):
+        _run(
+            action_item_document_add_impl(
+                ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target="relative/path.md"),
+                _FakeHandle(),
+            )
+        )
+
+    # Disallowed URL schemes refused
+    for bad_url in ("javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "ftp://example.com/a"):
+        with pytest.raises(RuntimeError, match="http"):
+            _run(
+                action_item_document_add_impl(
+                    ActionItemDocumentAddArgs(item_id=t1.id, kind="url", target=bad_url),
+                    _FakeHandle(),
+                )
+            )
+
+    # Unknown item refused
+    with pytest.raises(RuntimeError, match="not found"):
+        _run(
+            action_item_document_add_impl(
+                ActionItemDocumentAddArgs(item_id="missing-id", kind="url", target="https://example.com"),
+                _FakeHandle(),
+            )
+        )
+
+    listed = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t1.id), _FakeHandle()))
+    assert len(listed.documents) == 4
+
+    # Remove one document
+    assert _run(action_item_document_remove_impl(ActionItemDocumentRemoveArgs(id=d_gone.id), _FakeHandle())) is True
+    listed_after = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t1.id), _FakeHandle()))
+    assert len(listed_after.documents) == 3
+
+    # Compact documentCount on action_items_list
+    items = {i.id: i for i in _list_items()}
+    assert items[t1.id].documentCount == 3
+
+
+# ---------------------------------------------------------------------------
+# Ticket-to-ticket links & inverse projection
+# ---------------------------------------------------------------------------
+
+
+def test_links_single_row_inverse_projection_update_and_validation(env: dict[str, Any]) -> None:
+    from lens.domains.projects.action_item_associations import (
+        action_item_associations_list_impl,
+        action_item_link_add_impl,
+        action_item_link_remove_impl,
+        action_item_link_update_impl,
+    )
+    from lens.schemas import (
+        ActionItemAssociationsListArgs,
+        ActionItemLinkAddArgs,
+        ActionItemLinkRemoveArgs,
+        ActionItemLinkUpdateArgs,
+    )
+
+    p1 = _project("Alpha")
+    t1 = _create("Blocker", egregoreProjectId=p1, assignee={"type": "user", "id": "neon"})
+    t2 = _create("Blocked task", egregoreProjectId=p1, assignee={"type": "user", "id": "paul"})
+    t3 = _create("Duplicate task", egregoreProjectId=p1)
+    t4 = _create("Related task", egregoreProjectId=p1)
+
+    # Self-link refused
+    with pytest.raises(RuntimeError, match="itself"):
+        _run(
+            action_item_link_add_impl(
+                ActionItemLinkAddArgs(source_item_id=t1.id, target_item_id=t1.id, kind="relates_to"),
+                _FakeHandle(),
+            )
+        )
+
+    # Add using inverse wording: t2 blocked_by t1 -> stored ONCE as (t1, t2, 'blocks')
+    link_block = _run(
+        action_item_link_add_impl(
+            ActionItemLinkAddArgs(source_item_id=t2.id, target_item_id=t1.id, kind="blocked_by"),
+            _FakeHandle(),
+        )
+    )
+    assert link_block.kind == "blocked_by"
+    assert link_block.target_item_id == t1.id
+    assert link_block.target_ref == t1.ref
+    assert link_block.target_title == "Blocker"
+    assert link_block.target_assignee.id == "neon"
+
+    # Stored once in DB as source=t1, target=t2, kind='blocks'
+    conn = sqlite3.connect(env["db"])
+    try:
+        rows = conn.execute("SELECT source_item_id, target_item_id, kind FROM action_item_links").fetchall()
+    finally:
+        conn.close()
+    assert rows == [(t1.id, t2.id, "blocks")]
+
+    # Duplicate in either direction refused
+    with pytest.raises(RuntimeError, match="already linked"):
+        _run(
+            action_item_link_add_impl(
+                ActionItemLinkAddArgs(source_item_id=t1.id, target_item_id=t2.id, kind="relates_to"),
+                _FakeHandle(),
+            )
+        )
+    with pytest.raises(RuntimeError, match="already linked"):
+        _run(
+            action_item_link_add_impl(
+                ActionItemLinkAddArgs(source_item_id=t2.id, target_item_id=t1.id, kind="causes"),
+                _FakeHandle(),
+            )
+        )
+
+    # Query from t1's perspective -> 'blocks' t2
+    a1 = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t1.id), _FakeHandle()))
+    assert len(a1.links) == 1
+    assert a1.links[0].kind == "blocks"
+    assert a1.links[0].target_item_id == t2.id
+    assert a1.blocked is False
+
+    # Query from t2's perspective -> 'blocked_by' t1
+    a2 = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t2.id), _FakeHandle()))
+    assert len(a2.links) == 1
+    assert a2.links[0].kind == "blocked_by"
+    assert a2.links[0].target_item_id == t1.id
+    assert a2.blocked is True
+    assert a2.blocked_by_refs == [t1.ref]
+
+    # Symmetric relates_to canonicalizes pair and rejects reverse duplicate
+    _run(
+        action_item_link_add_impl(
+            ActionItemLinkAddArgs(source_item_id=t4.id, target_item_id=t1.id, kind="relates_to"),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="already linked"):
+        _run(
+            action_item_link_add_impl(
+                ActionItemLinkAddArgs(source_item_id=t1.id, target_item_id=t4.id, kind="relates_to"),
+                _FakeHandle(),
+            )
+        )
+
+    # Update link kind from t1's perspective: flip blocks -> blocked_by
+    updated = _run(
+        action_item_link_update_impl(
+            ActionItemLinkUpdateArgs(id=link_block.id, item_id=t1.id, kind="blocked_by"),
+            _FakeHandle(),
+        )
+    )
+    assert updated.kind == "blocked_by"
+    assert updated.target_item_id == t2.id
+
+    # Now t1 is blocked by t2, and t2 blocks t1!
+    a1_after = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t1.id), _FakeHandle()))
+    a2_after = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t2.id), _FakeHandle()))
+    assert a1_after.blocked is True
+    assert a2_after.blocked is False
+
+    # duplicates / duplicated_by & causes / caused_by
+    l_dup = _run(
+        action_item_link_add_impl(
+            ActionItemLinkAddArgs(source_item_id=t3.id, target_item_id=t1.id, kind="duplicates"),
+            _FakeHandle(),
+        )
+    )
+    assert l_dup.kind == "duplicates"
+    a1_dup = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t1.id), _FakeHandle()))
+    assert any(l.target_item_id == t3.id and l.kind == "duplicated_by" for l in a1_dup.links)
+
+    # Remove link
+    assert _run(action_item_link_remove_impl(ActionItemLinkRemoveArgs(id=link_block.id), _FakeHandle())) is True
+    a1_final = _run(action_item_associations_list_impl(ActionItemAssociationsListArgs(item_id=t1.id), _FakeHandle()))
+    assert a1_final.blocked is False
+
+
+# ---------------------------------------------------------------------------
+# Derived blocked clears when blocker finishes or is cancelled
+# ---------------------------------------------------------------------------
+
+
+def test_derived_blocked_clears_when_blocker_finishes(env: dict[str, Any]) -> None:
+    from lens.domains.projects.action_item_associations import action_item_link_add_impl
+    from lens.schemas import ActionItemLinkAddArgs
+
+    p1 = _project("Alpha")
+    blocker = _create("Blocker", egregoreProjectId=p1, status="in_progress")
+    blocked = _create("Blocked", egregoreProjectId=p1, status="todo")
+
+    _run(
+        action_item_link_add_impl(
+            ActionItemLinkAddArgs(source_item_id=blocker.id, target_item_id=blocked.id, kind="blocks"),
+            _FakeHandle(),
+        )
+    )
+
+    items = {i.id: i for i in _list_items()}
+    assert items[blocked.id].blocked is True
+    assert items[blocked.id].blockedByCount == 1
+    assert items[blocked.id].blockedByRefs == [blocker.ref]
+    assert items[blocked.id].linkCount == 1
+    assert items[blocker.id].blocked is False
+    assert items[blocker.id].linkCount == 1
+
+    # Completing blocker clears derived blocked automatically
+    _update(blocker.id, {"status": "done"})
+    items_done = {i.id: i for i in _list_items()}
+    assert items_done[blocked.id].blocked is False
+    assert items_done[blocked.id].blockedByCount == 0
+    assert items_done[blocked.id].blockedByRefs == []
+    assert items_done[blocked.id].linkCount == 1
+
+    # Reopening blocker makes it blocked again
+    _update(blocker.id, {"status": "in_progress"})
+    assert {i.id: i for i in _list_items()}[blocked.id].blocked is True
+
+    # Cancelling (dropped kind) also clears derived blocked
+    _update(blocker.id, {"status": "cancelled"})
+    assert {i.id: i for i in _list_items()}[blocked.id].blocked is False
+
+    # Deleting blocker removes the link and counts cleanly
+    _delete(blocker.id)
+    items_after_del = {i.id: i for i in _list_items()}
+    assert items_after_del[blocked.id].linkCount == 0
+    assert items_after_del[blocked.id].blocked is False
+
+
+# ---------------------------------------------------------------------------
+# Safe document_id image read
+# ---------------------------------------------------------------------------
+
+
+def test_safe_read_document_image_by_id(env: dict[str, Any], tmp_path: Path) -> None:
+    from lens.domains.projects.action_item_associations import (
+        action_item_document_add_impl,
+        action_item_document_read_image_impl,
+    )
+    from lens.schemas import ActionItemDocumentAddArgs, ActionItemDocumentReadImageArgs
+
+    p1 = _project("Alpha")
+    t1 = _create("Ticket", egregoreProjectId=p1)
+
+    img = tmp_path / "preview.png"
+    img.write_bytes(_TINY_PNG)
+    doc_img = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(img)),
+            _FakeHandle(),
+        )
+    )
+
+    res = _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_img.id), _FakeHandle()))
+    assert res.document_id == doc_img.id
+    assert res.mime_type == "image/png"
+    assert res.byte_length == len(_TINY_PNG)
+    assert res.data_url.startswith("data:image/png;base64,")
+    assert base64.b64decode(res.data_url.split(",", 1)[1]) == _TINY_PNG
+
+    # Refuses unknown document_id
+    with pytest.raises(RuntimeError, match="not found"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id="no-such-doc"), _FakeHandle()))
+
+    # Refuses non-image file
+    md = tmp_path / "notes.md"
+    md.write_text("hello")
+    doc_md = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(md)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="not an image"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_md.id), _FakeHandle()))
+
+    # Refuses dotfile image
+    dot_img = tmp_path / ".hidden.png"
+    dot_img.write_bytes(_TINY_PNG)
+    doc_dot = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="file", target=str(dot_img)),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="dotfile"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_dot.id), _FakeHandle()))
+
+    # Refuses URL document
+    doc_url = _run(
+        action_item_document_add_impl(
+            ActionItemDocumentAddArgs(item_id=t1.id, kind="url", target="https://example.com/a.png"),
+            _FakeHandle(),
+        )
+    )
+    with pytest.raises(RuntimeError, match="local file"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_url.id), _FakeHandle()))
+
+    # Refuses missing image file
+    img.unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        _run(action_item_document_read_image_impl(ActionItemDocumentReadImageArgs(document_id=doc_img.id), _FakeHandle()))
+
+
+# ---------------------------------------------------------------------------
+# Agent CLI: lens_links.py
+# ---------------------------------------------------------------------------
+
+
+def test_lens_links_cli_verbs(env: dict[str, Any], tmp_path: Path) -> None:
+    p1 = _project("Alpha")
+    t1 = _create("First", egregoreProjectId=p1)
+    t2 = _create("Second", egregoreProjectId=p1)
+    doc_file = tmp_path / "plan.md"
+    doc_file.write_text("# Plan\n")
+
+    script = Path(__file__).resolve().parents[1] / "lens_links.py"
+
+    def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-I", str(script), "--home", str(env["home"]), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # add-doc
+    r = run_cli("--who", "quill", "add-doc", t1.ref, str(doc_file), "--label", "Plan")
+    assert r.returncode == 0, r.stderr
+    doc_id = r.stdout.strip().split("\t")[0]
+    assert doc_id
+
+    # add-link using inverse wording
+    r = run_cli("--who", "quill", "add-link", t1.ref, "blocked_by", t2.ref)
+    assert r.returncode == 0, r.stderr
+    link_id = r.stdout.strip().split("\t")[0]
+    assert link_id
+
+    # list
+    r = run_cli("list", t1.ref)
+    assert r.returncode == 0, r.stderr
+    assert "plan.md" in r.stdout
+    assert "blocked_by" in r.stdout
+    assert t2.ref in r.stdout
+
+    # update-link
+    r = run_cli("update-link", link_id, "relates_to", "--from", t1.ref)
+    assert r.returncode == 0, r.stderr
+    r_list2 = run_cli("list", t1.ref)
+    assert "relates_to" in r_list2.stdout
+
+    # remove-link & remove-doc
+    assert run_cli("remove-link", link_id).returncode == 0
+    assert run_cli("remove-doc", doc_id).returncode == 0
+
+    r_empty = run_cli("list", t1.ref)
+    assert r_empty.returncode == 0
+    assert "No associations" in r_empty.stdout

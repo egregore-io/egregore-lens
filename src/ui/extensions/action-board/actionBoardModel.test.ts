@@ -38,6 +38,22 @@ describe("action item track normalisation", () => {
     // Adapted (board successor 3, Bob ruling (a)): a missing status stays missing (""), never an invented "todo".
     expect(rest).toEqual({ ...EMPTY_DRAFT, ...legacy, title: "Old row", status: "" });
   });
+
+  it("preserves derived association fields when served by the backend", () => {
+    const item = normalizeActionItem({
+      id: "a2",
+      blocked: true,
+      blockedByCount: 1,
+      blockedByRefs: ["T-156"],
+      documentCount: 3,
+      linkCount: 2,
+    });
+    expect(item?.blocked).toBe(true);
+    expect(item?.blockedByCount).toBe(1);
+    expect(item?.blockedByRefs).toEqual(["T-156"]);
+    expect(item?.documentCount).toBe(3);
+    expect(item?.linkCount).toBe(2);
+  });
 });
 
 describe("action board views", () => {

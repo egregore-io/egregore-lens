@@ -22,6 +22,8 @@ import { invokeBackend } from "../transports/nativeBackend";
 import { createFakeActionItemsBackend } from "../agui/__tests__/fakeActionItemsBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
+  addActionItemDocument,
+  addActionItemLink,
   answerActionDecision,
   createActionDecision,
   createActionItem,
@@ -29,11 +31,16 @@ import {
   deleteActionTrack,
   listActionDecisionEvents,
   listActionDecisions,
+  listActionItemAssociations,
   listActionTracks,
   lookupRef,
+  readActionItemDocumentImage,
+  removeActionItemDocument,
+  removeActionItemLink,
   reopenActionDecision,
   reorderActionTracks,
   updateActionItem,
+  updateActionItemLink,
   updateActionTrack,
   withdrawActionDecision,
   type ActionDecision,
@@ -800,5 +807,46 @@ describe("fake backend parity: null fields and lone surrogates", () => {
     ).rejects.toThrow("decision note is not valid text");
     expect(fake.decisionEvents.length).toBe(0);
     expect(frames).toEqual([]);
+  });
+});
+
+describe("action board runtime domain: associations", () => {
+  beforeEach(() => {
+    vi.mocked(invokeBackend).mockReset();
+    vi.mocked(invokeBackend).mockImplementation(async (command: string, args?: Record<string, unknown>) => ({
+      command,
+      args,
+    }) as never);
+  });
+
+  it("sends association commands with exact snake_case arguments", async () => {
+    await listActionItemAssociations("item-1");
+    await addActionItemDocument({ item_id: "item-1", kind: "file", target: "/tmp/spec.md", label: "Spec" });
+    await removeActionItemDocument("doc_1");
+    await readActionItemDocumentImage("doc_2");
+    await addActionItemLink({ source_item_id: "item-1", target_item_id: "item-2", kind: "blocked_by" });
+    await updateActionItemLink({ id: "lnk_1", kind: "relates_to", item_id: "item-1" });
+    await removeActionItemLink("lnk_1");
+
+    expect(vi.mocked(invokeBackend).mock.calls).toStrictEqual([
+      ["projects.action_item_associations_list", { item_id: "item-1" }],
+      ["projects.action_item_document_add", { item_id: "item-1", kind: "file", target: "/tmp/spec.md", label: "Spec" }],
+      ["projects.action_item_document_remove", { id: "doc_1" }],
+      ["projects.action_item_document_read_image", { document_id: "doc_2" }],
+      ["projects.action_item_link_add", { source_item_id: "item-1", target_item_id: "item-2", kind: "blocked_by" }],
+      ["projects.action_item_link_update", { id: "lnk_1", kind: "relates_to", item_id: "item-1" }],
+      ["projects.action_item_link_remove", { id: "lnk_1" }],
+    ]);
+  });
+
+  it("binds all association methods on the tauri python runtime", () => {
+    const runtime = createTauriPythonRuntime();
+    expect(runtime.actionItems.listAssociations).toBe(listActionItemAssociations);
+    expect(runtime.actionItems.addDocument).toBe(addActionItemDocument);
+    expect(runtime.actionItems.removeDocument).toBe(removeActionItemDocument);
+    expect(runtime.actionItems.readDocumentImage).toBe(readActionItemDocumentImage);
+    expect(runtime.actionItems.addLink).toBe(addActionItemLink);
+    expect(runtime.actionItems.updateLink).toBe(updateActionItemLink);
+    expect(runtime.actionItems.removeLink).toBe(removeActionItemLink);
   });
 });

@@ -447,6 +447,104 @@ class ActionItem(BaseModel):
     updatedAt: int
     completedAt: int | None = None
     metadata: dict[str, Any] = {}
+    # Output only: derived from action_item_documents and action_item_links.
+    blocked: bool = False
+    blockedByCount: int = 0
+    blockedByRefs: list[str] = []
+    documentCount: int = 0
+    linkCount: int = 0
+
+
+ActionItemDocumentKind = Literal["file", "url"]
+ActionItemLinkKind = Literal[
+    "relates_to",
+    "blocks",
+    "blocked_by",
+    "duplicates",
+    "duplicated_by",
+    "causes",
+    "caused_by",
+]
+
+
+class ActionItemDocument(BaseModel):
+    id: str
+    item_id: str
+    kind: ActionItemDocumentKind
+    target: str
+    label: str = ""
+    file_name: str = ""
+    location: str = ""
+    exists: bool = True
+    is_image: bool = False
+    created_at: int
+    created_by: str = ""
+
+
+class ActionItemLink(BaseModel):
+    id: str
+    kind: ActionItemLinkKind
+    target_item_id: str
+    target_ref: str | None = None
+    target_title: str = ""
+    target_status: str = ""
+    target_status_kind: str = "not_started"
+    target_assignee: ActionItemAssignee = ActionItemAssignee()
+    target_project_id: str = ""
+    created_at: int
+    created_by: str = ""
+
+
+class ActionItemAssociationsListArgs(BaseModel):
+    item_id: str
+
+
+class ActionItemAssociationsResult(BaseModel):
+    item_id: str
+    documents: list[ActionItemDocument] = []
+    links: list[ActionItemLink] = []
+    blocked: bool = False
+    blocked_by_refs: list[str] = []
+
+
+class ActionItemDocumentAddArgs(BaseModel):
+    item_id: str
+    kind: ActionItemDocumentKind
+    target: str
+    label: str = ""
+    created_by: str = ""
+
+
+class ActionItemDocumentRemoveArgs(BaseModel):
+    id: str
+
+
+class ActionItemDocumentReadImageArgs(BaseModel):
+    document_id: str
+
+
+class ActionItemDocumentImageResult(BaseModel):
+    document_id: str
+    mime_type: str
+    byte_length: int
+    data_url: str
+
+
+class ActionItemLinkAddArgs(BaseModel):
+    source_item_id: str
+    target_item_id: str
+    kind: ActionItemLinkKind
+    created_by: str = ""
+
+
+class ActionItemLinkUpdateArgs(BaseModel):
+    id: str
+    kind: ActionItemLinkKind
+    item_id: str | None = None
+
+
+class ActionItemLinkRemoveArgs(BaseModel):
+    id: str
 
 
 class ActionItemsListResult(BaseModel):

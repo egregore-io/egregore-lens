@@ -283,7 +283,88 @@ _COLUMN_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_COLUMN_OBJECTS, *_DECISION_OBJECTS)
+_ASSOCIATION_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    (
+        "table",
+        "action_item_documents",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_documents (
+            id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('file', 'url')),
+            target TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL DEFAULT ''
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_documents_item_target",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_documents_item_target
+        ON action_item_documents (item_id, target)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_documents_item",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_documents_item
+        ON action_item_documents (item_id, created_at)
+        """,
+    ),
+    (
+        "table",
+        "action_item_links",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_links (
+            id TEXT PRIMARY KEY,
+            source_item_id TEXT NOT NULL,
+            target_item_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('relates_to', 'blocks', 'duplicates', 'causes')),
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL DEFAULT '',
+            CHECK (source_item_id <> target_item_id)
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_links_source",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_links_source
+        ON action_item_links (source_item_id)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_links_target",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_links_target
+        ON action_item_links (target_item_id)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_links_pair",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_links_pair
+        ON action_item_links (
+            CASE WHEN source_item_id < target_item_id THEN source_item_id ELSE target_item_id END,
+            CASE WHEN source_item_id < target_item_id THEN target_item_id ELSE source_item_id END
+        )
+        """,
+    ),
+)
+
+_ACTION_BOARD_OBJECTS = (
+    *_ACTION_BOARD_OBJECTS,
+    *_COLUMN_OBJECTS,
+    *_DECISION_OBJECTS,
+    *_ASSOCIATION_OBJECTS,
+)
 
 
 def ensure_action_board_schema(conn: Any) -> None:

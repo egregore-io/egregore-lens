@@ -7,6 +7,12 @@ import type {
 } from "@/ports";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
+  ActionItemAssociationsResult,
+  ActionItemDocument,
+  ActionItemDocumentImageResult,
+  ActionItemDocumentKind,
+  ActionItemLink,
+  ActionItemLinkKind,
   ActionTrack,
   ActionTrackCreateInput,
   ActionTrackDeleteResult,
@@ -1312,4 +1318,152 @@ export function resetProjectTabBoardScopesForTest(): void {
   projectTabScopes.clear();
   projectPanelSelections.clear();
   unsavedOverviewPanelView = null;
+}
+
+// --- Ticket associations (documents and related tickets) ---------------------
+
+export interface ActionItemAssociationsHandle {
+  associations: ActionItemAssociationsResult | null;
+  loading: boolean;
+  error: string | null;
+  refresh(): Promise<void>;
+  addDocument(input: { kind: ActionItemDocumentKind; target: string; label?: string; created_by?: string }): Promise<ActionItemDocument>;
+  removeDocument(id: string): Promise<boolean>;
+  readDocumentImage(documentId: string): Promise<ActionItemDocumentImageResult>;
+  addLink(input: { target_item_id: string; kind: ActionItemLinkKind; created_by?: string }): Promise<ActionItemLink>;
+  updateLink(input: { id: string; kind: ActionItemLinkKind }): Promise<ActionItemLink>;
+  removeLink(id: string): Promise<boolean>;
+}
+
+/**
+ * Subscribe to a single ticket's associations (linked documents + related
+ * tickets) via the current runtime's `actionItems` door. Re-reads automatically
+ * on `action_items_changed` and after mutations.
+ */
+export function useActionItemAssociations(itemId: string | null): ActionItemAssociationsHandle {
+  const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
+  const [associations, setAssociations] = useState<ActionItemAssociationsResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    if (!itemId || !actionItems || typeof actionItems.listAssociations !== "function") {
+      setAssociations(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    const seq = ++seqRef.current;
+    setLoading(true);
+    try {
+      const next = await actionItems.listAssociations(itemId);
+      if (seq !== seqRef.current) return;
+      setAssociations(next);
+      setError(null);
+    } catch (err) {
+      if (seq !== seqRef.current) return;
+      setError(failureText(err));
+    } finally {
+      if (seq === seqRef.current) setLoading(false);
+    }
+  }, [actionItems, itemId]);
+
+  useEffect(() => {
+    void refresh();
+    if (!itemId || typeof window === "undefined") return;
+    const onChanged = () => {
+      void refresh();
+    };
+    window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+    return () => {
+      window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onChanged);
+    };
+  }, [itemId, refresh]);
+
+  const addDocument = useCallback(
+    async (input: { kind: ActionItemDocumentKind; target: string; label?: string; created_by?: string }) => {
+      if (!itemId || !actionItems || typeof actionItems.addDocument !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const created = await actionItems.addDocument({ item_id: itemId, ...input });
+      await refresh();
+      return created;
+    },
+    [actionItems, itemId, refresh],
+  );
+
+  const removeDocument = useCallback(
+    async (id: string) => {
+      if (!actionItems || typeof actionItems.removeDocument !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const ok = await actionItems.removeDocument(id);
+      await refresh();
+      return ok;
+    },
+    [actionItems, refresh],
+  );
+
+  const readDocumentImage = useCallback(
+    async (documentId: string) => {
+      if (!actionItems || typeof actionItems.readDocumentImage !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      return actionItems.readDocumentImage(documentId);
+    },
+    [actionItems],
+  );
+
+  const addLink = useCallback(
+    async (input: { target_item_id: string; kind: ActionItemLinkKind; created_by?: string }) => {
+      if (!itemId || !actionItems || typeof actionItems.addLink !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const created = await actionItems.addLink({ source_item_id: itemId, ...input });
+      await refresh();
+      return created;
+    },
+    [actionItems, itemId, refresh],
+  );
+
+  const updateLink = useCallback(
+    async (input: { id: string; kind: ActionItemLinkKind }) => {
+      if (!itemId || !actionItems || typeof actionItems.updateLink !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const updated = await actionItems.updateLink({ ...input, item_id: itemId });
+      await refresh();
+      return updated;
+    },
+    [actionItems, itemId, refresh],
+  );
+
+  const removeLink = useCallback(
+    async (id: string) => {
+      if (!actionItems || typeof actionItems.removeLink !== "function") {
+        throw new Error("Action item associations are not available in this window.");
+      }
+      const ok = await actionItems.removeLink(id);
+      await refresh();
+      return ok;
+    },
+    [actionItems, refresh],
+  );
+
+  return useMemo(
+    () => ({
+      associations,
+      loading,
+      error,
+      refresh,
+      addDocument,
+      removeDocument,
+      readDocumentImage,
+      addLink,
+      updateLink,
+      removeLink,
+    }),
+    [associations, loading, error, refresh, addDocument, removeDocument, readDocumentImage, addLink, updateLink, removeLink],
+  );
 }

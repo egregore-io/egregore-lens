@@ -80,6 +80,16 @@ export interface ActionItem {
   updatedAt: number;
   completedAt: number | null;
   metadata: Record<string, ActionMetadataValue>;
+  /** Output only: derived from unfinished `blocked_by` links. */
+  blocked?: boolean;
+  /** Output only: count of unfinished `blocked_by` links. */
+  blockedByCount?: number;
+  /** Output only: refs of unfinished `blocked_by` links. */
+  blockedByRefs?: string[];
+  /** Output only: count of linked documents. */
+  documentCount?: number;
+  /** Output only: count of ticket-to-ticket links. */
+  linkCount?: number;
 }
 
 export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
@@ -254,6 +264,11 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     completedAt:
       typeof record.completedAt === "number" ? record.completedAt : null,
     metadata: normalizeFlatMetadata(record.metadata),
+    ...(typeof record.blocked === "boolean" ? { blocked: record.blocked } : {}),
+    ...(typeof record.blockedByCount === "number" ? { blockedByCount: record.blockedByCount } : {}),
+    ...(Array.isArray(record.blockedByRefs) ? { blockedByRefs: normalizeStringArray(record.blockedByRefs) } : {}),
+    ...(typeof record.documentCount === "number" ? { documentCount: record.documentCount } : {}),
+    ...(typeof record.linkCount === "number" ? { linkCount: record.linkCount } : {}),
   };
 }
 

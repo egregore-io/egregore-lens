@@ -133,6 +133,13 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     PERSON_ASSIGNEES: original.PERSON_ASSIGNEES,
     useTaskDiscussionSummaryMap: original.useTaskDiscussionSummaryMap,
     useTaskDiscussionUnread: original.useTaskDiscussionUnread,
+    listProjectActivity: vi.fn(async () => ({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+      actors: [],
+      kinds: [],
+    })),
     refreshActionColumns: original.refreshActionColumns,
     ACTION_COLUMN_COLOURS: original.ACTION_COLUMN_COLOURS,
     ACTION_COLUMN_KIND_LABEL: original.ACTION_COLUMN_KIND_LABEL,
@@ -1380,9 +1387,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       await screen.findByRole("heading", { name: "Nexus", level: 1 });
       const stats = screen.getByRole("region", { name: "Stats" });
       expect(statPairs(stats)[0]).toEqual(["—", "Running sessions"]);
-      expect(within(screen.getByRole("region", { name: "Activity" })).getByRole("img", {
-        name: "Session activity unavailable",
-      }).textContent).toContain("—");
+      expect(within(screen.getByRole("region", { name: "Activity" })).queryByRole("list", { name: "Agents working now" })).toBeNull();
       fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
       expect(screen.getByText("24-hour token usage unavailable")).toBeTruthy();
     });
@@ -1698,13 +1703,12 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(mockTo).toHaveBeenCalledWith({ kind: "session", sessionId: "s1" });
     });
 
-    it("says nobody is working in one quiet line, and follows session changes", async () => {
+    it("shows empty activity cleanly when nobody is working, and follows session changes", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [session("s1")] });
       renderProject();
       const activity = await screen.findByRole("region", { name: "Activity" });
-      expect(activity.classList.contains("lens-projects-widget-collapsed")).toBe(true);
-      expect(activity.querySelector("header")?.title).toBe("No agents working");
-      expect(activity.querySelector(".lens-projects-widget-body")).toBeNull();
+      expect(within(activity).queryByRole("list", { name: "Agents working now" })).toBeNull();
+      expect(await within(activity).findByText("No activity yet")).toBeTruthy();
       mockGetProject.mockResolvedValue({
         project,
         resources: [],

@@ -130,6 +130,21 @@ export const projectGitChanges: ProjectsRuntime["gitChanges"] = (...args) =>
   getLensRuntime().projects.gitChanges(...args);
 export const projectStatusDigest: ProjectsRuntime["statusDigest"] = (...args) =>
   getLensRuntime().projects.statusDigest(...args);
+export const listProjectActivity = (
+  input: Parameters<NonNullable<ProjectsRuntime["listActivity"]>>[0],
+) => {
+  const fn = getLensRuntime().projects.listActivity;
+  if (!fn) {
+    return Promise.resolve({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+      actors: [],
+      kinds: [],
+    });
+  }
+  return fn(input);
+};
 export const getProjectPlanComments: ProjectsRuntime["getComments"] = (...args) =>
   getLensRuntime().projects.getComments(...args);
 export const addProjectPlanComment: ProjectsRuntime["addComment"] = (...args) =>
@@ -210,6 +225,9 @@ export type {
   ActionItemUpdateSource,
   ActionItemUpdatesListResult,
   PersistedActionItem,
+  ProjectActivityEntry,
+  ProjectActivityListInput,
+  ProjectActivityListResult,
   ProjectDoc,
   ProjectDocIndexResult,
   ProjectDocsListResult,

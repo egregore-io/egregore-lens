@@ -1375,3 +1375,36 @@ class RefLookupResult(BaseModel):
     thread: CommentThread | None = None
     comment: CommentEntry | None = None
     decision: ActionDecision | None = None
+
+
+class ProjectActivityListArgs(BaseModel):
+    """Bounded keyset-paginated read of a project's recent activity stream (T-306)."""
+
+    project_id: StrictStr
+    limit: int = 50
+    before_cursor: str | None = None
+    actor: str | None = None
+    kind: str | None = None
+
+
+class ProjectActivityEntry(BaseModel):
+    id: str
+    source_kind: str
+    kind: str
+    auto: bool = False
+    actor: str
+    summary: str
+    created_at: int
+    target_kind: Literal["ticket", "decision", "thread"]
+    target_id: str
+    target_ref: str | None = None
+    ticket_id: str | None = None
+    ticket_ref: str | None = None
+
+
+class ProjectActivityListResult(BaseModel):
+    items: list[ProjectActivityEntry] = []
+    has_more: bool = False
+    next_cursor: str | None = None
+    actors: list[str] = []
+    kinds: list[str] = []

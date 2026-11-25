@@ -1028,7 +1028,7 @@ describe("Nexus project integration: fleet source", () => {
       ]),
     ).toEqual([
       // Amendment 1: the mark carries harness + state; the detail is its fallback.
-      { linkId: "link-a_ada", label: "ada-renamed", state: "online", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
+      { linkId: "link-a_ada", label: "ada-renamed", state: "online", activity: "working", detail: "codex", detailMark: { id: "codex", label: "Codex, online", tooltip: "Online", emphasis: "normal" } },
       { linkId: "link-a_bo", label: "bo", state: "offline", detail: "codex", detailMark: { id: "codex", label: "Codex, offline", tooltip: "Offline", emphasis: "muted" } },
       { linkId: "link-a_cy", label: "cy", state: "unavailable", detail: "codex", detailMark: { id: "codex", label: "Codex, status unknown", tooltip: "Status unknown", emphasis: "muted" } },
       { linkId: "link-a_gone", label: "gone", state: "unavailable" },

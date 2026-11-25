@@ -2,6 +2,7 @@ import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type {
   PresentationMark,
   ProjectFleetDeclaration,
+  ProjectFleetLinkActivity,
   ProjectFleetLinkRow,
   ProjectFleetLinkState,
   ProjectIntegrationId,
@@ -52,6 +53,8 @@ export type ProjectFleetLinkMember = {
   /** Registered provider title (the plugin's registered name). */
   providerTitle: string;
   state: ProjectFleetLinkState;
+  /** Optional provider-reported live work state (working / waiting / idle). */
+  activity?: ProjectFleetLinkActivity;
   /** The state as a word; rows show it only when the state is not online. */
   statusLabel: string;
   /** Provider-supplied detail of a live row (rendered instead of kindLabel). */
@@ -92,6 +95,11 @@ const LINK_STATES: ReadonlySet<string> = new Set<ProjectFleetLinkState>([
   "offline",
   "unavailable",
   "unresolved",
+]);
+const LINK_ACTIVITIES: ReadonlySet<string> = new Set<ProjectFleetLinkActivity>([
+  "working",
+  "waiting",
+  "idle",
 ]);
 const FLEET_TEXT_MAX = 128;
 
@@ -187,10 +195,12 @@ export function buildProjectFleetLinkMembers({
       const state: ProjectFleetLinkState = LINK_STATES.has(row.state as string)
         ? row.state
         : "unavailable";
+      const activity = readLinkActivity(row);
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
         state,
+        ...(activity ? { activity } : {}),
         statusLabel: state,
         detail: boundedText(row.detail),
         // Read once and validated inside the containment; a malformed or
@@ -209,6 +219,18 @@ export function buildProjectFleetLinkMembers({
       a.linkId.localeCompare(b.linkId)
     );
   });
+}
+
+function readLinkActivity(row: ProjectFleetLinkRow): ProjectFleetLinkActivity | undefined {
+  let raw: unknown;
+  try {
+    raw = (row as { activity?: unknown }).activity;
+  } catch {
+    return undefined;
+  }
+  return typeof raw === "string" && LINK_ACTIVITIES.has(raw)
+    ? (raw as ProjectFleetLinkActivity)
+    : undefined;
 }
 
 function withDetailMark(row: ProjectFleetLinkRow): { detailMark?: PresentationMark } {

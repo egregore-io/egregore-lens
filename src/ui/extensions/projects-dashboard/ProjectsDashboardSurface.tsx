@@ -801,6 +801,15 @@ export function ProjectsDashboardSurface({
                 onOpenActionBoardTab={openActionBoardTab}
                 onOpenSession={openSession}
                 onOpenPlan={(slug) => openProjectWiki(slug)}
+                onOpenDecision={(decisionRef) => {
+                  setBoardTarget(null);
+                  setOverviewEditing(false);
+                  setDashboardTabState({ visit: projectGeneration, tab: "decisions" });
+                  if (decisionRef && scope.projectId) {
+                    setLandingRef({ ref: decisionRef, projectId: scope.projectId });
+                  }
+                }}
+                onOpenThread={() => chooseDashboardTab("threads")}
                 onBrowseFolder={browseFolder}
                 onDetachFolder={(resourceId) => void detachFolder(resourceId)}
                 onLinkFolder={linkFolder}

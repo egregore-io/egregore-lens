@@ -1793,6 +1793,49 @@ export async function lookupRef(ref: string): Promise<RefLookupResult> {
   return invokeBackend<RefLookupResult>("projects.ref_lookup", { ref });
 }
 
+export interface ProjectActivityEntry {
+  id: string;
+  source_kind: string;
+  kind: string;
+  auto: boolean;
+  actor: string;
+  summary: string;
+  created_at: number;
+  target_kind: "ticket" | "decision" | "thread";
+  target_id: string;
+  target_ref: string | null;
+  ticket_id: string | null;
+  ticket_ref: string | null;
+}
+
+export interface ProjectActivityListInput {
+  project_id: string;
+  limit?: number;
+  before_cursor?: string | null;
+  actor?: string | null;
+  kind?: string | null;
+}
+
+export interface ProjectActivityListResult {
+  items: ProjectActivityEntry[];
+  has_more: boolean;
+  next_cursor: string | null;
+  actors: string[];
+  kinds: string[];
+}
+
+export async function listProjectActivity(
+  input: ProjectActivityListInput,
+): Promise<ProjectActivityListResult> {
+  return invokeBackend<ProjectActivityListResult>("projects.project_activity_list", {
+    project_id: input.project_id,
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    ...(input.before_cursor ? { before_cursor: input.before_cursor } : {}),
+    ...(input.actor ? { actor: input.actor } : {}),
+    ...(input.kind ? { kind: input.kind } : {}),
+  });
+}
+
 function actionTracksResult(result: unknown): ActionTracksListResult {
   const tracks = (result as Partial<ActionTracksListResult> | null)?.tracks;
   return { tracks: Array.isArray(tracks) ? tracks : [] };

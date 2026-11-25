@@ -482,6 +482,67 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
   });
 
+  // A decision reference (D-3 clicked in a chat or a document) opens this
+  // project's Decisions tab and lands on that decision (Earl 2026-11-25).
+  it("a decision reference opens the Decisions tab and lands on that decision", async () => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    decisionsReader.current = vi.fn();
+    const decision = {
+      id: "d1", ref: "D-3", project_id: "project-1", track_id: null, title: "Ship the rail fix?", context: "", area: "",
+      options: [{ key: "a", label: "Ship now", description: "" }], recommended_key: "a", recommendation: "", state: "open",
+      origin: "local_user", asked_by: { type: "user", id: "user", label: "User" }, answer: null, revision: 1,
+      created_at: 1, updated_at: 1, decided_at: null,
+    };
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board", title: "Action Board", contract: "lens.project-action-board", version: 1, goToLabel: "Go to Action Board",
+        Render: () => React.createElement("div", null, "board"),
+        open: () => ({ extensionId: "lens.action-board", surfaceId: "action-board", params: {} }),
+        decisions: {
+          subscribe: () => () => undefined,
+          getSnapshot: (owner: unknown) => ({ owner, state: "current", decisions: [decision], openTotal: 1, readAt: 1 }),
+          refresh: vi.fn(),
+        },
+      },
+    });
+    const scrolled = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      const params = { projectId: "project-1", tab: "decisions", decision: "d1", decisionRef: "D-3", landing: 1 };
+      const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+      render(
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId: "project-1" },
+              session: { available: false },
+            },
+            params,
+          } as any}
+          extension={{ id: "lens.projects" } as any}
+          pane={{ params } as any}
+          updateParams={mockUpdateParams}
+        />,
+      );
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Decisions, 1 open" }).getAttribute("aria-selected")).toBe("true"));
+      const card = await screen.findByRole("article", { name: "D-3 Ship the rail fix?" });
+      await waitFor(() => expect(card.getAttribute("data-reference-landed")).toBe("true"));
+      expect(scrolled).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it("counts project comment threads, filters by state, and opens the selected discussion on its task", async () => {
     const { EMPTY_DRAFT } = await import("../action-board/actionBoardModel");
     const { ActionBoardProjectView } = await import("../action-board/ActionBoardSurface");

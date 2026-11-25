@@ -352,7 +352,7 @@ export function ActionBoardProjectIntegrationView({
               </header>
               <div className="lens-project-action-column-cards">
                 {group.shown.map((row) => (
-                  <article key={row.id} data-selected={task.openId === row.id ? "true" : undefined}>
+                  <article key={row.id} data-selected={task.openId === row.id ? "true" : undefined} data-open={task.openId === row.id ? "true" : undefined}>
                     <ActionCardFace
                       dragProps={drag.cardProps(row.id)}
                       item={row}

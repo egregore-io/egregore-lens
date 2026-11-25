@@ -8,6 +8,7 @@ import {
   type ActionItem, type ActionStatus,
 } from "./actionBoardModel";
 import { ActionStatusChip, CopyAlias, PriorityGlyph } from "./ActionBoardShared";
+import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import type { BoardIntent } from "./actionBoardColumns";
 
 type TaskMetaProps = {
@@ -20,6 +21,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId }: TaskMetaProps
   const assignee = item.assignee.id;
   return (
     <>
+      <TaskTypeGlyph item={item} />
       {assignee && (
         <span className="lens-project-action-avatar" title={assignee}>
           <Identicon seed={assignee} className="lens-project-action-avatar-mark" />

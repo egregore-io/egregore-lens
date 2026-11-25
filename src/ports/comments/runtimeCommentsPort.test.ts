@@ -794,12 +794,26 @@ describe("comments port: decision subjects", () => {
     await port.closeThread(closed.id);
     const ids = [decision.id, ...Array.from({ length: 200 }, (_, i) => `missing-${i}`)];
     expect(await port.listDecisionSummaries([...ids, decision.id])).toEqual([{
-      decisionId: decision.id, count: 1, openThreads: 1, state: "open",
+      decisionId: decision.id, decisionRef: decision.ref, title: "Pick a database", count: 1, openThreads: 1, state: "open",
       latest: { id: entry.id, preview: "Which one?", createdAt: entry.createdAt, author: { kind: "user", label: "User" } },
     }]);
     expect(wire("comments.decision_summaries")).toEqual([
       { decision_ids: ids.slice(0, 200) }, { decision_ids: ids.slice(200) },
     ]);
+  });
+
+  it("lists a project's discussed decisions by project, newest activity first, with their refs", async () => {
+    const { decision: older, subject: olderSubject } = seeded();
+    const { decision: newer, subject: newerSubject } = seeded();
+    seeded("p2");
+    await port.appendComment((await port.openThread(olderSubject)).id, "First");
+    await port.appendComment((await port.openThread(newerSubject)).id, "Later");
+    const read = await port.listProjectDecisionSummaries("p1");
+    expect(read.more).toBe(false);
+    expect(read.rows.map((row) => [row.decisionId, row.decisionRef, row.count])).toEqual([
+      [newer.id, newer.ref, 1], [older.id, older.ref, 1],
+    ]);
+    expect(wire("comments.decision_summaries").at(-1)).toEqual({ project_id: "p1" });
   });
 
   it("refuses a summary it cannot read rather than showing a count it does not have", async () => {

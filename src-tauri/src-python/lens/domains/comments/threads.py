@@ -89,7 +89,7 @@ from lens.schemas import (
     CommentThreadsListResult,
     CommentThreadStateArgs,
 )
-from lens.stores.ref_counters import allocate_ref_number
+from lens.stores import comment_lifecycle as lifecycle
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID
 
 if TYPE_CHECKING:
@@ -121,7 +121,8 @@ _THREAD_COLUMNS = (
     "CASE WHEN t.subject_kind = 'task' "
     "THEN (SELECT i.ref_number FROM action_items i WHERE i.id = t.subject_key) "
     "WHEN t.subject_kind = 'decision' "
-    "THEN (SELECT d.ref_number FROM action_decisions d WHERE d.id = t.subject_key) END"
+    "THEN (SELECT d.ref_number FROM action_decisions d WHERE d.id = t.subject_key) END, "
+    "(SELECT c.reason FROM comment_thread_closures c WHERE c.thread_id = t.id)"
 )
 #: The display alias prefix of a subject whose record has a ``ref_number``.
 _SUBJECT_REF_PREFIX = {"task": "T", "decision": "D"}
@@ -268,7 +269,7 @@ def _comment_read() -> Iterator[Any]:
 def _thread_from_row(row: Any) -> CommentThread:
     (
         thread_id, ref_number, subject_kind, subject_key, subject_json, project_id,
-        title, state, created_at, closed_at, entry_count, subject_number,
+        title, state, created_at, closed_at, entry_count, subject_number, closed_reason,
     ) = row
     try:
         subject = json.loads(str(subject_json))
@@ -287,6 +288,7 @@ def _thread_from_row(row: Any) -> CommentThread:
         state=str(state),
         created_at=_project_ms(created_at),
         closed_at=None if closed_at is None else _project_ms(closed_at),
+        closed_reason=None if closed_reason is None or state != "closed" else str(closed_reason),
         entry_count=int(entry_count),
     )
 
@@ -423,6 +425,11 @@ def _read_thread(conn: Any, thread_id: str) -> CommentThread | None:
         return None
     thread = _thread_from_row(row)
     return with_file_anchors(conn, [thread])[0] if thread.subject_kind == "file" else thread
+
+
+def _thread_label(thread: CommentThread) -> str:
+    """``T-12/TH-3`` (``TH-3`` when the subject has no alias)."""
+    return f"{thread.subject_ref}/{thread.ref}" if thread.subject_ref else thread.ref
 
 
 def _require_thread(conn: Any, thread_id: str) -> CommentThread:
@@ -739,10 +746,16 @@ async def comment_threads_list_impl(
             entries, entries_before = _entry_page(conn, thread, None, entry_limit)
             pages.append(CommentThreadPage(thread=thread, entries=entries, entries_before=entries_before))
         last_sent = _last_sent(conn)
+        subject_closed = None
+        if body.subject is not None:
+            ref, word = lifecycle.subject_terminal(conn, kind, key)
+            if word is not None:
+                subject_closed = lifecycle.closed_subject_message(kind, ref, word)
     return CommentThreadsListResult(
         threads=pages,
         threads_before=int(threads[-1].ref[3:]) if more and threads else None,
         last_sent=last_sent,
+        subject_closed=subject_closed,
     )
 
 
@@ -888,25 +901,11 @@ async def comment_thread_open_impl(
                 raise RuntimeError(f"project not found: {project_id}")
         if expected is not None and project_id != expected:
             raise RuntimeError(f"{label} belongs to another project")
-        thread_id = uuid.uuid4().hex
-        conn.execute(
-            """
-            INSERT INTO comment_threads (
-                id, ref_number, subject_kind, subject_version, subject_key, subject_json,
-                project_id, title, state, created_at, closed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)
-            """,
-            (
-                thread_id,
-                allocate_ref_number(conn, "thread"),
-                subject.kind,
-                subject.version,
-                subject.key,
-                subject.json(),
-                project_id,
-                title,
-                now,
-            ),
+        # The one insert the agent thread script shares; it refuses a
+        # subject that is done, dropped, decided or withdrawn first.
+        thread_id, _ref_number = lifecycle.insert_thread(
+            conn, subject_kind=subject.kind, subject_version=subject.version, subject_key=subject.key,
+            subject_json=subject.json(), project_id=project_id, title=title, now=now,
         )
         for identity in identities:
             _insert_recipient(conn, thread_id, identity, now)
@@ -943,6 +942,8 @@ async def comment_entry_append_impl(
         thread = _require_thread(conn, thread_id)
         _require_decision(conn, thread)
         if thread.state == "closed" and body.kind != "system":
+            if thread.closed_reason is not None:
+                raise lifecycle.SubjectClosed(lifecycle.closed_thread_message(_thread_label(thread), thread.closed_reason))
             raise RuntimeError(f"comment thread is closed: {thread_id}")
         for item in metadata["mentions"]:
             if item["recipient"]["project_id"] != thread.project_id:
@@ -969,6 +970,14 @@ async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, s
         thread = _require_thread(conn, thread_id)
         if thread.state == state:
             return thread
+        if state == "open":
+            # Nothing reopens on a terminal subject, and a discussion its
+            # subject closed stays closed: a new one is started instead.
+            lifecycle.refuse_if_terminal(conn, thread.subject_kind, thread.subject_key)
+            if thread.closed_reason is not None:
+                raise lifecycle.SubjectClosed(
+                    f"{_thread_label(thread)} was closed ({thread.closed_reason}); start a new discussion"
+                )
         conn.execute(
             "UPDATE comment_threads SET state = ?, closed_at = ? WHERE id = ?",
             (state, time.time() if state == "closed" else None, thread_id),

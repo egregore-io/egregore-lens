@@ -157,7 +157,13 @@ It must behave as follows; each line is tested.
 3. One composer action, Send (Ctrl or Cmd+Enter), with no note/ask split.
    Close comment thread, Reopen and New comment thread. A closed thread has no composer; if
    the backend refuses an append because the thread was closed elsewhere, the
-   refusal is shown and the text is kept.
+   refusal is shown and the text is kept. On a subject that is done, dropped,
+   decided or withdrawn (`subjectClosed` from the list read, C39 "Discussion
+   lifecycle") there is no new-thread composer, New comment thread and
+   Reopen are disabled with the reason as their hover text, and an empty
+   panel says so ("No discussion." on a card, the reason as its hover). A
+   thread its subject closed shows "Closed (ticket done)" and its Reopen
+   stays disabled ("start a new discussion") after the subject reopens.
 4. Append acknowledgement is not delivery. After a successful append the UI
    says the comment is saved, never sent or delivered ("Saved as TH-1#2. Not
    sent to an agent yet."; with a target chosen, "Saved as TH-1#2." and the

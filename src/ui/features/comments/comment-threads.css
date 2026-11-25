@@ -47,6 +47,16 @@
     margin-inline-start: auto;
   }
 
+  /* A control the subject refuses now (a done ticket): the wrapper carries
+     the hover reason, which a disabled button does not show. */
+  .lens-comments-blocked {
+    display: inline-flex;
+  }
+
+  .lens-comments-head > .lens-comments-blocked {
+    margin-inline-start: auto;
+  }
+
   .lens-comments-subject {
     display: flex;
     flex-direction: column;

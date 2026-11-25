@@ -118,7 +118,8 @@ credentials, plugin management, runtime-link or PM writes, other agents'
 sessions, files outside the project's folders, or the command registry.
 Each grant is one auditable record (C25). `lens_thread.py` writes straight
 into the store as the local user, with no capability: acceptable only as it
-exists today. Before any further write command: writes go through the
+exists today (`reply`, and `open`, added 2026-11-25 at Earl's request on the
+same path, through the insert Lens itself uses). Before any further write command: writes go through the
 running host's door (no script opens the database), every write carries the
 caller's link and capability and an idempotency key, and the owner applies
 its own validation.

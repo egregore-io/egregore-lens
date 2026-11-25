@@ -181,6 +181,10 @@ class CommentThread(BaseModel):
     state: str = "open"
     created_at: int
     closed_at: int | None = None
+    #: Why the thread was closed by its subject's lifecycle (``ticket done``,
+    #: ``decision withdrawn``); ``None`` when open or closed by hand. Such a
+    #: thread is never reopened: a new discussion is started instead.
+    closed_reason: str | None = None
     entry_count: int = 0
     #: ``file`` subjects only: where the comment is now.
     file_anchor: CommentFileAnchor | None = None
@@ -226,6 +230,10 @@ class CommentThreadsListResult(BaseModel):
     threads: list[CommentThreadPage] = []
     threads_before: int | None = None
     last_sent: CommentLastSent | None = None
+    #: Listed by a task or decision subject in a terminal state (done or
+    #: dropped; decided or withdrawn): why no discussion may start on it now,
+    #: e.g. ``T-12 is done: reopen it to start a discussion``.
+    subject_closed: str | None = None
 
 
 class CommentTaskSummariesArgs(BaseModel):

@@ -23,6 +23,8 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
+from lens.domains.comments import lifecycle
+from lens.stores.comment_lifecycle import TASK_TERMINAL_KINDS
 from lens.domains.projects.action_board_rules import single_line_text
 from lens.domains.projects.action_column_rules import (
     BUILT_IN_COLUMNS,
@@ -132,11 +134,14 @@ def _scope_items(conn: Any, scope: str) -> list[Any]:
     ).fetchall()
 
 
-def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: dict[str, str], now_ms: int) -> int:
+def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: dict[str, str], now_ms: int,
+                   closed: lifecycle.Closed) -> int:
     """Move tickets reading as a key of ``moves`` to its value, and apply the
     completion rule to every ticket whose kind changed. Only the owned fields
     (status, completedAt, updatedAt) and their SQL mirrors are written; every
-    other stored byte of the item is kept. Returns tickets written."""
+    other stored byte of the item is kept. A ticket that becomes done or
+    dropped has its open discussions closed in the same write (``closed``).
+    Returns tickets written."""
     written = 0
     for row in _scope_items(conn, before.scope):
         payload = _stored_payload(row)
@@ -154,6 +159,9 @@ def _rewrite_items(conn: Any, before: ScopeColumns, after: ScopeColumns, moves: 
         if target is not None:
             fields["status"] = target
         _patch_stored_item(conn, str(row[1]), payload, fields)
+        if old_kind != new_kind:
+            was_terminal = old_kind in TASK_TERMINAL_KINDS
+            lifecycle.close_for_subject(conn, "task", str(row[1]), was_terminal, closed)
         written += 1
     return written
 
@@ -240,8 +248,10 @@ async def action_column_update_impl(body: ActionColumnUpdateArgs, app_handle: "A
             ),
         )
         after = read_scope_columns(conn, scope_id)
-        rewritten = _rewrite_items(conn, before, after, {}, int(now_s * 1000)) if kind not in (None, current.kind) else 0
+        closed = lifecycle.Closed()
+        rewritten = _rewrite_items(conn, before, after, {}, int(now_s * 1000), closed) if kind not in (None, current.kind) else 0
         result = _result(after)
+    lifecycle.announce(app_handle, closed)
     extra: dict[str, Any] = {"columnId": column_id}
     if rewritten:
         extra["rewrittenTaskCount"] = rewritten
@@ -284,8 +294,10 @@ async def action_column_delete_impl(body: ActionColumnDeleteArgs, app_handle: "A
         conn.execute("DELETE FROM action_columns WHERE project_scope = ? AND id = ?", (scope_id, column_id))
         _compact_positions(conn, scope_id, now_s)
         after = read_scope_columns(conn, scope_id)
-        moved = _rewrite_items(conn, before, after, {column_id: destination}, int(now_s * 1000))
+        closed = lifecycle.Closed()
+        moved = _rewrite_items(conn, before, after, {column_id: destination}, int(now_s * 1000), closed)
         result = _result(after)
+    lifecycle.announce(app_handle, closed)
     emit_change(
         app_handle,
         _CHANGE_CHANNEL,

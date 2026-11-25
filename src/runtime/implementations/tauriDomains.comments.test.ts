@@ -210,13 +210,17 @@ describe("comments runtime domain", () => {
       threads: [],
       threads_before: null,
       last_sent: null,
+      subject_closed: null,
     });
     vi.mocked(invokeBackend).mockResolvedValueOnce({ threads: [{ thread: {} }], threads_before: 3 });
     await expect(listCommentThreads({ project_id: "p" })).resolves.toStrictEqual({
       threads: [{ thread: {} }],
       threads_before: 3,
       last_sent: null,
+      subject_closed: null,
     });
+    vi.mocked(invokeBackend).mockResolvedValueOnce({ subject_closed: "T-1 is done: reopen it to start a discussion" });
+    expect((await listCommentThreads({ project_id: "p" })).subject_closed).toBe("T-1 is done: reopen it to start a discussion");
     vi.mocked(invokeBackend).mockResolvedValueOnce(null);
     await expect(listCommentEntries("thread-1")).resolves.toStrictEqual({
       thread_id: "thread-1",

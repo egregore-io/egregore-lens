@@ -200,6 +200,8 @@ async def file_thread_reply(
         if target is None:
             return False
         thread = threads._require_thread(conn, thread_id)
+        if thread.state != "open" and thread.closed_reason is not None:
+            return False  # closed with its ticket or decision: takes no new entry
         entry_id = append_agent_reply(conn, thread.id, sender_id, target[0] or sender_id, content,
                                       provider_id=provider_id, message_id=message_id)
     if entry_id:

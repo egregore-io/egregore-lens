@@ -30,7 +30,7 @@ type StoredThread = CommentThread & {
 export type FakeCommentsStore = ReturnType<typeof createFakeCommentsStore>;
 
 /** What the comments backend reads of a decision row: its alias and project. */
-type DecisionRow = { ref: string; project_id: string | null; title?: string };
+type DecisionRow = { ref: string; project_id: string | null; title?: string; state?: string };
 
 export function createFakeCommentsStore({
   emitFrame,
@@ -208,6 +208,43 @@ export function createFakeCommentsStore({
     }
   }
 
+  // As lens/stores/comment_lifecycle.py (built-in columns only): a ticket in
+  // Done or Cancelled, a decision decided or withdrawn, is terminal.
+  function terminal(kind: string, key: string): { ref: string | null; word: string } | null {
+    if (kind === "task") {
+      const task = tasks.get(key);
+      const word = task?.status === "done" ? "done" : task?.status === "cancelled" ? "cancelled" : null;
+      return task && word ? { ref: task.ref ?? null, word } : null;
+    }
+    if (kind === "decision") {
+      const decision = decisions.get(key);
+      return decision?.state === "decided" || decision?.state === "withdrawn" ? { ref: decision.ref, word: decision.state } : null;
+    }
+    return null;
+  }
+
+  function closedSubject(kind: string, key: string): string | null {
+    const found = terminal(kind, key);
+    return found ? `${found.ref ?? `this ${kind === "task" ? "ticket" : kind}`} is ${found.word}: reopen it to start a discussion` : null;
+  }
+
+  /** As lifecycle.close_for_subject + announce: after a status write. */
+  function subjectStateChanged(kind: string, key: string, wasTerminal: boolean) {
+    const found = terminal(kind, key);
+    if (found) {
+      for (const thread of [...threads.values()].sort((a, b) => refNumber(a) - refNumber(b))) {
+        if (thread.subject_kind !== kind || thread.subject_key !== key || thread.state !== "open") continue;
+        thread.state = "closed";
+        thread.closed_at = now();
+        thread.closed_reason = `${kind === "task" ? "ticket" : kind} ${found.word}`;
+        changed(thread, "closed");
+      }
+    }
+    if (Boolean(found) !== wasTerminal) {
+      emitFrame("comment_threads_changed", { threadId: null, subjectKind: kind, subjectKey: key, change: "subject_state" });
+    }
+  }
+
   function changed(thread: StoredThread | null, change: string, extra: Record<string, unknown> = {}) {
     emitFrame("comment_threads_changed", {
       threadId: thread?.id ?? null,
@@ -304,6 +341,7 @@ export function createFakeCommentsStore({
           }),
           threads_before: more && page.length ? refNumber(page[page.length - 1]) : null,
           last_sent: lastSent(),
+          subject_closed: filter ? closedSubject(filter.kind, filter.key) : null,
         };
         await maybeHold(command);
         return result;
@@ -349,6 +387,8 @@ export function createFakeCommentsStore({
         if (typeof args.expect_project_id === "string" && args.expect_project_id !== subject.projectId) {
           fail(command, `${label} belongs to another project`);
         }
+        const refused = closedSubject(subject.kind, subject.key);
+        if (refused) fail(command, refused);
         counters.thread += 1;
         const number = counters.thread;
         const thread: StoredThread = {
@@ -398,6 +438,7 @@ export function createFakeCommentsStore({
         if (!body.trim()) fail(command, "comment body cannot be empty");
         requireDecision(command, thread);
         if (thread.state === "closed" && args.kind !== "system") {
+          if (thread.closed_reason) fail(command, `${thread.subject_ref}/${thread.ref} is closed (${thread.closed_reason})`);
           fail(command, `comment thread is closed: ${thread.id}`);
         }
         const author = (args.author ?? {}) as { id?: string; label?: string };
@@ -415,6 +456,11 @@ export function createFakeCommentsStore({
       case "comments.thread_reopen": {
         const thread = requireThread(command, args.thread_id);
         const next = command === "comments.thread_close" ? "closed" : "open";
+        if (next === "open" && thread.state !== "open") {
+          const refused = closedSubject(thread.subject_kind, thread.subject_key);
+          if (refused) fail(command, refused);
+          if (thread.closed_reason) fail(command, `${thread.ref} was closed (${thread.closed_reason}); start a new discussion`);
+        }
         if (thread.state !== next) {
           thread.state = next;
           thread.closed_at = next === "closed" ? now() : null;
@@ -685,6 +731,8 @@ export function createFakeCommentsStore({
   return {
     threads,
     handle,
+    terminal,
+    subjectStateChanged,
     taskThreadCount,
     deleteTaskThreads,
     /** Store a comment that arrived through a relay (verified ingress). */

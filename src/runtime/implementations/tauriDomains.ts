@@ -1066,6 +1066,8 @@ export interface CommentThread {
   state: "open" | "closed";
   created_at: number;
   closed_at: number | null;
+  /** Why its ticket or decision closed it ("ticket done"); absent when open or closed by hand. */
+  closed_reason?: string | null;
   entry_count: number;
   /** `file` subjects: where the comment is now. */
   file_anchor?: CommentFileAnchor | null;
@@ -1081,6 +1083,8 @@ export interface CommentThreadsListResult {
   threads: CommentThreadPage[];
   threads_before: number | null;
   last_sent: CommentLastSent | null;
+  /** Listed by a ticket or decision that is done, dropped, decided or withdrawn: why no discussion may start. */
+  subject_closed?: string | null;
 }
 
 export type CommentEntryPreview = Pick<CommentEntry,
@@ -1165,6 +1169,8 @@ export interface CommentThreadsChangedPayload {
     | "receipt"
     | "reply"
     | "subject_deleted"
+    /** A ticket or decision entered or left done (threadId null): whether a discussion may start changed. */
+    | "subject_state"
     /** A commented file changed on disk: its comments were relocated (threadId null). */
     | "file_changed";
   entryId?: string;
@@ -1940,6 +1946,7 @@ export async function listCommentThreads(
     threads: Array.isArray(result?.threads) ? result.threads : [],
     threads_before: typeof result?.threads_before === "number" ? result.threads_before : null,
     last_sent: result?.last_sent && typeof result.last_sent === "object" ? result.last_sent : null,
+    subject_closed: typeof result?.subject_closed === "string" && result.subject_closed ? result.subject_closed : null,
   };
 }
 

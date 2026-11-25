@@ -48,6 +48,7 @@ import {
 import { parseRuntimeModelReport } from "./runtimeTelemetry";
 import { buildTelemetrySummary } from "./telemetryBrief";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
@@ -301,18 +302,8 @@ export function AgentBrief({
 
 export function openAgentTerminal(ui: NexusUi, name: string): void {
   ui.ctx.terminal?.open(
-    {
-      endpoint: {
-        providerId: "lens.plugins.nexus.terminal",
-        endpointId: name,
-        title: name,
-        writable: true,
-        // tmux-client semantics (Earl 2026-07-10): the pane being resized drives the
-        // pty; the daemon broadcasts the new size so every other viewer stays a
-        // coherent viewport instead of rendering a stale grid.
-        resizePty: true,
-      },
-    },
+    // The same endpoint the lane's Chat | Terminal flip shows in place.
+    { endpoint: { ...agentTerminalEndpoint(name) } },
     // SHARED TERMINAL (Earl 2026-07-11): the name carries the contract —
     // commands typed here explicitly run in the agent's context (claude:
     // `! <command>` executes in the agent's session/cwd and lands in its

@@ -469,6 +469,60 @@ comment threads is refused with the thread count unless
 `projects.action_item_delete` is called with `delete_threads: true`, which
 deletes those threads with the task in one transaction.
 
+## Updates on tasks
+
+A ticket's progress log lives in `action_item_updates` (apart from Discussion),
+additively created by `ensure_action_board_schema` with indexes
+`idx_action_item_updates_item_created (item_id, created_at DESC)` and partial
+unique index `idx_action_item_updates_bus_message_id (bus_message_id) WHERE
+bus_message_id IS NOT NULL`.
+
+- **Columns**: `id`, `item_id`, `kind`, `body`, `findings_json`, `author`,
+  `source`, `auto`, `created_at` (REAL seconds, served as epoch ms),
+  `bus_message_id`.
+- **Kinds**: manual allowlist `started | sent_to_review | held | passed |
+  shipped | blocked | note`; automatic allowlist `status_change |
+  assignee_change`.
+- **Bounds**: `body` is a trimmed single line of 1..500 chars with no control
+  characters. `findings` is accepted only when `kind == "held"`, at most 10
+  trimmed single-line entries of 1..200 chars each. `source` is
+  `ui | cli | bus | auto`.
+- **Atomic auto-entries**: inside `projects.action_item_update`'s `BEGIN
+  IMMEDIATE` transaction, whenever the served `status` changes or
+  `assignee.id` changes, the store inserts an automatic update (`auto=1`,
+  `source="auto"`, `kind="status_change"` or `"assignee_change"`). No-op
+  updates (unchanged status/assignee) write no auto-entry; rolled-back updates
+  commit nothing. Deleting a ticket deletes its `action_item_updates` rows in
+  the same transaction.
+- **Batch projection (zero N+1)**: `projects.action_items_list` and
+  `projects.action_item_update` project `latestUpdate` (`{id, kind, body,
+  author, auto, createdAt} | null`) and `updateCount` (`number`) onto each
+  `ActionItem` in one read snapshot. Neither field is stored in `item_json`.
+- **Wire commands**:
+  - `projects.action_item_updates_list {item_id}` -> `{updates}` newest first
+    (`ORDER BY created_at DESC, rowid DESC`).
+  - `projects.action_item_update_add {item_id, body, kind?, findings?, author?,
+    source?, bus_message_id?}` -> `ActionItemUpdate`, emitting
+    `action_items_changed`.
+- **Local agent CLI**: `src-tauri/src-python/lens/domains/projects/lens_update.py`
+  (`python3 -I lens_update.py [--home DIR] [--who NAME] update T-n "text"
+  [--kind ...] [--finding ...]...` and `list T-n`).
+- **Nexus bus receiver (`ticket-update` envelope)**:
+  ```json
+  {"type":"ticket-update","source":"action-board","v":1,"ticket":"T-278","kind":"sent_to_review","body":"...","findings":["..."]}
+  ```
+  Lens's Nexus plugin forwards inbound bus messages carrying this envelope
+  through `BackendHost.receive_project_message` to `file_ticket_update`.
+  - **Proved-identity attribution**: `author` is stamped STRICTLY from the
+    sending agent's proved bus identity (`from`/`sender` from bus metadata),
+    NEVER from any `author`/`who` field inside the JSON body.
+  - **Idempotency**: deduplicated by `bus_message_id` (unique partial index) so
+    re-deliveries or history re-syncs never create duplicates.
+  - **Fail closed**: malformed JSON, wrong `type`/`source`/`v`, invalid or auto
+    `kind`, `findings` on non-`held`, unknown `ticket`, or missing proved
+    identity are ignored and logged without crashing the bus listener.
+  - Requires no Nexus daemon changes.
+
 ## Display aliases
 
 Every record keeps its immutable opaque primary `id`. Tasks and tracks also

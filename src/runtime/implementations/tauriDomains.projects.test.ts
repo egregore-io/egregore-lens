@@ -22,6 +22,7 @@ vi.mock("../transports/nativeBackend", () => {
 import { invokeBackend } from "../transports/nativeBackend";
 import { createTauriPythonRuntime } from "./tauriPythonRuntime";
 import {
+  addActionItemUpdate,
   addProjectPlanComment,
   addProjectResource,
   addProjectRuntimeLink,
@@ -34,6 +35,7 @@ import {
   getProjectPlanComments,
   indexProjectDocs,
   listActionItems,
+  listActionItemUpdates,
   listProjectDocs,
   listProjects,
   openProjectWorkspaceFolder,
@@ -76,12 +78,16 @@ describe("projects runtime domain", () => {
     await createActionItem(item);
     await updateActionItem("item-1", { status: "done" });
     await deleteActionItem("item-1");
+    await listActionItemUpdates("item-1");
+    await addActionItemUpdate({ item_id: "item-1", body: "Ready", kind: "sent_to_review" });
 
     expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
       "projects.action_items_list",
       "projects.action_item_create",
       "projects.action_item_update",
       "projects.action_item_delete",
+      "projects.action_item_updates_list",
+      "projects.action_item_update_add",
     ]);
   });
 

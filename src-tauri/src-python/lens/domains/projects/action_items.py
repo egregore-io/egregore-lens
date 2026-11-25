@@ -131,6 +131,8 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     item["status"] = _stored_status(item.get("status"))
     # Output only (the served projection); never stored.
     item.pop("statusRaw", None)
+    item.pop("latestUpdate", None)
+    item.pop("updateCount", None)
     priority = str(item.get("priority") or "").strip()
     item["priority"] = priority if priority in _ACTION_PRIORITIES else "medium"
     assignee = item.get("assignee")
@@ -487,14 +489,21 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> int | None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    # Items and the columns that serve them come from one snapshot: a column
-    # write between the two reads can never mix states.
+    from lens.domains.projects.action_item_updates import batch_update_summaries
+
+    # Items, columns, and update summaries come from one snapshot: a concurrent
+    # write between reads can never mix states.
     with _read_connection() as conn, _snapshot(conn):
         rows = conn.execute(
             "SELECT item_json, ref_number FROM action_items ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
         columns = ColumnsCache(conn)
-        items = [served_item(columns, _action_item_from_row(row)) for row in rows]
+        summaries = batch_update_summaries(conn)
+        items = []
+        for row in rows:
+            served = served_item(columns, _action_item_from_row(row))
+            latest, count = summaries.get(served.id, (None, 0))
+            items.append(served.model_copy(update={"latestUpdate": latest, "updateCount": count}))
     return ActionItemsListResult(items=items)
 
 
@@ -627,6 +636,22 @@ async def action_item_update_impl(
         was_terminal = lifecycle.is_terminal(conn, "task", action_id)
         ref_number = _upsert_action_item(conn, item)
         served = served_item(columns, _action_item_model(item, ref_number))
+        from lens.domains.projects.action_item_updates import batch_update_summaries, record_auto_updates
+
+        old_served_status = columns.get(item_scope(previous)).serve(previous["status"])
+        old_assignee_id = str((previous.get("assignee") or {}).get("id") or "")
+        new_assignee_id = str((item.get("assignee") or {}).get("id") or "")
+        record_auto_updates(
+            conn,
+            item_id=action_id,
+            old_status=old_served_status,
+            new_status=served.status,
+            old_assignee_id=old_assignee_id,
+            new_assignee_id=new_assignee_id,
+            now_s=float(patch["updatedAt"]) / 1000.0,
+        )
+        latest, count = batch_update_summaries(conn, [action_id]).get(action_id, (None, 0))
+        served = served.model_copy(update={"latestUpdate": latest, "updateCount": count})
         # Done or dropped closes the ticket's open discussions in this write.
         closed = lifecycle.Closed()
         lifecycle.close_for_subject(conn, "task", action_id, was_terminal, closed)
@@ -699,6 +724,7 @@ async def action_item_delete_impl(
         if _subtask_count(conn, action_id):
             raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")
         threads_deleted = _delete_task_threads(conn, action_id, body.delete_threads)
+        conn.execute("DELETE FROM action_item_updates WHERE item_id = ?", (action_id,))
         conn.execute("DELETE FROM action_items WHERE id = ?", (action_id,))
     payload: dict[str, Any] = {"id": action_id, "deleted": True}
     if threads_deleted:

@@ -907,10 +907,82 @@ class NexusBackend:
             self._fleet.stop()
 
         async def emit(event: dict[str, Any]) -> None:
+            await self._maybe_ingest_bus_ticket_update_event(url, event, app_handle)
             app_handle.emit(FLEET_EVENT, event)
 
         self._fleet = TopicEventReader(url, dict(headers), desired_topics, emit)
         self._fleet_headers = dict(headers)
+
+    async def _maybe_ingest_bus_ticket_update(
+        self,
+        *,
+        gateway: str,
+        sender_id: str | None,
+        message_id: str | None,
+        body: str | None,
+        app_handle: "AppHandle",
+    ) -> bool:
+        """Ingest a structured ``ticket-update`` bus message via the host door.
+
+        Author attribution uses ONLY the proved bus sender metadata, never any
+        field inside the JSON body. Fails closed and never raises into the bus
+        listener.
+        """
+        if not isinstance(body, str) or '"ticket-update"' not in body:
+            return False
+        if not isinstance(sender_id, str) or not sender_id.strip():
+            return False
+        if not isinstance(message_id, str) or not message_id.strip():
+            return False
+        receive = getattr(self._host, "receive_project_message", None)
+        if not callable(receive):
+            return False
+        try:
+            return bool(
+                await receive(
+                    "nexus",
+                    kind="nexus-agent",
+                    source=gateway,
+                    sender_id=sender_id.strip(),
+                    message_id=message_id.strip(),
+                    body=body,
+                    app_handle=app_handle,
+                )
+            )
+        except Exception:  # noqa: BLE001 — never crash the bus listener
+            logger.exception("ticket-update bus ingestion failed for message %s", message_id)
+            return False
+
+    async def _maybe_ingest_bus_ticket_update_event(
+        self, gateway: str, event: dict[str, Any], app_handle: "AppHandle"
+    ) -> bool:
+        if not isinstance(event, dict):
+            return False
+        body = event.get("body")
+        if not isinstance(body, str) or '"ticket-update"' not in body:
+            return False
+        sender = event.get("from") or event.get("sender") or event.get("senderId")
+        message_id = event.get("messageId") or event.get("id")
+        return await self._maybe_ingest_bus_ticket_update(
+            gateway=gateway,
+            sender_id=sender if isinstance(sender, str) else None,
+            message_id=message_id if isinstance(message_id, str) else None,
+            body=body,
+            app_handle=app_handle,
+        )
+
+    async def _maybe_ingest_history_ticket_updates(
+        self, gateway: str, result: NexusHistoryResult, app_handle: "AppHandle"
+    ) -> None:
+        for entry in result.entries:
+            if '"ticket-update"' in entry.body and entry.message_id:
+                await self._maybe_ingest_bus_ticket_update(
+                    gateway=gateway,
+                    sender_id=entry.from_,
+                    message_id=entry.message_id,
+                    body=entry.body,
+                    app_handle=app_handle,
+                )
 
     async def _ensure_conversation_topic(
         self, topic: str, app_handle: "AppHandle"
@@ -1567,9 +1639,13 @@ class NexusBackend:
             except Exception:  # noqa: BLE001 — bounded read still serves history
                 logger.exception("thread push subscription failed for %s", body.name)
         page = await client.threads.history(body.name, limit=body.limit)
-        return NexusHistoryResult.model_validate(
+        result = NexusHistoryResult.model_validate(
             page.model_dump(by_alias=True)
         )
+        gateway_url = body.expected_gateway_url or getattr(self._fleet, "base_url", "") or ""
+        if gateway_url:
+            await self._maybe_ingest_history_ticket_updates(gateway_url, result, app_handle)
+        return result
 
     async def dm_history(
         self, body: NexusDmHistoryArgs, app_handle: "AppHandle"
@@ -1602,9 +1678,13 @@ class NexusBackend:
         page = await client.messages.dm_history(
             body.name, me=body.me, limit=body.limit
         )
-        return NexusHistoryResult.model_validate(
+        result = NexusHistoryResult.model_validate(
             page.model_dump(by_alias=True)
         )
+        gateway_url = body.expected_gateway_url or getattr(self._fleet, "base_url", "") or ""
+        if gateway_url:
+            await self._maybe_ingest_history_ticket_updates(gateway_url, result, app_handle)
+        return result
 
     async def dm(
         self, body: NexusDmArgs, app_handle: "AppHandle"

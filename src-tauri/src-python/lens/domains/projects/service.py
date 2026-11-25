@@ -26,7 +26,11 @@ from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
+    ActionItemUpdate,
+    ActionItemUpdateAddArgs,
     ActionItemUpdateArgs,
+    ActionItemUpdatesListArgs,
+    ActionItemUpdatesListResult,
     ActionItemsListResult,
     ActionTrack,
     ActionTrackCreateArgs,
@@ -353,6 +357,22 @@ class ProjectsService(CommandService):
         """wire: projects.action_item_delete"""
         from lens.domains.projects.action_items import action_item_delete_impl
         return await action_item_delete_impl(body, app_handle)
+
+    @register_command
+    async def action_item_updates_list(
+        self, body: ActionItemUpdatesListArgs, app_handle: "AppHandle"
+    ) -> ActionItemUpdatesListResult:
+        """wire: projects.action_item_updates_list"""
+        from lens.domains.projects.action_item_updates import action_item_updates_list_impl
+        return await action_item_updates_list_impl(body, app_handle)
+
+    @register_command
+    async def action_item_update_add(
+        self, body: ActionItemUpdateAddArgs, app_handle: "AppHandle"
+    ) -> ActionItemUpdate:
+        """wire: projects.action_item_update_add"""
+        from lens.domains.projects.action_item_updates import action_item_update_add_impl
+        return await action_item_update_add_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Action Board tracks

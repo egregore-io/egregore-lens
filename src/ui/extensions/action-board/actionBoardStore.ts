@@ -7,6 +7,8 @@ import type {
 } from "@/ports";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import type {
+  ActionItemUpdate,
+  ActionItemUpdateAddInput,
   ActionTrack,
   ActionTrackCreateInput,
   ActionTrackDeleteResult,
@@ -1312,4 +1314,140 @@ export function resetProjectTabBoardScopesForTest(): void {
   projectTabScopes.clear();
   projectPanelSelections.clear();
   unsavedOverviewPanelView = null;
+}
+
+// --- Ticket updates (T-278) -------------------------------------------------
+
+const UPDATES_POLL_INTERVAL_MS = 3000;
+
+export interface ActionItemUpdatesState {
+  updates: ActionItemUpdate[];
+  loading: boolean;
+  error: string | null;
+  addUpdate: (input: Omit<ActionItemUpdateAddInput, "item_id">) => Promise<ActionItemUpdate>;
+  refresh: () => Promise<void>;
+}
+
+/**
+ * Live updates for one ticket: loads on mount / item change, refreshes on
+ * `action_items_changed`, window focus, document visibility, and a fenced 3s
+ * poll that compares serialized payloads so unchanged polls trigger zero
+ * React state updates or redraws.
+ */
+export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesState {
+  const runtime = useLensRuntimeOptional();
+  const actionItems = runtime?.actionItems ?? null;
+  const [updates, setUpdates] = useState<ActionItemUpdate[]>([]);
+  const [loading, setLoading] = useState<boolean>(Boolean(itemId));
+  const [error, setError] = useState<string | null>(null);
+
+  const lastSerializedRef = useRef<string>("[]");
+  const errorRef = useRef<string | null>(null);
+  const generationRef = useRef<number>(0);
+
+  const fetchUpdates = useCallback(
+    async (opts: { silent?: boolean } = {}) => {
+      if (!itemId || !actionItems || typeof actionItems.listUpdates !== "function") {
+        if (lastSerializedRef.current !== "[]") {
+          lastSerializedRef.current = "[]";
+          setUpdates([]);
+        }
+        setLoading(false);
+        return;
+      }
+      const gen = generationRef.current;
+      if (!opts.silent) setLoading(true);
+      try {
+        const result = await actionItems.listUpdates(itemId);
+        if (generationRef.current !== gen) return;
+        const list = Array.isArray(result?.updates) ? result.updates : [];
+        const serialized = JSON.stringify(list);
+        if (serialized !== lastSerializedRef.current) {
+          lastSerializedRef.current = serialized;
+          setUpdates(list);
+        }
+        if (errorRef.current !== null) {
+          errorRef.current = null;
+          setError(null);
+        }
+      } catch (err) {
+        if (generationRef.current !== gen) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (errorRef.current !== msg) {
+          errorRef.current = msg;
+          setError(msg);
+        }
+      } finally {
+        if (generationRef.current === gen && !opts.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [actionItems, itemId],
+  );
+
+  useEffect(() => {
+    generationRef.current += 1;
+    lastSerializedRef.current = "[]";
+    setUpdates([]);
+    setError(null);
+    if (!itemId || !actionItems || typeof actionItems.listUpdates !== "function") {
+      setLoading(false);
+      return;
+    }
+    void fetchUpdates({ silent: false });
+
+    const onRefresh = () => {
+      void fetchUpdates({ silent: true });
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void fetchUpdates({ silent: true });
+      }
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
+      window.addEventListener("focus", onRefresh);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    const timer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void fetchUpdates({ silent: true });
+      }
+    }, UPDATES_POLL_INTERVAL_MS);
+
+    return () => {
+      generationRef.current += 1;
+      clearInterval(timer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onRefresh);
+        window.removeEventListener("focus", onRefresh);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [actionItems, itemId, fetchUpdates]);
+
+  const addUpdate = useCallback(
+    async (input: Omit<ActionItemUpdateAddInput, "item_id">): Promise<ActionItemUpdate> => {
+      if (!itemId) {
+        throw new Error("Cannot add an update without a ticket id.");
+      }
+      if (!actionItems || typeof actionItems.addUpdate !== "function") {
+        throw new Error("Action item updates are not available in this window.");
+      }
+      const created = await actionItems.addUpdate({ ...input, item_id: itemId });
+      await fetchUpdates({ silent: true });
+      return created;
+    },
+    [actionItems, itemId, fetchUpdates],
+  );
+
+  const refresh = useCallback(() => fetchUpdates({ silent: true }), [fetchUpdates]);
+
+  return { updates, loading, error, addUpdate, refresh };
 }

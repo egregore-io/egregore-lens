@@ -283,7 +283,50 @@ _COLUMN_OBJECTS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_COLUMN_OBJECTS, *_DECISION_OBJECTS)
+# Ticket updates (T-278): append-only progress log per action item, apart from
+# Discussion. ``bus_message_id`` has a partial unique index for idempotent
+# Nexus bus ingestion.
+_UPDATE_OBJECTS: tuple[tuple[str, str, str], ...] = (
+    (
+        "table",
+        "action_item_updates",
+        """
+        CREATE TABLE IF NOT EXISTS action_item_updates (
+            id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN (
+                'started', 'sent_to_review', 'held', 'passed', 'shipped',
+                'blocked', 'note', 'status_change', 'assignee_change'
+            )),
+            body TEXT NOT NULL,
+            findings_json TEXT,
+            author TEXT NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('ui', 'cli', 'bus', 'auto')),
+            auto INTEGER NOT NULL DEFAULT 0 CHECK (auto IN (0, 1)),
+            created_at REAL NOT NULL,
+            bus_message_id TEXT
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_updates_item_created",
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_item_updates_item_created
+        ON action_item_updates (item_id, created_at DESC)
+        """,
+    ),
+    (
+        "index",
+        "idx_action_item_updates_bus_message_id",
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_action_item_updates_bus_message_id
+        ON action_item_updates (bus_message_id) WHERE bus_message_id IS NOT NULL
+        """,
+    ),
+)
+
+_ACTION_BOARD_OBJECTS = (*_ACTION_BOARD_OBJECTS, *_COLUMN_OBJECTS, *_UPDATE_OBJECTS, *_DECISION_OBJECTS)
 
 
 def ensure_action_board_schema(conn: Any) -> None:

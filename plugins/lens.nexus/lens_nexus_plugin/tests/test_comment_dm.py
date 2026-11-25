@@ -184,3 +184,51 @@ def test_gateway_move_after_resolving_the_link_never_dispatches_the_dm(monkeypat
     state["on_resolve"][2] = "gateway"
     assert _run(backend.dm_agent(args, object())).status == "refused"
     assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_fleet_ticket_update_event_forwards_proved_sender_and_fails_closed(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    backend = _backend(monkeypatch)
+    receive = AsyncMock(return_value=True)
+    monkeypatch.setattr(backend._host, "receive_project_message", receive, raising=False)
+    listener = Mock()
+    monkeypatch.setattr(backend_module, "TopicEventReader", listener)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader",
+                        backend_module.NexusBackend._ensure_fleet_reader.__get__(backend))
+    _mock_async_client(monkeypatch, lambda request: httpx.Response(200, json={"members": []}))
+    app = SimpleNamespace(emit=Mock())
+    await backend.members(backend_module.NexusEmptyArgs(), app)
+    _, _, _, emit = listener.call_args.args
+
+    envelope = json.dumps({
+        "type": "ticket-update",
+        "source": "action-board",
+        "v": 1,
+        "ticket": "T-278",
+        "kind": "sent_to_review",
+        "body": "Round 2 sent to paul",
+        "author": "earl",
+    })
+    event = {"kind": "message", "messageId": "m_901", "from": "neon", "body": envelope}
+    await emit(event)
+    receive.assert_awaited_once_with(
+        "nexus",
+        kind="nexus-agent",
+        source=GATEWAY,
+        sender_id="neon",
+        message_id="m_901",
+        body=envelope,
+        app_handle=app,
+    )
+    app.emit.assert_called_with(backend_module.FLEET_EVENT, event)
+
+    # Missing proved sender or listener error never crashes the fleet reader
+    receive.reset_mock()
+    await emit({"kind": "message", "messageId": "m_902", "body": envelope})
+    receive.assert_not_awaited()
+    receive.side_effect = RuntimeError("db locked")
+    await emit({"kind": "message", "messageId": "m_903", "from": "neon", "body": envelope})
+    app.emit.assert_called_with(backend_module.FLEET_EVENT, {"kind": "message", "messageId": "m_903", "from": "neon", "body": envelope})

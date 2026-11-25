@@ -136,6 +136,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       create: domain.createActionItem,
       update: domain.updateActionItem,
       delete: domain.deleteActionItem,
+      listUpdates: domain.listActionItemUpdates,
+      addUpdate: domain.addActionItemUpdate,
       listTracks: domain.listActionTracks,
       createTrack: domain.createActionTrack,
       updateTrack: domain.updateActionTrack,

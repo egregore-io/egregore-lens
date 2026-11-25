@@ -1,6 +1,6 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
 import { descriptionPreviewText } from "./taskDescriptionText";
-import type { ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
+import type { ActionItemLatestUpdate, ActionTrack, BuiltInActionStatus } from "@/runtime/types/projects";
 import type { PaneParams } from "@/ui/workbench/protocol";
 import { columnOf, isDone, itemKind, type ActionColumnKind } from "./actionBoardColumns";
 
@@ -80,6 +80,10 @@ export interface ActionItem {
   updatedAt: number;
   completedAt: number | null;
   metadata: Record<string, ActionMetadataValue>;
+  /** Output only: latest update summary projected in batch from action_item_updates. */
+  latestUpdate?: ActionItemLatestUpdate | null;
+  /** Output only: total update count projected in batch from action_item_updates. */
+  updateCount?: number;
 }
 
 export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
@@ -254,6 +258,27 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     completedAt:
       typeof record.completedAt === "number" ? record.completedAt : null,
     metadata: normalizeFlatMetadata(record.metadata),
+    latestUpdate: normalizeLatestUpdate(record.latestUpdate),
+    updateCount:
+      typeof record.updateCount === "number" && Number.isFinite(record.updateCount) && record.updateCount >= 0
+        ? Math.floor(record.updateCount)
+        : 0,
+  };
+}
+
+function normalizeLatestUpdate(raw: unknown): ActionItemLatestUpdate | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Partial<ActionItemLatestUpdate>;
+  if (typeof r.id !== "string" || !r.id || typeof r.kind !== "string" || typeof r.body !== "string") {
+    return null;
+  }
+  return {
+    id: r.id,
+    kind: r.kind,
+    body: r.body,
+    author: typeof r.author === "string" ? r.author : "",
+    auto: Boolean(r.auto),
+    createdAt: typeof r.createdAt === "number" ? r.createdAt : 0,
   };
 }
 

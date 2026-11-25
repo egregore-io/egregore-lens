@@ -1,0 +1,387 @@
+"""Updates section on Action Board tickets (T-278).
+
+Covers:
+- action_item_updates CRUD, newest-first order, kind allowlist, body & findings bounds
+- atomic status_change & assignee_change auto-entries inside action_item_update_impl
+  (and silence on no-op or rolled-back updates)
+- batch latestUpdate + updateCount projection on ActionItem list/update
+- local agent CLI lens_update.py (update + list)
+- Nexus bus envelope ingestion with proved sender identity and bus_message_id idempotency
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+
+class _FakeHandle:
+    pass
+
+
+def _run(coro: Any) -> Any:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cache_dir / "ui-cache.sqlite3"
+    import lens.appspace as appspace_mod
+    import lens.domains.projects._helpers as helpers_mod
+    import lens.stores.scaffold_cache as sc_mod
+
+    monkeypatch.setattr(sc_mod, "UI_CACHE_DB_PATH", db_path)
+    monkeypatch.setattr(appspace_mod, "LENS_DATA_HOME", tmp_path)
+    monkeypatch.setattr(appspace_mod, "CACHE_ROOT", cache_dir)
+    monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "lens.domains.projects.action_items.emit_change",
+        lambda _handle, name, payload: recorded.append((name, payload)),
+    )
+    return {"home": tmp_path, "db": db_path, "events": recorded}
+
+
+def _create_item(title: str = "Fix sends", **fields: Any) -> Any:
+    from lens.domains.projects.action_items import action_item_create_impl
+    from lens.schemas import ActionItem, ActionItemCreateArgs
+
+    now = int(time.time() * 1000)
+    base: dict[str, Any] = {
+        "id": fields.pop("id", f"item-{time.time_ns()}"),
+        "title": title,
+        "status": "todo",
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    base.update(fields)
+    return _run(action_item_create_impl(ActionItemCreateArgs(item=ActionItem(**base)), _FakeHandle()))
+
+
+def _update_item(item_id: str, patch: dict[str, Any]) -> Any:
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    return _run(action_item_update_impl(ActionItemUpdateArgs(id=item_id, patch=patch), _FakeHandle()))
+
+
+def test_updates_crud_newest_first_and_wire_registration(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+    from lens.domains.projects.action_item_updates import (
+        action_item_update_add_impl,
+        action_item_updates_list_impl,
+    )
+    from lens.domains.projects.service import ProjectsService
+    from lens.runtime.command import _REGISTRY
+    from lens.schemas import ActionItemUpdateAddArgs, ActionItemUpdatesListArgs
+
+    ProjectsService()
+    assert "projects.action_item_updates_list" in _REGISTRY
+    assert "projects.action_item_update_add" in _REGISTRY
+
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "lens.domains.projects.action_item_updates.emit_change",
+        lambda _handle, name, payload: recorded.append((name, payload)),
+    )
+
+    item = _create_item("Slow sends")
+    u1 = _run(
+        action_item_update_add_impl(
+            ActionItemUpdateAddArgs(item_id=item.id, body="  Started work  ", kind="started", author="neon"),
+            _FakeHandle(),
+        )
+    )
+    u2 = _run(
+        action_item_update_add_impl(
+            ActionItemUpdateAddArgs(item_id=item.id, body="Round 1 sent to paul", kind="sent_to_review", author="neon"),
+            _FakeHandle(),
+        )
+    )
+    assert u1.body == "Started work"
+    assert u1.kind == "started"
+    assert u1.author == "neon"
+    assert u1.source == "ui"
+    assert u1.auto is False
+    assert len(recorded) == 2
+    assert recorded[-1][0] == "action_items_changed"
+    assert recorded[-1][1]["id"] == item.id
+
+    listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert [u.id for u in listed.updates] == [u2.id, u1.id]
+
+
+def test_update_validation_kinds_body_and_held_findings(env: dict[str, Any]):
+    from lens.domains.projects.action_item_updates import action_item_update_add_impl
+    from lens.schemas import ActionItemUpdateAddArgs
+
+    item = _create_item("Validation item")
+
+    # Invalid kind refused
+    with pytest.raises(RuntimeError, match="kind"):
+        _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=item.id, body="x", kind="bogus"), _FakeHandle()))
+
+    # Auto kinds refused on manual add
+    with pytest.raises(RuntimeError, match="kind"):
+        _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=item.id, body="x", kind="status_change"), _FakeHandle()))
+
+    # Blank or multiline or >500 chars refused
+    with pytest.raises(RuntimeError):
+        _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=item.id, body="   "), _FakeHandle()))
+    with pytest.raises(RuntimeError):
+        _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=item.id, body="line1\nline2"), _FakeHandle()))
+    with pytest.raises(RuntimeError):
+        _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=item.id, body="a" * 501), _FakeHandle()))
+
+    # Findings only allowed on held
+    with pytest.raises(RuntimeError, match="findings"):
+        _run(
+            action_item_update_add_impl(
+                ActionItemUpdateAddArgs(item_id=item.id, body="Note", kind="note", findings=["bad"]),
+                _FakeHandle(),
+            )
+        )
+
+    # Held with valid findings succeeds
+    held = _run(
+        action_item_update_add_impl(
+            ActionItemUpdateAddArgs(
+                item_id=item.id,
+                body="Two wake-delay regressions",
+                kind="held",
+                findings=["  Watch recovery delay  ", "Backlog spike"],
+                author="paul",
+            ),
+            _FakeHandle(),
+        )
+    )
+    assert held.findings == ["Watch recovery delay", "Backlog spike"]
+
+    # Findings bounds: >10 items or >200 chars refused
+    with pytest.raises(RuntimeError, match="findings"):
+        _run(
+            action_item_update_add_impl(
+                ActionItemUpdateAddArgs(item_id=item.id, body="Too many", kind="held", findings=[f"f{i}" for i in range(11)]),
+                _FakeHandle(),
+            )
+        )
+    with pytest.raises(RuntimeError, match="finding"):
+        _run(
+            action_item_update_add_impl(
+                ActionItemUpdateAddArgs(item_id=item.id, body="Too long", kind="held", findings=["x" * 201]),
+                _FakeHandle(),
+            )
+        )
+
+
+def test_atomic_auto_entries_on_status_and_assignee_change_and_noop_silence(env: dict[str, Any]):
+    from lens.domains.projects.action_item_updates import action_item_updates_list_impl
+    from lens.schemas import ActionItemUpdatesListArgs
+
+    item = _create_item("Auto log test", status="todo", assignee={"type": "user", "id": ""})
+
+    # No-op title update -> NO auto entry
+    _update_item(item.id, {"title": "Auto log test renamed"})
+    listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert listed.updates == []
+
+    # Echoing same status and assignee -> NO auto entry
+    _update_item(item.id, {"status": "todo", "assignee": {"type": "user", "id": ""}})
+    listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert listed.updates == []
+
+    # Status change -> auto status_change entry
+    updated = _update_item(item.id, {"status": "in_progress"})
+    listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert len(listed.updates) == 1
+    assert listed.updates[0].kind == "status_change"
+    assert listed.updates[0].auto is True
+    assert listed.updates[0].source == "auto"
+    assert "todo" in listed.updates[0].body and "in_progress" in listed.updates[0].body
+    assert updated.updateCount == 1
+    assert updated.latestUpdate is not None
+    assert updated.latestUpdate.kind == "status_change"
+
+    # Assignee change -> auto assignee_change entry
+    updated2 = _update_item(item.id, {"assignee": {"type": "profile", "id": "quill"}})
+    listed2 = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert len(listed2.updates) == 2
+    assert listed2.updates[0].kind == "assignee_change"
+    assert listed2.updates[0].auto is True
+    assert "quill" in listed2.updates[0].body
+    assert updated2.updateCount == 2
+
+    # Refused status change (unknown column) rolls back everything -> no new update
+    with pytest.raises(RuntimeError):
+        _update_item(item.id, {"status": "nonexistent_col", "assignee": {"type": "profile", "id": "bob"}})
+    listed3 = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert len(listed3.updates) == 2
+
+
+def test_batch_latest_update_and_count_projection(env: dict[str, Any]):
+    from lens.domains.projects.action_item_updates import action_item_update_add_impl
+    from lens.domains.projects.action_items import action_items_list_impl
+    from lens.schemas import ActionItemUpdateAddArgs
+
+    i1 = _create_item("First")
+    i2 = _create_item("Second")
+    _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=i1.id, body="Early", kind="started", author="neon"), _FakeHandle()))
+    last = _run(action_item_update_add_impl(ActionItemUpdateAddArgs(item_id=i1.id, body="Ready for review", kind="sent_to_review", author="neon"), _FakeHandle()))
+
+    listed = _run(action_items_list_impl(_FakeHandle()))
+    by_id = {item.id: item for item in listed.items}
+    assert by_id[i1.id].updateCount == 2
+    assert by_id[i1.id].latestUpdate is not None
+    assert by_id[i1.id].latestUpdate.id == last.id
+    assert by_id[i1.id].latestUpdate.kind == "sent_to_review"
+    assert by_id[i1.id].latestUpdate.body == "Ready for review"
+    assert by_id[i2.id].updateCount == 0
+    assert by_id[i2.id].latestUpdate is None
+
+    # Verify latestUpdate/updateCount are NOT stored in item_json
+    conn = sqlite3.connect(env["db"])
+    raw = json.loads(conn.execute("SELECT item_json FROM action_items WHERE id = ?", (i1.id,)).fetchone()[0])
+    conn.close()
+    assert "latestUpdate" not in raw
+    assert "updateCount" not in raw
+
+
+def test_lens_update_cli_update_and_list(env: dict[str, Any]):
+    item = _create_item("CLI ticket")
+    script = Path(__file__).resolve().parents[1] / "lens_update.py"
+
+    add_proc = subprocess.run(
+        [
+            sys.executable, "-I", str(script),
+            "--home", str(env["home"]),
+            "--who", "paul",
+            "update", item.ref, "Round 1 held",
+            "--kind", "held",
+            "--finding", "Missing edge case",
+            "--finding", "Flaky timer",
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert add_proc.returncode == 0, add_proc.stderr
+    assert item.ref in add_proc.stdout
+
+    list_proc = subprocess.run(
+        [sys.executable, "-I", str(script), "--home", str(env["home"]), "list", item.ref],
+        capture_output=True, text=True, check=False,
+    )
+    assert list_proc.returncode == 0, list_proc.stderr
+    assert "held" in list_proc.stdout
+    assert "paul" in list_proc.stdout
+    assert "Round 1 held" in list_proc.stdout
+    assert "Missing edge case" in list_proc.stdout
+
+
+def test_bus_envelope_ingest_proved_sender_and_idempotency(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch):
+    from lens.domains.projects.action_item_updates import (
+        action_item_updates_list_impl,
+        file_ticket_update,
+    )
+    from lens.schemas import ActionItemUpdatesListArgs
+
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "lens.domains.projects.action_item_updates.emit_change",
+        lambda _handle, name, payload: recorded.append((name, payload)),
+    )
+
+    item = _create_item("Bus ticket")
+
+    # Spoofed author/who inside JSON body MUST be ignored in favor of proved sender_id
+    spoofed_envelope = json.dumps({
+        "type": "ticket-update",
+        "source": "action-board",
+        "v": 1,
+        "ticket": item.ref,
+        "kind": "sent_to_review",
+        "body": "Round 2 sent to paul",
+        "author": "earl",
+        "who": "trisha",
+    })
+    ok = _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="neon",
+            message_id="msg_100",
+            body=spoofed_envelope,
+            app_handle=_FakeHandle(),
+        )
+    )
+    assert ok is True
+    assert len(recorded) == 1
+
+    # Re-delivery with same bus_message_id -> idempotent no-op
+    dup = _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="neon",
+            message_id="msg_100",
+            body=spoofed_envelope,
+            app_handle=_FakeHandle(),
+        )
+    )
+    assert dup is False
+    assert len(recorded) == 1
+
+    listed = _run(action_item_updates_list_impl(ActionItemUpdatesListArgs(item_id=item.id), _FakeHandle()))
+    assert len(listed.updates) == 1
+    assert listed.updates[0].author == "neon"
+    assert listed.updates[0].source == "bus"
+    assert listed.updates[0].busMessageId == "msg_100"
+
+    # Malformed / unknown ticket / auto kind / findings on non-held -> fail closed
+    for bad_body in [
+        "not json",
+        json.dumps({"type": "ticket-update", "source": "action-board", "v": 2, "ticket": item.ref, "kind": "note", "body": "x"}),
+        json.dumps({"type": "ticket-update", "source": "action-board", "v": 1, "ticket": "T-999999", "kind": "note", "body": "x"}),
+        json.dumps({"type": "ticket-update", "source": "action-board", "v": 1, "ticket": item.ref, "kind": "status_change", "body": "x"}),
+        json.dumps({"type": "ticket-update", "source": "action-board", "v": 1, "ticket": item.ref, "kind": "note", "body": "x", "findings": ["nope"]}),
+    ]:
+        assert _run(
+            file_ticket_update(
+                provider_id="lens.nexus",
+                integration_id="nexus",
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                sender_id="neon",
+                message_id=f"msg_bad_{time.time_ns()}",
+                body=bad_body,
+                app_handle=_FakeHandle(),
+            )
+        ) is False
+
+    # Missing proved sender_id -> fail closed
+    assert _run(
+        file_ticket_update(
+            provider_id="lens.nexus",
+            integration_id="nexus",
+            kind="nexus-agent",
+            source="http://127.0.0.1:4100",
+            sender_id="",
+            message_id="msg_no_sender",
+            body=spoofed_envelope,
+            app_handle=_FakeHandle(),
+        )
+    ) is False

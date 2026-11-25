@@ -57,6 +57,8 @@ export type SaveFileEdit = (
   actionId: string,
 ) => Promise<SavedFileEdit>;
 
+export type FileSaveOutcome = "saved" | "uncertain" | "failed" | "skipped";
+
 /** Thrown by an opener when it cannot tell whether a native file_manager is bound. */
 export const NATIVE_AUTHORITY_UNKNOWN = "native_unknown";
 
@@ -129,6 +131,7 @@ export function useFileEditing({
   // Pane-local: unsaved text of edits retired by an owner change, kept whatever
   // file (or none) the pane shows, until the user copies or discards it.
   const [keptDrafts, setKeptDrafts] = useState<RetiredDraft[]>([]);
+  const [attemptId, setAttemptId] = useState(0);
   const actionIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
   const openingRef = useRef(false);
@@ -169,6 +172,7 @@ export function useFileEditing({
 
   const reset = useCallback(() => {
     editGenRef.current += 1;
+    setAttemptId(editGenRef.current);
     actionIdRef.current = null;
     setEditingPath(null);
     setBinding(null);
@@ -273,6 +277,7 @@ export function useFileEditing({
       }
       const actionId = createUserActionId();
       actionIdRef.current = actionId;
+      setAttemptId(gen);
       setBinding(opened);
       setEditingPath(target.path);
       setDraftState(opened.baseContents);
@@ -342,64 +347,90 @@ export function useFileEditing({
     [baseContents, binding, draft, editing, editingPath],
   );
 
-  const confirmSave = useCallback(async () => {
-    if (
-      !editingPath ||
-      !binding ||
-      !saveFile ||
-      staleRef.current || // a binding from another pane owner is never dispatched
-      savePendingRef.current ||
-      openingRef.current || // a writer choice is in flight: one attempt at a time
-      !actionIdRef.current ||
-      draft === baseContents
-    ) {
-      return;
-    }
-    savePendingRef.current = true;
-    setSavePending(true);
-    setError(null);
-    const gen = editGenRef.current;
-    const visitAtStart = visitRef.current;
-    const ownsUi = () => editGenRef.current === gen && visitRef.current === visitAtStart;
-    const actionId = actionIdRef.current;
-    // The succeeded fact reads these details after the save resolves, so a
-    // published-but-unconfirmed outcome is recorded on the fact itself.
-    const details: Record<string, unknown> = { source: "file-viewer", mode: binding.writer };
-    // Always the binding chosen at begin: a failure keeps it, never switches it.
-    const saved = await runTrackedUserAction(
-      async () => {
-        const result = await saveFile(binding, draft, actionId);
-        if (result.durability === "unknown") details.status = "durability-unknown";
-        return result;
-      },
-      {
-        actionId,
-        action: "file.edit",
-        area: "files",
-        details,
-        message: fileSaveFailureMessage,
-        sessionId: factSessionId(binding),
-        // A late outcome never publishes into another edit or visit: neither
-        // the inline error nor the global toast. Its fact still completes.
-        toast: false,
-        setError: (message) => {
-          if (!ownsUi()) return;
-          setError(message);
-          showToast({ kind: "error", message });
+  const runSave = useCallback(
+    async (ensureIntent: boolean): Promise<FileSaveOutcome> => {
+      if (
+        !editingPath ||
+        !binding ||
+        !saveFile ||
+        staleRef.current || // a binding from another pane owner is never dispatched
+        savePendingRef.current ||
+        openingRef.current || // a writer choice is in flight: one attempt at a time
+        draft === baseContents
+      ) {
+        return "skipped";
+      }
+      if (!actionIdRef.current) {
+        if (!ensureIntent) return "skipped";
+        const retryId = createUserActionId();
+        actionIdRef.current = retryId;
+        emitUserAction({
+          actionId: retryId,
+          action: "file.edit",
+          area: "files",
+          phase: "intent",
+          sessionId: factSessionId(binding),
+          target: { kind: "file", id: editingPath },
+          details: { source: "file-viewer", trigger: "retry", mode: binding.writer },
+        });
+      }
+      savePendingRef.current = true;
+      setSavePending(true);
+      setError(null);
+      const gen = editGenRef.current;
+      const visitAtStart = visitRef.current;
+      const ownerAtStart = ownerRef.current;
+      const ownsUi = () => editGenRef.current === gen && visitRef.current === visitAtStart;
+      const actionId = actionIdRef.current;
+      // The succeeded fact reads these details after the save resolves, so a
+      // published-but-unconfirmed outcome is recorded on the fact itself.
+      const details: Record<string, unknown> = { source: "file-viewer", mode: binding.writer };
+      // Always the binding chosen at begin: a failure keeps it, never switches it.
+      const saved = await runTrackedUserAction(
+        async () => {
+          const result = await saveFile(binding, draft, actionId);
+          if (result.durability === "unknown") details.status = "durability-unknown";
+          return result;
         },
-        target: { kind: "file", id: editingPath },
-      },
-    );
-    if (editGenRef.current !== gen) return; // this save belongs to an edit that is gone
-    if (saved) {
-      reset();
-      return;
-    }
-    actionIdRef.current = null;
-    savePendingRef.current = false;
-    setSavePending(false);
-    setConfirmingSave(false);
-  }, [baseContents, binding, draft, editingPath, reset, saveFile]);
+        {
+          actionId,
+          action: "file.edit",
+          area: "files",
+          details,
+          message: fileSaveFailureMessage,
+          sessionId: factSessionId(binding),
+          // A late outcome never publishes into another edit or visit: neither
+          // the inline error nor the global toast. Its fact still completes.
+          toast: false,
+          setError: (message) => {
+            if (!ownsUi()) return;
+            setError(message);
+            showToast({ kind: "error", message });
+          },
+          target: { kind: "file", id: editingPath },
+        },
+      );
+      if (editGenRef.current !== gen) return "skipped"; // this save belongs to an edit that is gone
+      if (saved) {
+        const uncertain = saved.durability === "unknown";
+        const stillOwned = visitRef.current === visitAtStart && ownerRef.current === ownerAtStart;
+        reset();
+        return uncertain ? "uncertain" : stillOwned ? "saved" : "skipped";
+      }
+      actionIdRef.current = null;
+      savePendingRef.current = false;
+      setSavePending(false);
+      setConfirmingSave(false);
+      return "failed";
+    },
+    [baseContents, binding, draft, editingPath, reset, saveFile],
+  );
+
+  const confirmSave = useCallback(async () => {
+    await runSave(false);
+  }, [runSave]);
+
+  const saveAndConfirm = useCallback(() => runSave(true), [runSave]);
 
   // A session draft whose save failed may move to the workspace writer only by
   // this explicit user choice: it opens the named file afresh, requires its
@@ -527,8 +558,11 @@ export function useFileEditing({
     [emit, reset],
   );
 
+  const dismissOpenError = useCallback(() => setOpenFailure(null), []);
+
   return useMemo(
     () => ({
+      attemptId,
       begin,
       cancel,
       cancelSaveConfirmation: () => setConfirmingSave(false),
@@ -538,6 +572,7 @@ export function useFileEditing({
       confirmingSave,
       diskChoice,
       dismissDiskChoice: () => setDiskOffer(null),
+      dismissOpenError,
       dirty,
       draft,
       editOnDisk,
@@ -551,11 +586,13 @@ export function useFileEditing({
       opening,
       pendingPath: pendingHere ? editingPath : null,
       requestSave,
+      saveAndConfirm,
       savePending,
       setDraft,
       writer: binding?.writer ?? null,
     }),
     [
+      attemptId,
       begin,
       binding,
       cancel,
@@ -564,6 +601,7 @@ export function useFileEditing({
       confirmSave,
       confirmingSave,
       diskChoice,
+      dismissOpenError,
       dirty,
       draft,
       editOnDisk,
@@ -576,6 +614,7 @@ export function useFileEditing({
       requestSave,
       retiredDrafts,
       discardRetired,
+      saveAndConfirm,
       savePending,
       setDraft,
       staleDraft,

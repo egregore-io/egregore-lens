@@ -685,7 +685,8 @@ describe("FileViewer stale draft from another pane owner", () => {
     const editor = EditorView.findFromDOM(pane.container.querySelector<HTMLElement>(".cm-editor")!)!;
     act(() => editor.dispatch({ changes: { from: 7, insert: " kept" }, userEvent: "input" }));
     pane.rerender(<FileViewer {...props} fileEditOwner="pane-2" />);
-    expect(pane.container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
+    expect(pane.container.querySelector('.cm-content[contenteditable="true"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "Read mode" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Copy kept text" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Discard kept text" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Copy kept text" })).toBeNull());

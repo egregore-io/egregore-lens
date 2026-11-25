@@ -241,6 +241,49 @@ export function ProjectsDashboardSurface({
     setBoardTarget(null);
   }, [projectGeneration]);
 
+  // A decision reference (D-n clicked in a chat or a document) opens this
+  // project's Decisions tab and lands on that decision, once per click.
+  const landingDecision =
+    surfaceParams.tab === "decisions" && typeof surfaceParams.decisionRef === "string"
+      ? surfaceParams.decisionRef
+      : null;
+  const landingKey = landingDecision ? `${landingDecision}#${String(surfaceParams.landing ?? "")}` : null;
+  const handledLanding = useRef<string | null>(null);
+  const [landingRef, setLandingRef] = useState<string | null>(null);
+  const decisionsPanelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!landingKey || handledLanding.current === landingKey) return;
+    handledLanding.current = landingKey;
+    setBoardTarget(null);
+    setOverviewEditing(false);
+    setDashboardTab("decisions");
+    setLandingRef(landingDecision);
+  }, [landingDecision, landingKey]);
+  useEffect(() => {
+    if (!landingRef || dashboardTab !== "decisions") return;
+    // The card is drawn after this commit: look for it a few times (bounded).
+    let tries = 0;
+    let timer = 0;
+    const land = () => {
+      const card = [...(decisionsPanelRef.current?.querySelectorAll<HTMLElement>(".lens-projects-decision-ref") ?? [])]
+        .find((node) => node.textContent?.trim() === landingRef)
+        ?.closest<HTMLElement>("article");
+      if (!card) {
+        tries += 1;
+        if (tries < 30) timer = window.setTimeout(land, 100);
+        return;
+      }
+      setLandingRef(null);
+      card.scrollIntoView({ block: "center" });
+      card.dataset.referenceLanded = "true";
+      window.setTimeout(() => {
+        delete card.dataset.referenceLanded;
+      }, 2400);
+    };
+    land();
+    return () => window.clearTimeout(timer);
+  }, [dashboardTab, landingRef, openDecisions]);
+
   useEffect(() => {
     let cancelled = false;
     listProjects()
@@ -684,7 +727,7 @@ export function ProjectsDashboardSurface({
             ) : dashboardTab === "threads" ? (
               <ProjectCommentThreads key={scope.projectId} rows={commentRows} unavailable={commentsUnavailable} onOpen={openActionBoardTab} />
             ) : dashboardTab === "decisions" ? (
-              <div className="lens-projects-project-decisions">
+              <div className="lens-projects-project-decisions" ref={decisionsPanelRef}>
                 <ProjectNeedsYouPanel
                   key={scope.projectId}
                   decisions={openDecisions}

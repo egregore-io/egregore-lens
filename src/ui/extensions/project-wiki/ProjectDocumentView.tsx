@@ -36,6 +36,8 @@ import {
 import { markdownWithWikiLinks, normalizeWikiTarget, type ProjectWikiKind } from "./projectWikiModel";
 import { ProjectDocumentHeader, ProjectDocumentOutline } from "./ProjectDocumentHeader";
 import { bodyWithoutTitle, documentOutline } from "./projectDocumentModel";
+import { ReferenceAnchor, ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
 
 export type WikiCommentState = {
   result: ProjectPlanCommentsResult | null;
@@ -78,6 +80,8 @@ export function ProjectDocumentView({
 }) {
   const frameRef = useRef<HTMLElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
+  // References in this document resolve against ITS project (and its links).
+  const referenceScope = useProjectReferenceScope(projectId);
   const [pendingSelection, setPendingSelection] =
     useState<PendingCommentSelection | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
@@ -168,6 +172,7 @@ export function ProjectDocumentView({
   };
 
   return (
+    <ReferenceScope value={referenceScope}>
     <article ref={frameRef} className="lens-project-wiki-doc">
       <header className="lens-project-wiki-doc-header">
         <span className="lens-project-wiki-path">
@@ -184,9 +189,11 @@ export function ProjectDocumentView({
             if (reference?.kind === "ticket") {
               return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
             }
-            if (reference?.kind === "path") {
+            if (reference?.kind === "path" && !reference.text.startsWith("~/")) {
               return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
             }
+            // Any other reference (a decision, a ~/ path, a plugin's kind) is drawn by its kind.
+            if (reference) return <ReferenceAnchor reference={reference}>{value}</ReferenceAnchor>;
             const linked = lookup.get(normalizeWikiTarget(value));
             return linked ? (
               <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
@@ -327,6 +334,7 @@ export function ProjectDocumentView({
         <span>Updated {formatDate(doc.updated_at)}</span>
       </footer>
     </article>
+    </ReferenceScope>
   );
 }
 

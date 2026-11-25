@@ -206,6 +206,57 @@ describe("Nexus project integration: threads", () => {
   });
 });
 
+describe("Nexus project integration: where the link chooser opens (T-201)", () => {
+  const atRect = (button: HTMLElement, top: number) =>
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+      left: 341, right: 365, top, bottom: top + 24, width: 24, height: 24, x: 341, y: top, toJSON: () => ({}),
+    } as DOMRect);
+  const withHeight = (height: number) => {
+    const before = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
+    return () => Object.defineProperty(window, "innerHeight", { value: before, configurable: true });
+  };
+  const chooser = () => screen.getByRole("dialog", { name: "Link an agent or channel" });
+
+  it("opens to the right of the +, its top aligned with the button, shrunk to the room below it", () => {
+    const restore = withHeight(600);
+    try {
+      render(view({ ui: fakeUi({ members: [member({ name: "Ada", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+      atRect(linkButton(), 367);
+      openPicker();
+      expect(chooser().getAttribute("data-side")).toBe("right");
+      // Never bottom-aligned with the button (which the collision shift then pinned to the window top).
+      expect(chooser().getAttribute("data-align")).toBe("start");
+      // The list scrolls inside the room below the button's top, in the window's padding.
+      expect(chooser().style.getPropertyValue("--nx-picker-room")).toBe(`${600 - 367 - 8}px`);
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not shrink below a usable height near the window's bottom: the chooser moves up instead, inside the window", () => {
+    const restore = withHeight(600);
+    try {
+      render(view({ ui: fakeUi({ members: [member({ name: "Ada", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+      atRect(linkButton(), 520);
+      openPicker();
+      expect(chooser().getAttribute("data-align")).toBe("start");
+      expect(chooser().style.getPropertyValue("--nx-picker-room")).toBe("");
+    } finally {
+      restore();
+    }
+  });
+
+  it("closes on Escape and opens again beside the +", async () => {
+    render(view({ ui: fakeUi({ members: [member({ name: "Ada", agentId: "a1", sessionId: "s1" })] }), runtimeLinkActions: fakeActions() }));
+    openPicker();
+    fireEvent.keyDown(pickerInput(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Link an agent or channel" })).toBeNull());
+    openPicker();
+    expect(chooser().getAttribute("data-align")).toBe("start");
+  });
+});
+
 describe("Nexus project integration: linking threads", () => {
   it("keeps both section headers above their own rows and remembers each disclosure on reopen", () => {
     const ui = fakeUi({

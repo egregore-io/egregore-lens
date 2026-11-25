@@ -159,6 +159,23 @@ export {
 } from "@/ui/features/references/chips/kindChips";
 // Open a task (T-24) in a right-panel tab of its own.
 export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
+// Actionables: everything waiting on the person for a project, one source for
+// the Overview, the inbox and a header mark (Earl 2026-11-25).
+export {
+  PERSON_ASSIGNEES,
+  formatWaited,
+  isPersonAssignee,
+  projectActionables,
+  type Actionable,
+  type ActionableAction,
+  type ActionableDecision,
+  type ActionableDiscussion,
+  type ActionableKind,
+  type ActionableTarget,
+  type ActionableTerminalRequest,
+  type ActionableTicket,
+  type ActionablesInput,
+} from "@/stores/actionables/actionables";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 // Bundled-extension door to the core comment threads panel (C40): the named
 // component and its public prop/subject types only. Not a plugin grant.

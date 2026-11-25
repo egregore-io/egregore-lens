@@ -25,10 +25,11 @@ export async function registerArtifactRoot(
 export async function artifactUrlForPath(
   scope: ArtifactServerScope,
   filePath: string,
+  rootPath?: string,
 ): Promise<string> {
   const bridge = window.lensElectron?.artifactUrlForPath;
   if (!bridge) throw new Error("Electron artifact server bridge is not available.");
-  return bridge(scope, filePath);
+  return rootPath !== undefined ? bridge(scope, filePath, rootPath) : bridge(scope, filePath);
 }
 
 export async function listArtifactRoots(

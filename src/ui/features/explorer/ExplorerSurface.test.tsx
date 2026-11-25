@@ -72,6 +72,11 @@ vi.mock("@/stores/workbench/explorer", () => ({
             is_dir: false,
           },
           {
+            name: "preview.html",
+            path: "/repo/docs/preview.html",
+            is_dir: false,
+          },
+          {
             name: "notes.md",
             path: "/repo/docs/notes.md",
             is_dir: false,
@@ -186,6 +191,38 @@ describe("ExplorerSurface file-owned opens", () => {
       is_dir: false,
     });
     expect(openSurface).not.toHaveBeenCalled();
+  });
+
+  it("registers the project root before opening html tree clicks in Pages", async () => {
+    render(
+      <ExplorerSurface
+        contract={{
+          capabilities: {
+            layout: {
+              available: true,
+              openSurface,
+            },
+            scaffold: {
+              available: false,
+            },
+          },
+        } as never}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "preview.html" }));
+
+    await waitFor(() => expect(openFile).toHaveBeenCalled());
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
+      openFile.mock.invocationCallOrder[0],
+    );
+    expect(openFile).toHaveBeenCalledWith({
+      name: "preview.html",
+      path: "/repo/docs/preview.html",
+      is_dir: false,
+    });
   });
 
   it("routes the new-file-tab affordance to explorer draft state", () => {

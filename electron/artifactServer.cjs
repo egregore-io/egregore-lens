@@ -39,9 +39,20 @@ function createArtifactServerRegistry(options = {}) {
     return roots[scope].map((root) => ({ scope, root, port: ports[scope] }));
   }
 
-  function urlForPath(scope, filePath) {
+  function urlForPath(scope, filePath, rootPath) {
     assertScope(scope);
     const resolved = fs.realpathSync(path.resolve(filePath));
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      throw new Error("Artifact path is not a file.");
+    }
+    if (rootPath !== undefined && rootPath !== null) {
+      if (typeof rootPath !== "string" || !rootPath.trim()) {
+        throw new Error("Artifact root path must be a non-empty string.");
+      }
+      const resolvedRoot = assertInsideRoot(scope, resolved, rootPath);
+      return `http://127.0.0.1:${ports[scope]}/files/${encodeURIComponent(resolved)}?root=${encodeURIComponent(resolvedRoot)}`;
+    }
     assertInsideRoots(scope, resolved);
     return `http://127.0.0.1:${ports[scope]}/files/${encodeURIComponent(resolved)}`;
   }
@@ -100,11 +111,25 @@ function createArtifactServerRegistry(options = {}) {
       }
       const requested = decodeURIComponent(url.pathname.slice("/files/".length));
       const resolved = await fsp.realpath(path.resolve(requested));
-      assertInsideRoots(scope, resolved);
+      if (url.searchParams.has("root")) {
+        const requestedRoot = url.searchParams.get("root");
+        if (!requestedRoot) {
+          throw new Error("Artifact root is required.");
+        }
+        const resolvedRoot = await fsp.realpath(path.resolve(requestedRoot));
+        if (!roots[scope].includes(resolvedRoot)) {
+          throw new Error(`Artifact root is not registered in ${scope} scope.`);
+        }
+        if (!isInside(resolvedRoot, resolved)) {
+          throw new Error(`Artifact path is outside root ${resolvedRoot}.`);
+        }
+      } else {
+        assertInsideRoots(scope, resolved);
+      }
       const stat = await fsp.stat(resolved);
       if (!stat.isFile()) {
-        response.writeHead(404);
-        response.end("Not found");
+        response.writeHead(403);
+        response.end("Forbidden");
         return;
       }
       response.writeHead(200, {
@@ -122,6 +147,17 @@ function createArtifactServerRegistry(options = {}) {
       response.writeHead(error && error.code === "ENOENT" ? 404 : 403);
       response.end("Forbidden");
     }
+  }
+
+  function assertInsideRoot(scope, resolvedPath, rootPath) {
+    const resolvedRoot = fs.realpathSync(path.resolve(rootPath));
+    if (!roots[scope].includes(resolvedRoot)) {
+      throw new Error(`Artifact root is not registered in ${scope} scope.`);
+    }
+    if (!isInside(resolvedRoot, resolvedPath)) {
+      throw new Error(`Artifact path is outside root ${resolvedRoot}.`);
+    }
+    return resolvedRoot;
   }
 
   function assertInsideRoots(scope, resolvedPath) {
@@ -185,6 +221,11 @@ function mimeForPath(filePath) {
   if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
   if (ext === ".webp") return "image/webp";
   if (ext === ".svg") return "image/svg+xml";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".apng") return "image/apng";
+  if (ext === ".ico") return "image/x-icon";
+  if (ext === ".bmp") return "image/bmp";
   return "application/octet-stream";
 }
 

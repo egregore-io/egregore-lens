@@ -310,8 +310,8 @@ ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootP
   return registration;
 });
 
-ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath) => {
-  return artifactServers.urlForPath(scope, filePath);
+ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath, rootPath) => {
+  return artifactServers.urlForPath(scope, filePath, rootPath);
 });
 
 ipcMain.handle("lens:artifact-server-list-roots", (_event, scope) => {

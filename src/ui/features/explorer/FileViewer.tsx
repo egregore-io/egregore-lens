@@ -27,6 +27,7 @@ import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar, type PendingLeavePrompt } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
+import { planHtmlPreviewImages, resolveHtmlPreviewImages } from "./htmlPreviewImages";
 import {
   CODE_LINE_REFUSALS,
   codeLineFocus,
@@ -60,6 +61,7 @@ export type LocalhostTrackerEntry = Readonly<{
 
 export function FileViewer({
   file,
+  projectRoot = null,
   openPaths,
   activePath,
   loading,
@@ -104,6 +106,7 @@ export function FileViewer({
   fileComments,
 }: {
   file: WorkspaceFileReadResult | null;
+  projectRoot?: string | null;
   openPaths: readonly string[];
   activePath: string | null;
   loading: boolean;
@@ -671,7 +674,11 @@ export function FileViewer({
         <RoutedPreviewStub fileType={fileType} />
       ) : showingPreview ? (
         fileType === "html" ? (
-          <HtmlFilePreview contents={displayedFile.contents} path={displayedFile.path} />
+          <HtmlFilePreview
+            contents={displayedFile.contents}
+            path={displayedFile.path}
+            projectRoot={projectRoot}
+          />
         ) : (
           <MarkdownFilePreview
             contents={displayedFile.contents}
@@ -1182,12 +1189,91 @@ function MarkdownFilePreview({
   );
 }
 
-function HtmlFilePreview({ contents, path }: { contents: string; path: string }) {
+function HtmlFilePreview({
+  contents,
+  path,
+  projectRoot,
+}: {
+  contents: string;
+  path: string;
+  projectRoot: string | null;
+}) {
+  const plan = useMemo(
+    () => planHtmlPreviewImages(contents, path, projectRoot),
+    [contents, path, projectRoot],
+  );
+  const [resolved, setResolved] = useState<{
+    path: string;
+    contents: string;
+    projectRoot: string | null;
+    html: string;
+  } | null>(null);
+  const mountedRef = useRef(true);
+  const generationRef = useRef(0);
+  const latestInputRef = useRef({ path, contents, projectRoot });
+  latestInputRef.current = { path, contents, projectRoot };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (plan.pendingPaths.length === 0) {
+      generationRef.current += 1;
+      return;
+    }
+
+    const generation = ++generationRef.current;
+    const capturedPath = path;
+    const capturedContents = contents;
+    const capturedProjectRoot = projectRoot;
+    let cancelled = false;
+
+    void resolveHtmlPreviewImages(plan, capturedProjectRoot).then((html) => {
+      if (cancelled || !mountedRef.current) return;
+      if (generationRef.current !== generation) return;
+      if (
+        latestInputRef.current.path !== capturedPath ||
+        latestInputRef.current.contents !== capturedContents ||
+        latestInputRef.current.projectRoot !== capturedProjectRoot
+      ) {
+        return;
+      }
+      setResolved({
+        path: capturedPath,
+        contents: capturedContents,
+        projectRoot: capturedProjectRoot,
+        html,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      generationRef.current += 1;
+    };
+  }, [plan, path, contents, projectRoot]);
+
+  const resolvedMatchesCurrent =
+    resolved !== null &&
+    resolved.path === path &&
+    resolved.contents === contents &&
+    resolved.projectRoot === projectRoot;
+
+  const srcDoc =
+    plan.pendingPaths.length === 0
+      ? plan.html
+      : resolvedMatchesCurrent
+        ? resolved.html
+        : undefined;
+
   return (
     <iframe
       className="html-file-preview"
       sandbox=""
-      srcDoc={contents}
+      srcDoc={srcDoc}
       title={`${fileName(path)} HTML preview`}
     />
   );

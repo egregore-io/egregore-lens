@@ -112,6 +112,18 @@ export function ExplorerSurface({
           : null,
       treeRoot: explorer.tree?.path,
     });
+  const activeProjectRoot = explorer.activeFile
+    ? projectRootForPath(explorer.activeFile.path)
+    : null;
+
+  useEffect(() => {
+    const activeFilePath = explorer.activeFile?.path;
+    if (!activeFilePath || !activeProjectRoot) return;
+    if (!shouldRegisterArtifactRoot(activeFilePath)) return;
+    void registerArtifactRoot("project", activeProjectRoot).catch(() => {
+      // Non-Electron hosts do not expose the artifact server bridge.
+    });
+  }, [activeProjectRoot, explorer.activeFile?.path]);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,6 +166,7 @@ export function ExplorerSurface({
       >
         <FileViewer
           file={explorer.activeFile}
+          projectRoot={activeProjectRoot}
           openPaths={openPaths}
           activePath={explorer.activePath}
           loading={explorer.fileLoading || versions.previewLoading}
@@ -281,14 +294,18 @@ async function openFileWithProjectRoot({
   projectRoot: string | null;
 }) {
   if (projectRoot && shouldRegisterArtifactRoot(path)) {
-    await registerArtifactRoot("project", projectRoot);
+    try {
+      await registerArtifactRoot("project", projectRoot);
+    } catch {
+      // Non-Electron hosts do not expose the artifact server bridge.
+    }
   }
   await openFile();
 }
 
 function shouldRegisterArtifactRoot(path: string): boolean {
   const route = contentTypeFor(path);
-  return typeof route !== "string" && route.fileType === "pdf";
+  return typeof route !== "string" && (route.fileType === "pdf" || route.fileType === "html");
 }
 
 function projectArtifactRootFor(

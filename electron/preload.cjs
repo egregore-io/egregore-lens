@@ -54,8 +54,8 @@ contextBridge.exposeInMainWorld("lensElectron", {
   registerArtifactRoot(scope, rootPath) {
     return ipcRenderer.invoke("lens:artifact-server-register-root", scope, rootPath);
   },
-  artifactUrlForPath(scope, filePath) {
-    return ipcRenderer.invoke("lens:artifact-server-url-for-path", scope, filePath);
+  artifactUrlForPath(scope, filePath, rootPath) {
+    return ipcRenderer.invoke("lens:artifact-server-url-for-path", scope, filePath, rootPath);
   },
   listArtifactRoots(scope) {
     return ipcRenderer.invoke("lens:artifact-server-list-roots", scope);

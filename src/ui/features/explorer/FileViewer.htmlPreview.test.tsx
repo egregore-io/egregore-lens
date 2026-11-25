@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { FileViewer } from "./FileViewer";
+
+const { artifactUrlForPath } = vi.hoisted(() => ({
+  artifactUrlForPath: vi.fn(),
+}));
+
+vi.mock("@/runtime/transports/electronArtifactServer", () => ({
+  artifactUrlForPath,
+}));
+
+const baseProps = {
+  openPaths: [],
+  loading: false,
+  error: null,
+  treeOpen: false,
+  onToggleTree: vi.fn(),
+  onSelectFile: vi.fn(),
+  onCloseFile: vi.fn(),
+};
+
+function makeHtmlFile(path: string, contents: string) {
+  return {
+    path,
+    contents,
+    lines: contents.split("\n").length,
+    tokens: 10,
+    size_bytes: contents.length,
+    truncated: false,
+    binary: false,
+  };
+}
+
+describe("FileViewer HTML preview relative images", () => {
+  beforeEach(() => {
+    artifactUrlForPath.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("keeps sandbox empty and rewrites local relative images via artifactUrlForPath confined to projectRoot", async () => {
+    artifactUrlForPath.mockImplementation(async (_scope: string, filePath: string, root?: string) => {
+      return `http://127.0.0.1:17632/files/${encodeURIComponent(filePath)}?root=${encodeURIComponent(root ?? "")}`;
+    });
+
+    render(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/docs/demo.html", '<img src="./logo.png" alt="Logo">')}
+        activePath="/repo/docs/demo.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    await waitFor(() => {
+      const iframe = screen.getByTitle("demo.html HTML preview") as HTMLIFrameElement;
+      expect(iframe.getAttribute("srcdoc")).toContain(encodeURIComponent("/repo/docs/logo.png"));
+    });
+
+    const iframe = screen.getByTitle("demo.html HTML preview") as HTMLIFrameElement;
+    expect(iframe.getAttribute("sandbox")).toBe("");
+    expect(artifactUrlForPath).toHaveBeenCalledWith("project", "/repo/docs/logo.png", "/repo");
+  });
+
+  it("renders synchronously with zero flicker when HTML has no local/unsafe image references", () => {
+    const html = '<h1>Plain</h1><img src="https://example.com/a.png">';
+    render(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/plain.html", html)}
+        activePath="/repo/plain.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    const iframe = screen.getByTitle("plain.html HTML preview") as HTMLIFrameElement;
+    expect(iframe.getAttribute("sandbox")).toBe("");
+    expect(iframe.getAttribute("srcdoc")).toBe(html);
+    expect(artifactUrlForPath).not.toHaveBeenCalled();
+  });
+
+  it("never shows previous file's HTML while switching to a new file and drops stale async resolutions", async () => {
+    let resolveFirst!: (url: string) => void;
+    let resolveSecond!: (url: string) => void;
+
+    artifactUrlForPath.mockImplementation((_scope: string, filePath: string) => {
+      if (filePath === "/repo/a.png") {
+        return new Promise<string>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      if (filePath === "/repo/b.png") {
+        return new Promise<string>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.reject(new Error("unexpected"));
+    });
+
+    const { rerender } = render(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/first.html", '<h1>First</h1><img src="a.png">')}
+        activePath="/repo/first.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    // Switch rapidly to second.html before first.html resolves.
+    rerender(
+      <FileViewer
+        {...baseProps}
+        file={makeHtmlFile("/repo/second.html", '<h1>Second</h1><img src="b.png">')}
+        activePath="/repo/second.html"
+        projectRoot="/repo"
+      />,
+    );
+
+    // While second.html is pending, previous file's HTML must NOT be shown.
+    const iframeBefore = screen.getByTitle("second.html HTML preview") as HTMLIFrameElement;
+    expect(iframeBefore.getAttribute("srcdoc") ?? "").not.toContain("First");
+
+    // Resolve stale first.html AFTER switching — must NOT overwrite second.html.
+    await act(async () => {
+      resolveFirst("http://127.0.0.1:17632/files/%2Frepo%2Fa.png?root=%2Frepo");
+      await Promise.resolve();
+    });
+
+    const iframeAfterStale = screen.getByTitle("second.html HTML preview") as HTMLIFrameElement;
+    expect(iframeAfterStale.getAttribute("srcdoc") ?? "").not.toContain("First");
+
+    // Now resolve second.html — should publish second.html.
+    await act(async () => {
+      resolveSecond("http://127.0.0.1:17632/files/%2Frepo%2Fb.png?root=%2Frepo");
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const iframeFinal = screen.getByTitle("second.html HTML preview") as HTMLIFrameElement;
+      expect(iframeFinal.getAttribute("srcdoc")).toContain("Second");
+      expect(iframeFinal.getAttribute("srcdoc")).toContain(encodeURIComponent("/repo/b.png"));
+    });
+  });
+});

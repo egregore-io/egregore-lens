@@ -46,6 +46,7 @@ declare global {
       artifactUrlForPath?(
         scope: "lens" | "project",
         filePath: string,
+        rootPath?: string,
       ): Promise<string>;
       listArtifactRoots?(
         scope: "lens" | "project",

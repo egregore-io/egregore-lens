@@ -7,8 +7,9 @@ import {
   type TransactionSpec,
 } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { history } from "@codemirror/commands";
+import { history, isolateHistory } from "@codemirror/commands";
 import { surfaceUserActionError } from "@/stores/userActions";
+import { executeEditorCommand } from "./commands";
 import { compartments } from "./compartments";
 import {
   createCallbackFence,
@@ -17,7 +18,17 @@ import {
   type ReportCallbackError,
 } from "./fence";
 import { languageSupport } from "./language";
+import {
+  marksStateField,
+  setMarksLayerEffect,
+  validateAndBuildMarksLayer,
+} from "./marks";
 import { registerPagehideFlush } from "./pagehide";
+import {
+  createTrackedRangeManager,
+  fromFileRange as docFromFileRange,
+  toFileRange as docToFileRange,
+} from "./ranges";
 import {
   MIXED_LINE_ENDINGS_REASON,
   createMixedSource,
@@ -31,6 +42,7 @@ import {
 import {
   EDITOR_LIMITS,
   type AcknowledgeSavedResult,
+  type C39FileRange,
   type DisposeResult,
   type DocumentPhase,
   type EditorChangeNotice,
@@ -40,10 +52,16 @@ import {
   type EditorDocumentInput,
   type EditorDocumentSelection,
   type EditorDocumentState,
+  type EditorMark,
   type EditorRange,
   type EditorTextCommand,
   type FlushResult,
   type LineBreakKind,
+  type ReplaceRangeRequest,
+  type ReplaceRangeResult,
+  type RunCommandResult,
+  type SetMarksResult,
+  type TrackRangeResult,
 } from "./types";
 
 export { externalChange };
@@ -87,6 +105,7 @@ export type DocumentInternals = Readonly<{
   isViewCurrent(viewGeneration: number): boolean;
   setTextCommands(viewGeneration: number, commands: readonly EditorTextCommand[]): void;
   getTextCommands(): readonly EditorTextCommand[];
+  setSearchEnabled(viewGeneration: number, enabled: boolean): void;
   detach(view: EditorView): void;
   onViewUpdate(update: ViewUpdate): void;
   dispatch(spec: TransactionSpec): void;
@@ -373,6 +392,7 @@ export function createEditorDocument(
     extensions: [
       versionField,
       history(),
+      marksStateField,
       lineSeparatorExtension(kind, (reason) => reportOnce(`sep:${reason}`, reason)),
       selectionGenerationField,
       EditorState.transactionFilter.of((tr) =>
@@ -384,10 +404,12 @@ export function createEditorDocument(
     ],
   });
 
+  const language = input.language ?? "plain";
   let view: EditorView | null = null;
   const viewFence = createFence();
   let scrollAnchor: StateEffect<unknown> | null = null;
   let activeTextCommands: readonly EditorTextCommand[] = [];
+  let searchEnabledFlag = true;
 
   let deliveredVersion = 0;
   let inFlightVersion = -1;
@@ -539,6 +561,11 @@ export function createEditorDocument(
   function onTransactions(transactions: readonly Transaction[], next: EditorState): void {
     if (!alive()) return;
     const changed = transactions.some((tr) => tr.docChanged);
+    for (const tr of transactions) {
+      if (tr.docChanged) {
+        trackedRanges.mapChanges(tr.changes);
+      }
+    }
     for (const listener of [...txListeners]) {
       safe(() => listener({ transactions, state: next }));
     }
@@ -660,6 +687,7 @@ export function createEditorDocument(
       phase = "disposed";
       viewFence.dispose();
       activeTextCommands = [];
+      trackedRanges.disposeAll();
       for (const listener of [...disposeListeners]) {
         safe(listener);
       }
@@ -671,6 +699,57 @@ export function createEditorDocument(
     }
     return finalRecord!.result;
   }
+
+  function readSlice(range: EditorRange): string {
+    if (finalized) {
+      const finalDoc = finalRecord!.doc;
+      if (finalDoc.kind === "mixed") {
+        validateRange(finalDoc.doc.length, range);
+        return finalDoc.source.slice(finalDoc.doc, range);
+      }
+      validateRange(finalDoc.state.doc.length, range);
+      return serializeRange(finalDoc.state, range);
+    }
+    const st = current();
+    validateRange(st.doc.length, range);
+    if (mixedSource) {
+      return mixedSource.slice(st.doc, range);
+    }
+    return serializeRange(st, range);
+  }
+
+  const trackedRanges = createTrackedRangeManager({
+    documentId: id,
+    isAlive: alive,
+    isDisposingOrDisposed: () => finalized || phase === "disposing" || phase === "disposed",
+    isReadOnly: () => readOnly || mixedLineEndings,
+    currentState: current,
+    version,
+    savedInfo: () => ({ version: savedVersion, revision: savedRevision }),
+    slice: readSlice,
+    dispatchReplace: ({ from, to, insert, selection }) => {
+      const beforeDoc = current().doc;
+      const insertedEnd = from + insert.length - (insert.split("\r\n").length - 1);
+      const spec: TransactionSpec = {
+        changes: { from, to, insert },
+        annotations: isolateHistory.of("full"),
+        userEvent: "input.replace.plugin",
+      };
+      if (selection === "inserted") {
+        spec.selection = { anchor: from, head: insertedEnd };
+      } else if (selection === "after") {
+        spec.selection = { anchor: insertedEnd, head: insertedEnd };
+      }
+      void beforeDoc;
+      dispatch(spec);
+      const nextSt = current();
+      const mappedTo = Math.min(nextSt.doc.length, insertedEnd);
+      return {
+        version: version(),
+        range: Object.freeze({ from, to: mappedTo }),
+      };
+    },
+  });
 
   const handle: EditorDocumentHandle = {
     get id(): EditorDocumentId {
@@ -716,7 +795,6 @@ export function createEditorDocument(
       if (savedVersion !== null && ack.version < savedVersion) return "older";
       savedVersion = ack.version;
       savedRevision = ack.revision;
-      void savedRevision;
       const dirty = isDirty();
       if (dirty !== lastDirty) {
         lastDirty = dirty;
@@ -730,22 +808,73 @@ export function createEditorDocument(
       return outwardText();
     },
 
-    slice(range: EditorRange): string {
-      if (finalized) {
-        const finalDoc = finalRecord!.doc;
-        if (finalDoc.kind === "mixed") {
-          validateRange(finalDoc.doc.length, range);
-          return finalDoc.source.slice(finalDoc.doc, range);
-        }
-        validateRange(finalDoc.state.doc.length, range);
-        return serializeRange(finalDoc.state, range);
+    slice: readSlice,
+
+    toFileRange(range: EditorRange): C39FileRange {
+      const docNow = finalized
+        ? finalRecord!.doc.kind === "mixed"
+          ? finalRecord!.doc.doc
+          : finalRecord!.doc.state.doc
+        : current().doc;
+      return docToFileRange(docNow, range);
+    },
+
+    fromFileRange(fileRange: C39FileRange): EditorRange | null {
+      const docNow = finalized
+        ? finalRecord!.doc.kind === "mixed"
+          ? finalRecord!.doc.doc
+          : finalRecord!.doc.state.doc
+        : current().doc;
+      return docFromFileRange(docNow, fileRange);
+    },
+
+    trackRange(range: EditorRange): TrackRangeResult {
+      return trackedRanges.track(range);
+    },
+
+    replaceRange(request: ReplaceRangeRequest): ReplaceRangeResult {
+      return trackedRanges.replaceRange(request);
+    },
+
+    setMarks(
+      layer: string,
+      marks: readonly EditorMark[],
+      options?: Readonly<{ version?: number }>,
+    ): SetMarksResult {
+      if (!alive()) return Object.freeze({ status: "disposed" });
+      if (options?.version !== undefined && options.version !== version()) {
+        return Object.freeze({ status: "stale" });
       }
       const st = current();
-      validateRange(st.doc.length, range);
-      if (mixedSource) {
-        return mixedSource.slice(st.doc, range);
+      const existingLayers = st.field(marksStateField).layers;
+      const validated = validateAndBuildMarksLayer(layer, marks, st.doc, existingLayers);
+      if (validated.status === "refused") {
+        return validated;
       }
-      return serializeRange(st, range);
+      dispatch({
+        effects: setMarksLayerEffect.of({ layer, marks: validated.stored }),
+      });
+      return Object.freeze({
+        status: "applied",
+        applied: validated.applied,
+        dropped: validated.dropped,
+      });
+    },
+
+    runCommand(commandId: string): RunCommandResult {
+      return executeEditorCommand(
+        {
+          isAlive: alive,
+          isReadOnly: () => readOnly || mixedLineEndings,
+          language,
+          currentState: current,
+          currentView: () => view,
+          searchEnabled: () => searchEnabledFlag,
+          getTextCommands: () => activeTextCommands,
+          dispatch,
+        },
+        commandId,
+      );
     },
 
     selection(): EditorDocumentSelection | null {
@@ -826,6 +955,11 @@ export function createEditorDocument(
     },
 
     getTextCommands: () => activeTextCommands,
+
+    setSearchEnabled(generation: number, enabled: boolean) {
+      if (!isViewCurrent(generation)) return;
+      searchEnabledFlag = enabled;
+    },
 
     detach(targetView: EditorView) {
       if (view !== targetView) return;

@@ -87,6 +87,21 @@ export type EditorDocumentSelection = Readonly<{
   ranges: readonly EditorRange[];
 }>;
 
+export type TrackRangeResult =
+  | Readonly<{ status: "ok"; range: TrackedRange }>
+  | Readonly<{ status: "limit" | "invalid" | "disposed" }>;
+
+export type SetMarksResult =
+  | Readonly<{ status: "applied"; applied: number; dropped: number }>
+  | Readonly<{ status: "stale" | "disposed" }>
+  | Readonly<{ status: "refused"; reason: "invalid-layer" | "layer-limit" }>;
+
+export type RunCommandResult = "ran" | "not-applicable" | "unknown" | "disposed";
+
+export type C39AnchorResult =
+  | Readonly<{ status: "ok"; anchor: FrozenAnchor }>
+  | Readonly<{ status: "refused"; reason: "empty-quote" | "too-long" }>;
+
 export interface EditorDocumentHandle {
   readonly id: EditorDocumentId;
   state(): EditorDocumentState;
@@ -94,6 +109,16 @@ export interface EditorDocumentHandle {
   acknowledgeSaved(ack: Readonly<{ version: number; revision: string }>): AcknowledgeSavedResult;
   text(): string;
   slice(range: EditorRange): string;
+  toFileRange(range: EditorRange): C39FileRange;
+  fromFileRange(fileRange: C39FileRange): EditorRange | null;
+  trackRange(range: EditorRange): TrackRangeResult;
+  replaceRange(request: ReplaceRangeRequest): ReplaceRangeResult;
+  setMarks(
+    layer: string,
+    marks: readonly EditorMark[],
+    options?: Readonly<{ version?: number }>,
+  ): SetMarksResult;
+  runCommand(id: string): RunCommandResult;
   selection(): EditorDocumentSelection | null;
   reveal(range: EditorRange, options?: Readonly<{ select?: boolean }>): boolean;
   focus(): boolean;

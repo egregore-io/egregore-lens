@@ -99,15 +99,28 @@ describe("a channel kept by Lens (T-200)", () => {
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
     render(<Conversation params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
-    await screen.findByText("first message");
+    // The row's Markdown renders lazily (a Suspense fallback first): wait for
+    // its settled paragraph before taking the row and its content node.
+    const settled = (text: string) => waitFor(() => {
+      const node = screen.getByText(text);
+      expect(node.tagName).toBe("P");
+      return node;
+    });
+    const firstContent = await settled("first message");
     await settle();
-    const first = screen.getByText("first message");
+    expect(screen.getByText("first message")).toBe(firstContent);
+    const firstRow = firstContent.closest(".lens-copilot__turn");
+    expect(firstRow).not.toBeNull();
     const readsAtOpen = calls.sync.length;
     upstream[A] = [...upstream[A]!, msg("m_2", 2000, "second message")];
     await push(ui);
-    await screen.findByText("second message");
-    // The row already shown is the same element: appended, not redrawn.
-    expect(screen.getByText("first message")).toBe(first);
+    await settled("second message");
+    // The row already shown is the same element, holding the same settled
+    // content node: the message was appended, the row not remounted.
+    const contentAfter = screen.getByText("first message");
+    expect(contentAfter.closest(".lens-copilot__turn")).toBe(firstRow);
+    expect(contentAfter).toBe(firstContent);
+    expect(firstRow!.isConnected).toBe(true);
     // Only what is newer than the newest held message was asked for.
     expect(calls.sync.length).toBe(readsAtOpen + 1);
     expect(calls.sync.at(-1)).toMatchObject({ anchor: { messageId: "m_1", when: 1000 } });

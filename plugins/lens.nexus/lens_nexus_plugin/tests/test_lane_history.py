@@ -264,3 +264,23 @@ def test_complete_tail_repairs_an_old_insertion_order_without_resending_bodies(t
     rows, update = lanes.keep_live(store, LANE, actual, "old-token", current)
     assert not rows and update["tailOrder"] == ["a", "b", "c"]
     assert store.live_snapshot(LANE)[1] == actual
+
+
+@pytest.mark.parametrize("disjoint,replay,expected", [("A", "ABC", "ABCD"), ("XA", "ABC", "XABCD")])
+def test_partial_observer_replay_joins_disjoint_runs_after_restart(tmp_path, disjoint, replay, expected):
+    current = lambda: True
+    token = None
+    for window in ("BCD", disjoint, replay):
+        # Close/reopen between each read; prior witnessed relations must survive.
+        store = lanes.LaneHistoryStore(tmp_path)
+        rows = [{"id": key, "occurrenceId": key, "role": "agent", "when": 1, "text": key} for key in window]
+        previous = token
+        delta, metadata = lanes.keep_live(store, LANE, rows, token, current)
+        token = metadata["tailRevision"]
+    assert [r["id"] for r in store.live_snapshot(LANE)[1]] == list(expected)
+    assert delta == [] and metadata["tailOrder"] == list(expected)
+    # Another client can still hold the pre-correction token. A repeated
+    # observation must send its source order to that reader as well.
+    _, replayed = lanes.keep_live(store, LANE, rows, previous, current)
+    assert replayed["tailOrder"] == list(expected)
+    assert lanes.keep_live(store, LANE, rows, token, current)[1]["tailUnchanged"]

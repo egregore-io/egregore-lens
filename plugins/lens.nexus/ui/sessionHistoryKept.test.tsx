@@ -313,3 +313,84 @@ it("places sparse replayed observations around the cached occurrence anchors and
   await restarted.restoreKeptSession(target, authority);
   expect(restarted.sessionConversationRows(target, "me", authority).map(row => row.body)).toEqual(replay.map(row => row.text));
 });
+
+const cachedBy = (name: string, id = name) => ({
+  viewer: { ...verifiedViewer, localOperatorName: name }, events: [], liveEvents: [live(id, id + " preview")],
+});
+
+it("replaces every former viewer's cold pane before a later cache proof paints a different viewer", async () => {
+  const remote = deferred<typeof status>();
+  const { ui } = setup((verb, args) => {
+    if (verb === "status") return remote.promise;
+    if (verb === "session_transcript_cached") return cachedBy(args.sessionId === authority.sessionId ? "first" : "next");
+  });
+  const Conversation = makeConversation(ui);
+  render(<Conversation params={params} active updateParams={() => {}} />);
+  expect(await screen.findByText("first preview")).toBeTruthy();
+  render(<Conversation params={{ ...params, target: "second", agentId: "a_2", sessionId: "s_2" }} active updateParams={() => {}} />);
+  expect(await screen.findByText("next preview")).toBeTruthy();
+  expect(screen.queryByText("first preview")).toBeNull();
+});
+
+it("restores the confirmed viewer's local copy while first-status history and the old cold read are delayed", async () => {
+  const initial = deferred<typeof status>();
+  const old = deferred<unknown>();
+  const remote = deferred<unknown>();
+  let reads = 0;
+  const { ui } = setup(verb => {
+    if (verb === "status") return initial.promise;
+    if (verb === "session_transcript_cached") return ++reads === 1 ? old.promise : cachedBy("next");
+    if (verb === "session_transcript" || verb === "observe_tail") return remote.promise;
+  });
+  const Conversation = makeConversation(ui);
+  render(<Conversation params={params} active updateParams={() => {}} />);
+  await waitFor(() => expect(reads).toBe(1));
+  await act(async () => initial.resolve({ ...status, localOperatorName: "next" }));
+  await waitFor(() => expect(ui.store.getSnapshot().status?.localOperatorName).toBe("next"));
+  await act(async () => old.resolve(cachedBy("former")));
+  expect(await screen.findByText("next preview")).toBeTruthy();
+  expect(screen.queryByText("former preview")).toBeNull();
+  expect(reads).toBe(2);
+});
+
+it("an older delayed read and a later reply for that retired viewer cannot replace a newer cold pane", async () => {
+  const former = deferred<unknown>();
+  const next = { ...authority, sessionId: "s_next" };
+  const later = { ...authority, sessionId: "s_later" };
+  const { ui } = setup((verb, args) => {
+    if (verb === "session_transcript_cached") {
+      if (args.sessionId === authority.sessionId) return former.promise;
+      if (args.sessionId === next.sessionId) return cachedBy("next");
+      return cachedBy("former");
+    }
+  });
+  const older = ui.restoreKeptSession(target, authority);
+  await ui.restoreKeptSession(target, next);
+  former.resolve(cachedBy("former"));
+  await older;
+  await ui.restoreKeptSession(target, later);
+  expect(ui.sessionConversationRows(target, "", authority)).toEqual([]);
+  expect(ui.sessionConversationRows(target, "", later)).toEqual([]);
+  expect(ui.sessionConversationRows(target, "", next).map(row => row.body)).toEqual(["next preview"]);
+  // A fresh status can authorize this viewer again.
+  await ui.store.refresh();
+  await ui.restoreKeptSession(target, authority);
+  expect(ui.sessionConversationRows(target, "", authority).map(row => row.body)).toEqual(["former preview"]);
+  expect(ui.sessionConversationRows(target, "", next)).toEqual([]);
+});
+
+it("retries a mismatched pre-status response just once under the confirmed viewer", async () => {
+  const former = deferred<unknown>();
+  let reads = 0;
+  const { ui } = setup(verb => {
+    if (verb === "status") return { ...status, localOperatorName: "next" };
+    if (verb === "session_transcript_cached") return ++reads === 1 ? former.promise : cachedBy("former");
+  });
+  const old = ui.restoreKeptSession(target, authority);
+  await ui.store.refresh();
+  former.resolve(cachedBy("former"));
+  await old;
+  await Promise.all([ui.restoreKeptSession(target, authority), ui.restoreKeptSession(target, authority)]);
+  expect(reads).toBe(2);
+  expect(ui.sessionConversationRows(target, "", authority)).toEqual([]);
+});

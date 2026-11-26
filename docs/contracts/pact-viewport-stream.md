@@ -29,7 +29,9 @@ one durable agent and one exact runtime session. After establishing that scope,
 Lens can draw prior conversation rows while Gateway history and live observation
 are pending. The cache reply identifies the verified viewer. If the first
 status names a different viewer, Lens retires that preview immediately, even
-when the new roster is still pending. Explicit credentials and unproved
+when the new roster is still pending. Cold panes share one provisional viewer.
+A confirmed viewer gets a fresh scoped lookup if a pending reply belonged
+to a previous viewer. Explicit credentials and unproved
 viewers use the uncached path.
 Queue state, current activity, command authority and live connection status
 always come from the current runtime. A fresh process first asks the Gateway
@@ -38,7 +40,9 @@ user, assistant and tool rows. Shared input or tool identities identify overlap
 with live rows. Ambiguous records remain inspectable and a visible divider
 marks a gap. When the observer replays an earlier row, shared occurrence IDs
 place it relative to rows already displayed. Older partial updates cannot
-replace a later version of the same occurrence in the viewport or on disk.
+replace a later version of the same occurrence in the viewport or on disk. A
+later overlapping window can correct the relative position of formerly
+disjoint runs using only their occurrence IDs.
 
 Gateway recording cursors pin a snapshot. To discover appends Lens reads the
 latest single record, compares its identity with the saved tail and, if needed,

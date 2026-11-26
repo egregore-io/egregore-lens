@@ -248,7 +248,7 @@ export function makeConversation(
       if (!waitingForRoster || !explicitSessionAuthority) return;
       void ui.restoreKeptSession(target, explicitSessionAuthority);
       void ui.store.refresh();
-    }, [explicitSessionAuthority, target, ui, waitingForRoster]);
+    }, [explicitSessionAuthority, snapshot.sourceEpoch, target, ui, waitingForRoster]);
     const sessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {

@@ -50,7 +50,7 @@ export const markdownFollowup = [
   "",
 ].join("\n");
 
-export async function expectDiscussionMarkdown(root: HTMLElement) {
+export async function expectDiscussionMarkdown(root: HTMLElement, expectTicketOpen?: (alias: string) => void) {
   const panel = within(root);
   const table = await panel.findByRole("table", {}, { timeout: 3000 });
   expect(within(table).getAllByRole("columnheader")).toHaveLength(6);
@@ -100,7 +100,10 @@ export async function expectDiscussionMarkdown(root: HTMLElement) {
     for (const alias of ["T-2", "T-3"]) {
       const chip = panel.getByRole("button", { name: alias });
       fireEvent.click(chip);
-      await waitFor(() => expect(open).toHaveBeenCalledWith({ kind: "ticket", alias }));
+      await waitFor(() => {
+        if (expectTicketOpen) expectTicketOpen(alias);
+        else expect(open).toHaveBeenCalledWith({ kind: "ticket", alias });
+      });
     }
   } finally {
     open.mockRestore();

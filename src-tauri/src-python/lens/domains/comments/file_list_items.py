@@ -231,7 +231,7 @@ class ListItemRevisions:
             remaining = iter(new_bodies[b])
             return all(body in remaining for body in old_bodies[a])
 
-        bind(self._lists_outside_insertion(before, after))
+        bind(self._lists_outside_edit(before, after))
         bind(witnesses({"intro"}))
         slots = set(witnesses({"edges"})) | self._separated_lists(before, after)
         # An unchanged divider and an incumbent's complete sequence establish
@@ -295,17 +295,19 @@ class ListItemRevisions:
              and wrapped_owner(a, b))
         return result
 
-    def _lists_outside_insertion(self, before: dict[tuple, list[ListBlock]],
-                                 after: dict[tuple, list[ListBlock]]) -> Iterator[tuple[ListBlock, ListBlock]]:
-        """Map intact parsed lists across one insertion of complete source lines."""
+    def _lists_outside_edit(self, before: dict[tuple, list[ListBlock]],
+                            after: dict[tuple, list[ListBlock]]) -> Iterator[tuple[ListBlock, ListBlock]]:
+        """Map intact parsed lists across one insertion or removal of complete source lines."""
         assert self.old_lines is not None
         old, new = self.old_lines, self.new_lines
-        added = len(new) - len(old)
-        if added <= 0:
+        shift = len(new) - len(old)
+        if not shift:
             return
-        split = next((i for i, line in enumerate(old) if line != new[i]), len(old))
-        if old[split:] != new[split + added:]:
+        shorter, longer = (old, new) if shift > 0 else (new, old)
+        split = next((i for i, line in enumerate(shorter) if line != longer[i]), len(shorter))
+        if shorter[split:] != longer[split + abs(shift):]:
             return
+        old_suffix = split + max(-shift, 0)
         for key, blocks in before.items():
             targets = after.get(key, ())
             # The body key includes the whole parsed list source and scope.
@@ -314,9 +316,12 @@ class ListItemRevisions:
                 continue
             destinations = {(b.start, b.level): b for b in targets}
             for block in blocks:
-                if block.start < split < self.before.lists[block][-1].stop:
+                if block.start >= old_suffix:
+                    start = block.start + shift
+                elif self.before.lists[block][-1].stop <= split:
+                    start = block.start
+                else:
                     continue
-                start = block.start + added if block.start >= split else block.start
                 target = destinations.get((start, block.level))
                 if target is not None:
                     yield block, target

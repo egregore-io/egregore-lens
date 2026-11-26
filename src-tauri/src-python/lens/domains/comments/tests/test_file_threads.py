@@ -663,24 +663,29 @@ def test_one_transferred_sibling_preserves_the_shared_receiving_list(doc, store,
     pytest.param(1, (3, 11, 15), id="between"),
     pytest.param(3, (3, 7, 11), id="append"),
 ])
-def test_inserting_a_different_list_preserves_all_unchanged_singletons(doc, store, insert_at, new_lines):
+def test_inserting_removing_and_reinserting_a_different_list_preserves_unchanged_singletons(doc, store, insert_at, new_lines):
     def plan(blocks):
         return "# Plan\n\n" + "\n\n---\n\n".join(blocks)
 
     lists = ["- Verify"] * 3
-    write(doc, plan(lists), 4_000_000_000)
-    threads = [open_file_thread(file_subject(doc, line, line, "- Verify", "list_item")) for line in (3, 7, 11)]
+    original = plan(lists)
+    original_lines = (3, 7, 11)
+    write(doc, original, 4_000_000_000)
+    threads = [open_file_thread(file_subject(doc, line, line, "- Verify", "list_item")) for line in original_lines]
     assert not observe(doc).changed
     lists.insert(insert_at, "- Publish")
-    write(doc, plan(lists), 5_000_000_000)
-    assert observe(doc).changed
-    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
-    with sqlite3.connect(store["db"]) as conn:
-        for line, thread in zip(new_lines, threads):
-            stored = conn.execute(
-                "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
-                (thread.id,),
-            ).fetchone()
-            anchor = anchors[thread.id]
-            assert stored == (line, line, "placed", None)
-            assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == stored
+    extended = plan(lists)
+    edits = ((extended, new_lines), (original, original_lines), (extended, new_lines))
+    for revision, (text, lines) in enumerate(edits, start=5):
+        write(doc, text, revision * 1_000_000_000)
+        assert observe(doc).changed
+        anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
+        with sqlite3.connect(store["db"]) as conn:
+            for line, thread in zip(lines, threads):
+                stored = conn.execute(
+                    "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
+                    (thread.id,),
+                ).fetchone()
+                anchor = anchors[thread.id]
+                assert stored == (line, line, "placed", None)
+                assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == stored

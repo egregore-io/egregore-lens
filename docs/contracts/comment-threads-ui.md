@@ -1089,3 +1089,18 @@ this window.", "No agent is linked to this project yet."
   `commentFormat.ts`.
 
 In full and card discussions, a recognised agent’s name, avatar and preview actions open the thread project’s Fleet chat. The stored relay author ID must match a single project Fleet target, including across Gateway sources. For a local script that recorded its speaker name as its ID, the stored link label and live Fleet label must both match that name uniquely. In both cases the link must already have existed when the comment was written. Missing, ambiguous or replaced links leave the author display-only. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.
+
+### Ticket and decision reference peeks
+
+A resolved ticket or decision peek reads the subject’s summary for its comment count.
+Opening Discussion reads up to two newest entries per thread through the comments
+port. Multiple threads offer an explicit thread choice and older-thread paging.
+The selected thread’s last two entries show their stored author and time. The
+single reply field appends a local comment to the exact thread. On an open subject
+with no threads, the first Post starts the discussion. Opening a peek or its
+discussion never creates a thread. A closed subject or thread retains readable
+history. Posting requires an open destination. A committed append shows Posted.
+The full discussion owns recipient selection, explicit agent sending and delivery
+receipts. A failed append retains its draft. If the first thread opened before
+the append failed, retry uses that thread. Switching subjects or comment-store
+owners starts a separate visit.

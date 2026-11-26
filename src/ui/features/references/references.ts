@@ -142,10 +142,10 @@ const KIND_ID = /^[a-z][a-z0-9._/-]{0,63}$/i;
  * 2026-11-25: "for now we parse all"): `!T-24` names T-24; the text keeps
  * the prefix (copying a chip gives what was written), the value never has it.
  */
-function aliasKind(id: string, letter: string): ReferenceKind {
-  const exact = new RegExp(`^!?${letter}-[1-9]\\d*$`);
+function aliasKind(id: string, pattern: string): ReferenceKind {
+  const exact = new RegExp(`^!?(?:${pattern})$`);
   // The `!` only when it starts a word (`wow!T-2` is the bare `T-2`).
-  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])${letter}-[1-9]\\d*(?![\\w-])`, "g");
+  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])(?:${pattern})(?![\\w-])`, "g");
   const ref = (text: string): Reference => {
     const alias = text.startsWith("!") ? text.slice(1) : text;
     return { kind: id, text, value: alias, alias };
@@ -168,9 +168,11 @@ function aliasKind(id: string, letter: string): ReferenceKind {
   };
 }
 
-const ticketKind = aliasKind("ticket", "T");
+const ticketKind = aliasKind("ticket", "T-[1-9]\\d*");
+/** Candidate transcript IDs resolve in the owning chat before they become chips. */
+const questionKind = aliasKind("question", "Q-[1-9]\\d*|ask_[A-Za-z0-9_-]{1,60}");
 /** A decision (`D-24`): opens that decision in its project's Decisions tab. */
-const decisionKind = aliasKind("decision", "D");
+const decisionKind = aliasKind("decision", "D-[1-9]\\d*");
 
 // A `~/` path, with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
 const HOME_PATH = /^~\/[^\s`<>"'[\]{}()]+$/;
@@ -254,6 +256,7 @@ const addressKind: ReferenceKind = {
 
 const kinds = new Map<string, ReferenceKind>([
   [ticketKind.id, ticketKind],
+  [questionKind.id, questionKind],
   [decisionKind.id, decisionKind],
   [pathKind.id, pathKind],
   [addressKind.id, addressKind],

@@ -12,7 +12,7 @@ The composer stays available while the user works on an element.
 
 The agent declares interactive or sterile mode. A user override takes
 precedence. Sterile bodies receive no send callback. Elements without an
-outbound action have a disabled mode control. Selecting an answer, changing
+outbound action have a disabled mode control. Selecting an answer in the set editor, changing
 mode, pinning, collapsing and dismissing are local actions.
 
 The ask type accepts one to four questions. Each has a unique ID, a header,
@@ -42,3 +42,20 @@ and carries an `answers` JSON block keyed by question ID. A question comment
 begins with `[lens_ask_user <set_id> · question <question_id>]`. A reply
 tool call names the same IDs. Restoring the transcript reconstructs the
 answers and discussions from those records.
+
+## Question reference peeks
+
+A source card exposes its transcript set ID as a reference. In prose a
+`Q-<number>` or `ask_<id>` reference resolves only when the current chat
+projects one matching set or question. A missing or ambiguous match remains
+plain text. Lens allocates no question aliases. Go to conversation reveals
+the source row in that pane.
+
+An open peek borrows the editable body from the dock or transcript. Both
+placements share drafts, submit locks, transcript resolution and the user's
+mode override. A single-choice question accepts an explicit option click or
+submitted free-text answer. Multi-select and multi-question sets keep the
+set editor and its explicit Send answers action. An accepted answer closes
+answer selection. Follow-up discussion messages carry the same set and
+question IDs through the owning chat. Sterile, expired, dismissed and
+unwritable questions remain read-only.

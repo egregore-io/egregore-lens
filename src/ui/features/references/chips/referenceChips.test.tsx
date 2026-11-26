@@ -268,7 +268,7 @@ describe("injection safety", () => {
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     for (const element of chips()) {
       hover(element);
-      await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      await screen.findByRole(["ticket", "decision"].includes(element.dataset.chip ?? "") ? "dialog" : "tooltip", {}, { timeout: 2000 });
       await waitFor(() => expect(document.querySelector(".lens-peek .lens-peek-loading")).toBeNull());
       leave(element);
       fireEvent.keyDown(document, { key: "Escape" });
@@ -283,7 +283,7 @@ describe("injection safety", () => {
     render(<ReferenceText text="T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     hover(chip("ticket"));
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.querySelector(".lens-peek-desc .lens-task-text strong")?.textContent).toBe("Now:"));
     expect(peek.querySelector(".lens-peek-desc li")?.textContent).toBe("r5 packaged");
     expect(peek.querySelector(".lens-peek-desc b")).toBeNull();
@@ -360,7 +360,7 @@ describe("the peek: lazy, cached, cancelled", () => {
 });
 
 describe("keyboard", () => {
-  it("lets a keyboard user reach the footer and expand without pinning", async () => {
+  it("lets a keyboard user reach the footer and collapse before dismissing", async () => {
     render(<ReferenceText text="T-242" />);
     const trigger = chip("ticket");
     act(() => trigger.focus());
@@ -370,39 +370,50 @@ describe("keyboard", () => {
     expect(document.activeElement).toBe(board);
     await wait(250);
     fireEvent.keyDown(board, { key: "Tab" });
+    const discuss = screen.getByRole("button", { name: /Discussion/i });
+    expect(document.activeElement).toBe(discuss);
+    fireEvent.keyDown(discuss, { key: "Tab" });
     const expand = screen.getByRole("button", { name: "Expand" });
     expect(document.activeElement).toBe(expand);
     fireEvent.click(expand);
     fireEvent.keyDown(expand, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(expand, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
 
-  it("focus and Escape control the peek; expanding it reveals content until hover ends", async () => {
+  it("keeps expanded content through mouse-out and closes after two Escapes", async () => {
     render(<ReferenceText text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     const trigger = chip("ticket");
     act(() => trigger.focus());
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.textContent).toContain("Message to an agy agent refused"));
     expect(peek.textContent).toContain("neon");
     fireEvent.keyDown(trigger, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     act(() => trigger.blur());
     act(() => trigger.focus());
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await screen.findByRole("dialog", {}, { timeout: 2000 });
     const expand = await screen.findByRole("button", { name: "Expand" });
     const footer = expand.closest(".lens-peek-foot")!;
-    expect(footer.textContent).toBe("");
-    expect([...footer.querySelectorAll("button")].map(button => button.title)).toEqual(["Go to board", "Expand"]);
+    const footerButtons = footer.querySelectorAll("button");
+    expect(footerButtons[0].title).toBe("Go to board");
+    expect(footerButtons[1].hasAttribute("data-peek-discuss")).toBe(true);
+    expect(footerButtons[2]).toBe(expand);
     fireEvent.click(expand);
     expect(expand.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("tooltip").querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("true");
+    expect(screen.getByRole("dialog").querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("true");
     leave(trigger);
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await wait(220);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(expand, { key: "Escape" });
+    fireEvent.keyDown(expand, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     hover(trigger);
-    const fresh = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const fresh = await screen.findByRole("dialog", {}, { timeout: 2000 });
     expect(fresh.querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("false");
   });
 });

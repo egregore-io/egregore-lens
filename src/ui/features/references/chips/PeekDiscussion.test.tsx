@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import React from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { CommentEntryView, CommentsChange, CommentsPort, CommentSubjectInput, CommentThreadPageView } from "@/ports/comments/CommentsPort";
+import { PeekDiscussion } from "./PeekDiscussion";
+
+const ports = vi.hoisted(() => ({ current: null as CommentsPort | null }));
+vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => ports.current }));
+vi.mock("./ReferencePeek", async original => ({
+  ...await original<typeof import("./ReferencePeek")>(),
+  usePeekDiscussion: () => {
+    const [discussionOpen, setDiscussionOpen] = React.useState(false);
+    return { discussionOpen, setDiscussionOpen };
+  },
+}));
+
+function entry(id: number, threadId = "t-a"): CommentEntryView {
+  return { id: String(id), threadId, alias: "TH-1#" + id, number: id, author: { kind: "user", label: "You" }, provenance: "local",
+    body: "Line " + id, createdAt: Date.now(), delivery: [] };
+}
+function thread(id: string, n: number, state: "open" | "closed" = "open"): CommentThreadPageView {
+  return { thread: { id, alias: "TH-" + n, title: null, subjectAlias: "T-42", entryCount: 3, createdAt: 0, closedAt: null, state },
+    entries: [entry(1, id), entry(2, id), entry(3, id)], olderEntries: null };
+}
+const subject = { kind: "task", taskId: "real-task", alias: "T-42" } satisfies CommentSubjectInput;
+const decision = { kind: "decision", decisionId: "real-decision", alias: "D-9", projectId: "p-5" } satisfies CommentSubjectInput;
+let pages: CommentThreadPageView[];
+const listeners = new Set<(change: CommentsChange) => void>();
+const api = {
+  subjectKey: (s: CommentSubjectInput) => s.kind === "task" ? s.taskId : s.kind === "decision" ? s.decisionId : s.path,
+  listTaskSummaries: vi.fn(), listDecisionSummaries: vi.fn(), listThreads: vi.fn(), openThread: vi.fn(),
+  appendComment: vi.fn(), listRecipients: vi.fn(), subscribe: (listener: (change: CommentsChange) => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  },
+};
+function peek(s: Extract<CommentSubjectInput, { kind: "task" | "decision" }> = subject) {
+  return render(<PeekDiscussion subject={s} alias={s.kind === "decision" ? "D-9" : "T-42"} renderFooter={btn => <footer>{btn}</footer>} />);
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  pages = [thread("t-a", 1)];
+  api.listThreads.mockImplementation(async () => ({ threads: pages, olderThreads: null, subjectClosed: null }));
+  api.listTaskSummaries.mockImplementation(async () => [{ taskId: "real-task", count: pages.reduce((sum,p) => sum + p.thread.entryCount, 0) }]);
+  api.listDecisionSummaries.mockResolvedValue([]);
+  api.listRecipients.mockResolvedValue([]);
+  ports.current = api as unknown as CommentsPort;
+});
+afterEach(cleanup);
+it("lazily reads the two newest entries and posts once to the displayed thread", async () => {
+  let finish!: (value: CommentEntryView) => void;
+  api.appendComment.mockImplementation(() => new Promise<CommentEntryView>(resolve => { finish = resolve; }));
+  peek();
+  const toggle = await screen.findByRole("button", { name: "Discussion, 3 comments" });
+  expect(api.listThreads).not.toHaveBeenCalled();
+  fireEvent.click(toggle);
+  const input = await screen.findByRole("textbox", { name: "Reply or ask on T-42" });
+  expect(api.listThreads).toHaveBeenCalledWith(subject, expect.objectContaining({entryLimit: 2}));
+  expect(screen.queryByText("Line 1")).toBeNull();
+  expect(screen.getByText("Line 2")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "Check this?" } });
+  const form = input.closest("form")!;
+  fireEvent.submit(form); fireEvent.submit(form);
+  expect(api.appendComment).toHaveBeenCalledTimes(1);
+  expect(api.appendComment).toHaveBeenCalledWith("t-a", "Check this?");
+  const saved = { ...entry(4), body: "Check this?" };
+  pages = [{ ...pages[0], entries: [...pages[0].entries, saved], thread: { ...pages[0].thread, entryCount: 4 } }];
+  await act(async () => { finish(saved); });
+  expect(await screen.findByText("Posted")).toBeTruthy();
+  expect(screen.getByText("Check this?")).toBeTruthy();
+});
+it("queries the exact decision and creates its first thread only on Post", async () => {
+  pages = [];
+  api.openThread.mockImplementation(async () => {
+    pages = [{ ...thread("new", 2), entries: [], thread: { ...thread("new", 2).thread, entryCount: 0 } }];
+    return pages[0].thread;
+  });
+  api.appendComment.mockResolvedValue({ ...entry(1, "new"), body: "My note" });
+  peek(decision);
+  fireEvent.click(await screen.findByRole("button", { name: "Discussion, 0 comments" }));
+  const input = await screen.findByRole("textbox", { name: "Reply or ask on D-9" });
+  expect(api.openThread).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "My note" } });
+  fireEvent.submit(input.closest("form")!);
+  await waitFor(() => expect(api.appendComment).toHaveBeenCalledWith("new", "My note"));
+  expect(api.openThread.mock.calls[0][0]).toEqual(decision);
+});
+it("requires a thread choice for multiple discussions and cannot post on a closed one", async () => {
+  pages = [thread("open", 2), thread("closed", 1, "closed")];
+  peek();
+  fireEvent.click(await screen.findByRole("button", { name: "Discussion, 6 comments" }));
+  const picker = await screen.findByRole("combobox", { name: "Discussion thread" });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.change(picker, { target: { value: "closed" } });
+  expect(screen.getByText("Discussion closed")).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.change(picker, { target: { value: "open" } });
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "Preserve me" } });
+  api.appendComment.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.submit(input.closest("form")!);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect((input as HTMLInputElement).value).toBe("Preserve me");
+  expect(api.appendComment).toHaveBeenCalledWith("open", "Preserve me");
+});
+
+it("keeps a failed first post on the thread that already opened", async () => {
+  pages = [];
+  const first = thread("created", 7);
+  first.entries = [];
+  first.thread.entryCount = 0;
+  api.openThread.mockImplementation(async () => { pages = [first]; return first.thread; });
+  api.appendComment.mockRejectedValueOnce(new Error("temporary failure"));
+  peek();
+  fireEvent.click(await screen.findByRole("button", { name: "Discussion, 0 comments" }));
+  const input = await screen.findByRole("textbox") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "Try again" } });
+  fireEvent.submit(input.closest("form")!);
+  await screen.findByRole("alert");
+  expect(input.value).toBe("Try again");
+  api.appendComment.mockResolvedValueOnce({ ...entry(1, "created"), body: "Try again" });
+  fireEvent.submit(input.closest("form")!);
+  await waitFor(() => expect(api.appendComment).toHaveBeenCalledTimes(2));
+  expect(api.openThread).toHaveBeenCalledTimes(1);
+  expect(api.appendComment.mock.calls[1]).toEqual(["created", "Try again"]);
+});
+
+it("shows closed subjects read-only even when no thread has been started", async () => {
+  pages = [];
+  api.listThreads.mockResolvedValue({ threads: [], olderThreads: null, subjectClosed: "D-9 is decided" });
+  peek(decision);
+  fireEvent.click(await screen.findByRole("button", { name: "Discussion, 0 comments" }));
+  expect(await screen.findByText("D-9 is decided")).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(api.openThread).not.toHaveBeenCalled();
+});
+
+it("does not carry a thread draft across profiles with the same ticket alias", async () => {
+  const rendered = peek();
+  fireEvent.click(await screen.findByRole("button", { name: "Discussion, 3 comments" }));
+  const input = await screen.findByRole("textbox");
+  fireEvent.change(input, { target: { value: "First profile only" } });
+  ports.current = { ...api } as unknown as CommentsPort;
+  rendered.rerender(<PeekDiscussion subject={subject} alias="T-42" renderFooter={toggle => <footer>{toggle}</footer>} />);
+  const next = await screen.findByRole("textbox") as HTMLInputElement;
+  expect(next.value).toBe("");
+  expect(api.appendComment).not.toHaveBeenCalled();
+});
+
+it("keeps a targeted draft readable if its thread disappears during editing", async () => {
+  peek();
+  fireEvent.click(await screen.findByRole("button", { name: "Discussion, 3 comments" }));
+  const field = await screen.findByRole("textbox");
+  fireEvent.change(field, { target: { value: "Only on TH-1" } });
+  await act(async () => {
+    pages = [];
+    listeners.forEach(notify => notify({ threadId: "t-a", subjectKind: "task", subjectKey: "real-task", change: "changed" }));
+  });
+  const kept = screen.getByRole("textbox") as HTMLInputElement;
+  expect(kept.value).toBe("Only on TH-1");
+  expect(kept.readOnly).toBe(true);
+  expect(screen.queryByRole("button", { name: "Post reply" })).toBeNull();
+});

@@ -9,12 +9,13 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
+import { Check } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   type ReferencePeekData,
@@ -32,6 +33,10 @@ import {
 } from "./referenceLoaders";
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
 import { PersonChip } from "./kindChips";
+import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
+import { QuestionPeek } from "./QuestionPeek";
+import { PeekDiscussion } from "./PeekDiscussion";
+import { PeekFoot as Foot } from "./PeekFoot";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
@@ -43,6 +48,7 @@ type CardProps = {
 
 export default function PeekCard(props: CardProps) {
   const { target } = props;
+  if (target.kind === "question") return <QuestionPeek {...props} target={target} />;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
   if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
@@ -51,34 +57,6 @@ export default function PeekCard(props: CardProps) {
 }
 
 // ---- foot ------------------------------------------------------------------
-
-const actionIcons = {
-  "Go to board": Columns3,
-  "Open chat": MessageSquare,
-  "Open channel": Hash,
-  "Go to conversation": ArrowUpRight,
-  Open: SquareArrowOutUpRight,
-};
-
-function Foot({ actions, expanded, onExpand }: Omit<CardProps, "target">) {
-  const label = actions.label ?? "Open";
-  const ActionIcon = actionIcons[label];
-  const ExpandIcon = expanded ? Minimize2 : Maximize2;
-  const expandLabel = expanded ? "Collapse" : "Expand";
-  return (
-    <div className="lens-peek-foot">
-      {actions.open && <button type="button" className="lens-peek-action" aria-label={label} title={label} onClick={actions.open}>
-        <ActionIcon aria-hidden="true" />
-      </button>}
-      {actions.conversation && <button type="button" className="lens-peek-action" aria-label="Go to conversation" title="Go to conversation" onClick={actions.conversation}>
-        <ArrowUpRight aria-hidden="true" />
-      </button>}
-      <button type="button" className="lens-peek-action" aria-label={expandLabel} title={expandLabel} aria-expanded={expanded} onClick={onExpand}>
-        <ExpandIcon aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
 
 /** A thing that cannot be opened: the foot says so and offers nothing (no open, no pin). */
 function UnavailableFoot({ text }: { text: string }) {
@@ -176,7 +154,8 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
           </ProjectReferenceScope>
         ) : <p>No description.</p>}
       </div>
-      <Foot {...props} />
+      <PeekDiscussion key={task.id} subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
+        alias={task.ref || alias} renderFooter={toggle => <Foot {...props} controls={toggle} />} />
     </>
   );
 }
@@ -196,8 +175,10 @@ function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
 function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDecision }) {
   return (
     <>
-      <DecisionRows decision={decision} />
-      <Foot {...props} />
+      <DecisionRows decision={decision} interactive />
+      <PeekDiscussion key={decision.id} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref,
+        projectId: decision.project_id, title: decision.title }}
+        alias={decision.ref} renderFooter={toggle => <Foot {...props} controls={<><DecisionReopen decision={decision} />{toggle}</>} />} />
     </>
   );
 }
@@ -207,14 +188,17 @@ export function DecisionSummary({ decision }: { decision: ActionDecision }) {
   return <div className="lens-refoverlay-summary"><DecisionRows decision={decision} /></div>;
 }
 
-function DecisionRows({ decision }: { decision: ActionDecision }) {
+function DecisionRows({ decision, interactive = false }: { decision: ActionDecision; interactive?: boolean }) {
+  const projectName = useReferenceProjectName(interactive ? decision.project_id : null);
   const { state, answer } = decision;
   const stateLabel =
     state === "decided" ? <span className="lens-peek-state lens-peek-st-done">Decided</span>
       : state === "withdrawn" ? <span className="lens-peek-state lens-peek-st-cancel">Withdrawn</span>
         : <span className="lens-peek-state lens-peek-st-wait">Waiting for you</span>;
   let body: JSX.Element;
-  if (state === "decided" && answer) {
+  if (interactive) {
+    body = <DecisionPeekOptions key={decision.id} decision={decision} />;
+  } else if (state === "decided" && answer) {
     // The local user answered: "you" (as the mock-up draws it); an agent: its name.
     const who = answer.by?.type === "user" ? "you" : answer.by?.label?.trim() ?? "";
     body = (
@@ -263,6 +247,10 @@ function DecisionRows({ decision }: { decision: ActionDecision }) {
             <span className="lens-peek-when">{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
           </div>
           <div className="lens-peek-title">{decision.title}</div>
+          {interactive && (decision.asked_by?.label || projectName) && <div className="lens-peek-meta">
+            {decision.asked_by?.label && <PersonChip name={decision.asked_by.label} projectId={decision.project_id} agent={decision.asked_by.type === "agent"} />}
+            {projectName && <span>{projectName}</span>}
+          </div>}
           {decision.context.trim() ? (
             <div className="lens-peek-text" data-lines="3"><ReferenceText text={decision.context.trim()} /></div>
           ) : null}

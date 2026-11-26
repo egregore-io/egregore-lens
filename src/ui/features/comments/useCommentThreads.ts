@@ -545,7 +545,8 @@ function withEntry(state: CommentThreadState, entry: CommentEntryView): CommentT
   };
 }
 
-export function useCommentThreads(port: CommentsPort | null, subject: CommentSubjectInput) {
+export function useCommentThreads(port: CommentsPort | null, subject: CommentSubjectInput, mode: "panel" | "preview" = "panel") {
+  const entryLimit = mode === "preview" ? 2 : ENTRY_PAGE_SIZE;
   const identity = subjectIdentity(port, subject);
   const storeRef = useRef<CommentPanelState>(initialState(identity, port));
   const [, rerender] = useReducer((count: number) => count + 1, 0);
@@ -642,7 +643,8 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
 
   const loadRecipients = useCallback(
     (controller: Controller, threadIds: readonly string[]) => {
-      if (controller.disposed) return;
+      // A peek can post to the local thread. Only the delivery panel needs its membership.
+      if (controller.disposed || mode === "preview") return;
       const current = controller.port;
       for (const threadId of threadIds) {
         const seq = (controller.recipientsSeq.get(threadId) ?? 0) + 1;
@@ -687,7 +689,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         );
       }
     },
-    [latch, updateThread],
+    [latch, mode, updateThread],
   );
 
   const runRefresh = useCallback(
@@ -718,7 +720,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           try {
             const read = (threadLimit: number, olderThan?: number) =>
               current.listThreads(controller.subject, {
-                entryLimit: ENTRY_PAGE_SIZE, threadLimit, olderThan,
+                entryLimit, threadLimit, olderThan,
               });
             page = await read(Math.max(THREAD_PAGE_SIZE, loaded));
             // A refresh must also reach visible threads beyond the store's
@@ -795,7 +797,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
         controller.inFlight = false;
       }
     },
-    [apply, latch, loadRecipients],
+    [apply, entryLimit, latch, loadRecipients],
   );
 
   useEffect(() => {
@@ -892,7 +894,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
     try {
       const page = await contained(() =>
         current.listThreads(controller.subject, {
-          entryLimit: ENTRY_PAGE_SIZE,
+          entryLimit,
           threadLimit: THREAD_PAGE_SIZE,
           olderThan: cursor,
         }),
@@ -932,7 +934,7 @@ export function useCommentThreads(port: CommentsPort | null, subject: CommentSub
           : notice("Could not load older comment threads.", problem),
       }));
     }
-  }, [apply, latch, loadRecipients]);
+  }, [apply, entryLimit, latch, loadRecipients]);
 
   const loadOlderEntries = useCallback(
     async (threadId: string) => {

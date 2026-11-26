@@ -134,6 +134,20 @@ Answer: `via: "approve"` selects the STORED `recommended_key` and takes no
 (a stored option) or `text`. Answering sends nothing to anyone and writes no
 comment or system entry.
 
+## Decisions in reference peeks
+
+The peek for a `D-<n>` reference reads the canonical decision through
+`projects.ref_lookup`. Selecting an option invokes the existing answer
+command with that decision’s id, displayed revision, `via: "change"` and
+the stored option key. Reopen uses the current decided revision. Both
+operations preserve the usual history and change-event semantics.
+
+Each occurrence of the reference shares the same alias read. The selected
+option and green check come from the recorded answer. After a write or
+revision conflict, every mounted occurrence reads the alias again. A
+failed write shows its error in the peek. A decided record must be reopened
+before another answer can be recorded.
+
 ## Transactional semantics
 
 Answer, reopen and withdraw run in ONE `BEGIN IMMEDIATE` writer transaction

@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { Check, CircleHelp, MessageSquare, SendHorizontal } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { askUserElementType, useAskUserState } from "../../chat/askUser/AskUserElement";
-import { answerText, formatQuestionThreadMessage, MAX_OTHER_CHARS, MAX_REPLY_CHARS, questionValue } from "../../chat/askUser/askUserModel";
-import { setAskUserQuestionDraft, setAskUserThreadDraft, useAskUserDraft } from "../../chat/askUser/askUserDrafts";
+import { answerText, MAX_OTHER_CHARS, MAX_REPLY_CHARS, questionValue } from "../../chat/askUser/askUserModel";
+import { setAskUserQuestionDraft } from "../../chat/askUser/askUserDrafts";
 import { postAskUserAnswers } from "../../chat/askUser/postAskUserAnswers";
+import { useAskUserThreadReply } from "../../chat/askUser/useAskUserThreadReply";
 import { useAskUserPost } from "../../chat/askUser/useAskUserPost";
 import { useInteractiveElements } from "../../chat/interactive/InteractiveElementFrame";
 import { useInteractiveSender } from "../../chat/interactive/useInteractiveSender";
@@ -32,7 +33,7 @@ export function QuestionPeek({ target, ...foot }: Props) {
 
 function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "target"> & { instance: AskInstance; questionId?: string }) {
   const { agentName, set, threads } = instance.payload;
-  const { key, phase, answers, drafts } = useAskUserState(instance);
+  const { key, phase, expired, answers, drafts } = useAskUserState(instance);
   const context = useInteractiveElements()!;
   const [visit] = useState(() => Symbol());
   const { borrow } = context;
@@ -40,12 +41,11 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
 
   const prefs = useBoundedLocalRecord(interactiveElementPreferences, interactiveElementKey(instance.ownerKey, instance.id));
   const sterile = (prefs?.mode ?? instance.mode ?? set.mode) === "sterile";
-  const sender = !sterile && !prefs?.dismissed && (phase === "pending" || phase === "accept") &&
+  const sender = !expired && !sterile && !prefs?.dismissed && (phase === "pending" || phase === "accept") &&
     context.borrowed?.visit === visit ? instance.host.sendPrompt : undefined;
   const sendAnswerPrompt = useInteractiveSender(phase === "pending" ? sender : undefined);
   const sendDiscussion = useInteractiveSender(sender);
   const { discussionOpen, setDiscussionOpen } = usePeekDiscussion();
-  const record = useAskUserDraft(key);
   const { sending, failed, post } = useAskUserPost(key);
   const input = useRef<HTMLInputElement>(null);
   const [sent, setSent] = useState(false);
@@ -61,7 +61,8 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
   const pending = phase === "pending";
   const freeAnswer = pending && !complex;
   const draft = drafts[question.id]!;
-  const text = freeAnswer ? draft.other ?? "" : questionValue(record.threads, question.id) ?? "";
+  const reply = useAskUserThreadReply(key, set, question, sender ? sendDiscussion : undefined);
+  const text = freeAnswer ? draft.other ?? "" : reply.text;
   const stateLabel = pending ? "Open" : phase === "accept" ? "Answered" : phase === "decline" ? "Dismissed" : "Expired";
   const Icon = phase === "accept" ? Check : CircleHelp;
 
@@ -75,13 +76,9 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!sender || !text.trim() || sending) return;
-    if (freeAnswer) { sendAnswer(text); return; }
-    void post(async () => {
-      await sendDiscussion(formatQuestionThreadMessage(set, question, text));
-      setAskUserThreadDraft(key, question.id, "");
-      setSent(true);
-    });
+    if (sending) return;
+    if (freeAnswer) sendAnswer(text);
+    else reply.submit(() => setSent(true));
   }
   const discussionLabel = "Discussion about " + question.header;
   return <>
@@ -103,7 +100,7 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
       return value === undefined ? null : <p key={q.id}>{complex && <b>{q.header} · </b>}{answerText(value)}</p>;
     })}</div> : null}
     {sent && <span role="status" className="lens-question-sent"><Check aria-hidden="true" />Sent</span>}
-    {failed && <p role="alert" className="lens-peek-note">Could not send. Try again.</p>}
+    {(failed || (!freeAnswer && reply.failed)) && <p role="alert" className="lens-peek-note">Could not send. Try again.</p>}
     {discussionOpen && <div className="lens-question-disc" role="region" aria-label={discussionLabel}>
       {set.questions.length > 1 && <select aria-label="Question discussion" value={question.id} onChange={e => setActiveId(e.target.value)}>
         {set.questions.map(q => <option key={q.id} value={q.id}>{q.header}</option>)}
@@ -116,10 +113,10 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
           placeholder={freeAnswer ? "Answer" : "Reply or ask"} disabled={sending} maxLength={freeAnswer ? MAX_OTHER_CHARS : MAX_REPLY_CHARS} value={text}
           onChange={event => {
             if (freeAnswer) setAskUserQuestionDraft(key, question.id, {...draft, other:event.target.value,skipped:false});
-            else setAskUserThreadDraft(key, question.id, event.target.value);
+            else reply.setText(event.target.value);
             setSent(false);
           }} />
-        <button type="submit" aria-label="Send" disabled={!text.trim() || sending}><SendHorizontal aria-hidden="true" /></button>
+        <button type="submit" aria-label="Send" disabled={!text.trim() || sending || (!freeAnswer && reply.sending)}><SendHorizontal aria-hidden="true" /></button>
       </form>}
       {!entries.length && !sender && <span>No discussion yet</span>}
     </div>}

@@ -119,3 +119,89 @@ it("keeps multi-question sets editable together and requires the canonical expli
   await screen.findByText("Answered");
   expect(parseAskUserMarker(send.mock.calls[0][0])).toMatchObject({kind:"answers",setId,answers:{"Q-12":"Always visible"}});
 });
+
+function openQuestionReplyEditors() {
+  const instance = element();
+  instance.payload.set = { ...instance.payload.set, questions: [
+    question, { ...question, id: "other", header: "Other area", question: "Keep it?" },
+  ] };
+  render(<InteractiveElementsProvider ownerKey={owner} elements={[instance]}>{card}</InteractiveElementsProvider>);
+  const inner = within(screen.getByTestId("ask-user-element"));
+  fireEvent.click(inner.getByRole("button", { name: /^Discuss Visibility/ }));
+  const footer = screen.getByRole("button", { name: "Send" }).closest("form")!;
+  return [
+    inner.getByRole<HTMLInputElement>("textbox", { name: "Reply about Visibility" }),
+    within(footer).getByRole<HTMLInputElement>("textbox", { name: "Reply about Visibility" }),
+  ];
+}
+
+it.each([0, 1])("serializes both editors when question reply editor %i submits first", async (first) => {
+  let settle!: () => void;
+  send.mockImplementationOnce(() => new Promise<void>(resolve => { settle = resolve; }));
+  const inputs = openQuestionReplyEditors();
+  fireEvent.change(inputs[first], { target: { value: "First reply" } });
+  fireEvent.submit(inputs[first].closest("form")!);
+  const bothPending = inputs.every(input => input.closest("form")!.querySelector("button")!.disabled);
+  fireEvent.submit(inputs[1 - first].closest("form")!);
+  await act(async () => settle());
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(bothPending).toBe(true);
+  expect(inputs.map(input => input.value)).toEqual(["", ""]);
+});
+
+it.each([
+  { first: 0, next: "Follow-up" },
+  { first: 1, next: "Follow-up" },
+  { first: 0, next: "First reply" },
+])("preserves '$next' typed while editor $first awaits acknowledgement", async ({ first, next }) => {
+  let settle!: () => void;
+  send.mockImplementationOnce(() => new Promise<void>(resolve => { settle = resolve; }));
+  const inputs = openQuestionReplyEditors();
+  fireEvent.change(inputs[first], { target: { value: "First reply" } });
+  fireEvent.submit(inputs[first].closest("form")!);
+  const other = inputs[1 - first];
+  const editableWhilePending = !other.disabled;
+  fireEvent.change(other, { target: { value: "Writing a new reply" } });
+  fireEvent.change(other, { target: { value: next } });
+  await act(async () => settle());
+  expect(editableWhilePending).toBe(true);
+  expect(inputs.map(input => input.value)).toEqual([next, next]);
+  fireEvent.submit(other.closest("form")!);
+  await waitFor(() => expect(other.value).toBe(""));
+  expect(send.mock.calls.map(([body]) => parseAskUserMarker(body))).toEqual([
+    {kind:"thread",setId,questionId:"Q-12",text:"First reply"},
+    {kind:"thread",setId,questionId:"Q-12",text:next},
+  ]);
+});
+
+it("keeps an accepted answer visible after the question discussion expires", () => {
+  const instance = element();
+  instance.payload.set.expiresAt = Date.now() - 1000;
+  instance.payload.resolution = {status:"accept", at:Date.now() - 5000, answers:{[question.id]:"Always visible"}};
+  render(<InteractiveElementsProvider ownerKey={owner} elements={[instance]}>{card}</InteractiveElementsProvider>);
+  expect(screen.getByText("Always visible")).toBeTruthy();
+  expect(screen.getByText("Please choose.")).toBeTruthy();
+  expect(screen.queryByRole("textbox", {name:"Reply about Visibility"})).toBeNull();
+});
+
+it("rechecks the deadline on submit before the expiry timer updates the form or peek", async () => {
+  vi.useFakeTimers();
+  try {
+    const instance = element();
+    const deadline = Date.now() + 1000;
+    instance.payload.set = {...instance.payload.set, expiresAt:deadline, questions:[
+      question, {...question, id:"Q-13", header:"Timing", question:"When?"},
+    ]};
+    render(<InteractiveElementsProvider ownerKey={owner} elements={[instance]}>{card}</InteractiveElementsProvider>);
+    fireEvent.click(screen.getByRole("button", {name:/^Discuss Visibility/}));
+    const editors = screen.getAllByRole("textbox", {name:"Reply about Visibility"});
+    fireEvent.change(editors[0], {target:{value:"Unsent"}});
+    vi.setSystemTime(deadline);
+    for (const editor of editors) fireEvent.submit(editor.closest("form")!);
+    await act(async () => { vi.advanceTimersByTime(1100); });
+    expect(send).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", {name:"Reply about Visibility"})).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

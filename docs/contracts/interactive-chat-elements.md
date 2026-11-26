@@ -23,7 +23,9 @@ submission keeps the draft editable.
 
 A discussion belongs to one question in one set. Sending a discussion
 message carries those two IDs. An agent reply must identify the same pair
-to appear in the thread. Neither comment changes an answer.
+to appear in the thread. Both reply editors share one pending send per
+question. Its acknowledgement clears the submitted draft only if the user
+has left it untouched. Neither comment changes an answer.
 
 Nexus session lanes project completed ask tool calls or a validated question
 set in an agent transcript row through the chat row-renderer registry.

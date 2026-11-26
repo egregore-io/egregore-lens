@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { InteractiveElementInstance } from "../interactive/interactiveElementRegistry";
 import type { AskUserThreadEntry } from "./AskUserThread";
 import { askUserDraftKey, useAskUserDraft } from "./askUserDrafts";
-import { collectAnswers, initialQuestionDraft, questionValue, type AskUserAnswers, type AskUserSet } from "./askUserModel";
+import { askUserExpired, collectAnswers, initialQuestionDraft, questionValue, type AskUserAnswers, type AskUserSet } from "./askUserModel";
 
 export const ASK_USER_ELEMENT_TYPE = "lens.ask_user";
 
@@ -23,14 +23,17 @@ export type AskUserElementPayload = {
 export type AskUserInstance = InteractiveElementInstance<AskUserElementPayload>;
 export type AskUserPhase = "pending" | "accept" | "decline" | "cancel";
 
-function useNow(deadline: number | null): number {
-  const [now, setNow] = useState(() => Date.now());
+function useExpired(set: AskUserSet): boolean {
+  const [tick, setTick] = useState(0);
+  const deadline = set.expiresAt;
+  const expired = askUserExpired(set);
   useEffect(() => {
-    if (deadline === null || now >= deadline) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(deadline - now + 25, 2_147_483_647));
+    if (deadline === null || expired) return;
+    const delay = Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647);
+    const timer = setTimeout(() => setTick(previous => previous + 1), delay);
     return () => clearTimeout(timer);
-  }, [deadline, now]);
-  return now;
+  }, [deadline, expired, tick]);
+  return expired;
 }
 
 /** One place that decides the set's phase and the user's current answers. */
@@ -38,16 +41,16 @@ export function useAskUserState(instance: AskUserInstance) {
   const { set, resolution } = instance.payload;
   const key = askUserDraftKey(instance.ownerKey, set.setId);
   const record = useAskUserDraft(key);
-  const now = useNow(set.expiresAt);
+  const expired = useExpired(set);
   const settled = resolution ?? record.outcome;
   const phase: AskUserPhase = settled
     ? settled.status
-    : set.expiresAt !== null && now >= set.expiresAt
+    : expired
       ? "cancel"
       : "pending";
   const drafts = Object.fromEntries(set.questions.map((question) => [
     question.id, questionValue(record.questions, question.id) ?? initialQuestionDraft(),
   ]));
   const answers = phase === "pending" ? collectAnswers(set, drafts) : (settled?.answers ?? {});
-  return { key, phase, drafts, answers };
+  return { key, phase, expired, drafts, answers };
 }

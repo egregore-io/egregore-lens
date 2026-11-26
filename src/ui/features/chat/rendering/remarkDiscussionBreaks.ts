@@ -29,7 +29,10 @@ const breakLine: Construct = {
   },
 };
 
-const syntax: Extension = { flow: { [0x3c /* < */]: breakLine } };
+const breakAtTag = { [0x3c /* < */]: breakLine };
+// Micromark resumes contentInitial after each link definition. Recognize a
+// break there too so the next definition stays in the document's link table.
+const syntax: Extension = { flow: breakAtTag, contentInitial: breakAtTag };
 
 /** Parse the entire comment together so links can use definitions anywhere in it. */
 export const remarkDiscussionBreaks: Plugin<[], Root> = function () {

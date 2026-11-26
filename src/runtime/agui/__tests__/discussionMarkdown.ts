@@ -36,6 +36,18 @@ export const markdownFollowup = [
   "```text",
   "Keep <br>, **this** and T-5 verbatim.",
   "```",
+  "",
+  "[Read adjacent definition][my-second] and [Working first definition][my-first].",
+  "",
+  "[my-first]: https://example.org/first",
+  "<br>",
+  "[my-second]: https://example.org/second",
+  "",
+  "[Read control][my-second-ok] and [First control][my-first-ok].",
+  "",
+  "[my-first-ok]: https://example.org/one",
+  "[my-second-ok]: https://example.org/two",
+  "",
 ].join("\n");
 
 export async function expectDiscussionMarkdown(root: HTMLElement) {
@@ -54,6 +66,14 @@ export async function expectDiscussionMarkdown(root: HTMLElement) {
   expect(panel.getByRole("heading", { level: 2, name: "Follow-up" })).toBeTruthy();
   expect.soft(panel.queryByRole("link", { name: "Read this" })?.getAttribute("href")).toBe("https://example.org/report");
   expect.soft(panel.queryByRole("link", { name: "Deployment notes" })?.getAttribute("href")).toBe("https://example.org/deploy");
+  for (const [label, destination] of [
+    ["Working first definition", "https://example.org/first"],
+    ["First control", "https://example.org/one"],
+    ["Read control", "https://example.org/two"],
+    ["Read adjacent definition", "https://example.org/second"],
+  ]) {
+    expect.soft(panel.queryByRole("link", { name: label })?.getAttribute("href"), label).toBe(destination);
+  }
   const status = [...root.querySelectorAll("p")].find(node => node.textContent?.includes("Build status: passed."));
   expect(status).toBeTruthy();
   if (status?.textContent?.includes("Next step: install tomorrow.")) {

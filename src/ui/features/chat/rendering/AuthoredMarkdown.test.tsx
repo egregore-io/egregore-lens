@@ -37,6 +37,33 @@ describe("HTML and line breaks in saved discussion text", () => {
     expect(container.textContent).not.toContain("[report]:");
   });
 
+  it("separates multiline definitions and keeps a break line inside a code span literal", async () => {
+    const source = [
+      "[First][one] and [Second][two].",
+      "",
+      "The code is `alpha",
+      "<br>",
+      "omega`.",
+      "",
+      "[one]:",
+      "  https://example.org/one",
+      '  "First title"',
+      "<br>",
+      "<BR />",
+      "[two]: https://example.org/two",
+      '  "Second title"',
+    ].join("\n");
+    const { container } = render(<AuthoredMarkdown allowBreakTags content={source} />);
+    await waitFor(() => expect(container.querySelector("code")).toBeTruthy());
+    expect(container.querySelector("code")?.textContent).toBe("alpha <br> omega");
+    expect(container.querySelectorAll("br")).toHaveLength(2);
+    for (const [name, id] of [["First", "one"], ["Second", "two"]]) {
+      const link = [...container.querySelectorAll("a")].find(anchor => anchor.textContent === name);
+      expect(link?.getAttribute("href")).toBe(`https://example.org/${id}`);
+      expect(link?.getAttribute("title")).toBe(`${name} title`);
+    }
+  });
+
   it("renders a bare break while preserving code, escaped tags and other HTML literally", async () => {
     const source = [
       "Start<BR />End. Escape \\<br> and keep `<br/>` in code.",

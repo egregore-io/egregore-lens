@@ -221,6 +221,11 @@ def live_version(row):
     return None
 
 
+def has_live_content(row):
+    tool = row.get("tool") or {}
+    return bool(row.get("text") or tool.get("args") or tool.get("result"))
+
+
 def observed_row(previous, row):
     if not previous:
         return row
@@ -232,6 +237,16 @@ def observed_row(previous, row):
             return previous
         if new[1] > old[1]:
             return row
+    # START and CONTENT can share a source sequence. A restarted reader may
+    # have replayed only START when polled. Match the renderer: an unfinished
+    # blank opener cannot replace content already witnessed at that version.
+    seq = row.get("sourceSeq")
+    prior_seq = previous.get("sourceSeq")
+    if seq is not None and prior_seq is not None and str(seq) == str(prior_seq):
+        tool = row.get("tool")
+        opening = not row.get("settled") and not has_live_content(row) and (not tool or tool.get("status") == "running")
+        if opening and has_live_content(previous):
+            return previous
     if row.get("occurrenceId") and previous.get("settled") and not row.get("settled"):
         return previous
     return row

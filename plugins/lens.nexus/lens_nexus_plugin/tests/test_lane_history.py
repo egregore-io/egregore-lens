@@ -288,3 +288,42 @@ def test_partial_observer_replay_joins_disjoint_runs_after_restart(tmp_path, dis
     _, replayed = lanes.keep_live(store, LANE, rows, previous, current)
     assert replayed["tailOrder"] == list(expected)
     assert lanes.keep_live(store, LANE, rows, token, current)[1]["tailUnchanged"]
+
+
+@pytest.mark.parametrize("kind", ["text", "reasoning", "tool_args", "tool_result"])
+def test_replayed_blank_opener_keeps_same_sequence_content_on_disk_and_on_the_wire(tmp_path, kind):
+    current = lambda: True
+    opener = {"id": "occ", "occurrenceId": "occ", "when": 1, "role": "agent", "sourceSeq": 3, "text": ""}
+    if kind == "reasoning":
+        opener["channel"] = "reasoning"
+    if kind.startswith("tool_"):
+        opener.update(role="tool", tool={"id": "tool", "name": "Write", "status": "running", "args": "", "result": ""})
+        field = "args" if kind == "tool_args" else "result"
+        partial = {**opener, "tool": {**opener["tool"], field: "witnessed content"}}
+    else:
+        partial = {**opener, "text": "witnessed content"}
+    partial["sourceSeq"] = "3"
+
+    store = lanes.LaneHistoryStore(tmp_path)
+    _, held = lanes.keep_live(store, LANE, [partial], None, current)
+    restarted = lanes.LaneHistoryStore(tmp_path)
+    delta, replay = lanes.keep_live(restarted, LANE, [opener], held["tailRevision"], current)
+    assert not delta
+    assert restarted.live_snapshot(LANE)[1] == [partial]
+    latest, _ = lanes.keep_live(restarted, LANE, [opener], None, current)
+    assert latest == [partial]
+
+    # The following CONTENT at that same sequence still advances the row.
+    if kind.startswith("tool_"):
+        progress = {**partial, "tool": {**partial["tool"], field: "witnessed content plus more"}}
+    else:
+        progress = {**partial, "text": "witnessed content plus more"}
+    latest, advanced = lanes.keep_live(restarted, LANE, [progress], replay["tailRevision"], current)
+    assert latest == [progress]
+    assert restarted.live_snapshot(LANE)[1] == [progress]
+
+    # A real, newer observation can replace the held row, including an empty one.
+    newer = {**opener, "sourceSeq": 4}
+    latest, _ = lanes.keep_live(restarted, LANE, [newer], advanced["tailRevision"], current)
+    assert latest == [newer]
+    assert restarted.live_snapshot(LANE)[1] == [newer]

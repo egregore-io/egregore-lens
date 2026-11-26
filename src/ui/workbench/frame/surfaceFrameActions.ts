@@ -165,11 +165,11 @@ function describe(
       return {
         label: "Pop out to its own window",
         icon: ExternalLink,
-        ...(input.inspector
-          ? { reason: "the brief stays in the rail" }
-          : !input.detachable
-            ? { reason: "no window for this surface" }
-            : {}),
+        reason: input.inspector
+          ? "the brief stays in the rail"
+          : input.detachable
+            ? "a separate window cannot return this pane"
+            : "no window for this surface",
       };
     case "copy-link":
       return {

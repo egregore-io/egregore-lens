@@ -70,6 +70,17 @@ describe("one action list, placements differ only by policy", () => {
     expect(menuIds("main")).not.toContain("move-to-main");
   });
 
+  it("withholds native detach until closing the window can return the original pane", () => {
+    for (const placement of ["main", "rail", "split"] as const) {
+      const model = input(placement);
+      const action = surfaceFrameMenuActions(model).find((item) => item.id === "pop-out-window")!;
+      expect(action.enabled).toBe(false);
+      expect(action.reason).toMatch(/return/);
+      action.run();
+      expect(model.handlers["pop-out-window"]).not.toHaveBeenCalled();
+    }
+  });
+
   it("a popped-out surface only closes; its own window has no extra controls", () => {
     expect(rowIds("overlay")).toEqual(["close"]);
     expect(menuIds("overlay")).toEqual([]);

@@ -318,7 +318,7 @@ describe("the individual part: declared items render in every placement", () => 
 });
 
 describe("keyboard reachability", () => {
-  it("general controls are real buttons with names, and the menu lists every key", async () => {
+  it("general controls are real buttons with names, and the menu lists the available shortcuts", async () => {
     const ids = createIdFactory();
     let state = createDefaultLayout(ids);
     state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
@@ -337,9 +337,12 @@ describe("keyboard reachability", () => {
     fireEvent.keyDown(more, { key: "Enter" });
     const menu = await screen.findByRole("menu");
     const text = menu.textContent ?? "";
-    for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K Ctrl+T", "Ctrl+K Ctrl+F", "Ctrl+K Ctrl+O", "Ctrl+K Ctrl+L", "Ctrl+W"]) {
+    for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K Ctrl+T", "Ctrl+K Ctrl+F", "Ctrl+K Ctrl+L", "Ctrl+W"]) {
       expect(text, key).toContain(key);
     }
+    const detach = within(menu).getByRole("menuitem", { name: /Pop out to its own window/ });
+    expect(detach.getAttribute("aria-disabled")).toBe("true");
+    expect(detach.textContent).toContain("a separate window cannot return this pane");
     expect(text).toMatch(/in the right rail/i);
     expect(text).not.toMatch(/dock/i);
   });

@@ -45,7 +45,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    | Split right / down | menu | menu | menu | – | – |
    | Move to main | – | menu | menu | – | – |
    | Pop out | menu | menu | row | here | – |
-   | Pop out to its own window | menu | menu | menu | – | here |
+   | Pop out to its own window | disabled | disabled | disabled | – | here |
    | Copy link | menu | menu | menu | – | – |
    | Keep tab open | – | – | menu | – | – |
    | Close | row | row | row | row (puts it back) | OS |
@@ -148,8 +148,8 @@ outside) re-opens the ticket in the rail tab it came from.
 
 Dragging a tab to an edge or onto the rail; placement as a stored fact
 (`placeSurface`); keeping a surface mounted across moves; a detached
-window coming back to Lens when closed (the window's OS close still closes
-it, as before); the left rail.
+window coming back to Lens when closed; the left rail. The frame disables
+its native-window action until the host supports returning the pane.
 
 ## Tests
 

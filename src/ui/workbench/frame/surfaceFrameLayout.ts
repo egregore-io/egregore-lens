@@ -5,7 +5,6 @@
  * tab's right-click menu and the keyboard all run the same code.
  */
 import type { LayoutPort } from "@/ports";
-import { buildWindowPlacementContract } from "@/ui/workbench/contracts/buildWindowPlacementContract";
 import {
   isTileLeaf,
   surfaceIdsInTree,
@@ -13,7 +12,6 @@ import {
   type RegionId,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
-import { applyWindowPlacement } from "@/ui/workbench/protocol/applyWindowPlacement";
 import type { SurfaceHeaderDeclaration, SurfacePlacement } from "./surfaceHeader";
 import type { SurfaceFrameHandlers, SurfaceFramePolicyInput } from "./surfaceFrameActions";
 
@@ -26,18 +24,9 @@ type FramePort = Pick<
   | "maximizeSurface"
   | "restoreMaximizedSurface"
   | "floatSurface"
-  | "openNativeSurfaceWindow"
   | "closeFloatingSurface"
   | "dockFloatingSurface"
 >;
-
-/** The surface's on-screen size, so a window or overlay opens at the same w x h. */
-function measureSurfaceBounds(surfaceId: string): { width: number; height: number } | undefined {
-  if (typeof document === "undefined") return undefined;
-  const el = document.querySelector(`[data-surface-id="${CSS.escape(surfaceId)}"]`);
-  const box = el?.getBoundingClientRect();
-  return box && box.width > 0 ? { width: box.width, height: box.height } : undefined;
-}
 
 /** Where a tiled surface is drawn now: main alone, a split pane, or a rail tab. */
 export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surfaceId: string): SurfacePlacement | null {
@@ -100,31 +89,8 @@ export function surfaceFramePolicyFor({
       ? decl.popOut
       : () => {
           if (isExpanded) port.restoreMaximizedSurface();
-          applyWindowPlacement(
-            buildWindowPlacementContract({
-              requested: "overlay",
-              detachable: surface.detachable ?? false,
-              regionId,
-              title: surface.title,
-            }),
-            surface.id,
-            port,
-          );
+          port.floatSurface(surface.id);
         },
-    "pop-out-window": () => {
-      if (isExpanded) port.restoreMaximizedSurface();
-      void applyWindowPlacement(
-        buildWindowPlacementContract({
-          requested: "detached-window",
-          detachable: surface.detachable ?? false,
-          regionId,
-          title: surface.title,
-          bounds: measureSurfaceBounds(surface.id),
-        }),
-        surface.id,
-        port,
-      );
-    },
     ...(decl?.link ? { "copy-link": () => copyText(decl.link!) } : {}),
     ...(decl?.keepOpen ? { "keep-open": decl.keepOpen.onToggle } : {}),
     close: overlay

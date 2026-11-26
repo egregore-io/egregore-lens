@@ -10,11 +10,13 @@ import { X } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import {
+  openReferenceOverlay,
   openTicketAnywhere,
   projectActionables,
   useOpenTaskTabOptional,
   type Actionable,
   type PersistedActionItem,
+  type TicketOpenTarget,
 } from "@/ui/extensions/host";
 import { ActionablesBlock } from "./ActionablesBlock";
 import { DecisionAnswerCard } from "./DecisionAnswerCard";
@@ -64,12 +66,13 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
 }) {
   const openTaskTab = useOpenTaskTabOptional();
   const [decisionId, setDecisionId] = useState<string | null>(null);
-  const open = (item: Actionable, from: Element | null) => {
+  const open = (item: Actionable, from: Element | null, ticketTarget: TicketOpenTarget = "rail") => {
     const target = item.target;
     if (target.kind === "ticket") {
       // The board's own action, like the list, the board and the widget: the rail (reopened when
       // closed), swapping its ticket tab. No board to take it: the rail through the layout.
-      if (openTicketAnywhere(target.taskId, "rail", from) !== "fallback") return;
+      if (openTicketAnywhere(target.taskId, ticketTarget, from) !== "fallback") return;
+      if (ticketTarget === "popup" && target.ref && openReferenceOverlay({ kind: "ticket", alias: target.ref })) return;
       if (target.ref && openTaskTab) openTaskTab(target.ref);
       else onOpenActionBoardTab(target.taskId);
     } else if (target.kind === "decision") {

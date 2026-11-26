@@ -3,6 +3,7 @@
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { AgentLaneOpened, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
@@ -132,13 +133,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
         referenceKind={referenceKind}
         className="lens-ref-link"
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (ticketTarget === "rail" && !event.ctrlKey && !event.metaKey) {
-            if (openTicketAnywhere(alias, "rail", event.currentTarget) === "fallback" && context.layout) openTaskTab(context.layout, alias);
+        {...linkActivation((alternate, from) => {
+          if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
+          if (ticketTarget === "rail" && !alternate) {
+            if (openTicketAnywhere(alias, "rail", from) === "fallback" && context.layout) openTaskTab(context.layout, alias);
           } else open();
-        }}
+        })}
       />
       </ReferenceMenu>
     </ReferencePeek>

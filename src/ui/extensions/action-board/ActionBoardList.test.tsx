@@ -211,8 +211,13 @@ describe("the Board card", () => {
     const card = screen.getByRole("button", { name: "Open T-2 Child" });
     expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("in_progress");
     expect(within(card).getByText("gateway")).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: /parent T-1/i }));
-    expect(onOpen).toHaveBeenCalledWith(story.id, "rail", expect.any(Element));
+    const crumb = within(card).getByRole("button", { name: /parent T-1/i });
+    fireEvent.click(crumb);
+    fireEvent.click(crumb, { metaKey: true });
+    fireEvent(crumb, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(onOpen.mock.calls).toEqual([
+      [story.id, "rail", crumb], [story.id, "popup", crumb], [story.id, "popup", crumb],
+    ]);
     expect(screen.queryByRole("button", { name: "Open T-1 Parent" })).toBeNull();
   });
 

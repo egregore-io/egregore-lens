@@ -8,6 +8,7 @@
 // drawn by the board instance that opened it: see ActionBoardTicketPopup).
 import { useCallback, useEffect, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
 import { registerTicketOpener, useOpenTaskTabReplacing } from "@/ui/extensions/host";
+import { alternateLinkTarget } from "@/ui/design/utils/linkActivation";
 import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
 
@@ -15,7 +16,7 @@ export type TicketTarget = "rail" | "popup";
 
 /** Where a click asks to open: Ctrl (or Cmd) or the middle button ask for the pop-up. */
 export function ticketTargetOf(event: Pick<ReactMouseEvent, "ctrlKey" | "metaKey" | "button">): TicketTarget {
-  return event.ctrlKey || event.metaKey || event.button === 1 ? "popup" : "rail";
+  return alternateLinkTarget(event) ? "popup" : "rail";
 }
 
 // --- The cue (the travelling outline) ---------------------------------------
@@ -122,6 +123,13 @@ export function openTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, origin?:
   return true;
 }
 
+/** Open a linked ticket in the popup and draw its cue from the activating element. */
+export function openLinkedTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, from: Element | null): boolean {
+  if (!openTicketPopup(ticket)) return false;
+  publishTicketOpenCue({ taskId: ticket.id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
+  return true;
+}
+
 /** A surface-launched popup keeps its pane mounted and returns focus to it. */
 export function closeTicketPopupToOrigin(current: TicketPopupState, from: Element | null = null): void {
   if (popup !== current) return;
@@ -181,10 +189,7 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
   return useCallback<OpenTicket>((id, target = "rail", from = null, threadId) => {
     const ticket = items.find((item) => item.id === id) ?? readActionBoardItems().find((item) => item.id === id);
     onOpened?.(id);
-    if (target === "popup" && ticket && openTicketPopup(ticket)) {
-      publishTicketOpenCue({ taskId: id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
-      return "popup";
-    }
+    if (target === "popup" && ticket && openLinkedTicketPopup(ticket, from)) return "popup";
     if (ticket?.ref && openInRail) return openInRailDoor(openInRail, id, ticket.ref, from, threadId);
     fallback?.(id);
     return "fallback";
@@ -206,10 +211,7 @@ export function openTicket(id: string, target: TicketTarget = "rail", from: Elem
   const items = readActionBoardItems();
   const ticket = items.find((item) => item.id === id) ?? items.find((item) => item.ref === id);
   if (!ticket) return "fallback";
-  if (target === "popup" && openTicketPopup(ticket)) {
-    publishTicketOpenCue({ taskId: ticket.id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
-    return "popup";
-  }
+  if (target === "popup" && openLinkedTicketPopup(ticket, from)) return "popup";
   const door = railDoors[railDoors.length - 1];
   if (ticket.ref && door) return openInRailDoor(door, ticket.id, ticket.ref, from);
   return "fallback";

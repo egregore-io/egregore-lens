@@ -25,6 +25,8 @@ import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoard
 import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { TicketFrameControls, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { authoredLineBreaks } from "./taskDescriptionText";
 
 /** Subtasks shown before "Show more". */
@@ -263,7 +265,10 @@ export function TaskPath({ path, onOpen, progress = null }: {
         const title = actionDisplayTitle(item);
         const step = (
           <button key={item.id} type="button" className="lens-task-path-step" title={item.ref ? undefined : title}
-            aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`} onClick={() => onOpen(item)}>
+            aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`} {...linkActivation((alternate, from) => {
+              if (alternate && openLinkedTicketPopup(item, from)) return;
+              onOpen(item);
+            })}>
             {item.ref ? <span className="lens-task-ref">{item.ref}</span> : null}
             <span className="lens-task-path-title">{title}</span>
           </button>
@@ -379,7 +384,11 @@ export function TaskSubtasks({
                 title={title}
                 aria-label={`${open ? "Close" : "Open"} ${title}`}
                 aria-expanded={own ? undefined : open}
-                onClick={() => (own ? own(item) : setOpenId(open ? null : item.id))}
+                {...linkActivation((alternate, from) => {
+                  if (alternate && openLinkedTicketPopup(item, from)) return;
+                  if (own) own(item);
+                  else setOpenId(open ? null : item.id);
+                })}
               >
                 <StatusRing status={item.status} scope={item.egregoreProjectId} />
                 {item.ref ? <PeekFor ticket={item.ref}><span className="lens-task-ref">{item.ref}</span></PeekFor> : null}

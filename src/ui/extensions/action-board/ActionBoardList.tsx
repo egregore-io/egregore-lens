@@ -46,6 +46,7 @@ import { backendRefusalText } from "./actionBoardStore";
 import { PriorityGlyph, StatusRing, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { semanticDestination } from "./ActionBoardViews";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import "./action-board-list.css";
 
@@ -423,7 +424,7 @@ export function ParentCrumb({ parent, onOpen }: { parent?: ActionItem; onOpen: R
   return (
     <button type="button" className="lens-abl-crumb" aria-label={`Open parent ${ref}`}
       title={`Part of ${ref} · ${actionDisplayTitle(parent)} (${statusLabel(parent.status, parent)})`}
-      onClick={event => { event.stopPropagation(); onOpen(parent.id, "rail", event.currentTarget); }}>
+      {...linkActivation((alternate, from) => onOpen(parent.id, alternate ? "popup" : "rail", from))}>
       {ref}<ChevronRight aria-hidden="true" />
     </button>
   );

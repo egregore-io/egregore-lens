@@ -30,8 +30,11 @@ afterEach(() => {
   delete window.lensElectron;
 });
 
-it.each(["description", "parent breadcrumb", "explicit overlay"] as const)(
-  "navigates from a ticket popup through its %s", async (entry) => {
+it.each([
+  ["description", "plain"], ["description", "ctrl"], ["description", "cmd"], ["description", "middle"],
+  ["parent breadcrumb", "plain"], ["parent breadcrumb", "ctrl"], ["parent breadcrumb", "cmd"], ["parent breadcrumb", "middle"],
+] as const)(
+  "opens the correct destination for a %s link with a %s click", async (entry, gesture) => {
     const backend = createFakeActionItemsBackend();
     backend.install();
     for (const item of [parent, child]) backend.table.set(item.id, item);
@@ -44,7 +47,7 @@ it.each(["description", "parent breadcrumb", "explicit overlay"] as const)(
     function Workbench() {
       layout = useLayoutPort();
       return <>{entry === "parent breadcrumb" && <BoardRow />}<ActionBoardTicketPopupHost />
-        {entry === "explicit overlay" && <ReferenceOverlayRoot />}</>;
+        {gesture !== "plain" && <ReferenceOverlayRoot />}</>;
     }
     try {
       render(<LensRuntimeProvider runtime={runtime}><WorkbenchEngineProvider><LayoutStoreProvider ephemeral>
@@ -58,14 +61,15 @@ it.each(["description", "parent breadcrumb", "explicit overlay"] as const)(
         act(() => { expect(openTicketPopup(child)).toBe(true); });
       }
       const popup = await screen.findByRole("dialog", { name: child.ref });
-      if (entry === "parent breadcrumb") {
-        fireEvent.click(await within(popup).findByRole("button", { name: "Open T-31 Parent ticket" }));
-      } else {
-        const link = await within(popup).findByRole("button", { name: parent.ref });
-        fireEvent.click(link, { ctrlKey: entry === "explicit overlay" });
-      }
-      if (entry === "explicit overlay") {
+      const name = entry === "parent breadcrumb" ? "Open T-31 Parent ticket" : parent.ref;
+      const link = await within(popup).findByRole("button", { name });
+      const before = layout.state.regions.right;
+      if (gesture === "middle") fireEvent(link, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+      else fireEvent.click(link, { ctrlKey: gesture === "ctrl", metaKey: gesture === "cmd" });
+      if (gesture !== "plain") {
         expect(await screen.findByRole("dialog", { name: parent.ref })).toBeTruthy();
+        expect(screen.queryByRole("dialog", { name: child.ref })).toBeNull();
+        expect(layout.state.regions.right.activeSurfaceId).toBe(before.activeSurfaceId);
       } else {
         await waitFor(() => {
           const rail = layout.state.regions.right;

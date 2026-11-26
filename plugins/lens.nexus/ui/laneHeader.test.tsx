@@ -147,7 +147,7 @@ function fakeUi(presence = "online", transport = "pty"): NexusUi {
   const snapshot = {
     status: { connected: true, configured: true, gatewayUrl: "http://gw" },
     members: [member({ presence })],
-    threads: [],
+    threads: [{ name: "Nexus", members: ["trisha"], lastAt: null }],
     avatars: new Map(),
     errors: {},
   };
@@ -233,8 +233,7 @@ describe("the lane in its frame", () => {
   });
 
   it("a channel declares its name and members", () => {
-    const Members = () => <span>members menu</span>;
-    const Framed = makeFramedConversation(fakeUi(), Chat as never, Members as never);
+    const Framed = makeFramedConversation(fakeUi(), Chat);
     render(
       <SurfaceFrame frameKey="ch-1" placement="split" title="# Nexus" policy={() => ({ placement: "split", title: "# Nexus", handlers: {} })}>
         <Framed {...({ params: { mode: "thread", target: "Nexus" }, active: true, updateParams: () => {} } as unknown as SurfaceRenderProps)} />
@@ -242,6 +241,6 @@ describe("the lane in its frame", () => {
     );
     const row = document.querySelector<HTMLElement>("[data-surface-frame-row]")!;
     expect(within(row).getByText("Nexus")).toBeTruthy();
-    expect(within(row).getByText("members menu")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Members (1)" })).toBeTruthy();
   });
 });

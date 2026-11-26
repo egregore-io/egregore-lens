@@ -23,7 +23,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Check, Copy, Hash, MessageSquare, Square, SquareTerminal, Unplug } from "lucide-react";
+import { Check, Copy, MessageSquare, Square, SquareTerminal, Unplug } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
@@ -48,7 +48,8 @@ import { avatarForMember } from "./store";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID, type ExactAgentIdentity } from "./exactAgentSideChat";
 import type { NexusUi } from "./runtime";
-import type { SurfaceHeaderControls, SurfaceRenderProps } from "./plugin-api";
+import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
+import type { SurfaceRenderProps } from "./plugin-api";
 
 export type LaneFace = "chat" | "terminal";
 
@@ -422,33 +423,19 @@ function LaneTerminal({ endpoint, onDetach }: {
 export function makeFramedConversation(
   ui: NexusUi,
   Inner: (props: SurfaceRenderProps) => ReactNode,
-  ChannelMembers?: SurfaceHeaderControls,
 ) {
   return function NexusFramedConversation(props: SurfaceRenderProps) {
     const params = props.params;
     const mode = params.mode === "session" ? "session" : params.mode === "dm" ? "dm" : "thread";
     const target = typeof params.target === "string" ? params.target : "";
     const lane = useAgentLaneHeader(ui, mode === "session" ? params : {}, props.chatBinding);
-    const channelDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
-      if (mode === "session" || !target) return null;
-      if (mode === "dm") return { identity: { title: target }, link: `@${target}` };
-      return {
-        identity: { mark: <Hash aria-hidden="true" />, title: target },
-        items: ChannelMembers
-          ? [{
-              id: "members",
-              label: "Members",
-              fold: 3,
-              content: <ChannelMembers active pane={{ id: target, params } as never} paneId={target} slot="main" updateParams={() => {}} />,
-            }]
-          : [],
-        link: `#${target}`,
-      };
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [mode, target, JSON.stringify(params)]);
-    useSurfaceHeader(mode === "session" ? lane.decl : channelDecl);
+    const dmDecl = useMemo<SurfaceHeaderDeclaration | null>(() =>
+      mode === "dm" && target ? { identity: { title: target }, link: `@${target}` } : null,
+    [mode, target]);
+    useSurfaceHeader(mode === "session" ? lane.decl : dmDecl);
     return (
       <>
+        {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} framed /> : null}
         <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
           <Inner {...props} />
         </div>

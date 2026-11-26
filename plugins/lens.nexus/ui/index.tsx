@@ -29,10 +29,10 @@ import { AgentBrief } from "./agentBrief";
 import {
   makeAgentBriefSurface,
   makeConversation,
-  makeConversationHeaderRightControls,
   makeSideChat,
   makeThreadBriefSurface,
 } from "./components/Conversation";
+import { makeConversationHeaderRightControls } from "./components/ChannelMembersHeader";
 import { makeFramedConversation } from "./laneHeader";
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeConversationHeader } from "./conversationHeader";
@@ -273,12 +273,12 @@ const plugin: LensPlugin = {
     // The surface frame draws the lane's/channel's own header items in every
     // placement (laneHeader.tsx); the lane flips in place to its terminal.
     const channelMembers = makeConversationHeaderRightControls(ui);
-    ctx.surfaces.bind("nexus-conversation", makeFramedConversation(ui, makeConversation(ui), channelMembers), {
+    ctx.surfaces.bind("nexus-conversation", makeFramedConversation(ui, makeConversation(ui)), {
       HeaderRightControls: channelMembers,
       // C36: the agent's name, avatar, harness and presence in the H0 title.
       header: makeConversationHeader(ui),
     });
-    ctx.surfaces.bind("nexus-side-chat", makeFramedConversation(ui, makeSideChat(ui), channelMembers));
+    ctx.surfaces.bind("nexus-side-chat", makeFramedConversation(ui, makeSideChat(ui)));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-thread-brief", makeThreadBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));

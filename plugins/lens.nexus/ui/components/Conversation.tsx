@@ -22,7 +22,7 @@ import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/
 import { projectNexusInteractive } from "../interactiveElements";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
-import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
+import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { conversationTitle } from "../runtime";
 import {
@@ -32,7 +32,7 @@ import {
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusSnapshot } from "../store";
-import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
+import type { NexusStatus } from "../model";
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
@@ -46,17 +46,6 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
-import { NewChannelModal } from "./NewChannelModal";
-import { Identicon } from "../identicon";
-import { UserPlus, Users } from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/ui/design/primitives/overlays";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
@@ -1600,146 +1589,6 @@ export function makeConversation(
           </ReferenceScope>
         </InteractiveElementsProvider>
       </div>
-    );
-  };
-}
-
-/** Avatars shown in a channel header before the count takes over. */
-const HEADER_AVATARS = 3;
-
-export function makeConversationHeaderRightControls(
-  ui: NexusUi,
-): SurfaceHeaderControls {
-  return function NexusConversationHeaderRightControls({ active, pane }) {
-    const snapshot = useNexusSnapshot(ui.store);
-    const params = pane.params ?? {};
-    const mode = params.mode === "thread" ? "thread" : null;
-    const target = typeof params.target === "string" ? params.target : "";
-    const thread =
-      mode === "thread"
-        ? (snapshot.threads.find((candidate) => candidate.name === target) ??
-          null)
-        : null;
-    const [memberModalMode, setMemberModalMode] = useState<
-      "add-members" | "remove-members" | null
-    >(null);
-    const [removeName, setRemoveName] = useState<string | null>(null);
-
-    useEffect(() => {
-      if (mode === "thread" && !snapshot.status) void ui.store.refresh();
-    }, [mode, snapshot.status, ui.store]);
-
-    useEffect(() => {
-      if (!active || !thread) setMemberModalMode(null);
-    }, [active, thread]);
-
-    useEffect(() => {
-      setMemberModalMode(null);
-    }, [target]);
-
-    if (!active || !thread || !target) return null;
-
-    const recentlyActive =
-      thread.lastAt !== null && Date.now() - thread.lastAt < 86_400_000;
-    const registeredMembers = visibleMembers(snapshot.members);
-    const removableMembers = thread.members.map<NexusMember>((name) => {
-      const registered = registeredMembers.find(
-        (candidate) => candidate.name === name,
-      );
-      if (registered) return registered;
-      return {
-        agentId: `thread-member:${name}`,
-        name,
-        sessionId: "",
-        agent: "human",
-        role: null,
-        presence: "offline",
-        currentWork: null,
-      };
-    });
-
-    const count = thread.members.length;
-    const names = thread.members.join(", ");
-    const shown = thread.members.slice(0, HEADER_AVATARS);
-    const more = count - shown.length;
-
-    return (
-      <>
-        <div className="nxw-hdr-extras" data-nxw-extras>
-          {/* Beside the title: a dot; the word is on hover. */}
-          <span
-            className={recentlyActive ? "nxw-hdr-status" : "nxw-hdr-status nxw-hdr-status-quiet"}
-            role="img"
-            aria-label={recentlyActive ? "Active in the last day" : "Quiet for a day or more"}
-            title={recentlyActive ? "active" : "quiet"}
-            data-nxw-active={recentlyActive ? "true" : "false"}
-          />
-          <span className="nxw-hdr-gap" aria-hidden="true" />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                className="nxw-hdr-members"
-                type="button"
-                aria-label={`Members (${count})`}
-                title={names || "No members"}
-                data-nxw-members
-              >
-                {/* Collapses to the count alone when the header is tight. */}
-                <span className="nxw-hdr-avatars" aria-hidden="true" data-nxw-avatars>
-                  {shown.map((name) => (
-                    <Identicon key={name} name={name} className="nxw-hdr-avatar" />
-                  ))}
-                  {more > 0 ? <span className="nxw-hdr-more">{`+${more}`}</span> : null}
-                </span>
-                <span className="nxw-hdr-count" aria-hidden="true" data-nxw-count>
-                  {count}
-                </span>
-                <Users aria-hidden="true" className="nxw-hdr-members-glyph" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="nxw-hdr-menu">
-              <DropdownMenuLabel>{count === 1 ? "1 member" : `${count} members`}</DropdownMenuLabel>
-              {thread.members.map((name) => (
-                <DropdownMenuItem
-                  key={name}
-                  className="nxw-hdr-member"
-                  aria-label={`Remove ${name}`}
-                  onSelect={() => {
-                    setRemoveName(name);
-                    setMemberModalMode("remove-members");
-                  }}
-                >
-                  <Identicon name={name} className="nxw-hdr-avatar" />
-                  <span className="nxw-hdr-member-name">{name}</span>
-                  <span className="nxw-hdr-member-remove" aria-hidden="true">Remove</span>
-                </DropdownMenuItem>
-              ))}
-              {count > 0 ? <DropdownMenuSeparator /> : null}
-              <DropdownMenuItem onSelect={() => setMemberModalMode("add-members")}>
-                <UserPlus aria-hidden="true" className="nxw-hdr-members-glyph" />
-                Add member
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <NewChannelModal
-          ui={ui}
-          open={memberModalMode !== null}
-          onClose={() => {
-            setMemberModalMode(null);
-            setRemoveName(null);
-          }}
-          members={
-            memberModalMode === "remove-members"
-              ? removableMembers
-              : registeredMembers
-          }
-          mode={memberModalMode ?? "add-members"}
-          threadName={target}
-          existingMembers={thread.members}
-          initialSelected={memberModalMode === "remove-members" ? removeName : null}
-        />
-      </>
     );
   };
 }

@@ -7,10 +7,16 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { makeConversationHeaderRightControls } from "./Conversation";
+import { makeConversationHeaderRightControls } from "./ChannelMembersHeader";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { makeFramedConversation } from "../laneHeader";
 import type { NexusUi } from "../runtime";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const MEMBERS = [
   { agentId: "a1", name: "hugo", sessionId: "s_1", agent: "claude", role: null, presence: "online", currentWork: null },
@@ -25,6 +31,9 @@ function fakeUi(threadMembers: string[], lastAt: number | null = Date.now()) {
   };
   const ui = {
     store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: vi.fn(async () => {}) },
+    laneSourceCurrent: () => true,
+    sessionStream: { subscribe: () => () => {} },
+    ctx: {},
     addThreadMember: vi.fn(async () => {}),
     removeThreadMember: vi.fn(async () => {}),
   };
@@ -98,6 +107,44 @@ describe("channel header", () => {
     const dialog = await screen.findByRole("dialog", { name: "Add members" });
     fireEvent.click(within(dialog).getByRole("option", { name: "liv" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Add members" }));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv"));
+  });
+
+  it.each([360, 300])("keeps the roster and membership actions in More at %i px", async (width) => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const measure = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const rect = measure.call(this);
+      return this.hasAttribute("data-surface-frame-row") ? { ...rect, width } : rect;
+    });
+    const ui = fakeUi(["earl", "hugo"]);
+    const nexusUi = ui as unknown as NexusUi;
+    const Channel = makeFramedConversation(nexusUi, () => null);
+    render(
+      <SurfaceFrame frameKey="thread" placement="split" title="Channel"
+        policy={() => ({ placement: "split", title: "Channel", handlers: {} })}>
+        <Channel params={{ mode: "thread", target: "core-leads" }} active updateParams={() => {}} />
+      </SurfaceFrame>,
+    );
+    const openRoster = () => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "More for core-leads" }), { key: "ArrowDown" });
+      const members = screen.getByRole("menuitem", { name: "Members" });
+      expect(members.getAttribute("aria-disabled")).not.toBe("true");
+      fireEvent.keyDown(members, { key: "ArrowRight" });
+    };
+    openRoster();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove hugo" }));
+    const removeDialog = await screen.findByRole("dialog", { name: "Remove members" });
+    expect(within(removeDialog).getByRole("option", { name: "hugo" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(within(removeDialog).getByRole("button", { name: "Remove members" }));
+    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    openRoster();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add member" }));
+    const addDialog = await screen.findByRole("dialog", { name: "Add members" });
+    fireEvent.click(within(addDialog).getByRole("option", { name: "liv" }));
+    fireEvent.click(within(addDialog).getByRole("button", { name: "Add members" }));
     await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv"));
   });
 

@@ -65,6 +65,8 @@ export type SurfaceHeaderItem = Readonly<{
   fold?: number;
   /** Drawn in place of icon + label (an avatar stack, a member menu). */
   content?: ReactNode;
+  /** Dropdown menu rows for this item's submenu when it folds into More. */
+  menuContent?: ReactNode;
   /** Takes the room left in the row and truncates first (a ticket's title). */
   grow?: boolean;
 }>;

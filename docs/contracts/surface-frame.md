@@ -95,7 +95,7 @@ useSurfaceHeader({
   items?: [{ id, label, icon?, state?, tone?, kind?: "item" | "tool",
              display?: "chip" | "text" | "icon", onSelect?, pressed?,
              options?: [{ id, label, icon?, selected, onSelect, disabled? }],
-             disabled?: reason, fold?: 1 | 2 | 3 | 4, grow?, content? }],
+             disabled?: reason, fold?: 1 | 2 | 3 | 4, grow?, content?, menuContent? }],
   link?,       // what Copy link copies
   popOut?,     // the surface's own pop-up, still drawn by the frame
   keepOpen?,   // { kept, onToggle } for a replaceable tab
@@ -103,6 +103,9 @@ useSurfaceHeader({
 ```
 
 - Hovering a details card preserves keyboard focus in the current field, including when the preview closes.
+- An item with a dropdown can supply its existing menu rows as `menuContent`.
+  When it folds, More hosts those rows in a submenu. The surface keeps its
+  confirmation dialogs mounted independently of either menu trigger.
 - Outside any frame the hook does nothing and returns false, so a surface
   may keep its own bar there (tests, standalone embeds).
 - Declarations live in a keyed store (key = surface id) so the app header
@@ -133,7 +136,7 @@ useSurfaceHeader({
 | Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), assignee chip, priority, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the heading's back, ring and number where the frame shows them |
 | File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
-| Nexus channel | # mark, name | member avatars (the existing members menu) | the right-zone members control in main |
+| Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
 
 The lane's Terminal face is the agent's daemon pty, the same endpoint as
 the brief's "Open terminal" (`agentTerminalEndpoint`): "it is just a facet

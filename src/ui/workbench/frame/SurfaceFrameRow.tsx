@@ -29,6 +29,10 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuPortal,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   Popover,
   PopoverContent,
@@ -204,6 +208,19 @@ function FrameMenuRows({
     </Label>,
   );
   for (const item of folded) {
+    if (item.menuContent !== undefined) {
+      rows.push(
+        <DropdownMenuSub key={item.id}>
+          <DropdownMenuSubTrigger data-frame-menu-item={item.id} disabled={Boolean(item.disabled)}>
+            {item.label}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuSubContent>{item.menuContent}</DropdownMenuSubContent>
+          </DropdownMenuPortal>
+        </DropdownMenuSub>,
+      );
+      continue;
+    }
     if (item.options) {
       for (const option of item.options) {
         rows.push(

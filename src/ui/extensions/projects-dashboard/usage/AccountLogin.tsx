@@ -46,19 +46,24 @@ export function useAccountLogin(provider: UsageProvider, usage: UsageData) {
   async function cancel() {
     const attempt = current.current;
     if (!attempt) return;
+    let feedback = "";
     if (attempt.loginId && isOAuth(provider)) {
       if (inFlight.current) return;
       inFlight.current = true;
       setSending(true);
-      try { await actions.current.cancelSignIn(provider, attempt.slot, attempt.loginId); }
-      catch {
+      try {
+        const result = await actions.current.cancelSignIn(provider, attempt.slot, attempt.loginId);
+        if (result?.in_flight) {
+          feedback = `Sign-in cancelled. A previously started ${name} request may still finish, but no credentials will be saved.`;
+        }
+      } catch {
         inFlight.current = false;
         setSending(false);
         setMessage("Could not cancel sign-in. Try again.");
         return;
       }
     }
-    finish(attempt, "");
+    finish(attempt, feedback);
   }
 
   useEffect(() => () => {

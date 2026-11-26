@@ -228,8 +228,8 @@ class UsageService(CommandService):
     @register_command
     async def cancel_sign_in(self, body: UsageLoginAttempt, app_handle: "AppHandle") -> UsageLoginStatus:
         from .oauth import cancel_login
-        await asyncio.to_thread(cancel_login, body.provider, body.slot, body.login_id)
-        return UsageLoginStatus(status="cancelled")
+        result = await asyncio.to_thread(cancel_login, body.provider, body.slot, body.login_id)
+        return UsageLoginStatus(status="cancelled", in_flight=bool(result.get("in_flight", False)))
 
     @register_command
     async def redeem_reset(self, body: UsageRedeem, app_handle: "AppHandle") -> UsageRedemption:

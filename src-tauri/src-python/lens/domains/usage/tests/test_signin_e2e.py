@@ -7,6 +7,7 @@ import http.client
 import logging
 import os
 import socket
+import sqlite3
 import stat
 import threading
 import time
@@ -532,5 +533,140 @@ def test_late_final_reply_after_deadline_with_delayed_timer_preserves_prior_slot
     assert preserved.generation == prior_gen
     assert preserved.access_token == "prior-access"
     assert preserved.project_id == prior_project
+
+
+def test_registered_cancel_command_surfaces_in_flight_for_both_cases(monkeypatch):
+    import asyncio
+    from lens.domains.usage import service
+    from lens.runtime.command import dispatch
+
+    service.UsageService()
+    opened = []
+    lookup_entered = threading.Event()
+    release_lookup = threading.Event()
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        if url.endswith("/token"):
+            return {"access_token": "cmd-access", "refresh_token": "cmd-refresh", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            lookup_entered.set()
+            assert release_lookup.wait(timeout=5)
+            return {"cloudaicompanionProject": {"id": "cmd-proj"}}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    # Case 1: Idle cancel via registered command -> in_flight is False.
+    idle = oauth.start_login("agy", 1)
+    idle_res = asyncio.run(dispatch("usage.cancel_sign_in", {
+        "provider": "agy", "slot": 1, "login_id": idle["login_id"],
+    }, None))
+    assert idle_res.status == "cancelled" and idle_res.in_flight is False
+
+    # Case 2: In-flight cancel via registered command -> in_flight is True.
+    active = oauth.start_login("agy", 1)
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, code="cmd-code") == 200
+    worker = threading.Thread(target=oauth.finish_login, args=("agy", 1, active["login_id"]), daemon=True)
+    worker.start()
+    assert lookup_entered.wait(timeout=5)
+
+    inflight_res = asyncio.run(dispatch("usage.cancel_sign_in", {
+        "provider": "agy", "slot": 1, "login_id": active["login_id"],
+    }, None))
+    release_lookup.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert inflight_res.status == "cancelled" and inflight_res.in_flight is True
+    assert vault.load_credential("agy", 1) is None
+
+
+def _hold_vault_writer(lock_acquired: threading.Event, release_after_s: float):
+    conn = sqlite3.connect(vault._path(), timeout=20, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        lock_acquired.set()
+        time.sleep(release_after_s)
+    finally:
+        conn.execute("ROLLBACK")
+        conn.close()
+
+
+def test_writer_wait_past_deadline_blocks_request_admission_and_preserves_prior_slot(monkeypatch):
+    prior_gen = vault.replace_oauth("agy", 1, "prior-access", "prior-refresh", int(time.time()) + 3600, "prior-proj")
+    opened = []
+    calls = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(oauth, "_request", lambda url, *a, **kw: calls.append(urlsplit(url).path) or {})
+
+    started = oauth.start_login("agy", 1)
+    flow = next(iter(oauth._flows.values()))
+    if flow.timer:
+        flow.timer.cancel()
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, code="writer-admit-code") == 200
+
+    # Hold the SQLite vault writer across the flow deadline so _reserve_request passes
+    # its pre-wait check, waits on BEGIN IMMEDIATE, and wakes up AFTER deadline.
+    locked = threading.Event()
+    holder = threading.Thread(target=_hold_vault_writer, args=(locked, 0.25), daemon=True)
+    holder.start()
+    assert locked.wait(timeout=5)
+    flow.deadline = time.monotonic() + 0.1
+
+    result = oauth.finish_login("agy", 1, started["login_id"])
+    holder.join(timeout=5)
+
+    assert result["status"] == "failed"
+    assert calls == []
+    preserved = vault.load_credential("agy", 1)
+    assert preserved is not None and preserved.generation == prior_gen and preserved.access_token == "prior-access"
+
+
+def test_writer_wait_past_deadline_blocks_credential_publication_and_allows_fresh_login(monkeypatch):
+    prior_gen = vault.replace_oauth("claude", 1, "prior-access", "prior-refresh", int(time.time()) + 3600, None)
+    opened = []
+    holder_ref = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        if fields.get("code") == "contended-code":
+            locked = threading.Event()
+            holder = threading.Thread(target=_hold_vault_writer, args=(locked, 0.25), daemon=True)
+            holder.start()
+            assert locked.wait(timeout=5)
+            holder_ref.append(holder)
+            # Still valid BEFORE replace_oauth waits on BEGIN IMMEDIATE; expires DURING the writer wait.
+            for flow in oauth._flows.values():
+                flow.deadline = time.monotonic() + 0.1
+            return {"access_token": "expired-after-wait", "refresh_token": "r-exp", "expires_in": 3600}
+        return {"access_token": "fresh-access", "refresh_token": "fresh-refresh", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login("claude", 1)
+    for flow in oauth._flows.values():
+        if flow.timer:
+            flow.timer.cancel()
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, code="contended-code") == 200
+
+    result = oauth.finish_login("claude", 1, started["login_id"])
+    for holder in holder_ref:
+        holder.join(timeout=5)
+
+    assert result["status"] == "failed"
+    preserved = vault.load_credential("claude", 1)
+    assert preserved is not None and preserved.generation == prior_gen and preserved.access_token == "prior-access"
+
+    # Uncontended fresh sign-in still succeeds normally.
+    fresh = oauth.start_login("claude", 1)
+    fresh_params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(fresh_params, code="fresh-code") == 200
+    assert oauth.finish_login("claude", 1, fresh["login_id"]) == {"status": "connected"}
+    updated = vault.load_credential("claude", 1)
+    assert updated is not None and updated.generation != prior_gen and updated.access_token == "fresh-access"
+
 
 

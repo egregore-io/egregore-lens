@@ -8,6 +8,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -114,11 +115,13 @@ def _token(value):
     return isinstance(value, str) and 0 < len(value) <= 32768 and all("!" <= c <= "~" for c in value)
 
 
-def _replace(provider, slot, access, refresh=None, expires=None, project=None, *, attempt=None, native=None):
+def _replace(provider, slot, access, refresh=None, expires=None, project=None, *, attempt=None, native=None, deadline=None):
     if not _token(access) or (refresh is not None and not _token(refresh)):
         raise ValueError("Invalid vendor credential")
     stamp = secrets.token_hex(16)
     with transaction() as db:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ValueError("Sign-in has expired")
         if attempt is not None and not db.execute("SELECT 1 FROM credentials WHERE provider=? AND slot=? AND attempt=?",
                                                    (provider,slot,attempt)).fetchone():
             raise ValueError("Sign-in has been superseded")
@@ -127,9 +130,10 @@ def _replace(provider, slot, access, refresh=None, expires=None, project=None, *
     return stamp
 
 
-def replace_oauth(provider, slot, access_token, refresh_token, expires_at, project_id, *, attempt=None, native=None):
+def replace_oauth(provider, slot, access_token, refresh_token, expires_at, project_id, *, attempt=None, native=None, deadline=None):
     check_slot(provider, slot, OAUTH)
-    return _replace(provider, slot, access_token, refresh_token, expires_at, project_id, attempt=attempt, native=native)
+    return _replace(provider, slot, access_token, refresh_token, expires_at, project_id,
+                    attempt=attempt, native=native, deadline=deadline)
 
 
 def save_api_key(provider, slot, key):
@@ -152,9 +156,11 @@ def end_attempt(provider, slot, attempt):
                    (provider,slot,attempt))
 
 
-def attempt_active(provider, slot, attempt):
+def attempt_active(provider, slot, attempt, *, deadline=None):
     check_slot(provider, slot, OAUTH)
     with transaction() as db:
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
         return db.execute("SELECT 1 FROM credentials WHERE provider=? AND slot=? AND attempt=?",
                           (provider, slot, attempt)).fetchone() is not None
 

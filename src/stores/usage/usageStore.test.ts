@@ -121,3 +121,13 @@ it.each([{slot:1, version:"owner-a"}, {slot:2, version:null}])(
     expect(store.snapshot().accounts[0].account_version).toBe("owner-b");
   }
 );
+
+it.each([true, false])("returns cancelSignIn in_flight=%s status from transport", async inFlight => {
+  const api = {
+    cancelSignIn: vi.fn(async () => ({ status: "cancelled" as const, in_flight: inFlight })),
+  } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  const result = await store.cancelSignIn("agy", 1, "flow-1");
+  expect(result).toEqual({ status: "cancelled", in_flight: inFlight });
+  expect(api.cancelSignIn).toHaveBeenCalledWith("agy", 1, "flow-1");
+});

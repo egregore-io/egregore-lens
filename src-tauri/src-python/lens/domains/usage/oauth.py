@@ -170,11 +170,12 @@ def _default_tier(reply):
 def _reserve_request(key, flow):
     # Serialize request admission with retirement/expiry under _lock so every
     # vendor call is either prevented before start or truthfully reported as
-    # in_flight on cancellation.
+    # in_flight on cancellation. Recheck deadline after acquiring the vault writer.
     with _lock:
         if (flow.closed or _flows.get(key) is not flow
                 or time.monotonic() >= flow.deadline
-                or not vault.attempt_active(flow.provider, flow.slot, flow.attempt)):
+                or not vault.attempt_active(flow.provider, flow.slot, flow.attempt, deadline=flow.deadline)
+                or time.monotonic() >= flow.deadline):
             raise LoginError("Sign-in has been superseded.")
         flow.inflight += 1
     try:
@@ -190,7 +191,7 @@ def _publish_oauth(key, flow, access, refresh, expires, project, *, native=None)
             raise LoginError("Sign-in has expired.")
         vault.replace_oauth(
             flow.provider, flow.slot, access, refresh, expires, project,
-            attempt=flow.attempt, native=native,
+            attempt=flow.attempt, native=native, deadline=flow.deadline,
         )
 
 

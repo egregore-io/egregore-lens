@@ -144,6 +144,7 @@ class UsageConnectKey(UsageSlot):
 
 class UsageLoginStatus(BaseModel):
     status: Literal["pending", "complete", "cancelled"]
+    in_flight: bool = False
 
 
 class UsageLoginStart(BaseModel):

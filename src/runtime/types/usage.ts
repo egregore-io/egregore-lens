@@ -50,7 +50,7 @@ export interface UsageTransport {
   removeAccount(provider: UsageProvider, slot: number, accountVersion: string | null): Promise<UsageDashboard>;
   beginSignIn(provider: OAuthProvider, slot: number): Promise<SignInAttempt>;
   completeSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "pending" | "complete"}>;
-  cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"}>;
+  cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"; in_flight?: boolean}>;
   connectKey(provider: KeyProvider, slot: number, apiKey: string): Promise<UsageDashboard>;
   redeemReset(slot: number, accountVersion: string, requestId: string): Promise<{outcome: ResetOutcome; dashboard: UsageDashboard}>;
 }

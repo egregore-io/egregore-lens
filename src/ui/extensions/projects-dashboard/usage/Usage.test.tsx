@@ -302,3 +302,22 @@ it("dismisses a refused removal and asks for a new confirmation without exposing
   await codex.findByText("Could not remove account.");
   expect(screen.queryByText(/fixture-private-payload/)).toBeNull();
 });
+
+it("shows a truthful notice on explicit Cancel only when a vendor request is already in flight", async () => {
+  usage.cancelSignIn
+    .mockResolvedValueOnce({ status: "cancelled", in_flight: true })
+    .mockResolvedValueOnce({ status: "cancelled", in_flight: false });
+  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+  const agy = within(screen.getByRole("region", { name: "agy" }));
+
+  fireEvent.click(agy.getByRole("button", { name: "Add account" }));
+  await agy.findByText(/Finish in the agy sign-in window/);
+  fireEvent.click(agy.getByRole("button", { name: "Cancel" }));
+  await agy.findByText(/Sign-in cancelled\. A previously started agy request may still finish, but no credentials will be saved\./);
+
+  fireEvent.click(agy.getByRole("button", { name: "Add account" }));
+  await agy.findByText(/Finish in the agy sign-in window/);
+  fireEvent.click(agy.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull());
+  expect(agy.queryByText(/previously started/i)).toBeNull();
+});

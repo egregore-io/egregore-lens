@@ -131,7 +131,7 @@ export class UsageStore {
   };
   cancelSignIn = async (provider: OAuthProvider, slot: number, loginId: string) => {
     if (!this.api) throw new Error("Sign-in unavailable.");
-    await this.api.cancelSignIn(provider, slot, loginId);
+    return this.api.cancelSignIn(provider, slot, loginId);
   };
 
   redeemReset = (slot: number, version: string, requestId: string): Promise<ResetOutcome> => {

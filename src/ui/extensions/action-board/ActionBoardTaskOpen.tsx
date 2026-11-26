@@ -210,6 +210,7 @@ export function TaskDescription({ text }: { text: string }) {
         content={authoredLineBreaks(text)}
         components={DESCRIPTION_COMPONENTS}
         htmlAsText
+        relativeLinksAsText
         mode="static"
         parseIncompleteMarkdown={false}
       />

@@ -1,4 +1,6 @@
 import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
+import type { Root } from "hast";
+import { visit } from "unist-util-visit";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
@@ -89,6 +91,8 @@ export type StreamdownMarkdownProps = {
   referencePathsInCode?: boolean;
   /** Raw HTML in the source is shown as its text, never parsed (task descriptions). */
   htmlAsText?: boolean;
+  /** Relative destinations have no document base on this surface. */
+  relativeLinksAsText?: boolean;
 };
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
@@ -97,6 +101,20 @@ type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugin
 // Without the raw-HTML pass, an HTML node in the source is drawn as its text;
 // links and images are still hardened.
 const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
+
+// Before hardening can normalize "./images/1.png" to "/images/1.png", retain
+// the author's label as text. Resolved reference-style links arrive here too.
+function plainRelativeLinks() {
+  return (tree: Root) => visit(tree, "element", (node) => {
+    if (node.tagName !== "a") return;
+    const href = node.properties.href;
+    if (typeof href !== "string" || !href || /^(?:[a-z][a-z0-9+.-]*:|[/?#])/i.test(href)) return;
+    node.tagName = "span";
+    node.properties = {};
+  });
+}
+const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...Object.values(defaultRehypePlugins)] as RehypePlugins;
+const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REHYPE] as RehypePlugins;
 
 // References are found on the parsed tree, after GFM: prose text and inline
 // code spans only, so the source bytes of URLs, links and code never change.
@@ -158,7 +176,11 @@ export default function StreamdownMarkdown({
   parseIncompleteMarkdown,
   BlockComponent,
   htmlAsText,
+  relativeLinksAsText,
 }: StreamdownMarkdownProps) {
+  const rehypePlugins = relativeLinksAsText
+    ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
+    : (htmlAsText ? HTML_AS_TEXT_REHYPE : undefined);
   const markdownContent = linkifyBareLocalFilePaths(content);
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
@@ -181,7 +203,7 @@ export default function StreamdownMarkdown({
         plugins={plugins}
         remarkPlugins={REMARK_PLUGINS}
         remend={REMEND_OPTIONS}
-        {...(htmlAsText ? { rehypePlugins: HTML_AS_TEXT_REHYPE } : {})}
+        {...(rehypePlugins ? { rehypePlugins } : {})}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
         {...(BlockComponent ? { BlockComponent } : {})}

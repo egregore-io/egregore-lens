@@ -516,3 +516,40 @@ def test_outdented_child_is_excluded_from_parent_after_observe_and_reread(doc):
         anchor = fresh.file_anchor
         assert (anchor.start_line, anchor.end_line, anchor.state) == (parent_line, parent_line, "edited")
         assert anchor.change_ref
+
+
+def test_north_item_does_not_follow_its_old_title_into_the_south_list(doc):
+    old = "# Rollout\n\nNorth rollout:\n\n1. Same\n2. Package\n\nSouth rollout:\n\n1. Publish"
+    write(doc, old, 4_000_000_000)
+    captured = file_subject(doc, 5, 5, "1. Same", "list_item")
+    north = open_file_thread(captured)
+    assert observe(doc).changed is False
+
+    write(doc, old.replace("1. Same", "1. Replacement") + "\n2. Same", 5_000_000_000)
+    change = observe(doc).change
+    assert change is not None
+    (fresh,) = list_file_threads(doc)
+    assert fresh.id == north.id and fresh.subject == captured
+    anchor = fresh.file_anchor
+    assert (anchor.start_line, anchor.end_line, anchor.state) != (11, 11, "placed")
+    assert anchor.change_ref == change.ref
+    assert anchor.state == "drifted" or (anchor.start_line, anchor.end_line, anchor.state) == (5, 5, "edited")
+
+
+def test_repeat_titles_with_distinct_unchanged_continuations_keep_their_ranges(doc):
+    north = "- Validate\n  north deployment"
+    south = "- Validate\n  south deployment"
+    old = f"# Rollout\n\n{north}\n{south}"
+    write(doc, old, 4_000_000_000)
+    subjects = [file_subject(doc, 3, 4, north, "list_item"), file_subject(doc, 5, 6, south, "list_item")]
+    threads = [open_file_thread(subject) for subject in subjects]
+    assert observe(doc).changed is False
+
+    write(doc, old + "\n\nRelease complete.", 5_000_000_000)
+    assert observe(doc).changed
+    fresh = {t.id: t for t in list_file_threads(doc)}
+    assert [fresh[t.id].subject for t in threads] == subjects
+    anchors = [fresh[t.id].file_anchor for t in threads]
+    assert [(a.start_line, a.end_line, a.state, a.change_ref) for a in anchors] == [
+        (3, 4, "placed", None), (5, 6, "placed", None),
+    ]

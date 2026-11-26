@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import cached_property
@@ -52,14 +52,23 @@ def item_text(lines: list[str], *, keep_number: bool = False) -> list[tuple[int,
 
 
 @dataclass(frozen=True)
+class ListBlock:
+    start: int
+    level: int
+    kind: str
+    introduction: str | None
+
+
+@dataclass(frozen=True)
 class Item:
     start: int  # 0-based, inclusive
     stop: int   # exclusive, without trailing blank separator lines
     title: str
+    block: ListBlock
     section: tuple[str, ...]
     parents: tuple[str, ...]
 
-    def shares_container(self, other: Item) -> bool:
+    def shares_scope(self, other: Item) -> bool:
         return self.section == other.section and self.parents == other.parents
 
 
@@ -67,6 +76,7 @@ class Item:
 class ItemIndex:
     items: list[Item]
     sections: set[tuple[str, ...]]
+    paragraphs: set[str]
 
 
 def _parse(lines: list[str]) -> ItemIndex:
@@ -74,8 +84,21 @@ def _parse(lines: list[str]) -> ItemIndex:
     parents: list[str] = []
     items: list[Item] = []
     sections: set[tuple[str, ...]] = {()}
+    lists: list[ListBlock] = []
+    preceding: dict[int, str] = {}
+    paragraphs: set[str] = set()
     quote_depth = 0
     for token in MarkdownIt("commonmark").disable("inline").parse("\n".join(lines)):
+        if token.nesting < 0:
+            preceding.pop(token.level + 1, None)
+        elif token.map and token.block and token.type != "inline":
+            introduction = preceding.pop(token.level, None)
+            if token.type in ("ordered_list_open", "bullet_list_open"):
+                lists.append(ListBlock(token.map[0], token.level, token.tag, introduction))
+            elif token.type == "paragraph_open":
+                preceding[token.level] = "\n".join(lines[token.map[0]:token.map[1]])
+                paragraphs.add(preceding[token.level])
+
         if token.type == "heading_open" and token.level == 0 and token.map:
             level = int(token.tag[1:])
             while headings and headings[-1][0] >= level:
@@ -91,11 +114,13 @@ def _parse(lines: list[str]) -> ItemIndex:
             while stop > start + 1 and not _unquote(lines[stop - 1], quote_depth).strip():
                 stop -= 1
             title = _title(lines[start])
-            items.append(Item(start, stop, title, tuple(text for _, text in headings), tuple(parents)))
+            items.append(Item(start, stop, title, lists[-1], tuple(text for _, text in headings), tuple(parents)))
             parents.append(title)
         elif token.type == "list_item_close":
             parents.pop()
-    return ItemIndex(items, sections)
+        elif token.type in ("ordered_list_close", "bullet_list_close"):
+            lists.pop()
+    return ItemIndex(items, sections, paragraphs)
 
 
 def _between_neighbors(previous: Item, before: list[Item], after: list[Item]) -> Item | None:
@@ -124,40 +149,111 @@ class ListItemRevisions:
 
     @cached_property
     def before(self) -> ItemIndex:
-        return _parse(self.old_lines) if self.old_lines is not None else ItemIndex([], set())
+        return _parse(self.old_lines) if self.old_lines is not None else ItemIndex([], set(), set())
 
     @cached_property
     def after(self) -> ItemIndex:
         return _parse(self.new_lines)
 
+    @staticmethod
+    def _lists_in_scope(index: ItemIndex, previous: Item) -> dict[ListBlock, list[Item]]:
+        by_list: dict[ListBlock, list[Item]] = defaultdict(list)
+        for item in index.items:
+            if item.shares_scope(previous) and item.block.kind == previous.block.kind:
+                by_list[item.block].append(item)
+        return by_list
+
+    @staticmethod
+    def _list_source(lines: list[str], members: list[Item]) -> list[str]:
+        return lines[members[0].start:members[-1].stop]
+
+    def _siblings(self, previous: Item, hint: int) -> tuple[list[Item], list[Item]]:
+        """Find the corresponding parsed list before matching any of its items."""
+        old = self._lists_in_scope(self.before, previous)
+        new = self._lists_in_scope(self.after, previous)
+        siblings = old[previous.block]
+        if not new:
+            # A newly enclosing heading can change the scope of an intact list.
+            # Require the unique item at its mapped line, and reject a move into
+            # a different section that already existed in the previous revision.
+            moved = [item for item in self.after.items if item.title == previous.title
+                     and item.start == hint and item.block.kind == previous.block.kind
+                     and item.parents == previous.parents and item.section not in self.before.sections]
+            if len(old) == len(moved) == 1:
+                return siblings, [item for item in self.after.items if item.block == moved[0].block]
+            return siblings, []
+
+        # An introductory paragraph or independently surviving sibling must
+        # identify one list on both sides. Competing witnesses indicate a split.
+        witnesses: set[ListBlock] = set()
+        intro = previous.block.introduction
+        if intro and sum(block.introduction == intro for block in old) == 1:
+            matches = [block for block in new if block.introduction == intro]
+            if len(matches) == 1:
+                witnesses.add(matches[0])
+
+        def owners(groups: dict[ListBlock, list[Item]]) -> dict[str, set[ListBlock]]:
+            result: dict[str, set[ListBlock]] = defaultdict(set)
+            for block, members in groups.items():
+                for member in members:
+                    result[member.title].add(block)
+            return result
+
+        if len(old) == len(new) == 1:
+            candidate = next(iter(new))
+            if candidate.introduction == intro:
+                return siblings, new[candidate]
+        old_owners, new_owners = owners(old), owners(new)
+        for item in siblings:
+            targets = new_owners.get(item.title)
+            if item.title != previous.title and len(old_owners[item.title]) == 1 and targets and len(targets) == 1:
+                witnesses.update(targets)
+        # The complete list can also identify its container when introductions
+        # repeat. A list cannot acquire an existing other list's introduction
+        # merely because the same text appeared there.
+        assert self.old_lines is not None
+        original = self._list_source(self.old_lines, siblings)
+        if sum(self._list_source(self.old_lines, group) == original for group in old.values()) == 1:
+            copies = [block for block, group in new.items() if self._list_source(self.new_lines, group) == original]
+            if len(copies) == 1:
+                witnesses.add(copies[0])
+        if len(witnesses) == 1:
+            candidate = witnesses.pop()
+            if candidate.introduction == intro or (intro not in self.after.paragraphs
+                                                   and candidate.introduction not in self.before.paragraphs):
+                return siblings, new[candidate]
+        return siblings, []
+
     def match(self, previous: Item, hint: int) -> Item | None:
-        old_copies = [item for item in self.before.items if item.title == previous.title]
-        new_copies = [item for item in self.after.items if item.title == previous.title]
-        if len(old_copies) == len(new_copies) == 1:
-            candidate = new_copies[0]
-            if candidate.shares_container(previous):
-                return candidate
-            # An old title reused in another surviving section is not proof
-            # of a move. A newly enclosing heading or an outdent can retain
-            # the line mapped by the edit.
-            same_section = candidate.section == previous.section
-            enclosing = candidate.section[:len(previous.section)] == previous.section
-            if candidate.start == hint and (same_section or enclosing or previous.section not in self.after.sections):
-                return candidate
-            if previous.section not in self.after.sections and candidate.section not in self.before.sections:
-                return candidate
+        before, after = self._siblings(previous, hint)
+        if not after:
             return None
-        before = [item for item in self.before.items if item.shares_container(previous)]
-        after = [item for item in self.after.items if item.shares_container(previous)]
+        old_copies = [item for item in before if item.title == previous.title]
+        new_copies = [item for item in after if item.title == previous.title]
+        if len(old_copies) == len(new_copies) == 1:
+            return new_copies[0]
         if new_copies:
-            local = [item for item in after if item.title == previous.title]
-            if len(local) == 1 and sum(item.title == previous.title for item in before) == 1:
-                return local[0]
-            return _between_neighbors(previous, before, after)
+            # Compare the entire previously observed item, including any tail
+            # omitted from its saved anchor. Equal titles alone identify no twin.
+            assert self.old_lines is not None
+            if self._list_source(self.old_lines, before) == self._list_source(self.new_lines, after):
+                return after[before.index(previous)]
+
+            def body(lines: list[str], item: Item) -> list[tuple[int, str]]:
+                return item_text(lines[item.start:item.stop])
+
+            original = body(self.old_lines, previous)
+            same = [item for item in new_copies if body(self.new_lines, item) == original]
+            if len(same) == 1 and sum(body(self.old_lines, item) == original for item in old_copies) == 1:
+                return same[0]
+            candidate = _between_neighbors(previous, before, after)
+            if candidate and candidate not in same:
+                current = body(self.new_lines, candidate)
+                if same or any(body(self.old_lines, other) == current for other in old_copies if other != previous):
+                    return None
+            return candidate
 
         # A rewritten title needs both the mapped position and a similar title.
-        # An independently surviving sibling already owned by another comment
-        # can never be this item's edit.
         choices = [item for item in after if item.start == hint and
                    not any(old.title == item.title for old in before) and
                    SequenceMatcher(None, previous.title[:512], item.title[:512]).ratio() >= 0.6]

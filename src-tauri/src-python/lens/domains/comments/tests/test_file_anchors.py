@@ -242,3 +242,47 @@ def test_prefix_cropped_between_unicode_surrogates_keeps_the_item_placement():
     line = "- " + "a" * 4997 + "😀"
     captured = line.encode("utf-16-le")[:10000].decode("utf-16-le", errors="surrogatepass")
     assert relocate(captured, 1, 1, None, [line], block="list_item") == Placement(1, 1, "placed")
+
+
+def test_an_item_tracks_its_list_intro_when_lists_are_reordered_and_inserted():
+    north = "North rollout:\n\n- Verify"
+    south = "South rollout:\n\n- Verify"
+    west = "West rollout:\n\n- Verify"
+    old = lines("\n\n".join(["# Rollout", north, south]))
+    new = lines("\n\n".join(["# Rollout", west, south, north]))
+    assert relocate("- Verify", 5, 5, old, new, block="list_item") == Placement(13, 13, "placed")
+    assert relocate("- Verify", 9, 9, old, new, block="list_item") == Placement(9, 9, "placed")
+
+
+def test_deleted_validate_item_cannot_adopt_a_survivor_with_a_different_body():
+    north = ["- Validate", "  north deployment"]
+    south = ["- Validate", "  south deployment"]
+    old = north + south
+    removed = relocate("\n".join(north), 1, 2, old, south, block="list_item")
+    survivor = relocate("\n".join(south), 3, 4, old, south, block="list_item")
+    assert removed.state == "drifted"
+    assert survivor == Placement(1, 2, "placed")
+
+
+def test_indistinguishable_twin_lists_drift_when_the_number_of_copies_changes():
+    twin = "Rollout:\n\n- Verify"
+    old = lines("\n\n".join([twin, twin]))
+    for new in (lines(twin), lines("\n\n".join([twin] * 3))):
+        for start in (3, 7):
+            assert relocate("- Verify", start, start, old, new, block="list_item").state == "drifted"
+
+
+def test_an_unchanged_list_keeps_its_items_when_only_its_preamble_changes():
+    old = ["- Verify", "- Verify"]
+    new = ["Release checklist:", "", *old]
+    for old_start in (1, 2):
+        assert relocate("- Verify", old_start, old_start, old, new, block="list_item") == Placement(
+            old_start + 2, old_start + 2, "placed")
+
+
+def test_identical_introductory_paragraphs_can_still_have_distinct_complete_lists():
+    old = ["Deploy:", "", "- Validate", "  North.", "", "Deploy:", "", "- Validate", "  South."]
+    new = [*old, "", "Footer."]
+    for start in (3, 8):
+        anchor = "\n".join(old[start - 1:start + 1])
+        assert relocate(anchor, start, start + 1, old, new, block="list_item") == Placement(start, start + 1, "placed")

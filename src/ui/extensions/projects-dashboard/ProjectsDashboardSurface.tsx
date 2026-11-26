@@ -129,6 +129,7 @@ export function ProjectsDashboardSurface({
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
+  const projectsPane = useRef<HTMLDivElement>(null);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const projectCapability = contract.capabilities.project.available
     ? contract.capabilities.project
@@ -698,7 +699,7 @@ export function ProjectsDashboardSurface({
   }, [loadProjectDetail, navigation, scope, sessionCapability]);
 
   return (
-    <div className="lens-projects-dashboard">
+    <div ref={projectsPane} className={"lens-projects-dashboard" + (scope.kind === "home" ? " lens-projects-dashboard-home" : "")}>
       {/* Must stay the FIRST child: see ProjectVisitFence. */}
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
       <div className="lens-projects-dashboard-inner">
@@ -868,7 +869,7 @@ export function ProjectsDashboardSurface({
           </div>
         ) : null}
 
-        {scope.kind === "home" && <UsageStrip />}
+        {scope.kind === "home" && <UsageStrip paneRef={projectsPane} />}
 
         {scope.kind === "project" && nerveRoot ? (
           <NerveCenterStrip

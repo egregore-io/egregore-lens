@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createRef } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
@@ -159,3 +160,20 @@ it.each(["strip", "quick view", "Accounts"] as const)(
     }
   },
 );
+
+it("contains the sheet in the opening Projects pane and leaves the neighboring pane usable", async () => {
+  const pane = createRef<HTMLDivElement>();
+  render(<div><aside aria-label="Chat"><button>Chat action</button></aside>
+    <div ref={pane} className="lens-projects-dashboard"><div className="lens-projects-dashboard-inner">
+      <UsageStrip paneRef={pane} /></div></div></div>);
+  const opener = screen.getByRole("button", {name: "Open usage quick view"});
+  fireEvent.click(opener);
+  const sheet = await within(pane.current!).findByRole("dialog", {name:"Usage"});
+  expect(sheet.getAttribute("aria-modal")).not.toBe("true");
+  const chat = screen.getByRole("button", {name:"Chat action"});
+  chat.focus();
+  expect(document.activeElement).toBe(chat);
+  fireEvent.keyDown(sheet, {key:"Escape"});
+  expect(screen.queryByRole("dialog", {name:"Usage"})).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});

@@ -1,9 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Bell, ChevronDown, ChevronUp, Clock3, Gauge, Maximize2 } from "lucide-react";
 import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
 import { useNavigation } from "@/ui/extensions/host";
-import { ModalDialog } from "@/ui/design/patterns";
 import { Meter, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { amount, compactLabel, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
 import { UsageDetails } from "./UsageDetails";
@@ -56,13 +55,39 @@ function StripRow({ account, usage, now, onOpen }: {
   );
 }
 
-export function UsageStrip() {
+export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | null>} = {}) {
   const usage = useUsage();
   const now = useUsageClock();
   const navigation = useNavigation();
   const [opener, setOpener] = useState<HTMLElement | null>(null);
   const accounts = usage.accounts.filter(a => a.enabled).sort((a, b) =>
     (sortedWindows(a)[0]?.percent_left ?? Infinity) - (sortedWindows(b)[0]?.percent_left ?? Infinity));
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!opener) return;
+    const content = paneRef?.current?.querySelector<HTMLElement>(".lens-projects-dashboard-inner");
+    content?.setAttribute("inert", "");
+    closeButton.current?.focus({preventScroll: true});
+    return () => { content?.removeAttribute("inert"); };
+  }, [opener, paneRef]);
+  function close() {
+    paneRef?.current?.querySelector(".lens-projects-dashboard-inner")?.removeAttribute("inert");
+    setOpener(null);
+    opener?.focus({preventScroll: true});
+  }
+  const sheet = opener && <div className="usage-sheet-overlay"
+    onMouseDown={e => { if (e.target === e.currentTarget) close(); }}>
+    <section role="dialog" aria-label="Usage" className="usage-sheet"
+      onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
+      <header className="usage-sheet-header">
+        <Gauge /><h2>Usage</h2><small>% of allowance left · 100% is full</small>
+        <button type="button" className="usage-icon usage-trailing" title="Open in CLI Proxy" aria-label="Open in CLI Proxy"
+          onClick={() => { close(); navigation.to(proxyView("usage")); }}><Maximize2 /></button>
+        <button ref={closeButton} type="button" className="usage-icon" aria-label="Close usage" onClick={close}><ChevronDown /></button>
+      </header>
+      <div className="usage-sheet-scroll"><div className="usage-sheet-inner"><UsageDetails usage={usage} now={now} /></div></div>
+    </section>
+  </div>;
   return (
     <section aria-label="Usage" className="usage-strip">
       <button type="button" className="usage-strip-header" aria-label="Open usage quick view" aria-expanded={!!opener}
@@ -74,18 +99,7 @@ export function UsageStrip() {
       </TooltipProvider>
       {!accounts.length && <p className="usage-muted">{usage.error || (usage.loading ? "Checking usage…" : "No profiles included")}</p>}
       {!!accounts.length && usage.error && <p role="alert" className="usage-muted">{usage.error}</p>}
-      {opener && createPortal(
-        <ModalDialog ariaLabel="Usage" overlayClassName="usage-sheet-overlay" panelClassName="usage-sheet"
-          returnFocusTo={opener} onClose={() => setOpener(null)} closeOnOverlayMouseDown
-          panelProps={{ onKeyDown: e => { if (e.key === "Escape") { e.stopPropagation(); setOpener(null); } } }}
-          header={<header className="usage-sheet-header">
-            <Gauge /><h2>Usage</h2><small>% of allowance left · 100% is full</small>
-            <button type="button" className="usage-icon usage-trailing" title="Open in CLI Proxy" aria-label="Open in CLI Proxy"
-              onClick={() => { setOpener(null); navigation.to(proxyView("usage")); }}><Maximize2 /></button>
-            <button type="button" className="usage-icon" aria-label="Close usage" onClick={() => setOpener(null)}><ChevronDown /></button>
-          </header>}>
-          <div className="usage-sheet-scroll"><div className="usage-sheet-inner"><UsageDetails usage={usage} now={now} /></div></div>
-        </ModalDialog>, document.body)}
+      {sheet && (paneRef?.current ? createPortal(sheet, paneRef.current) : sheet)}
     </section>
   );
 }

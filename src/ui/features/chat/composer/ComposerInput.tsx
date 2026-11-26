@@ -298,7 +298,7 @@ export function ComposerInput({
     setSubmitting(true);
     const submittedDraft = draft;
     if (text) setDraft("");
-    const currentRevision = () => draftStore?.getSnapshot().revision ?? draftRevisionRef.current;
+    const currentRevision = () => draftStore?.getSnapshot().textRevision ?? draftRevisionRef.current;
     const clearedDraftRevision = currentRevision();
     try {
       if (onSubmit) {

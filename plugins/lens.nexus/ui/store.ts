@@ -91,6 +91,7 @@ export class NexusStore {
   private offlineViewer: NexusStatus | null = null;
   private readonly recoveryProbes = new Map<string, RecoveryProbe>();
   private offlineReadEpoch: number | undefined;
+  private recoveryFailureRevision = 0;
   private refreshInFlight: Promise<void> | null = null;
   private fleetRevision = 0;
   private memberLivePatches = new Map<
@@ -156,6 +157,9 @@ export class NexusStore {
     // The resolver and the history SDK can report a transport failure without
     // its URL. Let status prove the unavailable source before retaining rows.
     const diagnostic = gatewayDiagnostic(error);
+    if (this.offlineViewer && probe && (noHealthyGateway(diagnostic) ||
+        diagnostic === "Gateway saved history unavailable: TransportError"))
+      return this.holdOffline(gateway, diagnostic, probe);
     if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl &&
         (noHealthyGateway(diagnostic) || diagnostic === "Gateway saved history unavailable: TransportError")) {
       // The history SDK reports only its exception type. The exact history
@@ -175,7 +179,10 @@ export class NexusStore {
     if (this.replacingPublishedAuthority || !viewer?.connected || !viewer.writeAuthenticated ||
         !viewer.localOperatorName || !viewer.localOperatorProject || viewer.gatewayUrl !== gateway) return false;
     if (!this.offlineViewer && this.snapshot.rosterEpoch !== this.snapshot.sourceEpoch) return false;
-    if (probe) this.recoveryProbes.set(probe.key, probe);
+    if (probe) {
+      this.recoveryProbes.set(probe.key, probe);
+      this.recoveryFailureRevision++;
+    }
     if (!this.offlineViewer) {
       this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
@@ -407,6 +414,7 @@ export class NexusStore {
         this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: Object.values(errors)[0] }, errors });
         return;
       }
+      const checkedRevision = this.recoveryFailureRevision;
       try {
         for (const probe of this.recoveryProbes.values()) {
           if (probe.sessionId && !members.members.some(member => member.sessionId === probe.sessionId)) continue;
@@ -419,6 +427,9 @@ export class NexusStore {
         const latest = await this.ctx.backend.invoke<NexusStatus>("status");
         if (startedUnder !== this.snapshot.sourceEpoch) return;
         if (sourceAuthorityKey(latest) !== sourceAuthorityKey(status)) return this.refreshOnce(latest);
+        // A previously issued read can still report a failure during a probe
+        // or the final status check. Retry its scope before enabling writes.
+        if (this.recoveryFailureRevision !== checkedRevision) return;
       } catch (error) {
         if (startedUnder !== this.snapshot.sourceEpoch) return;
         if (gateway && (isGatewayTransportFailure(error, gateway) || noHealthyGateway(error) ||

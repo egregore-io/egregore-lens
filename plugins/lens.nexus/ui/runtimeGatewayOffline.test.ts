@@ -214,3 +214,42 @@ it("rechecks the viewer after slow history recovery before republishing the earl
   expect(h.ui.store.getSnapshot().members).toEqual([]);
   expect(h.ui.channelLanes.peek(gateway, "general")).toBeNull();
 });
+
+it.each(["while offline", "during final status"])("gates a concurrent history failure %s", async timing => {
+  const h = setup();
+  await h.ui.store.refresh();
+  await h.ui.bootstrapSession("one", lane.sessionId, true, lane);
+  let reject!: (error: Error) => void;
+  h.stall("session_transcript", new Promise((_, fail) => { reject = fail; }));
+  const count = (verb: string) => h.invoke.mock.calls.filter(([name]) => name === verb).length;
+  const historyReads = count("session_transcript");
+  const pending = h.ui.refreshSessionDelta("one", lane).catch(() => {});
+  await vi.waitFor(() => expect(count("session_transcript")).toBeGreaterThan(historyReads));
+  h.queue(outage);
+  await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow();
+  h.queue(null);
+  const fault = new Error("Gateway saved history unavailable: TransportError");
+  if (timing === "during final status") {
+    const statusReads = count("status");
+    let finish!: (value: unknown) => void;
+    const refresh = h.ui.store.refresh();
+    h.stall("status", new Promise(done => { finish = done; }));
+    await vi.waitFor(() => expect(count("status")).toBe(statusReads + 2));
+    reject(outage);
+    await pending;
+    finish(viewer);
+    await refresh;
+  } else {
+    reject(fault);
+    await pending;
+    await h.ui.store.refresh();
+  }
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  await expect(h.ui.send("thread", "general", "unsent")).rejects.toThrow(/read-only/);
+  expect(count("post")).toBe(0);
+  h.stall("session_transcript", Promise.resolve({ events: [] }));
+  const before = count("session_transcript");
+  await h.ui.store.refresh();
+  expect(count("session_transcript")).toBeGreaterThan(before);
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+});

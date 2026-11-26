@@ -252,7 +252,7 @@ it("clears the previous channel's text and images when the same pane is retarget
   expect(channel.dom.getByRole("textbox")).toHaveProperty("value", "");
 });
 
-it.each([false, true])("a late refusal restores only its own unchanged draft (edited = %s)", async edited => {
+it.each(["unchanged", "text", "add image", "remove image"])("a late refusal preserves subsequent edits (%s)", async edit => {
   let refuse!: (error: Error) => void;
   const post = new Promise<unknown>((_, reject) => { refuse = reject; });
   const { server, surfaces, goOffline, invoke } = await workbench({ post, images: true });
@@ -266,15 +266,23 @@ it.each([false, true])("a late refusal restores only its own unchanged draft (ed
   await goOffline();
   server.offline = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
-  if (edited) fireEvent.change(box(), { target: { value: "newer draft" } });
+  if (edit === "text") fireEvent.change(box(), { target: { value: "newer draft" } });
+  if (edit === "remove image") fireEvent.click(channel.dom.getByRole("button", { name: "Remove channel.png" }));
+  if (edit === "add image") {
+    await act(async () => {
+      fireEvent.paste(box(), { clipboardData: { files: [new File(["new"], "new.png", { type: "image/png" })] } });
+      await vi.advanceTimersByTimeAsync(25);
+    });
+  }
   await act(async () => { refuse(new Error("refused")); await vi.advanceTimersByTimeAsync(30); });
-  const expected = edited ? "newer draft" : "channel unsent draft";
+  const expected = edit === "text" ? "newer draft" : "channel unsent draft";
   expect(box()).toHaveProperty("value", expected);
   await goOffline();
   server.offline = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
   expect(box()).toHaveProperty("value", expected);
-  expect(channel.dom.getByRole("button", { name: "Remove channel.png" })).toBeTruthy();
+  expect(!!channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBe(edit !== "remove image");
+  expect(!!channel.dom.queryByRole("button", { name: "Remove new.png" })).toBe(edit === "add image");
   expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1);
 });
 

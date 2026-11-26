@@ -7,7 +7,7 @@ import {
 export class ComposerDraft {
   private listeners = new Set<() => void>();
   private retired = false;
-  private state = { text: "", attachments: [] as ComposerImageAttachment[], revision: 0, submitting: false };
+  private state = { text: "", attachments: [] as ComposerImageAttachment[], textRevision: 0, submitting: false };
 
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -22,7 +22,7 @@ export class ComposerDraft {
   }
 
   setText(text: string) {
-    this.update({ text, revision: this.state.revision + 1 });
+    this.update({ text, textRevision: this.state.textRevision + 1 });
   }
 
   addAttachment(attachment: ComposerImageAttachment) {
@@ -30,14 +30,14 @@ export class ComposerDraft {
       revokeAttachmentPreview(attachment);
       return;
     }
-    this.update({ attachments: [...this.state.attachments, attachment], revision: this.state.revision + 1 });
+    this.update({ attachments: [...this.state.attachments, attachment] });
   }
 
   removeAttachment(id: string) {
     const attachment = this.state.attachments.find(item => item.id === id);
     if (!attachment) return;
     revokeAttachmentPreview(attachment);
-    this.update({ attachments: this.state.attachments.filter(item => item !== attachment), revision: this.state.revision + 1 });
+    this.update({ attachments: this.state.attachments.filter(item => item !== attachment) });
   }
 
   setSubmitting(submitting: boolean) {
@@ -47,7 +47,7 @@ export class ComposerDraft {
   dispose() {
     this.retired = true;
     this.state.attachments.forEach(revokeAttachmentPreview);
-    this.state = { text: "", attachments: [], revision: this.state.revision + 1, submitting: false };
+    this.state = { text: "", attachments: [], textRevision: this.state.textRevision + 1, submitting: false };
     this.listeners.clear();
   }
 }

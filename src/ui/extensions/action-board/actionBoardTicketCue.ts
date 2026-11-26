@@ -34,7 +34,7 @@ function reducedMotion(): boolean {
 function destinationOf(cue: TicketOpenCue): Element | null {
   if (cue.target === "popup") return document.querySelector(".lens-ticket-popup");
   const surface = cue.surfaceId ? document.querySelector(`[data-surface-id="${CSS.escape(cue.surfaceId)}"]`) : null;
-  return surface ?? document.querySelector('[data-region="right"]');
+  return surface ?? (cue.target === "rail" ? document.querySelector('[data-region="right"]') : null);
 }
 
 // The cue in flight: a second open cancels it (no two cues racing).

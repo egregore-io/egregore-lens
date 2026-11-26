@@ -4885,10 +4885,14 @@ describe("plugin ctx.nav", () => {
       expect((sideDraft as HTMLInputElement).value).toBe("unfinished");
       expect(screen.getByRole("textbox", { name: "main draft" })).toBe(mainDraft);
       const id = probe.layout.state.regions.bottom.activeSurfaceId;
-      expect(probe.layout.state.surfaces[id!]?.params).toEqual({ taskRef: "T-12", threadRef: "TH-2" });
+      const params = probe.layout.state.surfaces[id!]?.params;
+      expect(params).toEqual({
+        taskRef: "T-12", threadRef: "TH-2", ...(existing ? { threadOpenRequest: expect.any(String) } : {}),
+      });
       if (existing) expect(id).toBe(existingId);
       fireEvent.click(sideOpen);
       expect(probe.layout.state.regions.bottom.activeSurfaceId).toBe(id);
+      expect(probe.layout.state.surfaces[id!]?.params?.threadOpenRequest).not.toBe(params?.threadOpenRequest);
       act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "other-chat", regionAffinity: "bottom", placement: "tab" }); });
       const bottomDraft = screen.getByRole("textbox", { name: "bottom draft" });
       const bottomOpen = bottomDraft.parentElement!.querySelector("button")!;
@@ -4981,7 +4985,7 @@ describe("plugin ctx.nav", () => {
       const lane = probe.layout.state.regions.main.activeSurfaceId;
       // The chip holds the layout from its last render.
       const chipLayout = probe.layout;
-      vi.spyOn(referenceLoaders, "aliasLoader").mockReturnValue(async () => ({ status: "ready", data: { kind: "task", task: { id: "t12", ref: "T-12", egregoreProjectId: "p1" } } }) as never);
+      vi.spyOn(referenceLoaders, "aliasLoader").mockImplementation((alias) => async () => ({ status: "ready", data: { kind: "task", task: { id: alias, ref: alias, egregoreProjectId: "p1" } } }) as never);
       await act(async () => {
         await goToSource({ kind: "ticket", alias: "T-12" }, { layout: chipLayout, navigation: probe.navigation });
       });

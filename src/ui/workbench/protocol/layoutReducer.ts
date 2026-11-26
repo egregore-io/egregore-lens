@@ -41,6 +41,7 @@ import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 import {
   assertRegionHasCapacity,
   cardinalOccupant,
+  singletonReturnConflict,
 } from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
@@ -283,6 +284,22 @@ export function replaceLeaf(
   return node;
 }
 
+/** Change one tab in place, retaining the stack order and its displayed tab. */
+function replaceSurfaceInTree(tree: TileNode, surfaceId: string, replacementId: string): TileNode {
+  if (tree.type === "leaf") {
+    if (!leafHasSurface(tree, surfaceId)) return tree;
+    return {
+      ...tree,
+      surfaceId: tree.surfaceId === surfaceId ? replacementId : tree.surfaceId,
+      tabSurfaceIds: tree.tabSurfaceIds?.map(id => id === surfaceId ? replacementId : id),
+    };
+  }
+  const first = replaceSurfaceInTree(tree.children[0], surfaceId, replacementId);
+  const second = replaceSurfaceInTree(tree.children[1], surfaceId, replacementId);
+  if (first === tree.children[0] && second === tree.children[1]) return tree;
+  return { ...tree, children: [first, second] };
+}
+
 /**
  * Remove the leaf for `surfaceId`. Collapsing rule: the parent split is replaced
  * by the surviving sibling. Returns `null` if the whole tree was that one leaf.
@@ -295,11 +312,10 @@ export function closeLeaf(
     if (!leafHasSurface(node, surfaceId)) return node;
     const remaining = leafSurfaceIds(node).filter((id) => id !== surfaceId);
     if (remaining.length === 0) return null;
-    const [active, ...rest] = remaining;
     return {
       ...node,
-      surfaceId: active,
-      ...(rest.length > 0 ? { tabSurfaceIds: remaining } : { tabSurfaceIds: undefined }),
+      surfaceId: node.surfaceId === surfaceId ? remaining[0] : node.surfaceId,
+      tabSurfaceIds: remaining.length > 1 ? remaining : undefined,
     };
   }
   const next0 = closeLeaf(node.children[0], surfaceId);
@@ -634,6 +650,10 @@ function firstSurfaceId(tree: TileNode | null): string | null {
   return list.length > 0 ? list[0].surfaceId : null;
 }
 
+function survivingSelection(tree: TileNode | null, selected: string | null): string | null {
+  return selected && findLeaf(tree, selected) ? selected : firstSurfaceId(tree);
+}
+
 /**
  * Garbage-collect surfaces no longer referenced by any region tree, preserved
  * `previousTree`, floating overlay, or maximize restore snapshot.
@@ -714,11 +734,12 @@ function refocusAfterRemoval(
 ): WorkbenchLayoutState {
   if (state.activeSurfaceId !== removedSurfaceId) return state;
   const activeRegion = state.regions[state.activeRegionId];
-  const fallbackInRegion = firstSurfaceId(activeRegion?.tree ?? null);
+  const fallbackInRegion = activeRegion && survivingSelection(activeRegion.tree, activeRegion.activeSurfaceId);
   if (fallbackInRegion) {
     return { ...state, activeSurfaceId: fallbackInRegion };
   }
-  const mainSurface = firstSurfaceId(state.regions.main.tree);
+  const main = state.regions.main;
+  const mainSurface = survivingSelection(main.tree, main.activeSurfaceId);
   return {
     ...state,
     activeRegionId: "main",
@@ -1200,30 +1221,11 @@ export function convertSurface(
     ids,
     false,
   );
-  const swap = (node: TileNode): TileNode => {
-    if (node.type === "leaf") {
-      if (!leafHasSurface(node, surfaceId)) return node;
-      return {
-        ...node,
-        surfaceId: node.surfaceId === surfaceId ? surface.id : node.surfaceId,
-        tabSurfaceIds: node.tabSurfaceIds?.map((id) =>
-          id === surfaceId ? surface.id : id,
-        ),
-      };
-    }
-    return {
-      ...node,
-      children: [swap(node.children[0]), swap(node.children[1])] as [
-        TileNode,
-        TileNode,
-      ],
-    };
-  };
   const surfaces = { ...state.surfaces, [surface.id]: surface };
   delete surfaces[surfaceId];
   let next = withRegion(state, regionId, {
     ...region,
-    tree: region.tree ? swap(region.tree) : region.tree,
+    tree: region.tree && replaceSurfaceInTree(region.tree, surfaceId, surface.id),
     activeSurfaceId:
       region.activeSurfaceId === surfaceId
         ? surface.id
@@ -1328,6 +1330,7 @@ export function splitSurface(
     activeRegionId: regionId,
     activeSurfaceId: surface.id,
   };
+  if (next.maximized) next = restoreMaximizedSurface(next);
   next = ensureMainInvariant(next, ids);
   return { state: next, surfaceId: surface.id };
 }
@@ -1359,16 +1362,12 @@ export function closeSurface(
       ids,
       false,
     );
-    const replacementLeaf: TileLeaf = {
-      id: ids("leaf"),
-      type: "leaf",
-      surfaceId: replacement.id,
-    };
-    const tree = replaceLeaf(region.tree, surfaceId, replacementLeaf);
+    const tree = replaceSurfaceInTree(region.tree, surfaceId, replacement.id);
+    const selected = region.activeSurfaceId === surfaceId ? replacement.id : region.activeSurfaceId;
     let next = withRegion(state, regionId, {
       ...region,
       tree,
-      activeSurfaceId: replacement.id,
+      activeSurfaceId: survivingSelection(tree, selected),
     });
     next = { ...next, surfaces: { ...next.surfaces, [replacement.id]: replacement } };
     next = refocusAfterRemovalReplacing(next, surfaceId, replacement.id, regionId);
@@ -1395,12 +1394,11 @@ export function closeSurface(
       previousTree: prevTree,
       activeSurfaceId: null,
     });
-    next = { ...next, activeRegionId: "main" };
   } else {
     next = withRegion(state, regionId, {
       ...region,
       tree: nextTree,
-      activeSurfaceId: firstSurfaceId(nextTree),
+      activeSurfaceId: survivingSelection(nextTree, region.activeSurfaceId),
     });
   }
 
@@ -1495,7 +1493,6 @@ export function moveSurface(
 
   // Detach from source.
   const source = cloneRegion(state.regions[sourceRegionId]);
-  const sourcePrev = source.tree;
   const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
 
   let next: WorkbenchLayoutState;
@@ -1504,7 +1501,7 @@ export function moveSurface(
       ...source,
       mode: "closed",
       tree: null,
-      previousTree: sourcePrev,
+      previousTree: null,
       activeSurfaceId: null,
     });
   } else {
@@ -1520,7 +1517,7 @@ export function moveSurface(
   next = { ...next, surfaces: { ...next.surfaces, [surfaceId]: movedSurface } };
 
   let target = cloneRegion(next.regions[targetRegion]);
-  if (target.mode !== "open" && targetRegion !== "main") {
+  if (target.mode !== "open" && targetRegion !== "main" && (target.tree || target.previousTree)) {
     next = restoreRegion(next, targetRegion as OptionalRegionId, ids);
     target = cloneRegion(next.regions[targetRegion]);
   }
@@ -1632,7 +1629,6 @@ export function floatSurface(
   if (!regionId) return state;
 
   const region = cloneRegion(state.regions[regionId]);
-  const prevTree = region.tree;
   const nextTree = region.tree ? closeLeaf(region.tree, surfaceId) : null;
   let next: WorkbenchLayoutState;
   if (nextTree === null && isOptionalRegion(regionId)) {
@@ -1640,7 +1636,7 @@ export function floatSurface(
       ...region,
       mode: "closed",
       tree: null,
-      previousTree: prevTree,
+      previousTree: null,
       activeSurfaceId: null,
     });
   } else {
@@ -1658,9 +1654,12 @@ export function floatSurface(
     state: "normal",
     zIndex: nextFloatingZ(next.floating),
   };
-  next = { ...next, floating: [...next.floating, overlay] };
-  next = refocusAfterRemoval(next, surfaceId);
-  return ensureMainInvariant(next, ids);
+  return ensureMainInvariant({
+    ...next,
+    floating: [...next.floating, overlay],
+    activeSurfaceId: surfaceId,
+    activeRegionId: regionId,
+  }, ids);
 }
 
 export function focusFloatingSurface(
@@ -1693,12 +1692,10 @@ export function closeFloatingSurface(
   overlayId: string,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  if (!state.floating.some((o) => o.id === overlayId)) return state;
-  const next = {
-    ...state,
-    floating: state.floating.filter((o) => o.id !== overlayId),
-  };
-  return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
+  const overlay = state.floating.find((item) => item.id === overlayId);
+  if (!overlay) return state;
+  const next = { ...state, floating: state.floating.filter((o) => o.id !== overlayId) };
+  return removeUnreferencedSurfaces(ensureMainInvariant(refocusAfterRemoval(next, overlay.ref.surfaceId), ids));
 }
 
 /** Dock a floating overlay's surface back into a region through the tree. */
@@ -1712,9 +1709,8 @@ export function dockFloatingSurface(
   if (!overlay) return state;
   const surfaceId = overlay.ref.surfaceId;
   const surface = state.surfaces[surfaceId];
-  if (surface) {
-    assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
-  }
+  const returning = surface?.regionAffinity === targetRegion;
+  if (surface && !returning) assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
   let next: WorkbenchLayoutState = {
     ...state,
     floating: state.floating.filter((o) => o.id !== overlayId),
@@ -1723,16 +1719,34 @@ export function dockFloatingSurface(
   if (!nextSurface) return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
 
   let target = cloneRegion(next.regions[targetRegion]);
-  if (target.mode !== "open" && targetRegion !== "main") {
-    next = restoreRegion(next, targetRegion as OptionalRegionId, ids);
+  if (target.mode !== "open" && targetRegion !== "main" && (target.tree || target.previousTree)) {
+    next = restoreRegion(next, targetRegion, ids);
     target = cloneRegion(next.regions[targetRegion]);
   }
-  // The target region's restored tree may still reference this surface: when a
-  // sole-occupant surface is floated, the region collapses and stashes its
-  // previousTree with the surface still in it (captured before closeLeaf), and
-  // restoreRegion above resurrects that tree. Scrub the surface out first so
-  // docking it back into its origin region lands it in exactly one leaf, not
-  // two (which would render as a doubled pane).
+  const conflict = singletonReturnConflict(next, targetRegion, nextSurface);
+  if (conflict) {
+    const { occupant, spare } = conflict;
+    if (overlay.displacedOnReturn || occupant.closePolicy === "locked") {
+      // A displaced pane can still return if a slot was freed. If all three
+      // slots remain occupied its explicit "Close extra pane" dismisses it.
+      return spare
+        ? dockFloatingSurface(state, overlayId, spare, ids)
+        : focusSurface(removeUnreferencedSurfaces(next), occupant.id);
+    }
+    if (spare) {
+      next = moveSurface(next, occupant.id, spare, ids);
+      target = cloneRegion(next.regions[targetRegion]);
+    } else {
+      target.tree = target.tree && closeLeaf(target.tree, occupant.id);
+      target.previousTree = target.previousTree && closeLeaf(target.previousTree, occupant.id);
+      if (!next.floating.some((item) => item.ref.surfaceId === occupant.id)) {
+        next.floating = [...next.floating, {
+          ...overlay, id: ids("overlay"), ref: { type: "surface", surfaceId: occupant.id }, displacedOnReturn: true,
+        }];
+      }
+    }
+  }
+  // Legacy snapshots can still reference the returning pane in a restored tree.
   const baseTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
   let tree: TileNode;
@@ -1744,8 +1758,13 @@ export function dockFloatingSurface(
       active && active !== surfaceId && findLeaf(baseTree, active)
         ? active
         : firstSurfaceId(baseTree);
+    // Back into the right rail it is a TAB again, where it came from
+    // (surface frame: "closing a popped-out surface returns it to where it
+    // was"); main and bottom keep the side-by-side split.
     tree = anchor
-      ? splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
+      ? targetRegion === "right"
+        ? addTabToLeaf(baseTree, anchor, surfaceId)
+        : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
       : leaf;
   }
   next = withRegion(next, targetRegion, {
@@ -1856,18 +1875,23 @@ export function restoreRegion(
     return withRegion(state, regionId, { ...region, mode: "open" });
   }
   if (region.previousTree) {
-    return withRegion(state, regionId, {
-      ...region,
-      mode: "open",
-      tree: region.previousTree,
-      previousTree: null,
-      activeSurfaceId: firstSurfaceId(region.previousTree),
+    // Older snapshots could preserve a moved or floating pane in a closed rail.
+    let tree: TileNode | null = region.previousTree;
+    const floating = new Set(state.floating.map((overlay) => overlay.ref.surfaceId));
+    for (const id of surfaceIdsInTree(tree)) {
+      if (tree && (floating.has(id) || state.surfaces[id]?.regionAffinity !== regionId)) tree = closeLeaf(tree, id);
+    }
+    if (tree) return withRegion(state, regionId, {
+      ...region, mode: "open", tree, previousTree: null, activeSurfaceId: firstSurfaceId(tree),
     });
   }
   if (regionId === "left") {
     return withRegion(state, regionId, { ...region, mode: "open" });
   }
   const created = defaultRegionTree(regionId, ids);
+  const reserved = cardinalOccupant(state, regionId, created.surfaces[0]!);
+  const overlay = reserved && state.floating.find((candidate) => candidate.ref.surfaceId === reserved.id);
+  if (overlay) return dockFloatingSurface(state, overlay.id, regionId, ids);
   const surfaces = { ...state.surfaces };
   for (const surface of created.surfaces) surfaces[surface.id] = surface;
   const next = withRegion({ ...state, surfaces }, regionId, {

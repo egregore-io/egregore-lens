@@ -70,6 +70,11 @@ describe("the Overview's Actionables", () => {
     const row = screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ });
     fireEvent.click(row);
     expect(openTicketAnywhere).toHaveBeenCalledWith("t1", "rail", row);
+    fireEvent.click(row, { ctrlKey: true });
+    expect(openTicketAnywhere).toHaveBeenLastCalledWith("t1", "popup", row);
+    fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(openTicketAnywhere).toHaveBeenCalledTimes(3);
+    expect(openTicketAnywhere).toHaveBeenLastCalledWith("t1", "popup", row);
     expect(openTaskTab).not.toHaveBeenCalled();
     expect(onOpenActionBoardTab).not.toHaveBeenCalled();
     // No board mounted to take it: the rail through the layout, never the tab's detail while a layout exists.

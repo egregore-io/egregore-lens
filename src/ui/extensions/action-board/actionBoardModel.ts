@@ -329,6 +329,11 @@ export function normalizeActionStatus(value: unknown): ActionStatus {
   return LEGACY_STATUS[value] ?? value;
 }
 
+/** The ticket owner picker uses the linked agent's displayed name. Comment recipients have separate delivery IDs. */
+export function linkedTicketOwnerNames(targets: readonly { label: string }[]) {
+  return [...new Set(targets.map(target => target.label).filter(Boolean))];
+}
+
 export function normalizeAssignee(value: unknown): ActionAssignee {
   if (typeof value === "string") return { type: "user", id: value };
   if (!value || typeof value !== "object" || Array.isArray(value)) {

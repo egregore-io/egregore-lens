@@ -48,6 +48,8 @@ import {
 import { parseRuntimeModelReport } from "./runtimeTelemetry";
 import { buildTelemetrySummary } from "./telemetryBrief";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import type { ExactAgentIdentity } from "./exactAgentSideChat";
+import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
@@ -246,6 +248,9 @@ export function AgentBrief({
     };
   }, [liveArtifactRevision, artifactLane, openLiveArtifact, ui.sessionStream]);
 
+  const terminalGateway = snapshot.status?.connected && sourceCurrent ? snapshot.status.gatewayUrl : null;
+  const terminalAgentId = member?.agentId;
+  const terminalSessionId = member?.sessionId;
   const contract = useMemo(
     () =>
       buildAgentBriefContract({
@@ -264,7 +269,11 @@ export function AgentBrief({
         liveArtifacts: liveArtifactProjection.artifacts,
         turnActive: liveArtifactProjection.turnActive,
         refreshAfterLifecycle,
-        onAttach: sourceCurrent ? () => openAgentTerminal(ui, authority?.agentId ?? displayName) : undefined,
+        onAttach: terminalGateway && terminalAgentId && terminalSessionId
+          ? () => openAgentTerminal(ui, displayName, {
+              agentId: terminalAgentId, sessionId: terminalSessionId, gatewayUrl: terminalGateway,
+            })
+          : undefined,
       }),
     [
       artifacts,
@@ -278,6 +287,9 @@ export function AgentBrief({
       gatewayUrl,
       sourceCurrent,
       liveArtifactProjection,
+      terminalGateway,
+      terminalAgentId,
+      terminalSessionId,
       refreshAfterLifecycle,
       runtime,
       runtimeSnapshot?.phase,
@@ -299,20 +311,10 @@ export function AgentBrief({
   );
 }
 
-export function openAgentTerminal(ui: NexusUi, name: string): void {
+export function openAgentTerminal(ui: NexusUi, name: string, authority?: ExactAgentIdentity): void {
   ui.ctx.terminal?.open(
-    {
-      endpoint: {
-        providerId: "lens.plugins.nexus.terminal",
-        endpointId: name,
-        title: name,
-        writable: true,
-        // tmux-client semantics (Earl 2026-07-10): the pane being resized drives the
-        // pty; the daemon broadcasts the new size so every other viewer stays a
-        // coherent viewport instead of rendering a stale grid.
-        resizePty: true,
-      },
-    },
+    // The same endpoint the lane's Chat | Terminal flip shows in place.
+    { endpoint: { ...agentTerminalEndpoint(name, authority) } },
     // SHARED TERMINAL (Earl 2026-07-11): the name carries the contract —
     // commands typed here explicitly run in the agent's context (claude:
     // `! <command>` executes in the agent's session/cwd and lands in its
@@ -425,7 +427,7 @@ function buildAgentBriefContract({
   // actions) because DetailCardView renders card actions only for cards WITHOUT
   // storage, and the Runtime card has storage.
   const attachAction =
-    runtime && runtimeCapabilities(runtime).includes("attach")
+    onAttach && runtime && runtimeCapabilities(runtime).includes("attach")
       ? {
           label: "Open terminal",
           tone: "normal" as const,

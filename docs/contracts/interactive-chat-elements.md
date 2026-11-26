@@ -12,7 +12,7 @@ The composer stays available while the user works on an element.
 
 The agent declares interactive or sterile mode. A user override takes
 precedence. Sterile bodies receive no send callback. Elements without an
-outbound action have a disabled mode control. Selecting an answer, changing
+outbound action have a disabled mode control. Selecting an answer in the set editor, changing
 mode, pinning, collapsing and dismissing are local actions.
 
 The ask type accepts one to four questions. Each has a unique ID, a header,
@@ -23,7 +23,9 @@ submission keeps the draft editable.
 
 A discussion belongs to one question in one set. Sending a discussion
 message carries those two IDs. An agent reply must identify the same pair
-to appear in the thread. Neither comment changes an answer.
+to appear in the thread. Both reply editors share one pending send per
+question. Its acknowledgement clears the submitted draft only if the user
+has left it untouched. Neither comment changes an answer.
 
 Nexus session lanes project completed ask tool calls or a validated question
 set in an agent transcript row through the chat row-renderer registry.
@@ -42,3 +44,23 @@ and carries an `answers` JSON block keyed by question ID. A question comment
 begins with `[lens_ask_user <set_id> · question <question_id>]`. A reply
 tool call names the same IDs. Restoring the transcript reconstructs the
 answers and discussions from those records.
+
+## Question reference peeks
+
+A source card exposes its transcript set ID as a reference. In prose a
+`Q-<number>` or `ask_<id>` reference resolves only when the current chat
+projects one matching set or question. A missing or ambiguous match remains
+plain text. Lens allocates no question aliases. Go to conversation reveals
+the source row in that pane.
+
+An open peek borrows the editable body from the dock or transcript. Both
+placements share drafts, submit locks, transcript resolution and the user's
+mode override. A single-choice question accepts an explicit option click or
+submitted free-text answer. Multi-select and multi-question sets keep the
+set editor and its explicit Send answers action. An accepted answer closes
+answer selection. Follow-up discussion messages carry the same set and
+question IDs through the owning chat. Escape closes the open discussion and
+discards its visible unsent reply or free-text answer. An untouched reply
+awaiting acknowledgement remains available for retry if it fails. Other
+questions keep their drafts and answer selections. Sterile, expired,
+dismissed and unwritable questions remain read-only.

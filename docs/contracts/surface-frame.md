@@ -1,0 +1,214 @@
+# Surface frame
+
+Status: IN BUILD. Frame, action list, items API, shortcuts and the four
+first adopters are implemented in source with tests. Running-app check of
+every placement pending a reviewer pass.
+Owner: workbench layout. Registry: [00-index.md](./00-index.md) (row C46).
+Related: [header-seating.md](./header-seating.md) (H0),
+[surface-header-descriptor.md](./surface-header-descriptor.md) (C36),
+[overlay-host.md](./overlay-host.md) (L7), [tabbed-surface.md](./tabbed-surface.md) (C19).
+Approved design: surface header mock-ups version 2 (Earl, 2026-11-25:
+"these are good"), direction A, one row.
+
+## What it is
+
+Every surface except the left rail wears ONE frame, in every placement:
+main tile, split pane, right-rail tab, the expand layer, popped out
+(overlay) and its own window. The frame owns the GENERAL header; the
+surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
+
+```
+[mark crumb title] [items ...]              [tools ...] | [⤢ ⋯ ×]
+ identity (frame)   individual, muted, always shown       general, revealed from the header strip
+```
+
+- The left rail is not a container and has no frame (it opens surfaces;
+  its band order stays under L6).
+- A surface alone in main has its row seated in the app header's title
+  slot (H0's seat). A pane of a split in main draws its own row under the
+  header. The app header's title slot is empty while main is split.
+- A surface never draws expand, split, pop out, dock or close.
+
+## Invariants
+
+1. **One action list.** `surfaceFrameActions(input)`
+   (`src/ui/workbench/frame/surfaceFrameActions.ts`) returns every general
+   action with `enabled`, a one-line `reason` when it cannot apply, its
+   key, and whether it is drawn in the row. The row's icons, the ⋯ menu, a
+   right-rail tab's right-click menu and the keyboard shortcuts all come
+   from it.
+2. **Placements differ only by policy.**
+
+   | Action | main | split | rail | popped out | window |
+   | --- | --- | --- | --- | --- | --- |
+   | Expand (Restore while expanded) | row | row | row | – | OS |
+   | Split right / down | menu | menu | menu | – | – |
+   | Move to main | – | menu | menu | – | – |
+   | Pop out | menu | menu | row | here | – |
+   | Pop out to its own window | disabled | disabled | disabled | – | here |
+   | Copy link | menu | menu | menu | – | – |
+   | Keep tab open | – | – | menu | – | – |
+   | Close | row | row | row | row (puts it back) | OS |
+   | Close others | menu | menu | menu | – | – |
+
+   A row that cannot apply stays in the menu, greyed, with the reason in
+   place of the key ("main lane stays open", "one ticket per rail", "no
+   link for this surface"); its row icon is not drawn.
+3. **No dock.** No action, label or control is a dock. A popped-out
+   surface only closes, and closing (or Esc) puts it back in the region it
+   came from: into the right rail as a tab of the rail again, into main or
+   bottom beside the active tile. A surface reaches the rail by opening
+   there; dragging is a later step. Splitting an expanded pane reveals the
+   split. A singleton keeps its slot while popped out; the frame disables
+   splits and moves that would duplicate it. If an older layout already
+   parked a second singleton in the origin, a spare region takes the
+   displaced tile. At full capacity it stays open as an extra popup; its
+   explicit Close dismisses it. A locked occupant keeps its slot.
+   Pop out makes the floating pane active and focuses its frame. Escape
+   or Ctrl+W there returns the pane and focuses its frame in the origin.
+4. **Hidden at rest.** On a fine pointer, general controls keep their space
+   at zero opacity. Hovering the header strip reveals them. Moving the
+   pointer into the pane body hides them unless a control in the strip has
+   keyboard focus or its More menu is open. The same rule applies when
+   the strip sits in the app header. Touch devices always show the controls,
+   and a popped-out surface always shows its Close button.
+5. **Items always shown, muted.** A surface's own items are never hidden
+   at rest.
+6. **Folding by the row's own width**, not the window's: ≤520 the crumb
+   goes; ≤440 the row icons fold into ⋯, with the same reveal rules (a
+   rail tab keeps its close on the tab); ≤400 words become marks. An item
+   leaves the row at the level its `fold` names (1: ≤520, 2: ≤440, 3: ≤400,
+   4: ≤330) and is listed first in ⋯. A placement with no menu (popped out,
+   window) folds nothing. The mark never goes; the identity shortens last,
+   after an item marked `grow` (a ticket's title) has given up its room.
+7. **Shortcuts** come from the same action table. `WorkbenchShell` registers
+   them once through `useSurfaceFrameHotkeys`. A shortcut targets the surface
+   that owns keyboard focus, including its header controls and menus. A focused
+   right-rail tab owns Ctrl+W even while another tab is selected and its menu
+   is closed. The Session tab targets its existing Brief inspector. The
+   tabbed surface contract (C19) also governs focus on strip controls and
+   tabs within a pane. Closing a background tab preserves the surviving
+   selected surface and the body displayed in its stack. A fallback is selected only
+   when the selected surface is removed. If the focused tab is locked, both
+   tabs stay open. A chord
+   started in a frame keeps that surface when the palette takes focus. Outside
+   a surface, workbench shortcuts use the active pane.
+   Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
+   Ctrl+K Ctrl+T move to main, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
+   copy link, Ctrl+W close. Holding Ctrl+W or Cmd+W closes at most one
+   tab, pane or ticket popup until W is released. Ctrl+K alone still toggles the command
+   palette. Both chord strokes require Ctrl (or Cmd). Within 1.5 s the second
+   modified stroke runs an available action and closes the palette. Plain
+   letters continue to enter the focused query. Standalone frame shortcuts
+   leave the palette and its background panes intact. While another modal
+   is open, it owns the keyboard. A focused terminal receives control keys
+   such as Ctrl+W (byte 23) and Ctrl+K (byte 11) through its PTY.
+   Double-clicking the title expands; double-clicking a rail tab keeps it
+   open.
+
+## The items API
+
+A surface declares, from inside its render, with a memoised value:
+
+```ts
+useSurfaceHeader({
+  identity?: { mark?, title?, crumb?, card? },        // card: details on hover/click
+  items?: [{ id, label, icon?, state?, tone?, kind?: "item" | "tool",
+             display?: "chip" | "text" | "icon", onSelect?, pressed?,
+             options?: [{ id, label, icon?, selected, onSelect, disabled? }],
+             disabled?: reason, fold?: 1 | 2 | 3 | 4, grow?, content?, menuContent? }],
+  link?,       // what Copy link copies
+  popOut?,     // the surface's own pop-up, still drawn by the frame
+  keepOpen?,   // { kept, onToggle } for a replaceable tab
+}): boolean    // true when a frame draws it
+```
+
+- Hovering a details card preserves keyboard focus in the current field, including when the preview closes.
+- An item with a dropdown can supply its existing menu rows as `menuContent`.
+  When it folds, More hosts those rows in a submenu. The surface keeps its
+  confirmation dialogs mounted independently of either menu trigger.
+- Outside any frame the hook does nothing and returns false, so a surface
+  may keep its own bar there (tests, standalone embeds).
+- Declarations live in a keyed store (key = surface id) so the app header
+  seat draws the same declaration as the tile. Two mounts of one surface
+  (the expand layer) publish to one key; the latest wins and retiring one
+  never clears the other.
+- Bundled code and plugins import it from
+  `src/ui/workbench/frame/surfaceHeader.ts`.
+
+## Relation to H0 and C36
+
+- The frame row is the H0 title seat's content for a surface alone in
+  main. When the surface declares no identity the existing seat (explicit
+  `HeaderControls`, else the C36 descriptor, else the generated chip) is
+  drawn as the frame's identity, and `HeaderRightControls` among the tools;
+  a declaration replaces both.
+- **The "occupies main" refusal is lifted** (2026-11-25):
+  `assertSurfaceHeaderControlsDrawable` replaces
+  `assertHeaderRightControlsMainSurface` and refuses only a seat that is
+  not a component. Header items work in every placement.
+- The panel-wide "Maximize side panel" in the app header is removed; the
+  frame's expand is the one expand per pane.
+
+## First adopters
+
+| Surface | Identity | Items | Removed bespoke chrome |
+| --- | --- | --- | --- |
+| Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, held, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
+| Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
+| File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
+| Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
+
+A linked channel shows Members only when the Gateway and channel in its binding
+agree with its pane and the connected source. Roster reads and Add/Remove name
+that Gateway. Changing the connection retires an open dialog, including after
+a round trip to the same Gateway. An unlinked channel captures its current
+Gateway for the same reads and writes. Each opening of Add waits for its own
+roster before offering candidates or accepting submission. Closing a dialog
+retires any remaining writes in its batch. Add and Remove move keyboard focus
+into the dialog and keep Tab and Shift+Tab inside it. Closing the dialog
+returns focus to the Members button or, in a narrow pane, to More.
+
+The lane's Terminal face is the agent's daemon pty, the same endpoint as
+the brief's "Open terminal" (`agentTerminalEndpoint`): "it is just a facet
+of the terminal, like if I did nexus attach trisha inside a terminal". The
+chat stays mounted behind it. The header captures the connected Gateway,
+agent ID and runtime session ID for both Terminal and Interrupt. Incomplete
+or conflicting bindings have no controls. The backend verifies this tuple
+before attaching to the session's PTY (Codex uses session-only `pty-attach`).
+An explicitly reported waiting presence or pending interactive question takes
+precedence over working until answered, dismissed or expired. An explicit held
+presence or the daemon's delivery-wait notice on an attached terminal shows
+held. The daemon's clear notice, disconnect or detach retires that observation.
+The header never attaches just to discover state.
+
+The ticket's pop-out keeps its approved look: the frame's Pop out calls
+the ticket's pop-up (`declaration.popOut`). The exact source pane stays
+mounted with its draft, placement and discussion. Close, Ctrl+W, Esc or a
+click outside dismisses the modal and focuses that pane. A popup opened
+directly over a board dismisses in place.
+
+## Out of scope (later steps)
+
+Dragging a tab to an edge or onto the rail; placement as a stored fact
+(`placeSurface`); keeping a surface mounted across moves; a detached
+window coming back to Lens when closed; the left rail. The frame disables
+its native-window action until the host supports returning the pane.
+
+## Tests
+
+- `src/ui/workbench/frame/__tests__/surfaceFrameActions.test.ts`: the
+  policy table, no dock, keys, greyed rows with reasons.
+- `src/ui/workbench/frame/__tests__/surfaceFrame.test.tsx`: the same
+  general controls by policy in split, main seat, rail, expand layer,
+  overlay and window; declared items in every placement; overlay close and
+  Esc put it back; no dock anywhere; keyboard reachability and keys in the
+  menu; the left rail unframed; the stylesheet's reveal rules.
+- `src/ui/workbench/frame/__tests__/useSurfaceFrameHotkeys.test.tsx`.
+- `plugins/lens.nexus/ui/laneHeader.test.tsx`,
+  `src/ui/extensions/action-board/actionBoardTicketHeader.test.tsx`,
+  `src/ui/features/explorer/FileViewer.frameHeader.test.tsx`.
+- Gate: `conformanceGate.headerInset.test.ts`,
+  `conformanceGate.pluginSwitchOn.test.ts`, `paneContributions.test.ts`.
+- Chromium layout checks at 360, 420, 630 and 1400:
+  `tests/browser/surface-frame-layout.mjs`.

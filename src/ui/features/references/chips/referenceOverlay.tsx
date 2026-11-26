@@ -10,6 +10,7 @@
 //   conversation".
 // Decisions and messages share one shell (the pop-up's shape). One overlay
 // at a time; Esc or a click outside closes it.
+import { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Copy, X } from "lucide-react";
@@ -28,9 +29,8 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import { DecisionMark, MessageMark } from "./ReferenceChip";
-import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
-import { useReferenceData } from "./referenceData";
-import { goToSource, type SourceTarget } from "./referenceSource";
+import { useAliasData } from "./referenceLoaders";
+import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
   | { kind: "ticket"; alias: string }
@@ -100,7 +100,7 @@ export function ReferenceOverlayRoot() {
 /** A ticket: its id from the store, then the Action Board's pop-up; a ticket not on the board opens in the rail. */
 function TicketOpener({ alias }: { alias: string }) {
   const layout = useLayoutPortOptional();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   useEffect(() => {
     if (!state || state.status === "loading") return;
     let live = true;
@@ -162,7 +162,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
           <span className="lens-refoverlay-mark" aria-hidden="true">{mark}</span>
           <span className="lens-refoverlay-title">{title}</span>
           {source ? (
-            <IconButton type="button" variant="ghost" size="icon" aria-label="Go to source" title="Go to source"
+            <IconButton type="button" variant="ghost" size="icon" aria-label={sourceLabel(source)} title={sourceLabel(source)}
               onClick={() => { closeReferenceOverlay(); void goToSource(source, context); }}>
               <ArrowUpRight className="lens-refoverlay-glyph" />
             </IconButton>
@@ -175,7 +175,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
             <X className="lens-refoverlay-glyph" />
           </IconButton>
         </header>
-        <div className="lens-refoverlay-body">{children}</div>
+        <div className="lens-refoverlay-body"><AgentLaneOpened.Provider value={closeReferenceOverlay}>{children}</AgentLaneOpened.Provider></div>
       </div>
     </div>
   );
@@ -189,7 +189,7 @@ const DecisionOverlayCard = lazy(() =>
 const DecisionSummary = lazy(() => import("./peekCards").then((module) => ({ default: module.DecisionSummary })));
 
 function DecisionOverlay({ alias }: { alias: string }) {
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   return (
     <ReferenceOverlayShell
@@ -239,7 +239,7 @@ function MessageOverlay({ reference, entry, scope }: { reference: Reference; ent
       label={`Message ${reference.text}`}
       mark={<MessageMark />}
       title={context?.where ?? entry.label}
-      source={source}
+      source={null}
       copy={reference.text}
     >
       {context === undefined ? <div className="lens-peek-loading" aria-hidden="true" /> : null}

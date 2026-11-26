@@ -1,23 +1,24 @@
 // The dedicated ticket pop-up (Earl approved 2026-11-25, mock-ups v4 screens
 // 18 to 24): the same ticket component as the rail, over the board at
-// reading width, the board dimmed behind; Esc or a click outside closes it.
-// Its header carries Dock (send it to the right rail), Link (copy the
-// ticket's alias, which opens it wherever Lens shows text) and Close. Below
-// 760 px it is a sheet from the top edge down. One pop-up at a time, drawn
-// by the latest mounted host (a board instance, the Overview widget).
-import { useEffect, useId, useRef, useState } from "react";
+// reading width, the board dimmed behind. It wears the ONE surface frame
+// (surface header v2): the ticket's own row, and close only; "pop out just
+// pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
+// back in the pane it came from. One centred pop-up at a time, drawn by the
+// latest mounted host (a board instance, the Overview widget).
+import { useCallback, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Link2, PanelRight, X } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { AgentLaneOpened } from "@/ui/extensions/host";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import {
   closeTicketPopup,
+  closeTicketPopupToOrigin,
   registerTicketPopupHost,
-  useOpenTicket,
   useTicketPopup,
   type TicketPopupState,
 } from "./actionBoardTicketOpen";
 import { ActionBoardTicketDetail } from "./ActionBoardSurface";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
+import { TicketFrameControls } from "./actionBoardTicketHeader";
 
 /** Mount once per place that can show the pop-up; the latest mounted draws it (and the cue). */
 export function ActionBoardTicketPopupHost() {
@@ -32,49 +33,44 @@ export function ActionBoardTicketPopupHost() {
 
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const dialog = useRef<HTMLDivElement>(null);
-  const [copied, setCopied] = useState(false);
-  const openTicket = useOpenTicket({ items: [{ id: popup.taskId, ref: popup.taskRef }] });
+  const trigger = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    if (!popup.origin) trigger.current?.focus({ preventScroll: true });
+    closeTicketPopupToOrigin(popup, dialog.current);
+  }, [popup]);
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
     dialog.current?.focus({ preventScroll: true });
-    return () => before?.focus({ preventScroll: true });
   }, [popup.taskId]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
+      if ((event.key !== "Escape" && !closeKey) || event.defaultPrevented) return;
       event.preventDefault();
-      closeTicketPopup();
+      if (!closeKey || !event.repeat) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
-  // Dock: the rail takes it (the cue travels from the pop-up); the pop-up closes.
-  const dock = () => void openTicket(popup.taskId, "rail", dialog.current);
-  const copy = () => {
-    if (!popup.taskRef) return;
-    void navigator.clipboard?.writeText(popup.taskRef).then(() => setCopied(true), () => undefined);
-  };
-  const actions = (
-    <>
-      <IconButton type="button" variant="ghost" size="icon" aria-label="Dock in the right rail" title="Dock: send it to the right rail" onClick={dock}>
-        <PanelRight className="lens-board-rail-heading-glyph" />
-      </IconButton>
-      {popup.taskRef ? (
-        <IconButton type="button" variant="ghost" size="icon" aria-label={`Copy ${popup.taskRef}`}
-          title={copied ? `Copied ${popup.taskRef}` : `Link: copy ${popup.taskRef}, which opens it anywhere in Lens`} onClick={copy}>
-          <Link2 className="lens-board-rail-heading-glyph" />
-        </IconButton>
-      ) : null}
-      <IconButton type="button" variant="ghost" size="icon" aria-label="Close" title="Close (Esc)" onClick={closeTicketPopup}>
-        <X className="lens-board-rail-heading-glyph" />
-      </IconButton>
-    </>
-  );
+  }, [close]);
   return (
-    <div className="lens-ticket-popup-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) closeTicketPopup(); }}>
+    <div className="lens-ticket-popup-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <div ref={dialog} className="lens-ticket-popup" role="dialog" aria-modal="true" aria-label={popup.taskRef ?? "Ticket"} tabIndex={-1}
         data-ticket-popup={popup.taskId}>
-        <ActionBoardTicketDetail taskId={popup.taskId} headerActions={actions} showBack={false} onClose={closeTicketPopup} />
+        <SurfaceFrame
+          frameKey={`ticket-popup:${popup.taskId}`}
+          placement="overlay"
+          title={popup.taskRef ?? "Ticket"}
+          generalAlwaysVisible
+          policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Ticket", handlers: { close } })}
+          className="lens-ticket-popup-frame"
+          data-frame-owns-identity="true"
+        >
+          <TicketFrameControls.Provider value={{ taskId: popup.taskId }}>
+            <AgentLaneOpened.Provider value={closeTicketPopup}>
+              <ActionBoardTicketDetail taskId={popup.taskId} initialThreadRef={popup.origin?.threadRef} showBack={false} onClose={close} />
+            </AgentLaneOpened.Provider>
+          </TicketFrameControls.Provider>
+        </SurfaceFrame>
       </div>
     </div>
   );

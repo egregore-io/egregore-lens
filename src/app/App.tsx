@@ -1,3 +1,4 @@
+import { UsageMonitorHost } from "@/ports/usage/UsagePort";
 import "@/ui/scaffolds";
 import "@/ui/workbench/views";
 import "@/ui/workbench/overlays/register";
@@ -74,7 +75,7 @@ export default function App() {
         <WindowStoreProvider>
           <SessionStoreProvider>
             <TooltipProvider>
-              {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
+              {nativePaneWindow ? <NativePaneWindow /> : <><UsageMonitorHost /><WorkbenchShell /></>}
               <ControlRequestsHost />
               <ToastHost />
             </TooltipProvider>

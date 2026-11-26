@@ -48,6 +48,11 @@ describe("StreamdownMarkdown local file links", () => {
     expect(links[1].className).toContain("lens-markdown-link-local");
   });
 
+  it("preserves authored dot segments for the host file-preview check", () => {
+    expect(parseLocalFileLink({ href: "file://localhost/home/u/repo/symlink/%2e%2e/example.ts#L4" })?.path)
+      .toBe("/home/u/repo/symlink/../example.ts");
+  });
+
   it("parses full path and file URL targets with line metadata", () => {
     expect(
       parseLocalFileLink({
@@ -86,9 +91,6 @@ describe("StreamdownMarkdown local file links", () => {
       "@/stores/workbench/explorer"
     );
     const { requestPaneActivation } = await import("@/ui/workbench/routing");
-    const { openExternalEditor } = await import(
-      "@/runtime/implementations/tauriCommands"
-    );
 
     render(
       <StreamdownMarkdown
@@ -114,11 +116,11 @@ describe("StreamdownMarkdown local file links", () => {
       "/home/user/Projects/app/src/App.tsx",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin this peek" }));
-    fireEvent.click(await screen.findByRole("button", { name: "External" }));
-    expect(openExternalEditor).toHaveBeenCalledWith(
-      "/home/user/Projects/app/src/App.tsx",
-    );
+    const open = screen.getByRole("button", { name: "Open" });
+    expect(open.title).toBe("Open");
+    expect(open.closest(".lens-peek-foot")?.textContent).toBe("");
+    fireEvent.click(open);
+    expect(requestExplorerFileOpen).toHaveBeenCalledTimes(2);
   });
 
   it("formats bare absolute local paths into links that use the existing hover affordance", async () => {

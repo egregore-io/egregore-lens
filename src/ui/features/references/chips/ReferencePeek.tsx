@@ -1,14 +1,4 @@
-// The hover peek for anything that names a ticket, decision, channel,
-// agent, file or Nexus message (Earl 2026-11-25: "hover shows, click goes to
-// where the thing lives"; "hover should work for every chip too"). It rides
-// the app's one hover primitive (HoverCard: open delay, leave grace, focus
-// opens it, Escape closes it, viewport-aware placement) and adds the pin:
-// pinned, it stays while you keep working, the whole card text shows (scrolling)
-// and Open / Copy appear; Escape or the pin closes it.
-//
-// The peek's content is read only once it opens (never before the delay),
-// from the shared cache, and a read still running when it closes is
-// cancelled. Inside a peek, chips draw no peek of their own.
+// A reference preview expands in place for this hover or focus visit.
 import {
   Children,
   cloneElement,
@@ -16,21 +6,29 @@ import {
   isValidElement,
   lazy,
   Suspense,
+  useCallback,
   useContext,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactElement,
+  type RefObject,
+  type SyntheticEvent,
 } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
+import type { DiscussionReference } from "./discussionReference";
+import { PeekReplyProvider } from "./peekReplyDraft";
 import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../references";
 
 /** What a peek shows: its target, as the chip knows it. */
 export type PeekTarget =
+  | { kind: "discussion"; discussion: DiscussionReference }
+  | { kind: "question"; ownerKey: string; setId: string; questionId?: string }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
-  | { kind: "file"; path: string; line?: number }
+  | { kind: "file"; path: string; line?: number; projectId?: string | null }
   | {
       kind: "scoped";
       style: "agent" | "channel" | "link";
@@ -45,26 +43,54 @@ export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;
 
 const InsidePeek = createContext(false);
+const PeekDiscussion = createContext<{
+  discussionOpen: boolean;
+  setDiscussionOpen(open: boolean): void;
+  discardReply: RefObject<(() => void) | null> | null;
+}>({ discussionOpen: false, setDiscussionOpen: () => {}, discardReply: null });
+
+export function usePeekDiscussion() {
+  return useContext(PeekDiscussion);
+}
+
+/** The mounted discussion knows which draft the host's Escape would dismiss. */
+export function useDiscardPeekReply(discard: () => void) {
+  const { discardReply } = useContext(PeekDiscussion);
+  useImperativeHandle(discardReply, () => discard, [discard]);
+}
+
+const focusable = "button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled)";
 
 /** True inside a peek: a chip there is drawn without a peek of its own. */
 export function useInsidePeek(): boolean {
   return useContext(InsidePeek);
 }
 
+const textFields = 'textarea,input:not([type]),input[type="text"],input[type="search"]';
+
+function hasDraft(card: HTMLElement | null) {
+  return [...(card?.querySelectorAll<HTMLInputElement>(textFields) ?? [])]
+    .some(field => !field.disabled && !field.closest("[hidden],[inert]") && field.value.trim() !== "");
+}
+
 const PeekCard = lazy(() => import("./peekCards"));
 
+export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Open chat" | "Open channel" | "Go to conversation";
+
 export type PeekActions = {
-  /** Where a click goes, in words ("Action Board · T-242"). */
-  place: string;
-  /** Opens the thing (the chip's own click). Absent: the peek offers no Open. */
+  label?: PeekActionLabel;
   open?: () => void;
-  /** What Copy puts on the clipboard (the reference as written). */
-  copy?: string;
-  /** One more pinned action of this kind (a file's "External": its external editor). */
-  extra?: { label: string; run: () => void };
-  /** Where the thing lives (the same "Go to source" as its right-click menu). */
-  source?: () => void;
+  conversation?: () => void;
 };
+
+/** A wheel can originate on a different row of the same scrolling pane. */
+function wheelScroller(target: Element): Node {
+  for (let node: Element | null = target; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (/(auto|scroll|overlay)/.test(`${style.overflow} ${style.overflowY} ${style.overflowX}`)) return node;
+  }
+  return target.ownerDocument;
+}
 
 /**
  * Wraps ONE element (a chip, or a control such as an assignee menu button)
@@ -77,7 +103,6 @@ export function ReferencePeek({
   children,
   label,
   anchor,
-  pinnable = true,
 }: {
   target: PeekTarget;
   actions: PeekActions;
@@ -90,85 +115,196 @@ export function ReferencePeek({
    * button) or as a full-width row, so both popups place correctly.
    */
   anchor?: "inline" | "row" | "text";
-  /** False for something unavailable: its peek offers nothing, so it cannot be pinned either. */
-  pinnable?: boolean;
 }) {
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const pinRef = useRef<HTMLButtonElement | null>(null);
-  const focusPin = useRef(false);
+  const [expanded, setExpanded] = useState(false);
+  const [discussionOpen, setDiscussionOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const discardReply = useRef<(() => void) | null>(null);
+  const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question";
+  const pinned = interactive && (discussionOpen || expanded || editing);
+  const content = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    setExpanded(false);
+    setDiscussionOpen(false);
+    setEditing(false);
+    setOpen(false);
+    setTrigger(null);
+    returnFocus.current = null;
+  }, []);
 
+  // Listen only for the current hover/focus visit, including its open delay.
   useEffect(() => {
-    if (pinned && focusPin.current) {
-      focusPin.current = false;
-      pinRef.current?.focus();
-    }
-  }, [pinned]);
+    const win = trigger?.ownerDocument.defaultView;
+    if (!trigger || !win || pinned) return;
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target === win || (target instanceof Node && target.contains(trigger))) close();
+    };
+    const onWheel = (event: WheelEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) { onScroll(event); return; }
+      if (!content.current?.parentElement?.contains(target) && wheelScroller(target).contains(trigger)) close();
+    };
+    const options = { capture: true, passive: true };
+    win.addEventListener("scroll", onScroll, options);
+    win.addEventListener("wheel", onWheel, options);
+    return () => {
+      win.removeEventListener("scroll", onScroll, true);
+      win.removeEventListener("wheel", onWheel, true);
+    };
+  }, [close, trigger, pinned]);
 
   if (inside) return children;
   const child = Children.only(children);
   if (!isValidElement(child)) return children;
-
-  const close = () => {
-    setPinned(false);
-    setOpen(false);
+  const anchorRect = interactive && trigger ? trigger.getBoundingClientRect() : null;
+  const roomBelow = trigger && anchorRect ? (trigger.ownerDocument.defaultView?.innerHeight ?? 0) - anchorRect.bottom : 0;
+  const side = interactive && (!anchorRect || roomBelow >= anchorRect.top) ? "bottom" : "top";
+  const focusAnchor = () => {
+    const button = trigger?.matches(focusable) ? trigger : trigger?.querySelector<HTMLElement>(focusable);
+    (returnFocus.current ?? button ?? trigger)?.focus({ preventScroll: true });
+  };
+  const anotherPinned = (node: HTMLElement) => {
+    const card = node.ownerDocument.querySelector('.lens-peek[data-pinned="true"]');
+    return card !== null && !card.contains(content.current);
+  };
+  const beginVisit = (event: SyntheticEvent<HTMLElement>) => {
+    if (!anotherPinned(event.currentTarget)) setTrigger(event.currentTarget);
+  };
+  const escape = (event: { preventDefault(): void; stopPropagation(): void }) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (pinned) {
+      if (discussionOpen) discardReply.current?.();
+      setDiscussionOpen(false);
+      setExpanded(false);
+      const toggle = content.current?.querySelector<HTMLElement>(
+        discussionOpen ? "[data-peek-discuss]" : '.lens-peek-foot [aria-expanded="true"]',
+      );
+      if (toggle) toggle.focus({ preventScroll: true });
+      else focusAnchor();
+      setEditing(false);
+    } else {
+      focusAnchor();
+      close();
+    }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const own = anchor ? undefined : (child.props as { onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void }).onKeyDown;
     own?.(event);
     if (event.defaultPrevented) return;
-    if (event.key === "Escape" && (open || pinned)) {
-      close();
+    if (event.key === "Escape" && open) {
+      escape(event);
       return;
     }
-    // P pins the peek while it shows (and moves focus into it).
-    if (pinnable && (event.key === "p" || event.key === "P") && open && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      event.preventDefault();
-      focusPin.current = true;
-      setPinned(true);
+    if (open && (event.key === "ArrowDown" || (event.key === "Tab" && !event.shiftKey))) {
+      const first = content.current?.querySelector<HTMLElement>("[data-peek-initial]:not(:disabled),.lens-peek-foot button:not(:disabled)")
+        ?? content.current?.querySelector<HTMLElement>(focusable);
+      if (first) {
+        event.preventDefault();
+        returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        first.focus();
+      }
     }
   };
 
-  return (
+  const cardProps = { target, actions, expanded, onExpand: () => setExpanded(value => !value) };
+  const frame = (body: ReactElement) => (
+      <HoverCardContent
+        className="lens-peek"
+        side={side}
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        role={interactive ? "dialog" : "tooltip"}
+        data-pinned={pinned}
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        onFocusCapture={event => {
+          if (interactive && (event.target as Element).matches(textFields)) setEditing(true);
+        }}
+        onInput={event => {
+          if (interactive) setEditing(hasDraft(content.current) || (event.target as Element).matches(textFields));
+        }}
+        onBlur={event => {
+          const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+          const insideCard = event.currentTarget.contains(next);
+          const keepDraft = interactive && (hasDraft(content.current) || (insideCard && !!next?.matches(textFields)));
+          setEditing(keepDraft);
+          if (!insideCard && !(interactive && (discussionOpen || expanded || keepDraft))) close();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            escape(event);
+            return;
+          }
+          if (event.key !== "Tab") return;
+          const buttons = [...event.currentTarget.querySelectorAll<HTMLElement>(focusable)]
+            .filter(el => !el.closest("[hidden],[inert]"));
+          const position = buttons.indexOf(document.activeElement as HTMLElement);
+          const next = buttons[position + (event.shiftKey ? -1 : 1)];
+          if (next) { event.preventDefault(); next.focus(); }
+          else {
+            const editingDraft = hasDraft(content.current);
+            focusAnchor();
+            if (!editingDraft) close();
+          }
+        }}
+        aria-label={label}
+        data-expanded={expanded ? "true" : "false"}
+        data-peek={target.kind === "scoped" ? target.style : target.kind}
+        onEscapeKeyDown={escape}
+        onPointerDownOutside={event => {
+          // Clicking elsewhere may dismiss an expanded card unless a reply is in progress.
+          if (pinned && hasDraft(content.current)) event.preventDefault();
+          else close();
+        }}
+      >
+        <div ref={content}>
+          <InsidePeek.Provider value>
+            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+              {body}
+            </PeekDiscussion.Provider>
+          </InsidePeek.Provider>
+        </div>
+      </HoverCardContent>
+  );
+  const card = (
     <HoverCard
-      open={open || pinned}
+      open={open}
       onOpenChange={(next) => {
-        if (!next && pinned) return;
-        setOpen(next);
+        if (next) setOpen(Boolean(trigger && !anotherPinned(trigger)));
+        else if (!pinned && !content.current?.contains(document.activeElement)) close();
       }}
       openDelay={PEEK_OPEN_DELAY_MS}
       closeDelay={PEEK_CLOSE_DELAY_MS}
     >
-      <HoverCardTrigger asChild>
+      <HoverCardTrigger
+        asChild
+        onPointerEnter={event => { if (event.pointerType !== "touch") beginVisit(event); }}
+        onPointerLeave={() => { if (!open) setTrigger(null); }}
+        onFocus={beginVisit}
+        onBlur={event => {
+          if (content.current?.contains(event.relatedTarget as Node | null)) event.preventDefault();
+          else if (!open) setTrigger(null);
+        }}
+      >
         {anchor ? (
           <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
         ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}
       </HoverCardTrigger>
-      <HoverCardContent
-        className="lens-peek"
-        side="top"
-        align="start"
-        sideOffset={6}
-        collisionPadding={8}
-        role={pinned ? "dialog" : "tooltip"}
-        aria-label={label}
-        data-pinned={pinned ? "true" : "false"}
-        data-peek={target.kind === "scoped" ? target.style : target.kind}
-        onEscapeKeyDown={close}
-      >
-        <InsidePeek.Provider value>
-          <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
-            <PeekCard
-              target={target}
-              actions={actions}
-              pinned={pinned}
-              pinRef={pinRef}
-              onPin={() => (pinned ? close() : setPinned(true))}
-            />
-          </Suspense>
-        </InsidePeek.Provider>
-      </HoverCardContent>
+      {target.kind === "scoped" && target.style === "channel" ? (
+        open && <Suspense fallback={null}><PeekCard {...cardProps} channelFrame={frame} /></Suspense>
+      ) : frame(
+        <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
+          <PeekCard {...cardProps} />
+        </Suspense>,
+      )}
     </HoverCard>
   );
+  return target.kind === "ticket" || target.kind === "decision" ? <PeekReplyProvider>{card}</PeekReplyProvider> : card;
 }

@@ -70,7 +70,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
     description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "peeta"} with paul; waits for !T-12 and @neon, then the daemon build\n\n**Left:**\n- review` : "",
     status,
     priority: pick(PRIORITIES),
-    labels: label ? [label] : [],
+    labels: label ? [label, "gateway"] : ["board"],
     assignee: { type: "user", id: status === "backlog" || status === "todo" ? pick(OWNERS.filter((owner) => owner !== "earl")) : pick(OWNERS.filter((owner) => owner !== "earl")) },
     project: "Nexus",
     egregoreProjectId: PROJECT,
@@ -92,7 +92,8 @@ add([
   ticket("backlog", { assignee: { type: "user", id: "earl" }, title: "Someday: a backlog ticket of the person" }),
 ]);
 // A stale one: in progress for three days.
-const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR })])[0]!;
+const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR,
+  blocked: true, blockedByCount: 1, blockedByRefs: [items[1]!.ref!] })])[0]!;
 // Stories: 12, 7 and 3 subtasks.
 function story(status: string, kids: string[], title: string) {
   const parent = add([ticket(status, { title })])[0]!;
@@ -115,16 +116,12 @@ if (typeof __FIXTURE_ITEMS__ !== "undefined" && __FIXTURE_ITEMS__) {
   items.push(...__FIXTURE_ITEMS__.map((item) => ({ ...EMPTY_DRAFT, ...item, egregoreProjectId: PROJECT }) as ActionItem));
 }
 
-// What the check expects, by simple rules: Needs you is a top-level ticket of "earl"
-// that is not done or cancelled (the backlog too); the other top-level tickets by status, by attention.
-const top = items.filter((item) => !item.parent_id);
-const mine = (item: ActionItem) => item.assignee.id === "earl" && !["done", "cancelled"].includes(item.status);
-const needsYou = top.filter(mine);
-const order: [string, string][] = [["in_review", "In Review"], ["in_progress", "In Progress"], ["blocked", "Blocked"], ["todo", "Todo"], ["backlog", "Backlog"], ["done", "Done"], ["cancelled", "Cancelled"]];
+// Each ticket stays in its own column. No seeded thread explicitly addresses the person.
+const needsYou = items.filter(item => !["done", "cancelled"].includes(item.status) && item.assignee.id === "earl");
+const order = [["backlog", "Backlog"], ["todo", "Todo"], ["in_progress", "In Progress"], ["in_review", "In Review"], ["blocked", "Blocked"], ["done", "Done"], ["cancelled", "Cancelled"]];
 window.__expected = {
-  groups: [["Needs you", needsYou.length] as [string, number], ...order.map(([status, label]) => [label, top.filter((item) => item.status === status && !mine(item)).length] as [string, number])]
-    .filter(([, count]) => count > 0),
-  needsYou: needsYou.map((item) => item.ref!),
+  groups: order.map(([status, label]) => [label!, items.filter(item => item.status === status).length]),
+  needsYou: needsYou.map(item => item.ref!),
   stale: stale.ref!,
   staleAge: "3d",
   story12: story12.ref!,

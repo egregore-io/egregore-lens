@@ -1,3 +1,4 @@
+import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
 import { BoardColumnsViewport, globalDropTarget, isTerminalColumn, statusColumns } from "./BoardColumnsViewport";
 import { AddColumn, ColumnMenu, ColumnRename, DeleteColumnPanel, RekindColumnPanel, useColumnAdminState } from "./BoardColumnAdmin";
 import { StorySubtasks } from "./BoardStoryParts";
@@ -30,7 +31,7 @@ import {
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import { flushExtensionStorage, TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
+import { ProjectReferenceScope, flushExtensionStorage, TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
 import {
   CopyAlias,
   StatusRing,
@@ -455,7 +456,9 @@ export function KanbanBoard({
   onCreateSubtask,
   onOpenSubtask,
   onOpenTicket,
+  onQuickCreate,
 }: {
+  onQuickCreate?: QuickCreate;
   inline?: InlineTask;
   items: ActionItem[];
   /**
@@ -477,14 +480,17 @@ export function KanbanBoard({
   /** Open a subtask (it has no card of its own; default: `onOpenDetail`). */
   onOpenSubtask?: (id: string) => void;
 }) {
+  const [adding, setAdding] = useState<BoardIntent | null>(null);
   const board = useActionColumns(scope ?? "", scope !== null);
   const [error, setError] = useState<string | null>(null);
   const admin = useColumnAdminState(scope ?? "", setError);
   const attempt = boardAttempt(setError);
   const move = moveOrRefuse(attempt, onMove);
   const whole = allItems ?? items;
-  // Stories and standalone tickets are cards; a story whose subtask alone matched a filter shows with it revealed.
-  const { cards, revealed } = storyCards(items, whole);
+  const { cards, revealed } = onOpenTicket
+    ? { cards: items, revealed: new Set<string>() }
+    : storyCards(items, whole);
+  const parents = useMemo(() => new Map(whole.map(item => [item.id, item])), [whole]);
   // The columns of every board these tickets are on (a cold global board reads them too).
   useActionColumnScopes(scope === null ? whole.map(itemScope) : [scope]);
   // Unreadable columns are never presented as the built-ins: no administration, and a notice.
@@ -517,12 +523,13 @@ export function KanbanBoard({
     .filter((entry) => foldable(entry) && fold.isFolded(entry.status) && !entry.items.some((row) => row.id === inline?.openId))
     .map((entry) => entry.status));
   return (
-    <>
+    <ProjectReferenceScope ticketTarget="rail" projectId={scope}>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
+      cardMinWidth={onOpenTicket ? 232 : undefined}
       columns={columns} folded={folded} columnProps={drag.columnProps} openId={inline?.openId}
-      expandedId={admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
+      expandedId={adding?.target ?? admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
       trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>
       {(entry) => {
         const { status, items: columnItems, column, label } = entry;
@@ -548,6 +555,11 @@ export function KanbanBoard({
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
           >
+            {onQuickCreate && column && editable && <QuickAddButton name={name} open={adding?.target === status}
+              onToggle={() => {
+                if (isFolded) fold.toggleFold(status, false);
+                setAdding(adding?.target === status ? null : captureBoardIntent(scope ?? "", status));
+              }} />}
             {foldable(entry) ? (
               <button
                 type="button"
@@ -570,6 +582,8 @@ export function KanbanBoard({
           ) : null}
           {column && editable ? <RekindColumnPanel column={column} board={board} admin={board.admin} state={admin} /> : null}
           <div className="lens-board-kanban-col-body">
+            {adding?.target === status && onQuickCreate &&
+              <QuickAddForm key={status} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} />}
             {columnItems.length === 0 ? (
               <div className="lens-board-kanban-empty">
                 Drop actions here
@@ -577,7 +591,7 @@ export function KanbanBoard({
             ) : (
               columnItems.map((item) => onOpenTicket ? (
                 <article key={item.id} className="lens-board-kanban-card lens-abc-wrap" data-selected={selectedId === item.id ? "true" : "false"}>
-                  <BoardTicketCard item={item} subtasks={stories.get(item.id) ?? []} signals={signals}
+                  <BoardTicketCard item={item} parent={item.parent_id ? parents.get(item.parent_id) : undefined} subtasks={stories.get(item.id) ?? []} signals={signals}
                     discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
                     dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
                 </article>
@@ -619,7 +633,7 @@ export function KanbanBoard({
         );
       }}
     </BoardColumnsViewport>
-    </>
+    </ProjectReferenceScope>
   );
 }
 

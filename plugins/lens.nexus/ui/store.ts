@@ -43,6 +43,15 @@ export type NexusSnapshot = {
   rosterEpoch?: number | null;
 };
 
+export type ChannelMembershipSource = Readonly<{ gatewayUrl: string; sourceEpoch: number }>;
+
+export function membershipThread(snapshot: NexusSnapshot, name: string, source: ChannelMembershipSource) {
+  if (!snapshot.status?.connected || snapshot.status.gatewayUrl !== source.gatewayUrl ||
+      (snapshot.sourceEpoch ?? 0) !== source.sourceEpoch || snapshot.rosterEpoch !== snapshot.sourceEpoch ||
+      snapshot.errors.threads !== undefined) return undefined;
+  return snapshot.threads.find(thread => thread.name === name);
+}
+
 const EMPTY: NexusSnapshot = {
   status: null,
   threads: [],
@@ -59,12 +68,12 @@ const EMPTY: NexusSnapshot = {
 /** What a source epoch is: connected or not, and to what, as whom. */
 function sourceAuthorityKey(status: NexusStatus | null): string | null {
   if (status?.connected !== true || !status.gatewayUrl) return null;
-  return JSON.stringify([
-    status.gatewayUrl,
-    status.writeAuthenticated === true,
-    status.localOperatorName ?? null,
-    status.localOperatorProject ?? null,
-  ]);
+  return viewerAuthorityKey(status.gatewayUrl, status.writeAuthenticated === true,
+    status.localOperatorName, status.localOperatorProject);
+}
+
+export function viewerAuthorityKey(gateway: string, authenticated: boolean, name?: string | null, project?: string | null): string {
+  return JSON.stringify([gateway, authenticated, name ?? null, project ?? null]);
 }
 
 export class NexusStore {
@@ -111,6 +120,19 @@ export class NexusStore {
   // The authority a returned status named, already given its own epoch but
   // not yet published (it is published with its roster).
   private announcedAuthority: string | null | undefined = undefined;
+
+  /** The status response retires a different viewer immediately, even before
+   * the first roster publishes it. Only a genuinely cold store has no proof yet. */
+  get cacheAuthority(): string | null | undefined {
+    if (this.announcedAuthority !== undefined) return this.announcedAuthority;
+    if (!this.snapshot.status && !this.snapshot.sourceEpoch) return undefined;
+    return sourceAuthorityKey(this.snapshot.status);
+  }
+
+  /** A published viewer has been retired while the next status awaits its roster. */
+  get replacingPublishedAuthority(): boolean {
+    return this.snapshot.status !== null && this.announcedAuthority !== undefined;
+  }
 
   /** A status that names another source or authority begins a new source
    * epoch at once, retiring the old authority's answers, while the status
@@ -279,7 +301,8 @@ export class NexusStore {
     // from members (each member row IS an agent session lane).
     const errors: Record<string, string> = {};
     const [threads, members] = await Promise.all([
-      this.read<{ threads: NexusThread[] }>("threads", errors),
+      this.read<{ threads: NexusThread[] }>("threads", errors,
+        status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
       this.read<{ members: NexusMember[] }>("members", errors),
     ]);
     const stillCurrent = this.snapshot.sourceEpoch === startedUnder;
@@ -382,9 +405,10 @@ export class NexusStore {
   private async read<T>(
     verb: string,
     errors: Record<string, string>,
+    args?: object,
   ): Promise<T | null> {
     try {
-      return await this.ctx.backend.invoke<T>(verb);
+      return await this.ctx.backend.invoke<T>(verb, args);
     } catch (error) {
       errors[verb] = String(error);
       this.ctx.fail(`nexus.${verb}`, error);

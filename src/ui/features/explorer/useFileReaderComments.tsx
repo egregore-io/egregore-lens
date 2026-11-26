@@ -13,6 +13,7 @@ import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
+  detachedListItem,
   FileChangeLog,
   FileCommentPanel,
   useFileComments,
@@ -111,25 +112,44 @@ export function useFileReaderComments({
       ? { contents: read.contents, truncated: read.truncated === true }
       : null;
   }, [path, refreshFile]);
-  const margin = useMemo<FileReaderComments | null>(
-    () => (path ? { path, marks: comments.marks, focus, onFocus: setFocus, onSourceBlock: setSourceBlocked } : null),
-    [comments.marks, focus, path],
-  );
   const current = focus && focus.path === path ? focus : null;
+  const alias = current && current.kind !== "changes" ? current.threadAlias : undefined;
+  const location = alias ? comments.marks.find(mark => mark.thread.alias === alias)?.thread.location : null;
+  const detached = detachedListItem(location, file?.content_hash);
+  const marginFocus = detached ? null : current;
+  const margin = useMemo<FileReaderComments | null>(
+    () => (path ? { path, marks: comments.marks, focus: marginFocus, onFocus: setFocus, onSourceBlock: setSourceBlocked } : null),
+    [comments.marks, marginFocus, path],
+  );
+  // The change log addresses the discussion by alias. A detached thread has
+  // a panel at its captured range, without selecting anything in the document.
+  const panelFocus = useMemo<Extract<FileCommentFocus, { kind: "place" }> | null>(() => {
+    if (detached && location && alias && path) {
+      const start = location.placedStartLine;
+      const end = location.placedEndLine;
+      return {
+        kind: "place", path, block: { start, end, kind: "list_item" }, blocks: [], originalOnly: true,
+        placement: { startLine: start, endLine: end, block: "list_item", anchor: location.anchor, quote: location.quote },
+        threadAlias: alias, threadAliases: [alias], intent: "open",
+      };
+    }
+    return current?.kind === "place" ? current : null;
+  }, [alias, current, detached, location, path]);
   // A thread asked for by alias that is not among the loaded threads (the
   // newest 200) is reported, never silently dropped.
   const missingThread = current?.kind === "thread" && comments.loaded
     && !comments.marks.some((mark) => mark.thread.alias === current.threadAlias)
     ? current.threadAlias
     : null;
-  const panel = current?.kind === "place" ? (
+  const panel = panelFocus ? (
     <FileCommentPanel
-      focus={current}
+      focus={panelFocus}
       marks={comments.marks}
       port={port}
       delivery={delivery}
       projectId={subjectProjectId}
       contents={file?.contents ?? null}
+      contentHash={file?.content_hash}
       truncated={file?.truncated === true}
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
@@ -152,6 +172,8 @@ export function useFileReaderComments({
       path={current.path}
       port={port}
       focusAlias={current.changeAlias}
+      contentHash={file?.content_hash}
+      marks={comments.marks}
       onClose={close}
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />

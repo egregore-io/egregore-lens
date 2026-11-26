@@ -1,82 +1,32 @@
 import "./ask-user.css";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { QuestionReference } from "../../references/chips/QuestionReference";
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, Circle, CircleDot, MessageSquare, Square, SquareCheck } from "lucide-react";
 import { Button, Identicon, Input } from "@/ui/design/primitives";
-import { AskUserThread, type AskUserThreadEntry } from "./AskUserThread";
+import { AskUserThread } from "./AskUserThread";
+import { useAskUserState, type AskUserElementPayload, type AskUserInstance } from "./useAskUserState";
+import { postAskUserAnswers } from "./postAskUserAnswers";
 import { useAskUserPost } from "./useAskUserPost";
 import type {
   InteractiveElementDescription,
-  InteractiveElementInstance,
   InteractiveElementRenderProps,
   InteractiveElementType,
 } from "../interactive/interactiveElementRegistry";
 import {
   answerText,
-  collectAnswers,
-  formatAnswersMessage,
   questionValue,
-  initialQuestionDraft,
   MAX_OTHER_CHARS,
   type AskUserAnswers,
   type AskUserQuestion,
   type AskUserQuestionDraft,
-  type AskUserSet,
 } from "./askUserModel";
 import {
-  askUserDraftKey,
   setAskUserOutcome,
   setAskUserQuestionDraft,
-  useAskUserDraft,
 } from "./askUserDrafts";
 
 export type { AskUserThreadEntry } from "./AskUserThread";
-export const ASK_USER_ELEMENT_TYPE = "lens.ask_user";
-
-export type AskUserResolution = {
-  status: "accept" | "decline";
-  answers: AskUserAnswers;
-  at: number;
-};
-
-export type AskUserElementPayload = {
-  set: AskUserSet;
-  agentName: string;
-  threads?: Record<string, AskUserThreadEntry[]>;
-  /** Read back from the transcript (the answers or declined message). */
-  resolution: AskUserResolution | null;
-};
-
-type AskUserInstance = InteractiveElementInstance<AskUserElementPayload>;
-export type AskUserPhase = "pending" | "accept" | "decline" | "cancel";
-
-function useNow(deadline: number | null): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (deadline === null || now >= deadline) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(deadline - now + 25, 2_147_483_647));
-    return () => clearTimeout(timer);
-  }, [deadline, now]);
-  return now;
-}
-
-/** One place that decides the set's phase and the user's current answers. */
-function useAskUserState(instance: AskUserInstance) {
-  const { set, resolution } = instance.payload;
-  const key = askUserDraftKey(instance.ownerKey, set.setId);
-  const record = useAskUserDraft(key);
-  const now = useNow(set.expiresAt);
-  const settled = resolution ?? record.outcome;
-  const phase: AskUserPhase = settled
-    ? settled.status
-    : set.expiresAt !== null && now >= set.expiresAt
-      ? "cancel"
-      : "pending";
-  const drafts = Object.fromEntries(set.questions.map((question) => [
-    question.id, questionValue(record.questions, question.id) ?? initialQuestionDraft(),
-  ]));
-  const answers = phase === "pending" ? collectAnswers(set, drafts) : (settled?.answers ?? {});
-  return { key, phase, drafts, answers };
-}
+export { ASK_USER_ELEMENT_TYPE, useAskUserState, type AskUserElementPayload, type AskUserResolution, type AskUserPhase } from "./useAskUserState";
 
 function questionCount(count: number): string {
   return `${count} question${count === 1 ? "" : "s"}`;
@@ -114,14 +64,15 @@ function useAskUserDescription(instance: AskUserInstance): InteractiveElementDes
   return {
     title: phase === "accept" ? `${answered} answer${answered === 1 ? "" : "s"} sent` : `${questionCount(total)} from ${agentName}`,
     glyph: <Identicon seed={agentName} className="lens-ask-avatar" />,
-    summary:
-      phase === "pending" ? (
+    summary: <>
+      <QuestionReference token={set.setId} ownerKey={instance.ownerKey}>{set.setId}</QuestionReference>
+      {phase === "pending" ? (
         <span>{`${answered} of ${total} answered`}</span>
       ) : phase === "accept" ? (
         <AnswerChips set={set} answers={answers} threads={threads} />
       ) : (
         <span>{phase === "decline" ? "Dismissed" : "Expired"}</span>
-      ),
+      )}</>,
     active: phase === "pending",
     defaultPinned: phase === "pending",
     canSend: phase === "pending",
@@ -338,10 +289,7 @@ function AskUserBody({ instance }: InteractiveElementRenderProps<AskUserElementP
 
   function send() {
     if (!sendPrompt || !answered) return;
-    void post(async () => {
-      await sendPrompt(formatAnswersMessage(set, answers));
-      setAskUserOutcome(key, { status: "accept", at: Date.now(), answers });
-    });
+    void post(() => postAskUserAnswers(sendPrompt, key, set, answers));
   }
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing ||

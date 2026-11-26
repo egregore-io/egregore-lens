@@ -2,6 +2,7 @@
 // paths and file URLs Lens links, where their line is, and the Markdown
 // rewrite that links bare paths. The references registry and the link
 // renderer both read these.
+import { markdownCodeRanges } from "@/ui/features/references/markdownCodeRanges";
 
 export interface LocalFileLinkTarget {
   column?: number;
@@ -32,23 +33,16 @@ export function parseLocalFileLink({
 const MARKDOWN_PROTECTED_SPAN_RE =
   /(`+[^`]*`+|!?\[[^\]\n]+\]\([^\)\n]+\))/g;
 const BARE_LOCAL_PATH_RE = /(^|[\s([{])(\/[^\s`<>"'[\]{}]+)/g;
-const FENCE_RE = /^\s*(```+|~~~+)/;
-
 export function linkifyBareLocalFilePaths(content: string): string {
   if (!content.includes("/")) return content;
-  const parts = content.split(/(\r?\n)/);
-  let inFence = false;
-  return parts
-    .map((part) => {
-      if (part === "\n" || part === "\r\n") return part;
-      if (FENCE_RE.test(part)) {
-        inFence = !inFence;
-        return part;
-      }
-      if (inFence) return part;
-      return linkifyMarkdownLine(part);
-    })
-    .join("");
+  let result = "";
+  let at = 0;
+  for (const { start, end } of markdownCodeRanges(content)) {
+    result += linkifyMarkdownLine(content.slice(at, start));
+    result += localizeMarkdownLink(content.slice(start, end));
+    at = end;
+  }
+  return result + linkifyMarkdownLine(content.slice(at));
 }
 
 function linkifyMarkdownLine(line: string): string {
@@ -165,7 +159,10 @@ function parseFileUrl(source: string): LocalFileLinkTarget | null {
   try {
     const url = new URL(source);
     if (url.protocol !== "file:") return null;
-    const fromPath = parseAbsolutePath(decodeURIComponent(url.pathname), source);
+    // URL.pathname collapses dot steps before the filesystem sees them.
+    const spelled = /^file:\/\/[^/?#]*(\/[^?#]*)/i.exec(source)?.[1];
+    if (!spelled || (url.host && url.host !== "localhost")) return null;
+    const fromPath = parseAbsolutePath(decodeURIComponent(spelled), source);
     if (!fromPath) return null;
     const location = FILE_HASH_LOCATION_RE.exec(url.hash);
     if (!location) return fromPath;

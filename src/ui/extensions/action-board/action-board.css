@@ -1480,6 +1480,25 @@
     color: var(--lens-text-muted);
   }
 
+  /* Measure the footer itself: opening a rail can narrow just one column. */
+  .lens-project-action-card-meta, .lens-abc-foot {
+    container: ticket-footer / inline-size;
+    flex-wrap: wrap;
+  }
+
+  @container ticket-footer (max-width: 14rem) {
+    .lens-project-action-card-meta .lens-project-action-age, .lens-abc-foot .lens-abl-age {
+      display: none;
+    }
+  }
+
+  @container ticket-footer (max-width: 9.5rem) {
+    .lens-project-action-card-meta > :is(.lens-assoc-mark, .lens-task-submark, .lens-comments-discussion-mark),
+    .lens-abc-foot > :is(.lens-abl-sub, .lens-abl-talk) {
+      display: none;
+    }
+  }
+
   .lens-project-action-card-meta .lens-project-action-age {
     margin-inline-start: auto;
   }
@@ -1657,7 +1676,7 @@
   }
 
   .lens-board-cal-item[data-selected="true"] {
-    border-color: var(--lens-accent);
+    border-color: var(--lens-border-default);
     background: var(--lens-row-selected);
   }
 
@@ -3540,6 +3559,12 @@
     min-width: 0;
   }
 
+  .lens-task-subtask:not([data-open="true"]) {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
   .lens-task-subtask-row {
     display: flex;
     width: 100%;
@@ -3763,3 +3788,63 @@
   }
 
 }
+
+/* Surface frame (docs/contracts/surface-frame.md): where the frame row shows
+   the ticket's ring, number, back and Edit, the ticket's own heading drops
+   them; its title stays as the reading heading. */
+[data-frame-owns-identity="true"] .lens-board-detail-back-btn,
+[data-frame-owns-identity="true"] .lens-board-detail-ring,
+[data-frame-owns-identity="true"] .lens-board-detail-alias,
+[data-frame-owns-identity="true"] .lens-board-detail-head-actions {
+  display: none;
+}
+
+[data-frame-item="assignee"] .lens-task-chip {
+  border: 0;
+  min-block-size: 0;
+  padding: 0;
+}
+
+:is([data-fold-level="3"], [data-fold-level="4"]) [data-frame-item="assignee"] :is(.lens-task-chip-name, .lens-project-action-glyph) {
+  display: none;
+}
+
+.lens-ticket-frame-avatar {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--lens-radius-xs, 6px);
+}
+
+.lens-ticket-popup-frame,
+.lens-ticket-popup-frame > .lens-surface-frame-body,
+.lens-ticket-popup-frame .lens-board-detail-companion,
+.lens-ticket-popup-frame .lens-board-detail-companion > .u-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.lens-ticket-popup-frame > .lens-surface-frame-body {
+  overflow: hidden;
+}
+
+.lens-ticket-popup-frame .lens-board-detail-body {
+  flex: 0 1 auto;
+}
+
+.lens-board-detail-companion .lens-board-detail-title {
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+}
+.lens-board-detail-companion .lens-task-meta { gap: 6px; }
+.lens-board-detail-companion .lens-task-meta > .lens-task-chip {
+  min-block-size: 24px;
+  padding-inline: 8px;
+  border-color: var(--lens-border-subtle);
+}
+.lens-board-detail-companion .lens-board-ticket-tags { max-inline-size: 100%; flex-wrap: wrap; }
+.lens-board-detail-companion .lens-task-cut-wrap h3,
+.lens-board-detail-companion .lens-task-col-text h3 { margin: 0 0 8px; }

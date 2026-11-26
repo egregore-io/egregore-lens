@@ -7,6 +7,7 @@ move to ``files.py`` / ``tree.py``, the schemas come from ``lens.schemas``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -20,6 +21,7 @@ from lens.domains.workspace.files import (
     external_editor_command,
     launch_external_editor,
     read_workspace_file,
+    workspace_image_thumbnail,
     resolve_workspace_file_target,
 )
 from lens.domains.workspace import file_edit
@@ -37,6 +39,8 @@ from lens.schemas import (
     WorkspaceFileEditBeginResult,
     WorkspaceFileEditSaveResult,
     WorkspaceFileReadResult,
+    WorkspaceImageThumbnailArgs,
+    WorkspaceImageThumbnailResult,
     WorkspaceTreeResult,
 )
 
@@ -82,12 +86,25 @@ class WorkspaceService(CommandService):
             cwd=body.cwd,
             default_cwd=DEFAULT_STARTING_CWD,
             max_bytes=body.max_bytes,
+            expected_path=body.expected_path,
+            preview_project_id=body.preview_project_id,
         )
-        if body.visit_id:
+        if body.visit_id and body.max_bytes != 0 and body.expected_path is None and body.preview_project_id is None:
             file_edit.record_visit_read(
                 body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
             )
         return result
+
+    @register_command
+    async def read_image_thumbnail(
+        self, body: WorkspaceImageThumbnailArgs, app_handle: "AppHandle",
+    ) -> WorkspaceImageThumbnailResult:
+        """Return bounded display pixels. wire: workspace.read_image_thumbnail"""
+        data = await asyncio.to_thread(
+            workspace_image_thumbnail, body.path, expected_path=body.expected_path, max_bytes=body.max_bytes,
+            preview_project_id=body.preview_project_id,
+        )
+        return WorkspaceImageThumbnailResult(data_url=data)
 
     @register_command
     async def begin_file_edit(

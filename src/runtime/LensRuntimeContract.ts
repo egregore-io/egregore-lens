@@ -1,3 +1,4 @@
+import type { UsageTransport } from "./types/usage";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 import type * as Ipc from "./implementations/tauriCommands";
@@ -272,6 +273,7 @@ export interface LensScaffoldsRuntime {
 export interface LensWorkspaceRuntime {
   getUserHomePath: typeof Ipc.getUserHomePath;
   readFile: typeof Ipc.readWorkspaceFile;
+  readImageThumbnail: typeof Ipc.readWorkspaceImageThumbnail;
   beginFileEdit: typeof Ipc.beginWorkspaceFileEdit;
   saveFileEdit: typeof Ipc.saveWorkspaceFileEdit;
   readTree: typeof Ipc.readWorkspaceTree;
@@ -342,6 +344,7 @@ export interface LensRuntimeContract {
   themes: LensThemesRuntime;
   profiles: LensProfilesRuntime;
   providers: LensProvidersRuntime;
+  usage?: UsageTransport;
   scaffolds: LensScaffoldsRuntime;
   workspace: LensWorkspaceRuntime;
   display: LensDisplayRuntime;

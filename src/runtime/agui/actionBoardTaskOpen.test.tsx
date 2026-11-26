@@ -5,6 +5,8 @@
 // subtasks when present, then the discussion. A subtask is a full card: it
 // opens in place with the same component, and its own subtasks open in turn.
 // Store, decoder and bridge are real; the fake backend is behind lensElectron.
+import * as ticketNavigation from "@/plugin/ticketOpenDoor";
+import { expectDiscussionMarkdown, markdownFollowup, neonVerification } from "@/runtime/agui/__tests__/discussionMarkdown";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,13 +110,23 @@ const opener = (title: string) => new RegExp(`^Open (T-\\d+ )?${title.replace(/[
  */
 async function openInPanel(title: string) {
   render(<Bridge><Panel /></Bridge>);
-  fireEvent.click(await screen.findByRole("button", { name: opener(title) }));
+  fireEvent.click(await screen.findByRole("button", { name: opener(title) }), { ctrlKey: true });
   await flush();
   return screen.getByRole("dialog");
 }
 
 describe("the open task card", () => {
-  it("shows the whole title in its row and one meta line: status, type, priority, owner, age and Edit", async () => {
+  it("renders the Neon verification table and referenced follow-up in the open card discussion", async () => {
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "s" });
+    for (const body of [neonVerification, markdownFollowup]) await domain.appendComment(thread.id, { kind: "note", body });
+    const region = await openInPanel(TITLE);
+    const openRail = vi.spyOn(ticketNavigation, "openTicketAnywhere").mockReturnValue("rail");
+    await expectDiscussionMarkdown(within(region).getByRole("region", { name: "Task comments" }), alias => {
+      expect(openRail).toHaveBeenCalledWith(alias, "rail", expect.any(HTMLElement));
+    });
+  });
+
+  it("shows status and type below the title and priority, owner, age and Edit in the ticket frame", async () => {
     const region = await openInPanel(TITLE);
     // The row stays a row, outlined as the open one; the whole title heads the ticket.
     expect(screen.getByRole("button", { name: opener(TITLE) }).getAttribute("data-selected")).toBe("true");
@@ -122,10 +134,11 @@ describe("the open task card", () => {
     const meta = within(within(region).getAllByRole("group", { name: "Task details" })[0]);
     expect(meta.getByRole("button", { name: "Change status: Todo" })).toBeTruthy();
     expect(meta.getByTitle("Type: Feature").textContent).toContain("Feature");
-    expect(meta.getByTitle("High priority")).toBeTruthy();
-    expect(meta.getByTitle("Owner: neon").textContent).toContain("neon");
-    expect(meta.getByTitle(/^Updated /)).toBeTruthy();
-    expect(meta.getByRole("button", { name: "Edit" })).toBeTruthy();
+    const header = within(region.querySelector<HTMLElement>("[data-surface-frame-row]")!);
+    expect(header.getByTitle("high")).toBeTruthy();
+    expect(header.getByTitle("Owner: neon").textContent).toContain("neon");
+    expect(header.getByTitle(/^Updated /)).toBeTruthy();
+    expect(header.getByRole("button", { name: "Edit ticket" })).toBeTruthy();
   });
 
   it("sets the description as paragraphs, one per authored line, and the criteria as a checklist", async () => {
@@ -145,7 +158,7 @@ describe("the open task card", () => {
     expect(card(region).querySelector(".lens-board-detail-description")).toBeNull();
     expect(within(region).queryByRole("list", { name: "Acceptance criteria" })).toBeNull();
     expect(within(region).queryByRole("list", { name: /^Subtasks/ })).toBeNull();
-    expect(within(region).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect(within(region).getByRole("region", { name: "Discussion" })).toBeTruthy();
   });
 
   it("lists the subtasks with status, number and progress, finished ones folded, before the discussion", async () => {
@@ -157,7 +170,7 @@ describe("the open task card", () => {
     expect(bar.parentElement!.textContent).toBe("Subtasks1/2");
     fireEvent.click(within(region).getByRole("button", { name: "Show 1 finished subtask" }));
     expect(within(list).getAllByRole("listitem").map((line) => line.textContent)).toEqual(["T-2Child one", "T-3Child done"]);
-    const comments = within(region).getByRole("region", { name: "Task comments" });
+    const comments = within(region).getByRole("region", { name: "Discussion" });
     expect(list.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -178,7 +191,7 @@ describe("the open task card", () => {
     expect(within(child).getByRole("button", { name: "Change status: In Progress" })).toBeTruthy();
     expect(within(child).getByTitle("Type: Bug")).toBeTruthy();
     expect(within(child).getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(within(child).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect(within(child).getByRole("region", { name: "Discussion" })).toBeTruthy();
     fireEvent.click(within(child).getByRole("button", { name: "Open Grandchild" }));
     await flush();
     const grandchild = child.querySelector<HTMLElement>('.lens-task-open[data-depth="2"]')!;
@@ -271,7 +284,7 @@ describe("the same card on every surface", () => {
     await flush();
     if (view === "kanban") fireEvent.click(screen.getByRole("button", { name: /Board/ }));
     const opened = await screen.findByRole("button", { name: opener(TITLE) });
-    fireEvent.click(opened);
+    fireEvent.click(opened, { ctrlKey: true });
     await flush();
     expectCard(screen.getByRole("dialog"));
     // The row or card is outlined, never expanded in place.
@@ -291,6 +304,7 @@ describe("the same card on every surface", () => {
 describe("the card as designed (task card mock-ups, 2026-11-25)", () => {
   it("draws an empty discussion as one reply row: field, recipient and send on one line, no heading", async () => {
     const region = await openInPanel("Only a title");
+    fireEvent.click(within(region).getByRole("button", { name: "Ask" }));
     const comments = within(region).getByRole("region", { name: "Task comments" });
     // No visible heading: only the spoken one (where focus returns on recovery).
     expect(comments.querySelector(".lens-comments-card-head")).toBeNull();
@@ -323,7 +337,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
   async function editStory() {
     const region = await openInPanel(TITLE);
     const open = card(region);
-    fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
+    fireEvent.click(within(region).getByRole("button", { name: "Edit ticket" }));
     return { region, open };
   }
 
@@ -333,7 +347,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     expect(open.getAttribute("data-editing")).toBe("inline");
     expect(within(open).getAllByRole("group", { name: "Task details" }).length).toBeGreaterThan(0);
     expect(within(open).getByRole("list", { name: "Subtasks of T-1" })).toBeTruthy();
-    expect(within(open).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect(within(open).getByRole("region", { name: "Discussion" })).toBeTruthy();
     expect((within(open).getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe(TITLE);
     expect((within(open).getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
       .toBe("Hard rule: Nexus is a broker.\nDesign: specs/design.md");
@@ -377,7 +391,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     expect(within(open).queryByRole("textbox", { name: "Description" })).toBeNull();
     expect([...open.querySelectorAll(".lens-board-detail-description p")].map((p) => p.textContent))
       .toEqual(["Hard rule: Nexus is a broker.", "Design: specs/design.md"]);
-    fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
+    fireEvent.click(within(region).getByRole("button", { name: "Edit ticket" }));
     fireEvent.change(within(open).getByRole("textbox", { name: "Title" }), { target: { value: "Also thrown away" } });
     fireEvent.keyDown(within(open).getByRole("textbox", { name: "Title" }), { key: "Escape" });
     // Unsaved text: Escape asks; Keep editing keeps it, Discard throws it away.

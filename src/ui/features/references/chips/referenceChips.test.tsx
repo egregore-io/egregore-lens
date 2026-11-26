@@ -10,6 +10,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
@@ -20,7 +21,6 @@ import {
   type ReferencePeekData,
   type ScopedReferenceEntry,
 } from "../references";
-import { resetProjectFileRootsForTests } from "./localFileGuard";
 import { resetReferenceDataForTests } from "./referenceData";
 
 const opened = vi.hoisted(() => ({ files: [] as string[] }));
@@ -72,8 +72,8 @@ const makeRead = () => vi.fn(async (path: string, _cwd?: string | null, maxBytes
   const reply = files[path];
   if (!reply) throw new Error(`No file at ${path}`);
   if (reply instanceof Error) throw reply;
-  const text = maxBytes ? reply.contents.slice(0, maxBytes) : reply.contents;
-  return { path, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
+  const text = maxBytes != null ? reply.contents.slice(0, maxBytes) : reply.contents;
+  return { path, automatic_preview: true, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
 });
 let lookupRef = makeLookup();
 let readFile = makeRead();
@@ -87,14 +87,11 @@ beforeEach(() => {
   files = {};
   lookupRef = makeLookup();
   readFile = makeRead();
-  resetProjectFileRootsForTests();
   installLensRuntime(createTestRuntime({
     projects: {
       lookupRef: (ref: string) => lookupRef(ref),
-      // The project folders a file chip may read under (localFileGuard).
-      list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
-      get: async () => ({ resources: ["/home/u/nexus", "/home/u/shots", "/home/u/x", "/home/u/proj"].map((path) => ({ kind: "folder", role: "linked", path })) }),
     },
+    comments: { listThreads: async () => ({ threads: [], threads_before: null, last_sent: null }) },
     workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
   } as never));
 });
@@ -210,8 +207,8 @@ describe("each kind and state draws its chip", () => {
     expect(code.textContent).toBe("/home/u/nexus/core/crates/nexus-pty/src/tmux.rs:104");
     expect(missing.classList.contains("is-missing")).toBe(true);
     expect(shown(image)).toBe("shots/today.jpg");
-    // The chip's own read is one byte (is it there?); nothing else is read before a hover.
-    expect(readFile.mock.calls.every((call) => call[2] === 1)).toBe(true);
+    // Rendering a chip asks only for metadata.
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
     fireEvent.click(code);
     expect(opened.files).toEqual(["/home/u/nexus/core/crates/nexus-pty/src/tmux.rs"]);
   });
@@ -273,7 +270,7 @@ describe("injection safety", () => {
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     for (const element of chips()) {
       hover(element);
-      await screen.findByRole("tooltip", {}, { timeout: 2000 });
+      await screen.findByRole(["ticket", "decision"].includes(element.dataset.chip ?? "") ? "dialog" : "tooltip", {}, { timeout: 2000 });
       await waitFor(() => expect(document.querySelector(".lens-peek .lens-peek-loading")).toBeNull());
       leave(element);
       fireEvent.keyDown(document, { key: "Escape" });
@@ -288,7 +285,7 @@ describe("injection safety", () => {
     render(<ReferenceText text="T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     hover(chip("ticket"));
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.querySelector(".lens-peek-desc .lens-task-text strong")?.textContent).toBe("Now:"));
     expect(peek.querySelector(".lens-peek-desc li")?.textContent).toBe("r5 packaged");
     expect(peek.querySelector(".lens-peek-desc b")).toBeNull();
@@ -297,11 +294,11 @@ describe("injection safety", () => {
 });
 
 describe("the peek: lazy, cached, cancelled", () => {
-  it("nothing shows or is read before the delay; after it the peek shows; a second hover reads nothing more", async () => {
+  it("reads nothing before the delay and checks the file again on the next visit", async () => {
     files["/home/u/x/tmux.rs"] = { contents: Array.from({ length: 120 }, (_, i) => `line ${i + 1}`).join("\n"), size_bytes: 1200 };
-    render(<StreamdownMarkdown content="see /home/u/x/tmux.rs:104" />);
+    render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content="see /home/u/x/tmux.rs:104" /></ReferenceScope>);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
-    const peekReads = () => readFile.mock.calls.filter((call) => call[2] !== 1).length;
+    const peekReads = () => readFile.mock.calls.filter((call) => call[2] !== 0).length;
     hover(chip("file"));
     await wait(200);
     expect(screen.queryByRole("tooltip")).toBeNull();
@@ -313,7 +310,7 @@ describe("the peek: lazy, cached, cancelled", () => {
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
     hover(chip("file"));
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    expect(peekReads()).toBe(1);
+    await waitFor(() => expect(peekReads()).toBe(2));
   });
 
   it("left before its read answers: the read is aborted and its late answer is not kept", async () => {
@@ -327,16 +324,16 @@ describe("the peek: lazy, cached, cancelled", () => {
     });
     render(<Scoped><ReferenceText text="plan in &Nexus" /></Scoped>);
     hover(chip("channel"));
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await waitFor(() => expect(signals).toHaveLength(1));
+    expect(screen.queryByRole("tooltip")).toBeNull();
     leave(chip("channel"));
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    expect(signals[0].aborted).toBe(true);
+    await waitFor(() => expect(signals[0].aborted).toBe(true));
     answer({ type: "channel", name: "Nexus", members: 3, messages: [{ from: "late", text: "late", when: 1 }] });
     await settle();
     hover(chip("channel"));
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await waitFor(() => expect(signals).toHaveLength(2));
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("an agent, a channel and a message peek show their owner's real answer", async () => {
@@ -365,31 +362,75 @@ describe("the peek: lazy, cached, cancelled", () => {
 });
 
 describe("keyboard", () => {
-  it("focus shows the peek, Escape closes it; P pins it (focus moves in), and the pin closes it", async () => {
+  it("lets a keyboard user reach the footer and collapse before dismissing", async () => {
+    render(<ReferenceText text="T-242" />);
+    const trigger = chip("ticket");
+    act(() => trigger.focus());
+    await screen.findByRole("button", { name: "Expand" }, { timeout: 2000 });
+    fireEvent.keyDown(trigger, { key: "Tab" });
+    const board = screen.getByRole("button", { name: "Go to board" });
+    expect(document.activeElement).toBe(board);
+    await wait(250);
+    fireEvent.keyDown(board, { key: "Tab" });
+    const discuss = screen.getByRole("button", { name: /Discussion/i });
+    expect(document.activeElement).toBe(discuss);
+    fireEvent.keyDown(discuss, { key: "Tab" });
+    const expand = screen.getByRole("button", { name: "Expand" });
+    expect(document.activeElement).toBe(expand);
+    fireEvent.click(expand);
+    fireEvent.keyDown(expand, { key: "Escape" });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(expand, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+
+  it("keeps expanded content through mouse-out and closes after two Escapes", async () => {
     render(<ReferenceText text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     const trigger = chip("ticket");
     act(() => trigger.focus());
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.textContent).toContain("Message to an agy agent refused"));
     expect(peek.textContent).toContain("neon");
     fireEvent.keyDown(trigger, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     act(() => trigger.blur());
     act(() => trigger.focus());
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    fireEvent.keyDown(trigger, { key: "p" });
-    const pinned = await screen.findByRole("dialog", { name: "T-242 preview" });
-    const pin = screen.getByRole("button", { name: "Close the pinned peek" });
-    await waitFor(() => expect(document.activeElement).toBe(pin));
-    // Pinned, it stays when the pointer and focus go elsewhere, with Open and Copy.
+    await screen.findByRole("dialog", {}, { timeout: 2000 });
+    const expand = await screen.findByRole("button", { name: "Expand" });
+    const footer = expand.closest(".lens-peek-foot")!;
+    const footerButtons = footer.querySelectorAll("button");
+    expect(footerButtons[0].title).toBe("Go to board");
+    expect(footerButtons[1].hasAttribute("data-peek-discuss")).toBe(true);
+    expect(footerButtons[2]).toBe(expand);
+    fireEvent.click(expand);
+    expect(expand.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("dialog").querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("true");
     leave(trigger);
-    await wait(250);
-    expect(screen.getByRole("dialog")).toBe(pinned);
-    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
-    fireEvent.click(pin);
+    await wait(220);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(expand, { key: "Escape" });
+    fireEvent.keyDown(expand, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    hover(trigger);
+    const fresh = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    expect(fresh.querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("false");
   });
+});
+it("recovers a ticket’s unsent reply after a temporary alias lookup failure", async () => {
+  render(<ReferenceText text="T-242" />);
+  act(() => chip("ticket").focus());
+  fireEvent.click(await screen.findByRole("button", { name: /^Discussion/ }, { timeout: 2500 }));
+  const field = await screen.findByRole("textbox", { name: "Reply or ask on T-242" });
+  fireEvent.change(field, { target: { value: "Hold until Friday, please." } });
+  const refresh = () => act(() => { window.dispatchEvent(new Event(LENS_ACTION_ITEMS_REFRESH_EVENT)); });
+  records["T-242"] = new Error("Backend briefly offline");
+  refresh();
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  records["T-242"] = task();
+  refresh();
+  const recovered = await screen.findByRole("textbox", { name: "Reply or ask on T-242" }) as HTMLInputElement;
+  expect(recovered.value).toBe("Hold until Friday, please.");
 });

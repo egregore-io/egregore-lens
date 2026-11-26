@@ -29,6 +29,8 @@ import {
 } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
+  PeekFor,
+  ProjectReferenceScope,
   actionItemKind,
   isActionItemDone,
   useOpenTaskTabOptional,
@@ -316,7 +318,7 @@ export function ProjectActivityPanel({
 
   const hasFilters = actors.length > 0 || kinds.length > 0 || Boolean(actorFilter || kindFilter);
 
-  return (
+  const panel = (
     <PanelSurface className="lens-act-panel" data-activity-panel="true">
       {workingNow.length > 0 ? (
         <div className="lens-act-working" data-activity-section="working-now">
@@ -449,15 +451,17 @@ export function ProjectActivityPanel({
                         data-activity-kind={entry.kind}
                         data-activity-auto={isAuto ? "true" : undefined}
                       >
+                        <PeekFor openOnClick person={entry.actor ? { name: entry.actor, role: "Activity author", projectId } : undefined}>
+                          <span className="lens-act-avatar" title={entry.actor}>
+                            <Identicon seed={entry.actor} className="lens-act-avatar-svg" />
+                          </span>
+                        </PeekFor>
                         <StyledRow
                           as="button"
                           density="compact"
                           className="lens-act-row"
                           onClick={() => handleEntryClick(entry)}
                         >
-                          <span className="lens-act-avatar" title={entry.actor}>
-                            <Identicon seed={entry.actor} className="lens-act-avatar-svg" />
-                          </span>
                           <StatusBadge
                             className="lens-act-mark"
                             data-activity-tone={activityTone(entry.kind)}
@@ -497,4 +501,5 @@ export function ProjectActivityPanel({
       </div>
     </PanelSurface>
   );
+  return <ProjectReferenceScope projectId={projectId}>{panel}</ProjectReferenceScope>;
 }

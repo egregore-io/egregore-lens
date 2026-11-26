@@ -4,6 +4,7 @@
 // panel, through the real comments port, runtime bindings and the fake
 // backend; the task reference stays a separate link to the task. The host's
 // project delivery is a test double.
+import { expectDiscussionMarkdown, markdownFollowup, neonVerification } from "@/runtime/agui/__tests__/discussionMarkdown";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
@@ -91,6 +92,14 @@ afterEach(async () => {
 });
 
 describe("Threads tab: reply in place", () => {
+  it("renders the Neon verification table and referenced follow-up when its Threads row is opened", async () => {
+    const row = await threadOn(SHIP, neonVerification, 1);
+    await appendComment(row.threadId, { kind: "note", body: markdownFollowup });
+    render(<ProjectCommentThreads projectId="p1" rows={[row]} unavailable={false} decisions={noDecisions()} onOpen={vi.fn()} />);
+    fireEvent.click(toggle("T-113 Ship it"));
+    await expectDiscussionMarkdown(await screen.findByRole("region", { name: "T-113 Ship it" }));
+  });
+
   it("expands a task row in place to its discussion, one row at a time, and collapses it again", async () => {
     const release = await threadOn(RELEASE, "Please check", 1);
     const ship = await threadOn(SHIP, "Ready to ship?", 2);

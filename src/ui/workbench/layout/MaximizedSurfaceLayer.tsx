@@ -1,19 +1,18 @@
 import type { LayoutPort } from "@/ports";
 import {
   buildChromeContract,
-  buildWindowPlacementContract,
   regionChromeForWorkbenchChrome,
   type WorkbenchChromeContract,
 } from "@/ui/workbench/contracts";
-import type { RegionId } from "@/ui/workbench/protocol";
-import { applyWindowPlacement } from "../protocol/applyWindowPlacement";
+import { isTileLeaf } from "@/ui/workbench/protocol";
 
 import { TileFrame } from "./TileFrame";
 import type { RenderSurface } from "./TiledRegion";
 
-// Overlay that renders the single maximized surface above the tiled layout.
-// Maximize is a layout MODE: the underlying region tree is untouched, and the
-// frame's close affordance restores (un-maximizes) rather than destroying it.
+// Overlay that renders the single expanded (maximized) surface above the
+// tiled layout. Expand is a layout MODE: the underlying region tree is
+// untouched. The frame is the same one every placement wears; its expand
+// control reads "Restore" here, from the same action list.
 export function MaximizedSurfaceLayer({
   chrome,
   port,
@@ -33,6 +32,13 @@ export function MaximizedSurfaceLayer({
     maximized.regionId,
     "tile-frame",
   );
+  const mainTree = port.state.regions.main.tree;
+  const placement =
+    maximized.regionId === "right"
+      ? "rail"
+      : maximized.regionId === "main" && mainTree && isTileLeaf(mainTree)
+        ? "main"
+        : "split";
   return (
     <div className="lens-tile-maximized-layer" data-region={maximized.regionId}>
       <TileFrame
@@ -40,37 +46,12 @@ export function MaximizedSurfaceLayer({
         surface={surface}
         active
         regionId={maximized.regionId}
-        compactChrome={maximized.regionId === "right"}
+        placement={placement}
+        port={port}
+        // A lone main surface keeps its row in the app header seat.
+        seat={placement === "main" ? "header" : "tile"}
+        expanded
         onFocus={() => port.focusSurface(surface.id)}
-        onClose={() => port.restoreMaximizedSurface()}
-        onDetach={
-          surface.detachable && surface.presentation !== "inspector"
-            ? () => {
-                const placement = buildWindowPlacementContract({
-                  requested: "detached-window",
-                  detachable: surface.detachable ?? false,
-                  regionId: maximized.regionId as Exclude<RegionId, "left">,
-                  title: surface.title,
-                });
-                applyWindowPlacement(placement, surface.id, port);
-              }
-            : undefined
-        }
-        onFloat={
-          // Inspector surfaces (session/agent brief) never float (Earl).
-          surface.presentation !== "inspector"
-            ? () => {
-                const placement = buildWindowPlacementContract({
-                  requested: "overlay",
-                  detachable: surface.detachable ?? false,
-                  regionId: maximized.regionId as Exclude<RegionId, "left">,
-                  title: surface.title,
-                });
-                applyWindowPlacement(placement, surface.id, port);
-              }
-            : undefined
-        }
-        onRestore={() => port.restoreMaximizedSurface()}
       >
         {renderSurface(surface, {
           frame: "tile",

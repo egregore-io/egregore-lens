@@ -95,6 +95,7 @@ function fakeCtx(
     if (typeof canned === "function") return canned(_args);
     if (canned !== undefined) return canned;
     if (verb === "thread_metadata") return { metadata: {} };
+    if (verb === "channel_roster") return overrides.responses?.members ?? { members: [] };
     if (
       verb === "add_thread_member" ||
       verb === "remove_thread_member" ||
@@ -730,6 +731,24 @@ describe("rail", () => {
 });
 
 describe("dashboard", () => {
+  it("opens the global Loops view from the dashboard and the Nexus rail", async () => {
+    const { ctx, bound } = fakeCtx({ identity: { name: "Earl" }, responses: { ...CONNECTED,
+      loops_list: { loops: [], candidates: [], scheduler: "systemd", companion_ready: false },
+    } });
+    plugin.activate(ctx);
+    const updateParams = vi.fn();
+    const Dashboard = bound.surfaces.get("nexus")!;
+    const { rerender } = render(<Dashboard params={{}} updateParams={updateParams} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Loops/ }));
+    expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
+    rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
+    expect(await screen.findByRole("button", { name: "New loop" })).toBeTruthy();
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    rerender(<Rail />);
+    fireEvent.click(await screen.findByRole("button", { name: "All loops" }));
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
+  });
+
   it("opens a fresh local-operator profile without a sign-in modal or credential copy", async () => {
     const { ctx, bound, invoke, kv } = fakeCtx({ identity: null, responses: {
       ...CONNECTED, status: { ...CONNECTED.status, writeAuthenticated: true,
@@ -1656,6 +1675,7 @@ describe("conversation", () => {
       expect(invoke).toHaveBeenCalledWith("add_thread_member", {
         name: "core-leads",
         member: "liv",
+        expectedGatewayUrl: "http://g",
       }),
     );
     await waitFor(() =>
@@ -1702,6 +1722,7 @@ describe("conversation", () => {
       expect(invoke).toHaveBeenCalledWith("remove_thread_member", {
         name: "core-leads",
         member: "hugo",
+        expectedGatewayUrl: "http://g",
       }),
     );
     await waitFor(() =>

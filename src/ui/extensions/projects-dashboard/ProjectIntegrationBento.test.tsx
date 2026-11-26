@@ -549,8 +549,8 @@ describe("ProjectIntegrationBento: the Action Board panel is a list that opens t
   const header = () => within(screen.getByTestId("project-integration-bento").querySelector("header")!);
 
   it.each(["summary", "expanded"] as const)("has no List, Board or Calendar switch (%s)", (mode) => {
-    expect(createActionBoardProjectIntegration().HeaderControls).toBeUndefined();
     renderPanel(mode);
+    expect(header().getByRole("button", { name: "New ticket" })).toBeTruthy();
     expect(header().queryByRole("button", { name: /^(List|Board) view$/ })).toBeNull();
     expect(header().queryByRole("button", { name: /Calendar/ })).toBeNull();
     // The one link to the tab stays.

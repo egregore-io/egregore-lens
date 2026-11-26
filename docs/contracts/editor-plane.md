@@ -41,6 +41,14 @@ Six standing changes apply with `editorPreview` off as well:
 
 ## Core editor substrate (Phase A — ratified)
 
+In Files, an explicit Vim write command confirms the current edit through its
+bound writer. `:w` keeps the file in Edit on the saved baseline, renewing the
+workspace grant when needed. `:wq` and a dirty `:x` close the originating file
+after a successful write. A clean `:x` closes immediately. `:q!` discards the
+draft and closes the file. A change operator and its Insert-mode text (typed
+or pasted) share one undo step. Pending writes preserve Vim marks. Dismissing
+the command palette with Escape restores focus to the editor that opened it.
+
 ### Document model & coordinates
 
 - **Identity.** Each document gets a unique host-minted `EditorDocumentId` (never pane id, tab, or path; never persisted in C31 surface params, layout, or instance state).

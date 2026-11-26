@@ -1,13 +1,14 @@
-import { ChromeActionButton } from "./ChromeActionButton";
-import { SurfaceTitleBar } from "./SurfaceTitleBar";
 import {
   useEffect,
   useRef,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { PanelRight, PanelTop, X } from "lucide-react";
 import type { LayoutPort } from "@/ports";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
+import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import {
   LENS_CONTRACT_HEADER_INSET_VAR,
   type WorkbenchChromeContract,
@@ -21,8 +22,9 @@ import { clampFloatingOrigin, clampFullyVisible } from "./floatingDrag";
 import type { RenderSurface } from "./TiledRegion";
 
 // Renders floating overlays that REFERENCE surfaces. Overlays are not tile
-// trees; closing one closes only the overlay, and docking re-inserts the
-// surface through LayoutPort. See 05-floating-and-native.md.
+// trees. A popped-out surface wears the same frame as everywhere, with one
+// control: close, which puts it back where it came from (Earl 2026-11-25:
+// "pop out simply pops out"; no dock control). Esc does the same.
 export function FloatingSurfaceLayer({
   chrome,
   port,
@@ -138,10 +140,28 @@ function FloatingWindow({
     drag.current = null;
   };
 
+  // Esc inside the popped-out surface puts it back, like its close.
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const origin = surface.regionAffinity === "left" ? "main" : surface.regionAffinity;
+    event.preventDefault();
+    port.dockFloatingSurface(overlay.id, origin);
+  };
+
   return (
-    <section
+    <SurfaceFrame
+      frameKey={surface.id}
+      placement="overlay"
+      title={surface.title}
+      defaultMark={<SurfaceMark surface={surface} />}
+      generalAlwaysVisible
+      policy={(decl) =>
+        surfaceFramePolicyFor({ port, surface, placement: "overlay", decl })
+      }
       className="lens-floating-surface"
       data-floating-overlay={overlay.id}
+      tabIndex={-1}
+      data-surface-id={surface.id}
       style={{
         ...(floatingChromeStyleVars(chrome) as CSSProperties),
         left: overlay.bounds.x,
@@ -155,50 +175,23 @@ function FloatingWindow({
         zIndex: overlay.zIndex,
       }}
       onMouseDownCapture={() => port.focusFloatingSurface(overlay.id)}
+      onKeyDown={onKeyDown}
+      rowProps={{
+        className: "lens-floating-surface-bar",
+        onPointerDown,
+        onPointerMove,
+        onPointerUp: endDrag,
+        onPointerCancel: endDrag,
+      }}
+      bodyClassName="lens-floating-surface-body"
     >
-      <SurfaceTitleBar
-        className="lens-floating-surface-bar"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        titleClassName="lens-floating-surface-title"
-        titleContent={surface.title}
-        titleText={surface.title}
-        actionsClassName="lens-floating-surface-actions"
-        actions={
-          <>
-            <ChromeActionButton
-              icon={PanelTop}
-              label={`Dock ${surface.title} back to main`}
-              title="Dock back to main"
-              onClick={() => port.dockFloatingSurface(overlay.id, "main")}
-            />
-            <ChromeActionButton
-              icon={PanelRight}
-              label={`Dock ${surface.title} to right`}
-              title="Dock to right"
-              onClick={() => port.dockFloatingSurface(overlay.id, "right")}
-            />
-            <ChromeActionButton
-              icon={X}
-              label={`Close ${surface.title}`}
-              title="Close floating surface"
-              close
-              onClick={() => port.closeFloatingSurface(overlay.id)}
-            />
-          </>
-        }
-      />
-      <div className="lens-floating-surface-body">
-        {renderSurface(surface, {
-          frame: "floating",
-          header: chrome.header,
-          regionId: surface.regionAffinity,
-          safeAreaClassName: chrome.header.safeAreaClassName,
-        })}
-      </div>
-    </section>
+      {renderSurface(surface, {
+        frame: "floating",
+        header: chrome.header,
+        regionId: surface.regionAffinity,
+        safeAreaClassName: chrome.header.safeAreaClassName,
+      })}
+    </SurfaceFrame>
   );
 }
 

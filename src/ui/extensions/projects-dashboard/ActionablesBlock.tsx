@@ -8,9 +8,10 @@
 // hover says why. A click opens it where it lives (the caller decides:
 // ticket in the rail, decision as a pop-up card, discussion at its comment).
 import { Chip, EmptyState, PanelSurface, SectionHeaderCount, StyledRow, TicketPresenter } from "@/ui/design/patterns";
-import { useId } from "react";
+import { useId, type MouseEvent } from "react";
 import { CircleDot, Diamond, MessageCircle, SquareTerminal } from "lucide-react";
-import { formatWaited, type Actionable, type ActionableAction, type ActionableKind } from "@/ui/extensions/host";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { formatWaited, type Actionable, type ActionableAction, type ActionableKind, type TicketOpenTarget } from "@/ui/extensions/host";
 
 const ACTION_WORD: Record<ActionableAction, string> = {
   decide: "Decide",
@@ -39,7 +40,7 @@ function KindMark({ kind }: { kind: ActionableKind }) {
 export function ActionablesBlock({ items, onOpen, unknown = false }: {
   items: readonly Actionable[];
   /** `from`: the row clicked (the open cue starts there). */
-  onOpen(item: Actionable, from: Element | null): void;
+  onOpen(item: Actionable, from: Element | null, ticketTarget?: TicketOpenTarget): void;
   /** Part of the sources could not be read: the count is a lower bound. */
   unknown?: boolean;
 }) {
@@ -62,7 +63,9 @@ export function ActionablesBlock({ items, onOpen, unknown = false }: {
                 data-kind={item.kind}
                 aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${item.title}: ${ACTION_WORD[item.action].toLowerCase()}`}
                 title={item.why}
-                onClick={(event) => onOpen(item, event.currentTarget)}
+                {...(item.target.kind === "ticket"
+                  ? linkActivation((alternate, from) => onOpen(item, from, alternate ? "popup" : "rail"))
+                  : { onClick: (event: MouseEvent<HTMLButtonElement>) => onOpen(item, event.currentTarget) })}
               >
                 <KindMark kind={item.kind} />
                 {item.ref ? <span className="lens-actionables-ref">{item.ref}</span> : null}

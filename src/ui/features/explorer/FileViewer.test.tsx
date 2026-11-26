@@ -104,6 +104,18 @@ describe("FileViewer skeleton", () => {
     expect(onSelectFile).toHaveBeenCalledWith("/repo/second.ts");
   });
 
+  it.each(["inactive file", "strip action"])("routes Ctrl+W from the %s to its file", (focus) => {
+    const paths = ["/repo/a.ts", "/repo/b.ts", "/repo/c.ts"];
+    const onCloseFile = vi.fn();
+    render(<FileViewer {...baseProps} file={fileResult(paths[1]!)} activePath={paths[1]!}
+      openPaths={paths} onCloseFile={onCloseFile} onNewTab={vi.fn()} />);
+    const target = focus === "inactive file" ? screen.getByRole("tab", { name: /c\.ts/ })
+      : screen.getByRole("button", { name: "New file tab" });
+    target.focus();
+    fireEvent.keyDown(target, { key: "w", ctrlKey: true });
+    expect(onCloseFile).toHaveBeenCalledExactlyOnceWith(paths[focus === "inactive file" ? 2 : 1]);
+  });
+
   it("keeps close controls inside active tab shells and the add action in the strip", () => {
     const files = [fileResult("/repo/a.ts"), fileResult("/repo/b.ts")];
     render(

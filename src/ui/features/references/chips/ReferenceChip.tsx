@@ -21,12 +21,14 @@ import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
 import "./chips.css";
 
-export type ChipKind = "ticket" | "decision" | "channel" | "agent" | "file" | "link";
-export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing" | "blocked";
+export type ChipKind = "question" | "ticket" | "decision" | "discussion" | "channel" | "agent" | "file" | "link";
+export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing";
 
 const ROLE: Record<ChipKind, string> = {
+  question: "question",
   ticket: "ticket",
   decision: "decision",
+  discussion: "discussion",
   channel: "channel",
   agent: "agent",
   file: "file",
@@ -53,17 +55,30 @@ type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttribute
 /** `button` (opens through its kind), `a` (a file link, keeping its href), `span` (shown only, inside a peek). */
 export type ReferenceChipProps = ChipOwn & { as?: "button" | "a" | "span" } & ElementProps;
 
+const labelSegmenter = new Intl.Segmenter();
+const SHORT_LABEL_LIMIT = 24;
+
+function isLongLabel(label: string): boolean {
+  if (label.length <= SHORT_LABEL_LIMIT) return false;
+  let count = 0;
+  for (const _ of labelSegmenter.segment(label)) {
+    if (++count > SHORT_LABEL_LIMIT) return true;
+  }
+  return false;
+}
+
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
   const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
+  const fileParts = kind === "file" ? middleSplit(label) : null;
   const body = (
     <>
       <span className="lens-refchip-mark" aria-hidden="true">{mark}</span>
       <span className="lens-refchip-written">{written}</span>
-      {kind === "file" ? (
+      {fileParts ? (
         // A file shortens in the middle, never losing its end (name, extension, :line).
         <span className="lens-refchip-label" aria-hidden="true" data-middle="true">
-          <span className="lens-refchip-head" data-label={middleSplit(label)[0]} />
-          <span className="lens-refchip-tail" data-label={middleSplit(label)[1]} />
+          <span className="lens-refchip-head" data-label={fileParts[0]} />
+          <span className="lens-refchip-tail" data-label={fileParts[1]} />
           {suffix ? <span className="lens-refchip-suffix" data-label={suffix} /> : null}
         </span>
       ) : (
@@ -77,6 +92,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     className: cn("lens-refchip", `lens-refchip--${kind}`, state ? `is-${state}` : null, className),
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
+    "data-long-label": isLongLabel(label) || undefined,
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
     "aria-roledescription": ROLE[kind],
     ...(description ? { "aria-description": description } : {}),
@@ -88,8 +104,9 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
 
 /** A label's end kept whole when it must shorten: up to its last 12 characters. */
 export function middleSplit(label: string): [string, string] {
-  const keep = Math.min(12, Math.max(0, label.length - 4));
-  return keep > 0 ? [label.slice(0, label.length - keep), label.slice(label.length - keep)] : [label, ""];
+  const graphemes = Array.from(labelSegmenter.segment(label), ({ segment }) => segment);
+  const cut = Math.min(graphemes.length, Math.max(4, graphemes.length - 12));
+  return [graphemes.slice(0, cut).join(""), graphemes.slice(cut).join("")];
 }
 
 // ---- marks ---------------------------------------------------------------
@@ -104,9 +121,8 @@ export function TicketMark({ status, scope }: { status: string | null; scope?: s
 export function DecisionMark({ state }: { state: string | null }) {
   if (state === "decided") {
     return (
-      <svg className="lens-refchip-icon" viewBox="0 0 14 14" aria-hidden="true">
-        <path d="M7 1.2l5.8 5.8L7 12.8 1.2 7z" fill="currentColor" />
-        <path d="M4.6 7.1l1.7 1.7 3-3.3" fill="none" stroke="var(--lens-bg-primary)" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      <svg className="lens-refchip-icon" data-decision-mark="decided" viewBox="0 0 14 14" aria-hidden="true">
+        <path d="m2.2 7.1 3.1 3.1 6.5-6.7" fill="none" stroke="var(--lens-good)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
   }

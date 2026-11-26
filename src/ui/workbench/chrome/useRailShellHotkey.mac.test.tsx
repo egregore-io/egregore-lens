@@ -2,8 +2,8 @@
 // On macOS, CodeMirror's default keymap binds Ctrl-B (emacs-style) to move the
 // cursor left: it consumes the key without stopping it, so the rail's
 // Ctrl/Cmd-B listener saw it too. Measured here with the platform set to Mac
-// before CodeMirror loads. Preview on: the rail now ignores it; preview off:
-// unchanged (both act, as before).
+// before CodeMirror loads. The rail ignores editor-consumed keys in both
+// preview states.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -69,9 +69,10 @@ describe("macOS Ctrl-B: CodeMirror's cursor-left and the rail", () => {
     expect(rail.steps).toEqual([]);
   });
 
-  it("preview off: unchanged, both act", async () => {
-    const { view } = await ctrlBAtTwo(false);
+  it("preview off: the editor also owns its cursor-left shortcut", async () => {
+    const { view, notPrevented } = await ctrlBAtTwo(false);
+    expect(notPrevented).toBe(false);
     expect(view.state.selection.main.head).toBe(1);
-    expect(rail.steps).toEqual(["spine"]);
+    expect(rail.steps).toEqual([]);
   });
 });

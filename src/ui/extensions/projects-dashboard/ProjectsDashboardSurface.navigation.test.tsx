@@ -5,6 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/ports/usage/UsagePort", () => ({
+  useUsage: () => ({ accounts: [], warn: 40, alert: 15, loading: false, error: null }),
+}));
+
 const commentPort = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
 
@@ -15,6 +19,7 @@ const {
   mockListProjects,
   mockOpenSurface,
   mockTo,
+  mockOpenExtensionSurface,
   mockUpdateParams,
   storageState,
   projectIntegrations,
@@ -34,6 +39,7 @@ const {
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
+  mockOpenExtensionSurface: vi.fn(),
   mockUpdateParams: vi.fn(),
   storageState: new Map<string, unknown>(),
   projectIntegrations: [] as Array<Record<string, unknown>>,
@@ -94,6 +100,7 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
     React.createElement("svg", { className, "aria-hidden": "true" }),
 }));
 
+const mockOpenTaskRail = vi.hoisted(() => vi.fn((ref: string, _replacing: string | null, _threadId?: string) => "task:" + ref));
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
   const original = await importOriginal<typeof import("@/ui/extensions/host")>();
@@ -130,7 +137,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     actionColumnsState: original.actionColumnsState,
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
-    useOpenTaskTabReplacing: original.useOpenTaskTabReplacing,
+    useOpenTaskTabReplacing: () => mockOpenTaskRail,
     projectActionables: original.projectActionables,
     formatWaited: original.formatWaited,
     isPersonAssignee: original.isPersonAssignee,
@@ -170,6 +177,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     TaskDiscussionMark,
     TaskDiscussionSummaries,
     PeekFor,
+    ProjectReferenceScope: original.ProjectReferenceScope,
+    AgentLaneOpened: original.AgentLaneOpened,
     useDecisionNoteSender,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({
@@ -235,7 +244,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
       canGoForward: false,
       marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
     }),
-    useOpenExtensionSurface: () => vi.fn(),
+    useOpenExtensionSurface: () => mockOpenExtensionSurface,
+    useOpenTiledExtensionSurface: () => mockOpenExtensionSurface,
     useOpenDecisionsReader: () => decisionsReader.current,
     useDecisionWriter: () => null,
     useProjectCommentDelivery: () => null,
@@ -779,10 +789,8 @@ describe("ProjectsDashboardSurface navigation", () => {
     // The task reference still opens the task on its board, at that thread.
     fireEvent.click(within(rows()[1]).getByRole("button", { name: "Open T-113 Ship it" }));
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
-    const detail = await screen.findByRole("region", { name: "Ship it" });
-    // Adapted (task card mock-up): the card shows the requested thread; the other is one click away.
-    expect(await within(detail).findByRole("article", { name: "Comment thread TH-2" })).toBeTruthy();
-    expect(within(detail).getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
+    await waitFor(() => expect(mockOpenTaskRail.mock.calls.at(-1)).toMatchObject({ 0: "T-113", 2: "target" }));
+    expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
     expect(listTaskCommentThreads).toHaveBeenCalledWith(["a1", "a2"]);
     fireEvent.click(tab);
     listTaskCommentThreads.mockResolvedValue(summaries.map(row => ({ ...row, state: "closed" })));
@@ -823,7 +831,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       },
     });
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
-    render(
+    const projectView = (params: Record<string, unknown>) => (
       <Surface
         contract={{
           actions: { updateParams: mockUpdateParams },
@@ -833,13 +841,14 @@ describe("ProjectsDashboardSurface navigation", () => {
             project: { available: true, projectId: "project-1" },
             session: { available: false },
           },
-          params: { projectId: "project-1" },
+          params,
         } as any}
         extension={{ id: "lens.projects" } as any}
         pane={{ params: { projectId: "project-1" } } as any}
         updateParams={mockUpdateParams}
-      />,
+      />
     );
+    const { rerender, unmount } = render(projectView({ projectId: "project-1" }));
     const boardTab = await screen.findByRole("tab", { name: "Action Board" });
     expect(screen.queryByTestId("board-view")).toBeNull();
     await screen.findByRole("heading", { level: 1, name: "Egregore" });
@@ -854,6 +863,16 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
     fireEvent.click(boardTab);
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:");
+
+    rerender(projectView({ projectId: "project-1", tab: "action-board", taskId: "a2", landing: 1 }));
+    await waitFor(() => expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a2"));
+    rerender(projectView({ projectId: "project-1", tab: "action-board", decisionRef: "D-8", landing: 2 }));
+    await waitFor(() => expect(mockOpenExtensionSurface).toHaveBeenCalledWith("lens.action-board", "action-board-decision", { decisionRef: "D-8" }));
+    expect(boardTab.getAttribute("aria-selected")).toBe("true");
+
+    unmount();
+    render(<React.StrictMode>{projectView({ projectId: "project-1", tab: "action-board", taskId: "a3", landing: 3 })}</React.StrictMode>);
+    await waitFor(() => expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a3"));
   });
 
   it("shows a tab after Threads for an integration declaring projectTab and mounts Render in expanded mode", async () => {
@@ -2032,7 +2051,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
   });
 
-  it("renders the approved home and usage placeholder", async () => {
+  it("renders the approved home and the live usage strip", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
       <Surface

@@ -137,6 +137,12 @@ async def _wait_until(pred, timeout=1.0):
     raise AssertionError("condition not met within timeout")
 
 
+def test_terminal_manifest_follows_local_gateway_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "isolated"))
+    monkeypatch.delenv("NEXUS_TERMINAL_MANIFEST_DIR", raising=False)
+    assert terminal_endpoint_manifest_dir() == tmp_path / "isolated" / "terminal-endpoints"
+
+
 def test_attach_handshake_output_exit(tmp_path):
     async def scenario():
         sock = str(tmp_path / "t.sock")

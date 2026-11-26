@@ -346,6 +346,8 @@ export interface FileTreeNode {
 }
 
 export interface WorkspaceFileReadResult {
+  /** SHA-256 of the raw bytes when the selected file was read in full. */
+  content_hash?: string | null;
   path: string;
   contents: string;
   lines: number;

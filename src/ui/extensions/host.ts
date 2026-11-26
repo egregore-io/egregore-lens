@@ -93,6 +93,7 @@ export {
 export {
   listProjectDashboardWidgets,
   useOpenExtensionSurface,
+  useOpenTiledExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 // The navigation door (L2): extensions route main-region opens through
 // navigation.to/record/reconcile — this is the sanctioned seam, exposed here
@@ -136,6 +137,7 @@ export {
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
+export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
@@ -152,6 +154,7 @@ export {
   referenceMark,
   type Reference,
 } from "@/ui/features/references/references";
+export { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
 export { ProjectReferenceScope, ReferenceLink, ReferenceText } from "@/ui/features/references/ReferenceLink";
 // Every chip that names a ticket, decision, file, agent or channel peeks on hover (Earl 2026-11-25).
 export { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";

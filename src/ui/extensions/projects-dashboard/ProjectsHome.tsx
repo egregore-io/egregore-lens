@@ -163,7 +163,6 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
       <ProjectsHomeCards style={style} rows={cards} archived={archived} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} />} />
-      <SectionHeaderCount as="section" className="ph-usage" aria-label="Usage" titleAs="h2" title="Usage" count="Harness quotas coming soon" />
       <ProjectsHomeItemPortal homePaneId={homePaneId} renderItem={key => <ProjectsHomeNeedDetail itemKey={key} />} />
     </ProjectsHomeNeedsProvider>
   </div>;

@@ -107,26 +107,22 @@ export function assertSurfaceDeclaresHeaderInset(
 }
 
 /**
- * Assert that app-header right-zone seats can only be declared by main-surface
- * contributions. Right-zone controls describe the active MAIN surface; a left,
- * right, or bottom contribution declaring one would be unreachable or would
- * smuggle controls into another surface's header.
+ * Surface header controls (docs/contracts/surface-frame.md). A surface's own
+ * header items and right-zone controls are drawn by the ONE surface frame in
+ * EVERY placement (main tile, split pane, right-rail tab, overlay, window),
+ * so they are no longer refused outside main (the former "occupies main"
+ * refusal is lifted, 2026-11-25). What stays refused is a seat that is not a
+ * component: the frame cannot draw it anywhere.
  */
-export function assertHeaderRightControlsMainSurface(
+export function assertSurfaceHeaderControlsDrawable(
   contribution: MainSurfaceContribution,
 ): void {
-  if (!contribution.HeaderRightControls) return;
-
-  const id = contribution.id;
-  const occupiesMain = isExtensionSurface(contribution)
-    ? contribution.preferredSlot === "main"
-    : contribution.defaultPane?.slot === "main";
-
-  if (occupiesMain) return;
-
+  const controls = contribution.HeaderRightControls;
+  if (controls === undefined) return;
+  if (typeof controls === "function" || (typeof controls === "object" && controls !== null)) return;
   throw new Error(
-    `conformanceGate: surface "${id}" declares HeaderRightControls but does not occupy main.` +
-      ` Move HeaderRightControls to a main-surface contribution or remove it.`,
+    `conformanceGate: surface "${contribution.id}" declares HeaderRightControls that is not a component.` +
+      ` Pass a React component, or declare the surface's items with useSurfaceHeader.`,
   );
 }
 

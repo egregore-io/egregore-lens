@@ -1,0 +1,456 @@
+// The Nexus conversation's INDIVIDUAL header (docs/contracts/surface-frame.md;
+// surface header v2, screens 2, 6 and 7). The frame draws identity, items and
+// the general controls in every placement; this file only DECLARES them:
+//
+//   agent lane: avatar · name (details card, no attach) · harness mark ·
+//               state (working, idle, waiting on you, offline) ·
+//               [interrupt while working] · [Chat | Terminal for a headed agent]
+//   channel:    # mark · name · member avatars (the existing members menu)
+//   DM:         name
+//
+// The Terminal face flips the lane IN PLACE onto the agent's daemon pty, the
+// same endpoint as the brief's "Open terminal" (openAgentTerminal): "it is
+// just a facet of the terminal, like if I did nexus attach trisha inside a
+// terminal" (Earl 2026-11-25).
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { Check, Copy, MessageSquare, Square, SquareTerminal, Unplug } from "lucide-react";
+import { Identicon } from "@/ui/design/primitives";
+import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
+import {
+  useSurfaceHeader,
+  type SurfaceHeaderDeclaration,
+  type SurfaceHeaderItem,
+  type SurfaceHeaderTone,
+} from "@/ui/workbench/frame/surfaceHeader";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import {
+  harnessKind,
+  isLivePresence,
+  runtimeCapabilities,
+  type NexusMember,
+  type NexusRuntime,
+} from "./model";
+import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
+import { agentModel, selectRuntime } from "./agentBrief";
+import { useNexusSnapshot } from "./hooks";
+import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
+import { avatarForMember } from "./store";
+import { useLaneAttention, type LaneAttention } from "./laneAttention";
+import { agentTerminalEndpoint } from "./terminalEndpoint";
+import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID, type ExactAgentIdentity } from "./exactAgentSideChat";
+import type { NexusUi } from "./runtime";
+import { ChannelMembersHeader } from "./components/ChannelMembersHeader";
+import type { SurfaceRenderProps } from "./plugin-api";
+
+export type LaneFace = "chat" | "terminal";
+
+// Loaded on the first flip: the terminal engine (wasm) is not paid for by
+// lanes that never show their terminal.
+const TerminalPane = lazy(() =>
+  import("@/ui/terminal/TerminalPane").then((module) => ({ default: module.TerminalPane })),
+);
+
+export type LaneState = Readonly<{
+  id: "working" | "idle" | "waiting" | "held" | "offline" | "unknown";
+  label: string;
+  tone: SurfaceHeaderTone;
+}>;
+
+/** Presence words the Gateway may use for "the agent is asking you". */
+const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
+
+/** Colour and shape first; the word drops when the row is narrow. Unknown never reads as offline. */
+export function laneState(member: NexusMember | null, turnActive: boolean, attention: LaneAttention | null = null): LaneState {
+  const presence = member?.presence ?? null;
+  if (presence === "offline") return { id: "offline", label: "offline", tone: "neutral" };
+  if (attention === "waiting" || (presence && WAITING_PRESENCE.has(presence))) return { id: "waiting", label: "waiting on you", tone: "warning" };
+  if (attention === "held" || presence === "held") return { id: "held", label: "held", tone: "warning" };
+  if (turnActive || presence === "busy") return { id: "working", label: "working", tone: "positive" };
+  if (isLivePresence(presence)) return { id: "idle", label: "idle", tone: "neutral" };
+  return { id: "unknown", label: "status unknown", tone: "neutral" };
+}
+
+const HARNESS_LABEL: Readonly<Partial<Record<string, string>>> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  hermes: "Hermes",
+};
+
+function harnessLabel(member: NexusMember | null): string | null {
+  const raw = member?.agent?.trim();
+  if (!raw || raw === "human") return null;
+  return HARNESS_LABEL[harnessKind(raw)] ?? raw;
+}
+
+function minutesSince(since: number | null, now: number): string | undefined {
+  if (since === null) return undefined;
+  const minutes = Math.floor(Math.max(0, now - since) / 60_000);
+  return minutes < 1 ? "<1m" : `${minutes}m`;
+}
+
+function StateDot() {
+  return <span className="nx-lane-state-dot" aria-hidden="true" />;
+}
+
+/** The lane's header declaration (pure: tested without a store). */
+export function buildLaneHeader({
+  member,
+  runtime,
+  turnActive,
+  attention,
+  workingSince,
+  now,
+  face,
+  setFace,
+  onInterrupt,
+  avatarSeed,
+  card,
+}: {
+  member: NexusMember | null;
+  runtime: NexusRuntime | null;
+  turnActive: boolean;
+  attention?: LaneAttention | null;
+  workingSince: number | null;
+  now: number;
+  face: LaneFace;
+  setFace: (face: LaneFace) => void;
+  onInterrupt: () => void;
+  avatarSeed: string;
+  /** Shown in the details card; accepted here so callers pass one record. */
+  model?: string | null;
+  card?: ReactNode;
+}): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
+  const name = member?.name ?? avatarSeed;
+  const state = laneState(member, turnActive, attention);
+  const harness = harnessLabel(member);
+  const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
+  const offline = state.id === "offline" || runtime?.presence === "offline";
+  const mark = member ? memberPresenceMark(member) : null;
+  const items: SurfaceHeaderItem[] = [];
+  if (harness) {
+    items.push({
+      id: "harness",
+      label: headed ? `${harness}, headed` : harness,
+      display: "icon",
+      fold: 3,
+      ...(mark
+        ? { content: <PresentationMarkView mark={mark} fallbackText={harness} /> }
+        : { icon: <span className="nx-lane-harness-text">{harness}</span> }),
+    });
+  }
+  items.push({
+    id: "state",
+    label: state.label,
+    display: "chip",
+    tone: state.tone,
+    icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
+    ...(state.id === "working" ? { state: minutesSince(workingSince, now) } : {}),
+  });
+  if (state.id === "working") {
+    items.push({
+      id: "interrupt",
+      label: `Interrupt ${name}`,
+      kind: "tool",
+      display: "icon",
+      icon: <Square aria-hidden="true" />,
+      fold: 3,
+      onSelect: onInterrupt,
+    });
+  }
+  if (headed) {
+    const reason = offline ? `${name} is offline: no terminal session to show` : null;
+    items.push({
+      id: "face",
+      label: "Chat | Terminal",
+      kind: "tool",
+      options: [
+        { id: "chat", label: "Chat", icon: <MessageSquare aria-hidden="true" />, selected: face === "chat", onSelect: () => setFace("chat") },
+        {
+          id: "terminal",
+          label: `Terminal: ${name}'s own session`,
+          icon: <SquareTerminal aria-hidden="true" />,
+          selected: face === "terminal",
+          onSelect: () => setFace("terminal"),
+          disabled: reason,
+        },
+      ],
+    });
+  }
+  return {
+    identity: {
+      mark: <Identicon seed={avatarSeed} className="nx-lane-avatar" />,
+      title: name,
+      ...(card ? { card } : {}),
+    },
+    items,
+    link: `@${name}`,
+  };
+}
+
+function CopyRow({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="nx-lane-details-row">
+      <span className="nx-lane-details-key">{label}</span>
+      <span className="nx-lane-details-value">{value}</span>
+      <button
+        type="button"
+        className="nx-lane-details-copy"
+        aria-label={`Copy ${label}`}
+        title={copied ? "Copied" : `Copy ${label}`}
+        onClick={() => {
+          void navigator.clipboard?.writeText(value).then(() => setCopied(true), () => undefined);
+        }}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      </button>
+    </div>
+  );
+}
+
+/** Details only (Earl 2026-11-25: "lets remove attach, this should just be details"). */
+export function LaneDetailsCard({
+  name,
+  avatarSeed,
+  harness,
+  headed,
+  state,
+  model,
+  folder,
+  session,
+}: {
+  name: string;
+  avatarSeed: string;
+  harness: string | null;
+  headed: boolean;
+  state: string;
+  model: string | null;
+  folder: string | null;
+  session: string | null;
+}) {
+  return (
+    <div className="nx-lane-details" data-testid="nexus-lane-details">
+      <div className="nx-lane-details-head">
+        <Identicon seed={avatarSeed} className="nx-lane-details-avatar" />
+        <div className="nx-lane-details-who">
+          <span className="nx-lane-details-name">{name}</span>
+          <span className="nx-lane-details-sub">
+            {[harness, headed ? "headed" : null, state].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+      </div>
+      <CopyRow label="model" value={model ?? "not reported"} />
+      <CopyRow label="folder" value={folder ?? "not reported"} />
+      <CopyRow label="session" value={session ?? "not reported"} />
+    </div>
+  );
+}
+
+function useNow(running: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [running]);
+  return now;
+}
+
+type LaneParams = SurfaceRenderProps["params"];
+
+function stringParam(params: LaneParams, key: string): string {
+  const value = params[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** The session lane's live header: member, runtime, turn and face. */
+function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRenderProps["chatBinding"]) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const target = stringParam(params, "target");
+  const agentId = stringParam(params, "agentId");
+  const sessionId = stringParam(params, "sessionId");
+  const gatewayUrl = stringParam(params, "gatewayUrl");
+  const connectedGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
+  const bound = classifySideChatBinding(binding);
+  const selectors = ["gatewayUrl", "agentId", "sessionId"] as const;
+  const hasSelector = (key: string) => Object.prototype.hasOwnProperty.call(params, key);
+  const hasSelectors = selectors.some(hasSelector);
+  const complete = !hasSelectors ||
+    (agentId && sessionId && (!hasSelector("gatewayUrl") || gatewayUrl === connectedGateway));
+  // Older side chats carry a display name alongside any captured selectors.
+  // They may resolve a legacy name only when the binding and params agree.
+  const legacy = binding?.resolverId === NEXUS_CONVERSATION_RESOLVER_ID && bound.kind === "other" ? binding.target : null;
+  const agrees = bound.kind === "exact" ? exactAgentParamsAgree(bound.identity, params)
+    : bound.kind === "other" && (!legacy || (
+        legacy.mode === "session" && legacy.target === target && !legacy.me &&
+        selectors.every(key => legacy[key] === params[key])
+      ));
+  const member = target && connectedGateway && complete && agrees &&
+    (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
+    ? ui.memberForAgent(target, hasSelectors ? { gatewayUrl: connectedGateway, agentId, sessionId } : undefined)
+    : null;
+  const memberAgentId = member?.agentId;
+  const memberSessionId = member?.sessionId;
+  const authority = useMemo<ExactAgentIdentity | undefined>(() =>
+    connectedGateway && memberAgentId && memberSessionId
+      ? { gatewayUrl: connectedGateway, agentId: memberAgentId, sessionId: memberSessionId }
+      : undefined, [connectedGateway, memberAgentId, memberSessionId]);
+  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, authority
+    ? { gatewayUrl: authority.gatewayUrl, agentId: authority.agentId, runtimeId: authority.sessionId }
+    : undefined);
+  // Older hosts have no runtime stream. Accept REST evidence only for the
+  // exact owner of this read, including when the pane is retargeted in place.
+  const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
+  const hasWatch = runtimeSnapshot !== undefined;
+  useEffect(() => {
+    if (hasWatch || !authority) return;
+    let cancelled = false;
+    void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
+      agentId: authority.agentId, expectedGatewayUrl: authority.gatewayUrl,
+    }).then(result => {
+      if (cancelled) return;
+      const rows = result.runtimes.filter(row => row.agentId === authority.agentId && row.runtimeId === authority.sessionId);
+      setRestRead({ owner: authority, runtime: selectRuntime(rows) });
+    }).catch(() => { if (!cancelled) setRestRead(undefined); });
+    return () => { cancelled = true; };
+  }, [authority, hasWatch, ui]);
+  const runtime = runtimeSnapshot
+    ? runtimeSnapshot.phase === "ready" ? runtimeSnapshot.runtime ?? null : null
+    : restRead && restRead.owner === authority ? restRead.runtime : null;
+  const laneKey = authority ? ui.sessionLaneKey(target, authority) : null;
+  const [attached, setAttached] = useState<ExactAgentIdentity>();
+  const terminalOpen = !!authority && attached === authority && !!runtime && runtime.presence !== "offline" &&
+    member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
+  const setFace = (next: LaneFace) => setAttached(next === "terminal" ? authority : undefined);
+  const turnActive = useSyncExternalStore(
+    ui.sessionStream.subscribe,
+    () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),
+    () => false,
+  );
+  const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority]);
+  const attention = useLaneAttention(endpoint?.endpointId);
+  const state = laneState(member, turnActive, attention);
+  const working = state.id === "working";
+  const since = useRef<number | null>(null);
+  if (working && since.current === null) since.current = Date.now();
+  if (!working) since.current = null;
+  const now = useNow(working);
+  const model = agentModel(ui, member, runtime);
+  const avatarSeed = member ? avatarForMember(member, snapshot.avatars).seed : target;
+  const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
+
+  const onInterrupt = useCallback(() => {
+    if (!authority) return;
+    void ui.interruptSession(target, undefined, authority).catch((error) => ui.ctx.fail("nexus.interrupt", error));
+  }, [authority, target, ui]);
+  const card = member ? (
+    <LaneDetailsCard
+      name={member.name}
+      avatarSeed={avatarSeed}
+      harness={harnessLabel(member)}
+      headed={headed}
+      state={state.id === "working" ? `working ${minutesSince(since.current, now) ?? ""}`.trim() : state.label}
+      model={model}
+      folder={runtime?.cwd ?? null}
+      session={member.sessionId || null}
+    />
+  ) : undefined;
+  const decl = member && authority
+    ? buildLaneHeader({
+        member,
+        runtime,
+        turnActive,
+        attention,
+        workingSince: since.current,
+        now,
+        face: terminalOpen ? "terminal" : "chat",
+        setFace,
+        onInterrupt,
+        avatarSeed,
+        model,
+        card,
+      })
+    : null;
+  const terminal = terminalOpen ? endpoint : null;
+  return { decl, terminal, detach: () => setAttached(undefined) };
+}
+
+function LaneTerminal({ endpoint, onDetach }: {
+  endpoint: ReturnType<typeof agentTerminalEndpoint>; onDetach: () => void;
+}) {
+  const { title: name, endpointId } = endpoint;
+  const pane = useMemo(
+    () =>
+      ({
+        id: `nexus-lane-terminal:${endpointId}`,
+        kind: "terminal",
+        slot: "main",
+        chrome: "tile",
+        title: name,
+        active: true,
+        terminalBinding: { endpoint },
+      }) as unknown as WorkbenchPane,
+    [endpoint, endpointId, name],
+  );
+  return (
+    <div className="nx-lane-terminal" data-testid="nexus-lane-terminal">
+      <div className="nx-lane-terminal-strip">
+        <SquareTerminal aria-hidden="true" className="nx-lane-terminal-glyph" />
+        <span>attached to</span>
+        <strong>{name}</strong>
+        <span className="nx-lane-terminal-spacer" />
+        <button type="button" className="nx-lane-terminal-detach" onClick={onDetach} title="Detach: back to chat">
+          <Unplug aria-hidden="true" />
+          <span>detach</span>
+        </button>
+      </div>
+      <Suspense fallback={<div className="nx-banner" role="status">Attaching…</div>}>
+        <TerminalPane pane={pane} />
+      </Suspense>
+    </div>
+  );
+}
+
+/**
+ * Wrap a conversation surface so it declares its header to the frame and can
+ * flip in place between Chat and Terminal. The chat stays mounted (hidden)
+ * while the terminal shows, so its draft and scroll survive the flip.
+ */
+export function makeFramedConversation(
+  ui: NexusUi,
+  Inner: (props: SurfaceRenderProps) => ReactNode,
+) {
+  return function NexusFramedConversation(props: SurfaceRenderProps) {
+    const params = props.params;
+    const mode = params.mode === "session" ? "session" : params.mode === "dm" ? "dm" : "thread";
+    const target = typeof params.target === "string" ? params.target : "";
+    const lane = useAgentLaneHeader(ui, mode === "session" ? params : {}, props.chatBinding);
+    const dmDecl = useMemo<SurfaceHeaderDeclaration | null>(() =>
+      mode === "dm" && target ? { identity: { title: target }, link: `@${target}` } : null,
+    [mode, target]);
+    useSurfaceHeader(mode === "session" ? lane.decl : dmDecl);
+    return (
+      <>
+        {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} params={params} chatBinding={props.chatBinding} framed /> : null}
+        <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
+          <Inner {...props} />
+        </div>
+        {lane.terminal ? (
+          <LaneTerminal endpoint={lane.terminal} onDetach={lane.detach} />
+        ) : null}
+      </>
+    );
+  };
+}

@@ -26,6 +26,7 @@ import {
 import { IconButton } from "@/ui/design/primitives";
 import {
   MarkdownPathLink,
+  PeekFor,
   openFileInApp,
   parseLocalFileLink,
   useOpenTaskTabOptional,
@@ -37,6 +38,8 @@ import {
 import { actionDisplayTitle, type ActionItem } from "./actionBoardModel";
 import { readActionBoardItems, useActionItemAssociations } from "./actionBoardStore";
 import { StatusRing } from "./ActionBoardShared";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { TaskOwnerMark } from "./ActionBoardTaskOpen";
 
 /**
@@ -538,7 +541,8 @@ export function ActionBoardAssociations({
     }
   }, [addLink, isCurrent, item.id, undoLink]);
 
-  const handleOpenLinkedTicket = (link: ActionItemLink) => {
+  const handleOpenLinkedTicket = (link: ActionItemLink, alternate: boolean, from: HTMLElement) => {
+    if (alternate && openLinkedTicketPopup({ id: link.target_item_id, ref: link.target_ref }, from)) return;
     const found = candidates.find((c) => c.id === link.target_item_id);
     if (found && onOpenTask) {
       onOpenTask(found);
@@ -986,15 +990,19 @@ export function ActionBoardAssociations({
                     <button
                       type="button"
                       className="lens-assoc-row-main"
-                      onClick={() => handleOpenLinkedTicket(link)}
+                      {...linkActivation((alternate, from) => handleOpenLinkedTicket(link, alternate, from))}
                     >
                       <StatusRing status={link.target_status} scope={link.target_project_id} />
                       {link.target_ref ? <span className="lens-assoc-ticket-ref">{link.target_ref}</span> : null}
                       <span className="lens-assoc-ticket-title" data-struck={done ? "true" : undefined}>
                         {link.target_title}
                       </span>
-                      <TaskOwnerMark id={link.target_assignee?.id ?? ""} />
                     </button>
+                    {link.target_assignee?.id ? (
+                      <PeekFor openOnClick person={{ name: link.target_assignee.id, role: "Owner of this task", projectId: link.target_project_id }}>
+                        <span className="lens-task-owner-peek" title={link.target_assignee.id}><TaskOwnerMark id={link.target_assignee.id} /></span>
+                      </PeekFor>
+                    ) : <TaskOwnerMark id="" />}
 
                     <button
                       type="button"

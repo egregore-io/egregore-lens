@@ -1,20 +1,23 @@
 // @vitest-environment jsdom
-// Lens reviewer P1 (security), 2026-11-25: a message naming ~/.ssh/id_rsa,
-// a repo's .env or /etc/passwd must not make Lens probe or read it. A file
-// chip touches the filesystem only for a plain path inside a project's
-// registered or linked folders; anything else is an unavailable chip with
-// NO filesystem call (no existence probe on mount, no read on hover), and
-// images go only through the capped thumbnail bridge.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+// Passive chips only inspect metadata. Peeks request bounded contents on interaction.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { ReferenceScope } from "../ReferenceScope";
 import { resetReferenceDataForTests } from "./referenceData";
+
+const { openFile } = vi.hoisted(() => ({ openFile: vi.fn() }));
+vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => ({
+  ...(await original<object>()),
+  requestExplorerFileOpen: openFile,
+}));
 
 const ROOT = "/home/u/proj";
 const LINKED = "/home/u/linked-notes";
-const defaultRead = async (path: string, _cwd?: string | null, maxBytes?: number | null): Promise<unknown> => ({
+const defaultRead = async (path: string, _cwd?: string | null, maxBytes?: number | null, _visit?: string | null, _expected?: string | null, project?: string | null): Promise<unknown> => ({
+  automatic_preview: project === "p1" && path.startsWith(ROOT + "/") && !path.includes("/."),
   path, contents: "SECRET=1\nline two\n", lines: 2, tokens: 0, size_bytes: 20, binary: false, maxBytes,
 });
 const defaultThumbnail = async (_path: string) => "data:image/png;base64,AAAA";
@@ -24,15 +27,12 @@ const fullImage = vi.fn(async (_path: string) => "data:image/png;base64,FULL");
 
 beforeEach(async () => {
   resetReferenceDataForTests();
-  // The roots are re-read per test (an opaque import, so this file also runs where the guard is absent).
-  const guardModule = "./localFileGuard";
-  const guard = (await import(/* @vite-ignore */ guardModule).catch(() => null)) as { resetProjectFileRootsForTests?: () => void } | null;
-  guard?.resetProjectFileRootsForTests?.();
   readFile.mockReset();
   readFile.mockImplementation(defaultRead);
   thumbnail.mockReset();
   thumbnail.mockImplementation(defaultThumbnail);
   fullImage.mockClear();
+  openFile.mockClear();
   (window as unknown as { lensElectron?: unknown }).lensElectron = { readToolImageThumbnail: thumbnail, readWorkspaceImageDataUrl: fullImage };
   installLensRuntime(createTestRuntime({
     projects: {
@@ -44,7 +44,7 @@ beforeEach(async () => {
       }),
       lookupRef: async () => { throw new Error("reference not found"); },
     },
-    workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
+    workspace: { getUserHomePath: async () => "/home/u", readFile },
   } as never));
 });
 
@@ -62,61 +62,57 @@ function hover(element: Element) {
 }
 
 const PROBES = [
-  "~/.ssh/id_rsa",
+  "/home/u/.ssh/id_rsa",
   `${ROOT}/.env`,
   `${ROOT}/.git/config`,
-  `${ROOT}/sub/../../.aws/credentials`,
+  "/home/u/.aws/credentials",
   "/home/u/.npmrc",
   "/etc/passwd",
   "/home/u/Downloads/temp/notes.md",
   "/home/u/proj-other/x.ts",
 ];
 
-describe("a file chip reads only inside the project folders", () => {
-  it("dot files, dot folders, .. steps, system folders and paths outside the projects: no probe on mount", async () => {
-    render(<StreamdownMarkdown content={`${PROBES.join(" , ")} , ${ROOT}/src/app.ts , ${LINKED}/today.md\n\nEND`} />);
-    await screen.findByText(/END/);
-    await waitFor(() => expect(chips().every((chip) => chip.dataset.chipState !== "loading")).toBe(true));
-    // Only the two paths inside a project's folders were probed, one byte each.
-    expect(readPaths().sort()).toEqual([`${LINKED}/today.md`, `${ROOT}/src/app.ts`]);
-    expect(readFile.mock.calls.every((call) => call[2] === 1)).toBe(true);
-    const states = chips().map((chip) => [chip.textContent, chip.dataset.chipState]);
-    for (const [text, state] of states) {
-      const inside = text === `${ROOT}/src/app.ts` || text === `${LINKED}/today.md`;
-      expect([text, state]).toEqual([text, inside ? "ready" : "blocked"]);
-    }
+describe("file chip reads", () => {
+  it("rendering paths only requests metadata, including hidden and external files", async () => {
+    render(<StreamdownMarkdown content={PROBES.join(" , ")} />);
+    await waitFor(() => expect(readPaths().sort()).toEqual([...PROBES].sort()));
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
+    expect(thumbnail).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("SECRET=1");
   });
 
-  it("hovering a blocked path reads nothing and shows nothing of the file", async () => {
-    render(<StreamdownMarkdown content={"secrets in /etc/passwd and /home/u/proj/.env"} />);
-    await waitFor(() => expect(chips()).toHaveLength(2));
-    for (const chip of chips()) {
-      hover(chip);
-      const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
-      await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
-      expect(peek.textContent).not.toContain("SECRET");
-      expect(peek.textContent).toContain("only inside this project");
-      fireEvent.pointerLeave(chip, { pointerType: "mouse" });
-      fireEvent.keyDown(document, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    }
-    expect(readFile).not.toHaveBeenCalled();
-  });
-
-  it("a path that resolves (a link) outside the project folders is not shown", async () => {
-    readFile.mockImplementation(async () => ({
-      path: "/home/u/.ssh/id_rsa", contents: "PRIVATE KEY", lines: 1, tokens: 0, size_bytes: 11, binary: false,
-    }));
-    render(<StreamdownMarkdown content={`see ${ROOT}/innocent.txt`} />);
-    await waitFor(() => expect(chips()[0]?.dataset.chipState).toBe("blocked"));
-    hover(chips()[0]);
+  it.each([
+    [ROOT + "/.pgpass", ROOT + "/.pgpass"],
+    [ROOT + "/.secrets/production.json", ROOT + "/.secrets/production.json"],
+    [ROOT + "/alias.png", "/home/u/outside/image.png"],
+    ["/home/u/.ssh/id_ed25519", "/home/u/.ssh/id_ed25519"],
+    ["/home/u/tmp/private.key", "/home/u/tmp/private.key"],
+    ["/home/u/downloads/refresh-token.json", "/home/u/downloads/refresh-token.json"],
+    ["/home/u/downloads/githubToken", "/home/u/downloads/githubToken"],
+    ["/home/u/downloads/credentials.json", "/home/u/downloads/credentials.json"],
+    ["/home/u/downloads/production.env", "/home/u/downloads/production.env"],
+    ["/home/u/downloads/link.txt", "/home/u/.aws/credentials"],
+    ["/home/u/downloads/link.png", "/home/u/.ssh/proof.png"],
+  ])("hovering %s keeps contents private and the chip openable", async (path, canonical) => {
+    readFile.mockImplementation(async () => ({ path: canonical, size_bytes: 14, contents: "DO NOT PREVIEW" }));
+    render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content={path} /></ReferenceScope>);
+    const [chip] = chips();
+    hover(chip);
     const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
-    expect(peek.textContent).not.toContain("PRIVATE KEY");
+    expect(readFile.mock.calls.filter((call) => call[2] !== 0)).toEqual([]);
+    expect(thumbnail).not.toHaveBeenCalled();
+    expect(peek.textContent).not.toContain("DO NOT PREVIEW");
+    expect(chip.getAttribute("href")).toBe(path);
+    expect(chip.getAttribute("aria-disabled")).toBeNull();
+    expect(within(peek).getByText("14 B")).toBeTruthy();
+    expect(within(peek).queryByText("Preview unavailable.")).toBeNull();
+    fireEvent.click(within(peek).getByRole("button", { name: "Open" }));
+    expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
   });
 
   it("reads are capped, and an image goes only through the thumbnail bridge, never the full image", async () => {
-    render(<StreamdownMarkdown content={`at ${ROOT}/big.rs:100000 and ${ROOT}/shot.png`} />);
+    render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content={`at ${ROOT}/big.rs:100000 and ${ROOT}/shot.png`} /></ReferenceScope>);
     await waitFor(() => expect(chips().every((chip) => chip.dataset.chipState === "ready")).toBe(true));
     for (const chip of chips()) {
       hover(chip);
@@ -126,16 +122,16 @@ describe("a file chip reads only inside the project folders", () => {
       fireEvent.keyDown(document, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
     }
-    const peekReads = readFile.mock.calls.filter((call) => call[2] !== 1);
+    const peekReads = readFile.mock.calls.filter((call) => call[2] !== 0);
     expect(peekReads.length).toBeGreaterThan(0);
     for (const call of peekReads) expect(call[2]).toBeLessThanOrEqual(65_536);
-    expect(thumbnail).toHaveBeenCalledWith(`${ROOT}/shot.png`);
+    expect(thumbnail).toHaveBeenCalledWith(`${ROOT}/shot.png`, `${ROOT}/shot.png`, "p1");
     expect(fullImage).not.toHaveBeenCalled();
   });
 
   it("a thumbnail over the cap is not kept", async () => {
     thumbnail.mockImplementation(async () => `data:image/png;base64,${"A".repeat(2_000_000)}`);
-    render(<StreamdownMarkdown content={`see ${ROOT}/huge.png`} />);
+    render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content={`see ${ROOT}/huge.png`} /></ReferenceScope>);
     await waitFor(() => expect(chips()[0]?.dataset.chipState).toBe("ready"));
     hover(chips()[0]);
     const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
@@ -144,18 +140,80 @@ describe("a file chip reads only inside the project folders", () => {
   });
 });
 
-describe("a folder the user linked may live under a dot folder; nothing hidden inside it is read", () => {
-  it("an agent worktree under ~/.local/state is readable once linked; its .git and .env never are", async () => {
-    const { readableLocalPath } = await import("./localFileGuard");
-    const roots = ["/home/u/.local/state/nexus/nightly-merge"];
-    expect(readableLocalPath("/home/u/.local/state/nexus/nightly-merge/gateway/src/router.ts", roots)).toBe(true);
-    for (const path of [
-      "/home/u/.local/state/nexus/nightly-merge/.git/config",
-      "/home/u/.local/state/nexus/nightly-merge/gateway/.env",
-      "/home/u/.local/state/nexus/other/x.ts",
-      "/home/u/.local/state/nexus/nightly-merge/../other/x.ts",
-      "/home/u/.ssh/id_rsa",
-      "/etc/passwd",
-    ]) expect(readableLocalPath(path, roots), path).toBe(false);
+it("a new project's hover and an unscoped hover cannot inherit an earlier preview", async () => {
+  const path = ROOT + "/src/ui/design/tokens/palette.ts";
+  const renderScope = (projectId?: string) => <ReferenceScope value={projectId ? { projectId } : null}><StreamdownMarkdown content={path} /></ReferenceScope>;
+  const view = render(renderScope("p1"));
+  hover(chips()[0]);
+  await screen.findByText("SECRET=1", {}, { timeout: 2000 });
+  for (const scope of ["p2", undefined]) {
+    view.rerender(renderScope(scope));
+    hover(chips()[0]);
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await within(peek).findByText("20 B");
+    expect(peek.textContent).not.toContain("SECRET=1");
+    fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+    await within(peek).findByText("SECRET=1");
+    fireEvent.click(within(peek).getByRole("button", { name: "Collapse" }));
+    await waitFor(() => expect(peek.textContent).not.toContain("SECRET=1"));
+  }
+});
+
+it("an outside image loads only on deliberate expansion", async () => {
+  const path = "/home/u/Downloads/task.png";
+  render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content={path} /></ReferenceScope>);
+  fireEvent.focus(chips()[0]);
+  const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+  await within(peek).findByText("20 B");
+  expect(thumbnail).not.toHaveBeenCalled();
+  fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+  await waitFor(() => expect(peek.querySelector("img")).toBeTruthy());
+  expect(thumbnail).toHaveBeenCalledWith(path, path, undefined);
+});
+
+it("Expand stays bound to the target inspected during this visit", async () => {
+  const link = "/home/u/Downloads/report.txt";
+  const shown = "/home/u/Downloads/original.txt";
+  let current = shown;
+  readFile.mockImplementation(async (_path, _cwd, max, _visit, expected) => {
+    if (expected && expected !== current) throw Error("File preview target changed");
+    return { path: current, size_bytes: 30, contents: max ? "replacement contents" : "" };
   });
+  render(<StreamdownMarkdown content={link} />);
+  hover(chips()[0]);
+  const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+  await within(peek).findByText("30 B");
+  current = "/home/u/Downloads/replaced.txt";
+  fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+  await within(peek).findByText("Preview unavailable.");
+  expect(readFile.mock.calls.some(call => call[2] !== 0)).toBe(false);
+});
+
+it.each([
+  ["deployment.key", "deployment.key"],
+  ["client.PEM", "notes.md"],
+  ["readme.md", "access-token.txt"],
+  ["preview.png", "seCREt.png"],
+  ["src/ui/design/tokens/designTokenRegistry.ts", "src/ui/design/tokens/designTokenRegistry.ts"],
+])("keeps %s metadata-only until explicit Expand or Open", async (name, targetName) => {
+  const path = ROOT + "/" + name;
+  const canonical = ROOT + "/" + targetName;
+  // An older host may only report project membership. The chip still withholds the read.
+  readFile.mockImplementation(async () => ({ path: canonical, size_bytes: 20, automatic_preview: true, contents: "fixture bytes" }));
+  render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content={path} /></ReferenceScope>);
+  fireEvent.focus(chips()[0]);
+  const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+  await within(peek).findByText("20 B");
+  expect(readFile.mock.calls.filter(call => call[2] !== 0)).toEqual([]);
+  expect(thumbnail).not.toHaveBeenCalled();
+  fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+  if (name.endsWith(".png")) {
+    await waitFor(() => expect(peek.querySelector("img")).toBeTruthy());
+    expect(thumbnail).toHaveBeenCalledWith(path, canonical, undefined);
+  } else {
+    await within(peek).findByText("fixture bytes");
+    expect(readFile).toHaveBeenCalledWith(path, null, 8192, null, canonical, undefined);
+  }
+  fireEvent.click(within(peek).getByRole("button", { name: "Open" }));
+  expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
 });

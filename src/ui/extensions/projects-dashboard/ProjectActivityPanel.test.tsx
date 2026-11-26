@@ -123,6 +123,19 @@ describe("ProjectActivityPanel (T-306)", () => {
     expect(screen.getByRole("button", { name: "Load older" }).classList.contains("lens-button")).toBe(true);
   });
 
+  it("keeps an unlinked actor separate from the activity ticket", async () => {
+    const fetcher = async (): Promise<ProjectActivityListResult> => ({
+      items: [makeEntry()], actors: [], kinds: [], has_more: false, next_cursor: null,
+    });
+    render(<ProjectActivityPanel projectId="proj-1" members={[]} actions={[]} onOpenSession={vi.fn()} fetcher={fetcher} />);
+    const actor = await screen.findByTitle("quill");
+    expect(actor.closest("button")).toBeNull();
+    fireEvent.click(actor);
+    expect(mockOpenTaskTab).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Started implementing the activity feed"));
+    expect(mockOpenTaskTab).toHaveBeenCalledWith("T-42");
+  });
+
   afterEach(() => {
     cleanup();
   });

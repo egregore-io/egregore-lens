@@ -87,7 +87,7 @@ test("TiledRegion renders every leaf surface and a split handle for a split", ()
   assert.ok(markup.includes("lens-tile-split-row"), "row split direction applied");
 });
 
-test("locked root chat renders a lock indicator, not a close button", () => {
+test("locked root chat draws no close (the frame's menu greys it with why)", () => {
   const ids = createIdFactory();
   const state = createDefaultLayout(ids);
   const port = mockPort(state);
@@ -100,8 +100,7 @@ test("locked root chat renders a lock indicator, not a close button", () => {
       activeSurfaceId={state.activeSurfaceId}
     />,
   );
-  assert.ok(markup.includes("lens-tile-frame-lock"), "lock indicator present");
-  assert.ok(!markup.includes('aria-label="Close New conversation"'), "no close affordance for locked surface");
+  assert.ok(!markup.includes('data-frame-action="close"'), "no close affordance for locked surface");
 });
 
 test("RegionFrame renders nothing for a closed region", () => {
@@ -125,7 +124,7 @@ test("RegionFrame renders nothing for a closed region", () => {
   assert.equal(markup, "", "closed region renders empty");
 });
 
-test("right region tile chrome hides redundant surface titles", () => {
+test("right region tile wears the frame row: identity plus general controls", () => {
   const ids = createIdFactory();
   const state = restoreRegion(createDefaultLayout(ids), "right", ids);
   const chrome = buildChromeContract({ layout: state });
@@ -139,9 +138,9 @@ test("right region tile chrome hides redundant surface titles", () => {
     />,
   );
 
-  assert.ok(markup.includes("lens-tile-frame-title-spacer"));
+  assert.ok(markup.includes('data-surface-frame-row="rail"'));
   assert.ok(markup.includes("lens-region-header-offset"));
-  assert.ok(!markup.includes('class="lens-tile-frame-title"'));
+  assert.ok(markup.includes("data-frame-title"));
   assert.ok(markup.includes("Files body"));
 });
 
@@ -171,10 +170,10 @@ test("tabbed right region renders the active tab surface", () => {
 
   assert.ok(markup.includes("Context body"));
   assert.ok(!markup.includes("Files body"));
-  assert.ok(markup.includes('aria-label="Maximize Context"'));
+  assert.ok(markup.includes('aria-label="Expand"'));
 });
 
-test("main region tile chrome keeps surface titles", () => {
+test("a lone main surface seats its row in the app header (no row in the tile)", () => {
   const ids = createIdFactory();
   const state = createDefaultLayout(ids);
   const markup = renderToStaticMarkup(
@@ -186,11 +185,12 @@ test("main region tile chrome keeps surface titles", () => {
     />,
   );
 
-  assert.ok(markup.includes('class="lens-tile-frame-title"'));
-  assert.ok(markup.includes("New conversation"));
+  assert.ok(markup.includes('data-frame-seat="header"'));
+  assert.ok(!markup.includes("data-surface-frame-row"));
+  assert.ok(markup.includes("New conversation body"));
 });
 
-test("right maximized surface uses compact tile chrome", () => {
+test("right expanded surface wears the same frame, offering Restore", () => {
   const ids = createIdFactory();
   const state = createDefaultLayout(ids);
   const surface = {
@@ -223,8 +223,9 @@ test("right maximized surface uses compact tile chrome", () => {
     />,
   );
 
-  assert.ok(markup.includes("lens-tile-frame-title-spacer"));
-  assert.ok(!markup.includes('class="lens-tile-frame-title"'));
+  assert.ok(markup.includes('data-surface-frame-row="rail"'));
+  assert.ok(markup.includes('aria-label="Restore"'));
+  assert.ok(markup.includes("lens-header-offset"));
   assert.ok(markup.includes("Files body"));
 });
 

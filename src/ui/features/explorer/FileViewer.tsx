@@ -22,6 +22,8 @@ import {
 } from "@/stores/workbench/explorer";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
+import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
@@ -42,6 +44,7 @@ import {
 } from "@/ui/features/comments/fileReader";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
+
 type FileViewMode = "preview" | "source";
 export type FileViewerLeaveGuard = (request: {
   targetLabel: string;
@@ -250,8 +253,8 @@ export function FileViewer({
     ? null
     : fileEditing.dirty ? CODE_LINE_REFUSALS.unsaved : CODE_LINE_REFUSALS.changedOnDisk;
   const lineComments = useMemo(
-    () => (hostMarks ? { threads: codeLineThreads(hostMarks), blocked: sourceBlock } : undefined),
-    [hostMarks, sourceBlock],
+    () => (hostMarks ? { threads: codeLineThreads(hostMarks, displayedFile?.content_hash), blocked: sourceBlock } : undefined),
+    [displayedFile?.content_hash, hostMarks, sourceBlock],
   );
   const lineCommentKind = fileType === "code" ? "code" : "block";
   const savedTruncated = displayedFile?.truncated === true;
@@ -267,6 +270,7 @@ export function FileViewer({
           lineCommentHost.onFocus(codeLineFocus({
             path: lineCommentHost.path,
             contents: displayedFile.contents,
+            contentHash: displayedFile.content_hash,
             range,
             marks: lineCommentHost.marks,
             kind: lineCommentKind,
@@ -293,11 +297,11 @@ export function FileViewer({
   useEffect(() => {
     if (!sourceShown || !hostPath || !hostOnFocus || !hostMarks || savedContents === undefined) return;
     const next = syncedCodeLineFocus({
-      focus: hostFocus, path: hostPath, contents: savedContents, marks: hostMarks, kind: lineCommentKind,
+      focus: hostFocus, path: hostPath, contents: savedContents, contentHash: displayedFile?.content_hash, marks: hostMarks, kind: lineCommentKind,
       truncated: savedTruncated,
     });
     if (next) hostOnFocus(next);
-  }, [hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, savedTruncated, sourceShown]);
+  }, [displayedFile?.content_hash, hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, savedTruncated, sourceShown]);
 
   const setActiveViewMode = (mode: FileViewMode) => {
     if (!displayedFile) return;
@@ -407,6 +411,8 @@ export function FileViewer({
     void fileEditing.begin();
   };
 
+  const beginEditingRef = useRef<() => void>(() => {});
+  const requestReadModeRef = useRef<() => void>(() => {});
   const requestReadMode = () => {
     if (!fileEditing.editing || fileEditing.savePending || fileEditing.opening) return;
     requestLeave({
@@ -631,6 +637,36 @@ export function FileViewer({
                   ? "Edit file (saves to the file on disk)"
                   : "Edit file";
 
+  beginEditingRef.current = beginEditing;
+  requestReadModeRef.current = requestReadMode;
+  // The surface frame draws the file's own items in its row (surface header
+  // v2): path crumb and name, the saved state, Find and Read | Edit. Outside a
+  // frame the viewer keeps its own mode bar.
+  const headerPath = displayedFile?.path ?? null;
+  const headerEditing = fileEditing.editing;
+  const headerDirty = fileEditing.dirty;
+  const headerBusy = fileEditing.savePending || fileEditing.opening;
+  const [openFind, setOpenFind] = useState<(() => void) | null>(null);
+  const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
+  const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(
+    () =>
+      headerPath
+        ? fileFrameDeclaration({
+            path: headerPath,
+            editing: headerEditing,
+            dirty: headerDirty,
+            busy: headerBusy,
+            findAvailable: openFind !== null,
+            editDisabledReason: editDisabled ? editTitle : null,
+            onFind: () => openFind?.(),
+            onRead: () => requestReadModeRef.current(),
+            onEdit: () => beginEditingRef.current(),
+          })
+        : null,
+    [editDisabled, editTitle, openFind, headerBusy, headerDirty, headerEditing, headerPath],
+  );
+  const frameOwnsMode = useSurfaceHeader(frameDecl);
+
   let mainContent: ReactNode;
   let status: ReactNode = null;
 
@@ -699,6 +735,7 @@ export function FileViewer({
         ) : (
           <MarkdownFilePreview
             contents={displayedFile.contents}
+            contentHash={displayedFile.content_hash}
             comments={
               !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
             }
@@ -715,12 +752,26 @@ export function FileViewer({
         >
           <CodeMirrorViewer
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-            editable={editorWritable}
+            editable={fileEditing.editing}
+            savePending={fileEditing.savePending}
+            onFindReady={onFindReady}
             dirty={fileEditing.dirty}
             onChange={editorWritable ? fileEditing.setDraft : undefined}
             onClose={(force) => {
-              if (force) onCloseFile(displayedFile.path);
-              else handleCloseFile(displayedFile.path);
+              if (fileEditing.opening || fileEditing.savePending) return;
+              if (force) {
+                fileEditing.cancel("discarded");
+                onCloseFile(displayedFile.path);
+              } else handleCloseFile(displayedFile.path);
+            }}
+            onVimWrite={async (contents, closeAfter) => {
+              if (!editorWritable || fileEditing.opening) return;
+              if (!fileEditing.dirty && contents === fileEditing.draft) {
+                if (closeAfter) handleCloseFile(displayedFile.path);
+                return;
+              }
+              const outcome = await fileEditing.saveAndConfirm(contents, !closeAfter);
+              if (outcome === "saved" && closeAfter) onCloseFile(displayedFile.path);
             }}
             onSave={editorWritable ? fileEditing.requestSave : undefined}
             path={displayedFile.path}
@@ -741,6 +792,7 @@ export function FileViewer({
   return (
     <div
       className="file-viewer file-preview"
+      data-frame-owns-mode={frameOwnsMode && frameDecl ? "true" : undefined}
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={fileEditing.editing ? "true" : "false"}
       ref={viewerRef}
@@ -1168,6 +1220,7 @@ function OpenFileTabs({
         className="file-preview-tab-list"
         items={items}
         onSelect={onSelectFile}
+        onClose={onCloseFile}
         trailingAction={
           <IconButton
             aria-label="New file tab"
@@ -1225,9 +1278,11 @@ function FileVersionCompare({
 
 function MarkdownFilePreview({
   contents,
+  contentHash,
   comments,
 }: {
   contents: string;
+  contentHash?: string | null;
   comments?: FileReaderComments | null;
 }) {
   if (comments) {
@@ -1235,6 +1290,7 @@ function MarkdownFilePreview({
       <FileCommentMarks
         path={comments.path}
         contents={contents}
+        contentHash={contentHash}
         marks={comments.marks}
         focus={comments.focus}
         onFocus={comments.onFocus}

@@ -2,6 +2,7 @@
 // CommentThreads through the REAL comments port, runtime bindings, AG-UI
 // decoder and global bridge; the only fake is the backend behind
 // `window.lensElectron` (fakeCommentsStore mirrors threads.py).
+import { expectDiscussionMarkdown, markdownFollowup, neonVerification } from "@/runtime/agui/__tests__/discussionMarkdown";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,9 @@ import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/Comment
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
+import { registerScopedReferenceKind } from "@/ui/features/references/references";
+import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { CommentRecipientSelection } from "./CommentThreadParts";
 import { TaskDiscussionSummaries } from "./TaskDiscussionMark";
 import { hasSeenTaskEntry } from "./taskDiscussionSeen";
 import { identiconMark } from "@/ui/design/primitives";
@@ -119,6 +123,16 @@ afterEach(async () => {
 });
 
 describe("CommentThreads: subject and threads", () => {
+  it("renders the Neon verification table and referenced follow-up in ticket Discussion", async () => {
+    await openThreadWith("a1", [neonVerification, markdownFollowup]);
+    render(<CommentThreads subject={subjectA} label="Ticket Discussion" presentation="discussion" />);
+    const panel = screen.getByRole("region", { name: "Ticket Discussion" });
+    const thread = await within(panel).findByRole("article", { name: "Comment thread TH-1" });
+    fireEvent.click(thread.querySelector("summary")!);
+    expect(thread.querySelector("details")?.open).toBe(true);
+    await expectDiscussionMarkdown(thread);
+  });
+
   it("shows a task subject's alias and title, and a file range's path, lines and quote", async () => {
     render(
       <>
@@ -551,6 +565,70 @@ describe("CommentThreads: writing", () => {
 });
 
 describe("CommentThreads: provenance, recipients and receipts", () => {
+  it.each(["full", "card"] as const)("does not let a reference plugin claim author names and avatars in %s discussion", async (presentation) => {
+    const get = vi.fn(async () => ({
+      project: { id: "p1" },
+      runtime_links: [{ project_id: "p1", provider_id: "test", kind: "agent", source: "g", target_id: "a_paul" }],
+    }));
+    installLensRuntime(createTestRuntime({
+      actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime(), projects: { get },
+    } as never));
+    const open = vi.fn((_params: Readonly<Record<string, unknown>>) => true);
+    const dispose = registerScopedReferenceKind({
+      id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) => scope.projectId === "p1" && scope.links?.some((link) => link.targetId === "a_paul")
+          ? new Map([["paul", { id: "a_paul", label: "paul" }]]) : null,
+        confirm: (_name, entry) => ({ agentId: entry.id }),
+      },
+      open,
+    });
+    try {
+      const thread = await openThreadWith("a1", []);
+      backend.comments.relayEntry(thread.id, { body: "Done", author: { type: "agent", id: "a_paul", label: "paul" } });
+      render(<CommentThreads subject={subjectA} presentation={presentation} />);
+      const row = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+      await act(async () => undefined);
+      fireEvent.click(within(row).getByText("paul"));
+      fireEvent.click(row.querySelector(".lens-comments-avatar")!);
+      expect(open).not.toHaveBeenCalled();
+      expect(within(row).queryByRole("button", { name: "Open paul’s lane" })).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("a reference plugin cannot open a selected project recipient without an official Fleet seat", () => {
+    const open = vi.fn((_params: Readonly<Record<string, unknown>>) => true);
+    const dispose = registerScopedReferenceKind({
+      id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) => scope.links?.some((link) => link.targetId === "a_new")
+          ? new Map([["paul", { id: "a_new", label: "paul" }]]) : null,
+        confirm: (_name, entry) => ({ agentId: entry.id }),
+      },
+      open,
+    });
+    try {
+      const identity = { kind: "agent", source: "g", projectId: "p1" };
+      const recipient = { ...identity, id: "r1", label: "paul", removed: false };
+      render(
+        <ReferenceScope value={{ projectId: "p1", links: [{ ...identity, targetId: "a_new", provider: "test" }] }}>
+          <CommentRecipientSelection recipients={[
+            { ...recipient, targetId: "a_old" },
+            { ...recipient, id: "r2", targetId: "a_new" },
+          ]} error={null} />
+        </ReferenceScope>,
+      );
+      fireEvent.click(screen.getByTitle("a_old"));
+      expect(open).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTitle("a_new"));
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   it("shows a script reply with its chosen name and local provenance", async () => {
     const thread = await openThreadWith("a1", ["Please review"]);
     backend.comments.storeEntry(thread.id, {

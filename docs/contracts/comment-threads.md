@@ -711,3 +711,25 @@ recognises it. The renderer supplies neither reply credentials nor inbound sende
 `CommentEntryAdmitResult`/`CommentDeliveryRecipient` type its result.
 `actionItems.delete(id, {delete_threads?})` sends the flag only when given,
 and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.
+
+## Versioned file review
+
+A PDF, image or HTML review binds each numbered mark to one ordinary discussion
+with a `file_mark` v1 subject. It records the canonical path, immutable version
+and content hash, one-based page, normalized rectangle and optional text key
+and quote. Opening, replying, resolving, reopening, sending and recording
+delivery evidence use the thread's stable identity.
+
+The `comments.review_open`, `review_content`, `review_note`, `review_edit`,
+`review_keep`, `review_remove` and `review_send_entry` verbs are exposed
+under `runtime.comments.review`. Lens keeps the review in the profile database,
+stores immutable source bytes by hash, and exports a sibling
+`<filename>.review.json`. An export conflict is visible in the review.
+Human text edits extend a version with anchored replacements. A new source
+file or an agent's returned file establishes a new byte snapshot.
+
+The local `lens_thread.py reply` command accepts `--review-file` and
+`--base-version` for an addressed mark. A matching pending send and base
+version are required. The accepted file return and reply commit together.
+Speaker attribution uses the existing same-user local script provenance.
+Thread history includes the version and text-edit information used for review.

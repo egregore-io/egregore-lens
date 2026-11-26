@@ -5,6 +5,10 @@ from typing import TYPE_CHECKING
 
 from lens.domains.comments.summary_types import DecisionDiscussionSummaries, TaskDiscussionSummaries
 from lens.runtime.command import CommandService, register_command
+from lens.schemas.reviews import (
+    ReviewContent, ReviewContentArgs, ReviewEditArgs, ReviewFile, ReviewKeepArgs,
+    ReviewNoteArgs, ReviewOpenArgs, ReviewRemoveArgs, ReviewSendEntryArgs,
+)
 from lens.schemas import (
     CommentDecisionSummariesArgs,
     CommentEntriesListArgs,
@@ -152,3 +156,45 @@ class CommentsService(CommandService):
         """wire: comments.file_changes_list"""
         from lens.domains.comments.file_threads import comment_file_changes_list_impl
         return await comment_file_changes_list_impl(body, app_handle)
+
+    @register_command
+    async def review_open(self, body: ReviewOpenArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_open"""
+        from lens.domains.comments import review
+        return review.open_review(body)
+
+    @register_command
+    async def review_content(self, body: ReviewContentArgs, app_handle: "AppHandle") -> ReviewContent:
+        """wire: comments.review_content"""
+        from lens.domains.comments import review
+        return review.content(body)
+
+    @register_command
+    async def review_note(self, body: ReviewNoteArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_note"""
+        from lens.domains.comments import review
+        return review.note(body, app_handle)
+
+    @register_command
+    async def review_edit(self, body: ReviewEditArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_edit"""
+        from lens.domains.comments import review
+        return review.edit(body)
+
+    @register_command
+    async def review_keep(self, body: ReviewKeepArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_keep"""
+        from lens.domains.comments import review
+        return review.change_mark(body, False)
+
+    @register_command
+    async def review_remove(self, body: ReviewRemoveArgs, app_handle: "AppHandle") -> ReviewFile:
+        """wire: comments.review_remove"""
+        from lens.domains.comments import review
+        return review.change_mark(body, True)
+
+    @register_command
+    async def review_send_entry(self, body: ReviewSendEntryArgs, app_handle: "AppHandle") -> CommentEntry:
+        """wire: comments.review_send_entry"""
+        from lens.domains.comments import review
+        return review.send_entry(body, app_handle)

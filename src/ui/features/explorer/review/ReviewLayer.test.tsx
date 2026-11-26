@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+import { useEffect } from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ReviewLayer } from "./ReviewLayer";
+import type {
+  ReviewAnchor,
+  ReviewCanvasRenderProps,
+  ReviewLayerProps,
+  ReviewNote,
+  ReviewTextEdit,
+} from "./reviewTypes";
+
+afterEach(cleanup);
+
+const anchor: ReviewAnchor = {
+  page: 2,
+  x: 0.2,
+  y: 0.3,
+  width: 0.4,
+  height: 0.2,
+};
+const edit: ReviewTextEdit = {
+  key: "p2-text1",
+  page: 2,
+  before: "First",
+  after: "Revised",
+  anchor,
+};
+
+function TestCanvas(props: ReviewCanvasRenderProps) {
+  useEffect(() => {
+    props.onPageCount(3);
+  }, [props.onPageCount]);
+  return (
+    <div>
+      <button onClick={() => props.onAnchor(anchor)}>Select region</button>
+      <button onClick={() => props.onTextEdit(edit)}>Edit paragraph</button>
+      <output>
+        {props.jumpTo?.id} {props.tool} {props.zoom}
+      </output>
+      {props.card}
+    </div>
+  );
+}
+
+function note(
+  id: string,
+  number: number,
+  author: string,
+  resolved = false,
+): ReviewNote {
+  return {
+    id,
+    number,
+    anchor,
+    version: 1,
+    resolved,
+    state: "unsent",
+    entries: [{ author, body: "Comment " + id, time: "10:00" }],
+  };
+}
+const a = note("a", 1, "Earl");
+const b = note("b", 2, "Bob", true);
+function setup(overrides: Partial<ReviewLayerProps> = {}) {
+  const props: ReviewLayerProps = {
+    fileName: "brief.pdf",
+    kind: "pdf",
+    versions: [{ number: 1, author: "Earl" }],
+    version: 1,
+    notes: [a, b],
+    recipientLabel: "Trisha",
+    renderCanvas: (p) => <TestCanvas {...p} />,
+    onVersionChange: vi.fn(),
+    onCreateNote: vi.fn().mockResolvedValue("new"),
+    onReply: vi.fn().mockResolvedValue(undefined),
+    onResolve: vi.fn().mockResolvedValue(undefined),
+    onDelete: vi.fn().mockResolvedValue(undefined),
+    onKeep: vi.fn().mockResolvedValue(undefined),
+    onSend: vi.fn().mockResolvedValue(undefined),
+    onSaveEdits: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  };
+  const view = render(<ReviewLayer {...props} />);
+  return { props, view };
+}
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+it("creates a region note only after its required text is saved; cancel drops it", async () => {
+  const { props } = setup();
+  fireEvent.click(button("Select region"));
+  expect((button("Save") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button("Close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button("Select region"));
+  const field = screen.getByRole("textbox", { name: /what should change/i });
+  fireEvent.change(field, { target: { value: "  Narrow the rail  " } });
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  await waitFor(() =>
+    expect(props.onCreateNote).toHaveBeenCalledWith(anchor, "Narrow the rail"),
+  );
+  expect(props.onSend).not.toHaveBeenCalled();
+});
+it("filters notes by status and author and jumps from a page-grouped row to the pin", () => {
+  setup();
+  fireEvent.click(button("Resolved 1"));
+  expect(screen.queryByText("Comment a")).toBeNull();
+  fireEvent.click(button("All"));
+  fireEvent.click(button("Only Earl"));
+  expect(screen.queryByText("Comment b")).toBeNull();
+  fireEvent.click(button(/Comment a/));
+  expect(screen.getByRole("dialog", { name: "Note 1" })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("a note");
+});
+it("routes replies, resolution, reopening and deletion to the selected thread", async () => {
+  const { props, view } = setup();
+  fireEvent.click(button(/Comment a/));
+  const input = screen.getByRole("textbox", { name: "Reply" });
+  fireEvent.change(input, { target: { value: "Tighter please" } });
+  fireEvent.submit(input.closest("form")!);
+  await waitFor(() =>
+    expect(props.onReply).toHaveBeenCalledWith("a", "Tighter please"),
+  );
+  fireEvent.click(button("Resolve"));
+  await waitFor(() => expect(props.onResolve).toHaveBeenCalledWith("a", true));
+  view.rerender(
+    <ReviewLayer {...props} notes={[{ ...a, resolved: true }, b]} />,
+  );
+  fireEvent.click(button("Reopen"));
+  await waitFor(() => expect(props.onResolve).toHaveBeenCalledWith("a", false));
+  fireEvent.click(button("Delete"));
+  await waitFor(() => expect(props.onDelete).toHaveBeenCalledWith("a"));
+});
+it("sends only eligible notes and reflects working and returned versions from the controller", async () => {
+  const { props, view } = setup();
+  fireEvent.click(button("Send 1 to Trisha"));
+  await waitFor(() => expect(props.onSend).toHaveBeenCalledWith(["a"]));
+  view.rerender(
+    <ReviewLayer {...props} notes={[{ ...a, state: "working" }, b]} />,
+  );
+  expect(screen.getByText(/Sent to Trisha · awaiting v2/)).toBeTruthy();
+  expect(screen.getByText("Waiting for Trisha")).toBeTruthy();
+  fireEvent.click(button(/Comment a/));
+  expect(
+    within(screen.getByRole("dialog")).getByText("Waiting for Trisha"),
+  ).toBeTruthy();
+  expect((button("Send to Trisha") as HTMLButtonElement).disabled).toBe(true);
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      versions={[...props.versions, { number: 2, author: "Trisha" }]}
+      version={2}
+      notes={[{ ...a, state: "ready", addressedVersion: 2 }, b]}
+    />,
+  );
+  fireEvent.click(button("Next"));
+  expect(screen.getByRole("dialog", { name: "Note 1" })).toBeTruthy();
+  fireEvent.click(button("Accept all"));
+  await waitFor(() => expect(props.onResolve).toHaveBeenCalledWith("a", true));
+});
+it("keeps outdated notes and exposes earlier versions without newer notes", async () => {
+  const { props, view } = setup({
+    version: 2,
+    versions: [
+      { number: 1, author: "Earl" },
+      { number: 2, author: "Earl" },
+    ],
+    notes: [
+      { ...a, outdated: true },
+      { ...b, version: 2 },
+    ],
+  });
+  fireEvent.click(button(/Comment a/));
+  fireEvent.click(button("Still applies"));
+  await waitFor(() => expect(props.onKeep).toHaveBeenCalledWith("a"));
+  fireEvent.click(button("v1"));
+  expect(props.onVersionChange).toHaveBeenCalledWith(1);
+  view.rerender(<ReviewLayer {...props} version={1} />);
+  expect(screen.queryByText("Comment b")).toBeNull();
+});
+it("collects text edits, supports discard or a version save, and disables editing on images", async () => {
+  const { props, view } = setup();
+  fireEvent.click(button("Edit text"));
+  fireEvent.click(button("Edit paragraph"));
+  expect((button("Send 1 to Trisha") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button("Discard"));
+  expect(screen.queryByText("Save as v2")).toBeNull();
+  fireEvent.click(button("Edit paragraph"));
+  fireEvent.click(button("Save as v2"));
+  await waitFor(() => expect(props.onSaveEdits).toHaveBeenCalledWith([edit]));
+  view.rerender(<ReviewLayer {...props} kind="image" />);
+  expect((button("Edit text") as HTMLButtonElement).disabled).toBe(true);
+});
+it("supports scoped tool shortcuts, zoom, Escape, and failed save retry with the draft intact", async () => {
+  const { props } = setup({
+    onCreateNote: vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Disk unavailable"))
+      .mockResolvedValue("new"),
+  });
+  fireEvent.keyDown(button("Note"), { key: "e" });
+  expect(button("Edit text").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(button("Edit text"), { key: "n" });
+  expect(button("Note").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(button("Zoom in"));
+  expect(screen.getByText("120%")).toBeTruthy();
+  fireEvent.click(button("Zoom out"));
+  expect(screen.getByText("100%")).toBeTruthy();
+  fireEvent.click(button("Select region"));
+  const dialog = screen.getByRole("dialog");
+  const field = within(dialog).getByRole("textbox");
+  fireEvent.change(field, { target: { value: "Move this" } });
+  fireEvent.click(button("Save"));
+  await screen.findByText("Disk unavailable");
+  expect((field as HTMLTextAreaElement).value).toBe("Move this");
+  fireEvent.click(button("Save"));
+  await waitFor(() => expect(props.onCreateNote).toHaveBeenCalledTimes(2));
+  fireEvent.click(button("Select region"));
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+it("pins the rendition for an unsaved note or edit while newer versions arrive", async () => {
+  const onEditingVersion = vi.fn();
+  const { props, view } = setup({ onEditingVersion });
+  fireEvent.click(button("Select region"));
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+  fireEvent.click(button("Close"));
+  expect(onEditingVersion).toHaveBeenLastCalledWith(null);
+  fireEvent.click(button("Edit text"));
+  fireEvent.click(button("Edit paragraph"));
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      versions={[...props.versions, { number: 2, author: "Agent" }]}
+    />,
+  );
+  expect((button("Save as v3") as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button("Discard"));
+  expect(onEditingVersion).toHaveBeenLastCalledWith(null);
+});
+it("allows retry of the remaining note when another note in the batch was accepted", async () => {
+  const { props } = setup({
+    notes: [
+      { ...a, state: "working" },
+      { ...b, resolved: false },
+    ],
+  });
+  fireEvent.click(button("Send 1 to Trisha"));
+  await waitFor(() => expect(props.onSend).toHaveBeenCalledWith(["b"]));
+});
+
+it("keeps the displayed version while a reply is being typed and releases it after save", async () => {
+  const onEditingVersion = vi.fn();
+  setup({ onEditingVersion });
+  fireEvent.click(button(/Comment a/));
+  const reply = screen.getByRole("textbox", { name: "Reply" });
+  fireEvent.change(reply, { target: { value: "One more thing" } });
+  expect(onEditingVersion).toHaveBeenLastCalledWith(1);
+  fireEvent.submit(reply.closest("form")!);
+  await waitFor(() => expect(onEditingVersion).toHaveBeenLastCalledWith(null));
+});
+
+it("clears author and status filters when placing another note", () => {
+  setup();
+  fireEvent.click(button("Only Bob"));
+  fireEvent.click(button("Resolved 1"));
+  fireEvent.click(button("Select region"));
+  expect(button("All").getAttribute("aria-pressed")).toBe("true");
+  expect(button("Only Bob").getAttribute("aria-pressed")).toBe("false");
+});

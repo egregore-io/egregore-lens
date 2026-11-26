@@ -1,0 +1,80 @@
+import type { ReactNode } from "react";
+
+export interface ReviewAnchor {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  key?: string;
+  quote?: string;
+}
+
+export interface ReviewTextEdit {
+  key: string;
+  page: number;
+  before: string;
+  after: string;
+  anchor: ReviewAnchor;
+}
+
+export interface ReviewEntry {
+  author: string;
+  body: string;
+  time: string;
+}
+
+export interface ReviewNote {
+  id: string;
+  number: number;
+  version: number;
+  anchor: ReviewAnchor;
+  entries: ReviewEntry[];
+  resolved: boolean;
+  state: "unsent" | "sent" | "working" | "ready";
+  addressedVersion?: number;
+  outdated?: boolean;
+  agent?: string;
+  sendable?: boolean;
+}
+
+export interface ReviewVersion {
+  number: number;
+  author: string;
+}
+
+export interface ReviewCanvasRenderProps {
+  tool: "note" | "edit";
+  zoom: number;
+  notes: ReviewNote[];
+  activeNoteId: string | null;
+  draftAnchor: ReviewAnchor | null;
+  onAnchor: (anchor: ReviewAnchor) => void;
+  onOpenNote: (id: string) => void;
+  jumpTo: { id: string; serial: number } | null;
+  onPageCount: (count: number) => void;
+  pendingEdits: ReviewTextEdit[];
+  onTextEdit: (edit: ReviewTextEdit) => void;
+  card: ReactNode;
+}
+
+export interface ReviewLayerProps {
+  fileName: string;
+  kind: "pdf" | "image" | "html";
+  versions: ReviewVersion[];
+  version: number;
+  notes: ReviewNote[];
+  recipientLabel?: string;
+  recipientPicker?: ReactNode;
+  onEditingVersion?: (version: number | null) => void;
+  deliveryDisabledReason?: string;
+  renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;
+  onVersionChange: (version: number) => void;
+  onCreateNote: (anchor: ReviewAnchor, body: string) => Promise<string>;
+  onReply: (id: string, body: string) => Promise<void>;
+  onResolve: (id: string, resolved: boolean) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+  onKeep: (id: string) => Promise<void>;
+  onSend: (ids: string[]) => Promise<void>;
+  onSaveEdits: (edits: ReviewTextEdit[]) => Promise<void>;
+}

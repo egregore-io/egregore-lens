@@ -1,3 +1,4 @@
+import { fileReview } from "../../implementations/fileReview";
 // Test-only fake of the Lens backend behind `window.lensElectron`, for the
 // action-item, track, decision and comment thread commands (comments:
 // fakeCommentsStore.ts). It mirrors lens/domains/projects/action_items.py,
@@ -185,6 +186,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
 /** The real `comments` runtime bindings over the same fake backend. */
 export function domainCommentsRuntime(): LensCommentsRuntime {
   return {
+    review: fileReview,
     getReplyStatus: domain.getCommentReplyStatus,
     latestEntryId: domain.latestCommentEntryId,
     listThreads: domain.listCommentThreads,

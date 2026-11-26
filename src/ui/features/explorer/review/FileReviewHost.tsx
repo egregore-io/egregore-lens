@@ -1,0 +1,427 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useLensRuntimeOptional } from "@/runtime";
+import type {
+  ReviewFile,
+  ReviewMark,
+  ReviewVersion as StoredVersion,
+} from "@/runtime/types/reviews";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import {
+  CommentTargetPicker,
+  targetsInPickerOrder,
+} from "@/ui/features/comments/CommentThreadParts";
+import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { canDeliver } from "@/ui/features/comments/useCommentThreads";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import {
+  fileCommentProjectId,
+  useActiveProjectId,
+} from "../useFileReaderComments";
+import { sendReviewNote } from "./sendReviewNote";
+import { ReviewLayer } from "./ReviewLayer";
+import { ReviewPages } from "./ReviewPages";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/ui/design/primitives/overlays/Popover";
+import type { ReviewNote } from "./reviewTypes";
+
+interface HostProps {
+  path: string;
+  kind: "pdf" | "image" | "html";
+  projectRoot: string | null;
+}
+
+function noteView(
+  mark: ReviewMark,
+  original: StoredVersion | undefined,
+  shown: StoredVersion,
+): ReviewNote {
+  const [x, y, width, height] = mark.rect;
+  const changed =
+    original?.source_hash !== shown.source_hash ||
+    (mark.key != null && original?.texts[mark.key] !== shown.texts[mark.key]);
+  const addressed =
+    mark.addressed_version !== null && mark.addressed_version <= shown.number;
+  return {
+    id: mark.thread.id,
+    number: mark.number,
+    version: mark.version,
+    anchor: {
+      page: mark.page,
+      x,
+      y,
+      width,
+      height,
+      key: mark.key ?? undefined,
+      quote: mark.quote ?? undefined,
+    },
+    entries: mark.entries.map((e) => ({
+      author: e.author.label || e.author.id,
+      body: e.body,
+      time: formatRelativeTime(e.created_at),
+    })),
+    resolved: mark.thread.state === "closed",
+    state: addressed
+      ? "ready"
+      : mark.working
+        ? "working"
+        : mark.sent
+          ? "sent"
+          : "unsent",
+    addressedVersion: mark.addressed_version ?? undefined,
+    outdated: changed && !addressed && (mark.kept_version ?? 0) < shown.number,
+    agent: mark.agent ?? undefined,
+  };
+}
+
+// When a failed admission already froze the audience, retry can only use the
+// exact same project link identity. Returning null represents an unlinked agent.
+function retryLink(
+  mark: ReviewMark,
+  targets: readonly CommentDeliveryTarget[],
+): string | null | undefined {
+  if (mark.sent || mark.thread.state === "closed") return undefined;
+  const latest = [...mark.entries]
+    .reverse()
+    .find(
+      (e) =>
+        e.author.type === "user" && (e.kind === "note" || e.kind === "ask"),
+    );
+  const frozen = latest?.recipients[0]?.recipient;
+  if (!frozen) return undefined;
+  return (
+    targets.find(
+      ({ recipient }) =>
+        recipient.projectId === frozen.project_id &&
+        recipient.kind === frozen.kind &&
+        recipient.source === frozen.source &&
+        recipient.targetId === frozen.target_id,
+    )?.linkId ?? null
+  );
+}
+
+export function FileReviewHost(props: HostProps) {
+  return <FileReviewVisit key={props.path} {...props} />;
+}
+
+function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
+  const api = useLensRuntimeOptional()?.comments.review;
+  const port = useRuntimeCommentsPort();
+  const [file, setFile] = useState<ReviewFile | null>(null);
+  const [readError, setReadError] = useState("");
+  const [chosenVersion, setChosenVersion] = useState<number | null>(null);
+  const [editingVersion, setEditingVersion] = useState<number | null>(null);
+  const [bytes, setBytes] = useState<{
+    hash: string;
+    data: string;
+    error: string;
+  } | null>(null);
+  const [retryBytes, setRetryBytes] = useState(0);
+  const generation = useRef(0);
+  const reading = useRef(0);
+  const canonical = useRef(path);
+  const activeProject = useActiveProjectId();
+  const project = fileCommentProjectId({
+    fileProjectId: file?.project_id ?? null,
+    activeProjectId: activeProject,
+    settled: !!file,
+  });
+  const delivery = useProjectCommentDelivery({ projectId: project });
+  const [choice, setChoice] = useState<{
+    project: string | null;
+    linkId: string;
+  } | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const retries = new Map(
+    file?.marks.map((m) => [
+      m.thread.id,
+      retryLink(m, delivery?.targets ?? []),
+    ]),
+  );
+  const firstRetry = [...retries.values()].find(
+    (link) => typeof link === "string",
+  );
+  const chosenLink =
+    choice?.project === project
+      ? choice.linkId
+      : (firstRetry ?? delivery?.projectManagerLinkId ?? undefined);
+  const target = delivery?.targets.find((t) => t.linkId === chosenLink);
+
+  const publish = useCallback((next: ReviewFile) => {
+    canonical.current = next.path;
+    setFile(next);
+    setReadError("");
+  }, []);
+  const refresh = useCallback(async () => {
+    if (!api) return;
+    const mine = ++generation.current;
+    reading.current++;
+    try {
+      const next = await api.open(path);
+      if (mine === generation.current) publish(next);
+    } catch (error) {
+      if (mine === generation.current)
+        setReadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      reading.current--;
+    }
+  }, [api, path, publish]);
+  useEffect(() => {
+    void refresh();
+    const stop = port?.subscribe((event) => {
+      if (
+        event.subjectKind === null ||
+        (event.subjectKind === "file_mark" &&
+          event.subjectKey === canonical.current)
+      )
+        void refresh();
+    });
+    // Source-file changes and replies from a different Lens window can arrive
+    // without a local event. The store compares the file's stat before reading.
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !reading.current) void refresh();
+    }, 4500);
+    return () => {
+      generation.current++;
+      stop?.();
+      window.clearInterval(timer);
+    };
+  }, [port, refresh]);
+
+  const latest = file?.versions.at(-1)?.number;
+  const selected = chosenVersion ?? editingVersion ?? latest;
+  const shown = file?.versions.find((v) => v.number === selected);
+  const sourceHash = shown?.source_hash;
+  useEffect(() => {
+    if (!api || !sourceHash || selected === undefined) return;
+    let retired = false;
+    api.content(path, selected).then(
+      (result) => {
+        if (!retired)
+          setBytes({ hash: sourceHash, data: result.data_url, error: "" });
+      },
+      (error) => {
+        if (!retired)
+          setBytes({
+            hash: sourceHash,
+            data: "",
+            error: error instanceof Error ? error.message : String(error),
+          });
+      },
+    );
+    return () => {
+      retired = true;
+    };
+  }, [api, path, sourceHash, selected, retryBytes]);
+
+  if (!api || !port)
+    return (
+      <p className="review-host-status" role="alert">
+        File review is unavailable in this window.
+      </p>
+    );
+  const retryRead = (
+    <button className="review-retry" onClick={() => void refresh()}>
+      Retry
+    </button>
+  );
+  if (!file || !shown)
+    return (
+      <div className="review-host-status" role={readError ? "alert" : "status"}>
+        {readError || "Loading review…"} {readError && retryRead}
+      </div>
+    );
+  const displayed = bytes?.hash === sourceHash ? bytes : null;
+  const noteViews = file.marks.map((mark) => {
+    const frozen = retries.get(mark.thread.id);
+    return {
+      ...noteView(
+        mark,
+        file.versions.find(
+          (v) =>
+            v.number ===
+            (mark.kept_version && mark.kept_version <= shown.number
+              ? mark.kept_version
+              : mark.version),
+        ),
+        shown,
+      ),
+      sendable:
+        mark.thread.project_id === project &&
+        (frozen === undefined || frozen === target?.linkId),
+    };
+  });
+  const selectVersion = (number: number) =>
+    setChosenVersion(number === latest ? null : number);
+  const saved = (next: ReviewFile) => {
+    ++generation.current;
+    publish(next);
+  };
+  const markFor = (id: string) => {
+    const mark = file.marks.find((m) => m.thread.id === id);
+    if (!mark) throw new Error("This note is no longer available.");
+    return mark;
+  };
+  const sendUnavailable = !project
+    ? "Choose a project to send notes"
+    : !delivery || !canDeliver(port)
+      ? "Agent delivery is unavailable"
+      : delivery.loading
+        ? "Loading recipients…"
+        : delivery.unavailableReason ||
+          (!delivery.targets.length
+            ? "No linked recipients"
+            : chosenLink === ""
+              ? "Save only"
+              : undefined);
+
+  return (
+    <div className="review-host">
+      {readError && (
+        <div className="review-error" role="alert">
+          {readError} {retryRead}
+        </div>
+      )}
+      {file.sidecar_error && (
+        <div className="review-error" role="status">
+          Saved in Lens · sidecar pending. {file.sidecar_error} {retryRead}
+        </div>
+      )}
+      <ReviewLayer
+        fileName={path.split("/").at(-1) || path}
+        kind={kind}
+        versions={file.versions}
+        version={shown.number}
+        onVersionChange={selectVersion}
+        onEditingVersion={setEditingVersion}
+        notes={noteViews}
+        recipientLabel={target?.label}
+        deliveryDisabledReason={sendUnavailable}
+        recipientPicker={
+          delivery?.targets.length ? (
+            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="review-icon"
+                  aria-label="Choose recipient"
+                  title="Choose recipient"
+                >
+                  <ChevronDown size={15} aria-hidden="true" />
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                className="review-picker"
+                side="top"
+                align="end"
+                aria-label="Choose recipient"
+              >
+                <CommentTargetPicker
+                  targets={targetsInPickerOrder(
+                    delivery.targets,
+                    delivery.projectManagerLinkId,
+                  )}
+                  value={chosenLink}
+                  onChange={(linkId) => {
+                    setChoice({ project, linkId });
+                    setPickerOpen(false);
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
+          ) : undefined
+        }
+        renderCanvas={(controls) =>
+          displayed?.data ? (
+            <ReviewPages
+              {...controls}
+              kind={kind}
+              filePath={path}
+              projectRoot={projectRoot}
+              dataUrl={displayed.data}
+              texts={shown.texts}
+            />
+          ) : (
+            <div
+              className="review-host-status"
+              role={displayed?.error ? "alert" : "status"}
+            >
+              {displayed?.error || "Loading page…"}{" "}
+              {displayed?.error && (
+                <button onClick={() => setRetryBytes((n) => n + 1)}>
+                  Retry
+                </button>
+              )}
+            </div>
+          )
+        }
+        onCreateNote={async (anchor, body) => {
+          const next = await api.note({
+            path,
+            version: shown.number,
+            page: anchor.page,
+            rect: [anchor.x, anchor.y, anchor.width, anchor.height],
+            key: anchor.key,
+            quote: anchor.quote,
+            body,
+            project_id: project ?? undefined,
+          });
+          saved(next);
+          if (!next.created_thread_id)
+            throw new Error("Saved note has no discussion ID.");
+          return next.created_thread_id;
+        }}
+        onReply={async (id, body) => {
+          if (markFor(id).thread.state === "closed")
+            await port.reopenThread(id);
+          try {
+            await port.appendComment(id, body);
+          } finally {
+            await refresh();
+          }
+        }}
+        onResolve={async (id, resolved) => {
+          await (resolved ? port.closeThread(id) : port.reopenThread(id));
+          await refresh();
+        }}
+        onKeep={async (id) => saved(await api.keep(path, id, shown.number))}
+        onDelete={async (id) => saved(await api.remove(path, id))}
+        onSaveEdits={async (edits) => {
+          saved(await api.edit({ path, version: shown.number, edits }));
+          setChosenVersion(null);
+        }}
+        onSend={async (ids) => {
+          if (!delivery || !canDeliver(port))
+            throw new Error("Agent delivery is unavailable");
+          if (!target) {
+            setPickerOpen(true);
+            return;
+          }
+          setPickerOpen(false);
+          for (const id of ids) {
+            if (markFor(id).thread.project_id !== project)
+              throw new Error("This note belongs to a different project.");
+          }
+          try {
+            for (const id of ids) {
+              const entry = await api.sendEntry(path, id);
+              await sendReviewNote(
+                port,
+                delivery,
+                target,
+                { threadId: id, entryId: entry.id },
+                entry.recipients,
+              );
+            }
+          } finally {
+            await refresh();
+          }
+        }}
+      />
+    </div>
+  );
+}

@@ -1089,3 +1089,17 @@ this window.", "No agent is linked to this project yet."
   `commentFormat.ts`.
 
 In full and card discussions, a recognised agent’s name, avatar and preview actions open the thread project’s Fleet chat. The stored relay author ID must match a single project Fleet target, including across Gateway sources. For a local script that recorded its speaker name as its ID, the stored link label and live Fleet label must both match that name uniquely. In both cases the link must already have existed when the comment was written. Missing, ambiguous or replaced links leave the author display-only. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.
+
+## Files review layer
+
+The Files toolbar opens review for PDFs, images and HTML. A numbered region
+or text selection owns a discussion. The page and notes rail share selection,
+filter, resolved state and shown version. PDF and HTML text edits can be
+discarded or saved as a new version. The frozen local HTML rendition and text
+hit map are captured inside an isolated desktop renderer.
+
+Saving a note writes locally. Send uses the chosen linked agent in the file’s
+project and freezes the admitted audience for retries. A bus receipt shows
+the note awaiting a return. A version-bearing reply to that discussion makes
+the return available to inspect, accept, or follow up. An edited anchor
+can be kept against the newer rendition.

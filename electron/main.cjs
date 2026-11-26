@@ -222,6 +222,8 @@ function loadAppWindow(win, routeSearch = "", fragment = "") {
   }
 }
 
+const workbenchWindows = new WeakSet();
+
 async function createWindow(routeSearch = "", bounds = null, fragment = "") {
   const win = new BrowserWindow({
     title: "Egregore Lens",
@@ -241,6 +243,8 @@ async function createWindow(routeSearch = "", bounds = null, fragment = "") {
       webviewTag: true,
     },
   });
+
+  workbenchWindows.add(win.webContents);
 
   // Forward renderer console + load/crash diagnostics to the terminal so frontend
   // logs (incl. the [lens:agui] chat path) stream alongside the python bridge.
@@ -295,6 +299,20 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
     mimeType,
     sessionsRoot: lensSessionsRoot(),
   });
+});
+
+ipcMain.handle("lens:capture-review-html", async (event, input) => {
+  if (!workbenchWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+    throw new Error("Only the Files window can capture a review.");
+  }
+  const { getReviewRendition, authorizedReviewRoot } = require("./reviewHtmlCapture.cjs");
+  const root = await authorizedReviewRoot(input.filePath, artifactServers.listRoots("project"));
+  const prefix = "data:text/html;base64,";
+  if (typeof input.dataUrl !== "string" || !input.dataUrl.startsWith(prefix) || input.dataUrl.length > 23 * 1024 * 1024) {
+    throw new Error("Invalid HTML review snapshot.");
+  }
+  const html = Buffer.from(input.dataUrl.slice(prefix.length), "base64");
+  return getReviewRendition(path.join(resolveLensDataHome(), "review-renditions"), { filePath: input.filePath, root, html });
 });
 
 ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) => {

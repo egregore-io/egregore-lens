@@ -1,0 +1,196 @@
+.review-media-stage {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+  background: var(--lens-bg-primary);
+}
+.review-page-thumbs {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 64px;
+  padding: 16px 0;
+  overflow: auto;
+  border-right: 1px solid var(--lens-border-subtle);
+}
+.review-page-thumb {
+  flex: none;
+  position: relative;
+  width: 38px;
+  height: 48px;
+  background: color-mix(in srgb, white 60%, black);
+  color: black;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs);
+  font: 600 11px/1.2 var(--lens-font-code);
+  cursor: pointer;
+}
+.review-page-thumb[aria-current="page"] {
+  background: var(--lens-text-primary);
+  box-shadow:
+    0 0 0 2px var(--lens-bg-primary),
+    0 0 0 3px var(--lens-border-default);
+}
+.review-page-thumb small {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  min-width: 16px;
+  border-radius: var(--lens-radius-control);
+  background: white;
+  color: black;
+  border: 1px solid black;
+}
+.review-page-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.review-page-stack {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 22px 22px 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+}
+.review-sheet {
+  --mark: color-mix(in srgb, black 60%, transparent);
+  flex: none;
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--lens-radius-xs);
+  box-shadow: 0 0 0 1px var(--lens-border-subtle);
+  background: white;
+  color: black;
+}
+.review-sheet:has(.review-page-card-slot) {
+  z-index: 3;
+}
+.review-sheet-html,
+.review-sheet-image {
+  --mark: gray;
+  background: var(--lens-bg-secondary);
+}
+.review-page-source {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+  border-radius: inherit;
+}
+.review-page-overlay {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+.review-page-overlay.tool-note {
+  cursor: crosshair;
+}
+.review-page-overlay.tool-edit {
+  cursor: text;
+}
+.review-page-mark {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px solid var(--mark);
+  border-radius: var(--lens-radius-xs);
+}
+.review-page-mark-group[data-selected="true"] .review-page-mark,
+.review-page-mark.preview {
+  background: color-mix(in srgb, gray 10%, transparent);
+}
+.review-page-mark-group[data-outdated="true"] .review-page-mark,
+.review-page-mark[data-draft="true"] {
+  border-style: dashed;
+}
+.review-page-mark-group[data-resolved="true"] {
+  opacity: 0.55;
+}
+.review-page-pin {
+  position: absolute;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  min-width: 19px;
+  height: 19px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: black;
+  color: white;
+  font: 600 11px/1 var(--lens-font-code);
+  box-shadow: 0 1px 4px color-mix(in srgb, black 35%, transparent);
+}
+.review-sheet-html .review-page-pin,
+.review-sheet-image .review-page-pin {
+  background: white;
+  color: black;
+}
+.review-page-pin:focus-visible,
+.review-page-thumb:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
+.review-page-card-slot {
+  position: absolute;
+  z-index: 5;
+  width: min(300px, 100%);
+  color: var(--lens-text-primary);
+}
+.review-page-text-editor {
+  position: absolute;
+  z-index: 4;
+  min-width: 80px;
+  min-height: 2em;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  color: black;
+  background: white;
+  border: 1px solid gray;
+  outline: 0;
+  resize: vertical;
+  font: 14px/1.2 sans-serif;
+}
+.review-html-edit {
+  position: absolute;
+  pointer-events: none;
+  background: white;
+  color: black;
+  line-height: 1.05;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.review-media-error {
+  display: block;
+  padding: 12px;
+  color: var(--lens-text-secondary);
+  font-size: 12px;
+}
+.review-pin-draft {
+  pointer-events: none;
+}
+.review-page-mark-group[data-ready="true"] .review-page-mark {
+  background: color-mix(in srgb, gray 14%, transparent);
+}
+.review-pdf-replacement {
+  position: absolute;
+  pointer-events: none;
+  background: white;
+  color: black;
+}

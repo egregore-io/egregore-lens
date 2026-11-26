@@ -1,3 +1,4 @@
+import { fileReview } from "./fileReview";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
@@ -165,6 +166,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       listDecisionEvents: domain.listActionDecisionEvents,
     },
     comments: {
+      review: fileReview,
       getReplyStatus: domain.getCommentReplyStatus,
       latestEntryId: domain.latestCommentEntryId,
       listThreads: domain.listCommentThreads,

@@ -1273,6 +1273,6 @@
 /* With its Read | Edit in the frame row, a mode bar left with nothing to
    show drops out instead of standing empty. */
 .file-viewer[data-frame-owns-mode="true"]
-  .file-mode-bar:not(:has(.file-mode-switch:not([aria-label="File mode"]), .file-readonly-reason, .file-comments-changes-toggle)) {
+  .file-mode-bar:not(:has(.file-mode-switch:not([aria-label="File mode"]), .file-readonly-reason, .file-comments-changes-toggle, .file-review-toggle)) {
   display: none;
 }

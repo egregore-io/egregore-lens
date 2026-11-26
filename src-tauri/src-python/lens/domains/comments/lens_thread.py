@@ -46,6 +46,7 @@ if __name__ == "__main__":
 
 from lens.appspace import resolve_lens_data_home
 from lens.stores import comment_lifecycle as lifecycle
+from lens.stores import file_reviews
 from lens.stores.comment_replies import SCRIPT_PROVIDER_ID, append_agent_reply
 from lens.stores.comment_threads_v2_migration import recognise_state
 
@@ -59,11 +60,13 @@ FILE_LOCATION_FIELDS = ("at", "path", "start_line", "end_line", "block", "anchor
 
 
 def source_for(subject_type: str) -> str:
-    return FILE_SOURCE if subject_type == "file" else TASK_SOURCE
+    return FILE_SOURCE if subject_type in ("file", "file_mark") else TASK_SOURCE
 
 
 def pointer(location: dict[str, object]) -> str:
     """One line naming what a file comment points at: ``/abs/path:5-7``."""
+    if "rect" in location:
+        return f"{location['path']} · v{location['version']} · p{location['page']} · mark {location['number']}"
     start, end = location["start_line"], location["end_line"]
     lines = f"{start}" if start == end else f"{start}-{end}"
     return f"{location['path']}:{lines}" + (" (drifted)" if location.get("drifted") else "")
@@ -131,7 +134,7 @@ def lookup_thread(conn: sqlite3.Connection, discussion_id: str) -> tuple[str, st
     if not file_ref:
         return None
     return conn.execute(
-        "SELECT id, subject_kind FROM comment_threads WHERE ref_number = ? AND subject_kind = 'file'",
+        "SELECT id, subject_kind FROM comment_threads WHERE ref_number = ? AND subject_kind IN ('file','file_mark')",
         file_ref.groups(),
     ).fetchone()
 
@@ -141,7 +144,7 @@ def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object]
     row = conn.execute(
         """SELECT t.subject_json, a.start_line, a.end_line, a.state FROM comment_threads t
            LEFT JOIN file_comment_anchors a ON a.thread_id = t.id
-           WHERE t.id = ? AND t.subject_kind = 'file'""",
+           WHERE t.id = ? AND t.subject_kind IN ('file','file_mark')""",
         (thread_id,),
     ).fetchone()
     try:
@@ -150,6 +153,8 @@ def file_location(conn: sqlite3.Connection, thread_id: str) -> dict[str, object]
         subject = None
     if not isinstance(subject, dict):
         return None
+    if subject.get("kind") == "file_mark":
+        return {k:subject[k] for k in ("path","version","number","page","rect","key","quote","contentHash")}
     location: dict[str, object] = {
         "path": subject["path"],
         "start_line": int(row[1] if row[1] is not None else subject["startLine"]),
@@ -207,7 +212,17 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
     if thread is None:
         raise ValueError("Unknown Action Board thread.")
     thread_id, subject_type = thread
-    location = file_location(conn, thread_id) if subject_type == "file" else None
+    location = file_location(conn, thread_id) if subject_type in ("file","file_mark") else None
+    if subject_type == "file_mark" and location is not None:
+        path = str(location["path"])
+        latest, _, blob, edits = file_reviews.version(conn, path)
+        original = file_reviews.version(conn, path, int(location["version"]))
+        location["original_rendition"] = {
+            "file":str(file_reviews.blob_path(home,path,original[2])), "edits":json.loads(original[3])}
+        location["latest_rendition"] = {"version":latest, "file":str(file_reviews.blob_path(home,path,blob)),
+                                        "edits":json.loads(edits)}
+        location["return_version"] = (commands(args.id,home)["reply"] +
+                                      f" --review-file <revised-file> --base-version {latest}")
     # First line: the whole context and the reply command; then the entries,
     # each as small as a delivered message.
     print(json.dumps({"thread": args.id, "type": subject_type, **(location or {}),
@@ -239,8 +254,15 @@ def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -
     if word is not None:
         # Lens closes these when it next starts; the rule holds before that too.
         raise ValueError(f"{ref or args.id} is {word}: its discussions are closed")
-    if not append_agent_reply(conn, thread_id, args.who, args.who, args.body, provider_id=SCRIPT_PROVIDER_ID):
+    if args.review_file and kind != "file_mark":
+        raise ValueError("--review-file requires a file review mark")
+    reply_id = append_agent_reply(conn, thread_id, args.who, args.who, args.body, provider_id=SCRIPT_PROVIDER_ID)
+    if not reply_id:
         raise ValueError("Could not append the Action Board reply.")
+    if args.review_file:
+        file_reviews.return_file(conn,home,thread_id,reply_id,args.review_file,args.base_version,args.who)
+    if kind == "file_mark":
+        args.export_path = str(key)
     print(f"Replied on {args.id}.")
     return 0
 
@@ -300,11 +322,16 @@ class _Parser(argparse.ArgumentParser):
 def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
     parser = _Parser(prog="lens_thread.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--home", type=Path, help="Lens data home")
+    parser.add_argument("--review-file",type=Path,help="Revised PDF, image or HTML for this review mark")
+    parser.add_argument("--base-version",type=int,help="Version number this revision was prepared from")
     parser.add_argument("--who", help="replying agent (default: NEXUS_NAME)")
     parser.add_argument("command", choices=tuple(VERBS))
     parser.add_argument("id", help="T-n or D-n (list, open); T-n/TH-m, D-n/TH-m or TH-m (history, reply)")
     parser.add_argument("text", nargs="?", help="reply text (default: UTF-8 stdin); the title for open")
     args = parser.parse_intermixed_args(argv)
+    if args.review_file is not None or args.base_version is not None:
+        if args.command != "reply" or not args.review_file or not args.base_version or args.base_version < 1:
+            parser.error("--review-file and a positive --base-version belong together on a reply")
     if args.command != "reply" and args.who is not None:
         parser.error("--who is for reply only")
     if args.command not in ("reply", "open") and args.text is not None:
@@ -345,7 +372,14 @@ def main(argv: list[str] | None = None) -> int:
         with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn, conn:
             # Match projects.action_items._write_transaction; lock before resolving refs/number.
             conn.execute("BEGIN IMMEDIATE" if writes else "BEGIN")
-            return handler(conn, args, home)
+            result = handler(conn, args, home)
+            if getattr(args, "export_path", None):
+                conn.commit()
+                conn.execute("BEGIN IMMEDIATE")
+                pending = file_reviews.export_sidecar(conn,args.export_path)
+                if pending:
+                    print(pending,file=sys.stderr)
+            return result
     except lifecycle.SubjectClosed as exc:
         print(exc, file=sys.stderr)
         return 1

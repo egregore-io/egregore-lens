@@ -337,7 +337,7 @@ describe("keyboard reachability", () => {
     fireEvent.keyDown(more, { key: "Enter" });
     const menu = await screen.findByRole("menu");
     const text = menu.textContent ?? "";
-    for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K T", "Ctrl+K F", "Ctrl+K O", "Ctrl+K L", "Ctrl+W"]) {
+    for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K Ctrl+T", "Ctrl+K Ctrl+F", "Ctrl+K Ctrl+O", "Ctrl+K Ctrl+L", "Ctrl+W"]) {
       expect(text, key).toContain(key);
     }
     expect(text).toMatch(/in the right rail/i);

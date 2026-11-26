@@ -77,9 +77,11 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 7. **Shortcuts** (registered once, from the same table, for the ACTIVE
    surface, in `useSurfaceFrameHotkeys` mounted by `WorkbenchShell`):
    Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
-   Ctrl+K T move to main, Ctrl+K F pop out, Ctrl+K O own window, Ctrl+K L
+   Ctrl+K Ctrl+T move to main, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
    copy link, Ctrl+W close. Ctrl+K alone still toggles the command
-   palette; a chord key within 1.5 s closes it again and runs the action.
+   palette. Both chord strokes require Ctrl (or Cmd). Within 1.5 s the second
+   modified stroke runs an available action and closes the palette. Plain
+   letters continue to enter the focused query.
    Double-clicking the title expands; double-clicking a rail tab keeps it
    open.
 

@@ -86,6 +86,8 @@ Reference implementation of the pattern: the **header contract**
 | Nexus agent context actions | `docs/contracts/nexus-agent-context-actions.md` (I1-I13) | shared context menu/confirmation + stable-id Rename/Kill/Delete gates |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 
+Frame chords require Ctrl/Cmd on both strokes so the command palette keeps ordinary typing (C46).
+
 ## The pipeline — every contract, owner, stage (interlinked)
 
 Session brief telemetry is [IN BUILD](./session-brief-telemetry.md) (Earl/Bob,

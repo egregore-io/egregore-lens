@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The frame's shortcuts come from the same action list as its buttons and menus. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { LayoutPort } from "@/ports";
 import { createDefaultLayout, createIdFactory, openSurface, restoreRegion, focusSurface } from "@/ui/workbench/protocol";
 import { frameActionForKey, runFrameActionOnActiveSurface, useSurfaceFrameHotkeys } from "../useSurfaceFrameHotkeys";
@@ -25,10 +25,10 @@ describe("frameActionForKey", () => {
     expect(frameActionForKey(key("w", { ctrlKey: true }), false)).toBe("close");
     expect(frameActionForKey(key("k", { ctrlKey: true }), false)).toBe("arm-chord");
     expect(frameActionForKey(key("m", { ctrlKey: true }), true)).toBe("expand");
-    expect(frameActionForKey(key("t"), true)).toBe("move-to-main");
-    expect(frameActionForKey(key("f"), true)).toBe("pop-out");
-    expect(frameActionForKey(key("o"), true)).toBe("pop-out-window");
-    expect(frameActionForKey(key("l"), true)).toBe("copy-link");
+    expect(frameActionForKey(key("t", { ctrlKey: true }), true)).toBe("move-to-main");
+    expect(frameActionForKey(key("f", { ctrlKey: true }), true)).toBe("pop-out");
+    expect(frameActionForKey(key("o", { ctrlKey: true }), true)).toBe("pop-out-window");
+    expect(frameActionForKey(key("l", { ctrlKey: true }), true)).toBe("copy-link");
   });
 
   it("chord keys do nothing without Ctrl+K first", () => {
@@ -100,9 +100,28 @@ describe("living with the command palette and editors", () => {
     window.addEventListener("keydown", palette, true);
     render(<Host />);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "t", ctrlKey: true, cancelable: true }));
     expect(port.moveSurface).toHaveBeenCalledWith(port.state.activeSurfaceId, "main");
     window.removeEventListener("keydown", palette, true);
+  });
+
+  it("leaves ordinary typing in the focused palette input after Ctrl+K", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <input aria-label="Command palette query" />;
+    }
+    const input = render(<Host />).getByRole("textbox");
+    input.focus();
+    for (const letter of ["f", "t", "m", "o", "l"]) {
+      fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+      expect(fireEvent.keyDown(input, { key: letter })).toBe(true);
+    }
+    expect(port.moveSurface).not.toHaveBeenCalled();
+    expect(port.floatSurface).not.toHaveBeenCalled();
+    expect(port.maximizeSurface).not.toHaveBeenCalled();
+    expect(port.openNativeSurfaceWindow).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
   });
 
   it("inside an editor scope, a key the editor consumes (Vim's Ctrl+W) is left to the editor", () => {

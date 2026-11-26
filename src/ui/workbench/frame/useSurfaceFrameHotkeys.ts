@@ -3,8 +3,8 @@
  * buttons and menus use (SURFACE_FRAME_SHORTCUTS), for the ACTIVE surface:
  *
  *   Ctrl+K Ctrl+M expand · Ctrl+\ split right · Ctrl+Shift+\ split down
- *   Ctrl+K T move to main · Ctrl+K F pop out · Ctrl+K O own window
- *   Ctrl+K L copy link · Ctrl+W close
+ *   Ctrl+K Ctrl+T move to main · Ctrl+K Ctrl+F pop out · Ctrl+K Ctrl+O own window
+ *   Ctrl+K Ctrl+L copy link · Ctrl+W close
  *
  * Ctrl+K alone still toggles the command palette; a chord key pressed within
  * 1.5 s closes the palette again and runs the frame action instead.
@@ -37,7 +37,7 @@ export function frameActionForKey(
 ): SurfaceFrameActionId | "arm-chord" | null {
   const mod = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
-  if (chordArmed && !event.altKey && CHORD_KEYS[key]) return CHORD_KEYS[key]!;
+  if (chordArmed && mod && !event.shiftKey && !event.altKey && CHORD_KEYS[key]) return CHORD_KEYS[key]!;
   if (!mod || event.altKey) return null;
   if (key === "k" && !event.shiftKey) return "arm-chord";
   if (event.code === "Backslash" || key === "\\" || key === "|") {
@@ -84,13 +84,13 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
       armedUntil = 0;
       const run = () => {
         const ran = runFrameActionOnActiveSurface(port, wanted);
-        if (chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");
+        if (ran && chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");
         return ran;
       };
       // Inside an editor (Vim's Ctrl+W, Find's keys) the editor sees the key
       // first; the frame acts only on a key the editor left alone.
       if (!chordArmed && afterEditorKeyHandled(event, () => void run())) return;
-      if (!run() && !chordArmed) return;
+      if (!run()) return;
       event.preventDefault();
       event.stopPropagation();
     };

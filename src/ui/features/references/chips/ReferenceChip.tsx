@@ -53,6 +53,18 @@ type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttribute
 /** `button` (opens through its kind), `a` (a file link, keeping its href), `span` (shown only, inside a peek). */
 export type ReferenceChipProps = ChipOwn & { as?: "button" | "a" | "span" } & ElementProps;
 
+const labelSegmenter = new Intl.Segmenter();
+const SHORT_LABEL_LIMIT = 24;
+
+function isLongLabel(label: string): boolean {
+  if (label.length <= SHORT_LABEL_LIMIT) return false;
+  let count = 0;
+  for (const _ of labelSegmenter.segment(label)) {
+    if (++count > SHORT_LABEL_LIMIT) return true;
+  }
+  return false;
+}
+
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
   const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
   const body = (
@@ -77,6 +89,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     className: cn("lens-refchip", `lens-refchip--${kind}`, state ? `is-${state}` : null, className),
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
+    "data-long-label": isLongLabel(label) || undefined,
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
     "aria-roledescription": ROLE[kind],
     ...(description ? { "aria-description": description } : {}),

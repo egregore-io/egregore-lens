@@ -17,7 +17,7 @@
   position: relative;
   display: inline-block;
   box-sizing: border-box;
-  max-width: min(100%, calc(24ch + var(--refchip-mark-w) + 12px));
+  max-width: 100%;
   height: 1.3em;
   overflow: hidden;
   margin: -0.15em 0;
@@ -40,6 +40,10 @@
   user-select: text;
   -webkit-appearance: none;
   appearance: none;
+}
+
+.lens-refchip[data-long-label] {
+  max-width: min(100%, calc(24ch + var(--refchip-mark-w) + 12px));
 }
 
 .lens-refchip:hover,

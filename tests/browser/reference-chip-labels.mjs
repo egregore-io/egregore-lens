@@ -21,6 +21,7 @@ try {
   const page = await browser.newPage();
   const cases = [
     ["agent", "Von"], ["channel", "ops"], ["ticket", "T-123"], ["file", "main.ts"],
+    ["agent", "界".repeat(15)], ["channel", "界".repeat(24)], ["agent", "𠮷".repeat(15)], ["file", "界".repeat(15) + ".ts"],
     ["agent", "a-very-long-agent-name-that-will-never-fit-into-a-small-chip"],
   ];
   const chips = cases.map(([kind, label]) => renderToStaticMarkup(createElement(ReferenceChip, {
@@ -41,16 +42,21 @@ try {
           label.style.maxWidth = "none";
           label.style.width = "max-content";
           const natural = label.getBoundingClientRect().width;
+          chip.style.maxWidth = "none";
+          chip.style.width = "max-content";
+          const naturalChipWidth = chip.getBoundingClientRect().width;
+          chip.style.removeProperty("max-width");
+          chip.style.removeProperty("width");
           label.style.removeProperty("max-width");
           label.style.removeProperty("width");
-          return { actual, natural, chipWidth: bounds.width, emptyEnd };
+          return { actual, natural, naturalChipWidth, chipWidth: bounds.width, emptyEnd };
         });
       }, { width, size });
       for (const [index, result] of measurements.entries()) {
         const [, name] = cases[index];
         assert.ok(result.chipWidth <= width, `${name} overflows a ${width}px line`);
         assert.ok(result.emptyEnd < 9, `${name} leaves an oversized empty end`);
-        if (index === cases.length - 1) {
+        if (index === cases.length - 1 || result.naturalChipWidth > width) {
           assert.ok(result.actual < result.natural, "long labels should ellipsize");
         } else {
           assert.equal(result.actual, result.natural, `${name} is truncated at ${size}px text in ${width}px`);

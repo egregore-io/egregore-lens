@@ -16,10 +16,12 @@ import {
   type SyntheticEvent,
 } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
+import type { DiscussionReference } from "./discussionReference";
 import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../references";
 
 /** What a peek shows: its target, as the chip knows it. */
 export type PeekTarget =
+  | { kind: "discussion"; discussion: DiscussionReference }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
   | { kind: "file"; path: string; line?: number; projectId?: string | null }
@@ -45,7 +47,7 @@ export function useInsidePeek(): boolean {
 
 const PeekCard = lazy(() => import("./peekCards"));
 
-export type PeekActionLabel = "Open" | "Go to board" | "Open chat" | "Open channel" | "Go to conversation";
+export type PeekActionLabel = "Open" | "Open discussion" | "Go to board" | "Open chat" | "Open channel" | "Go to conversation";
 
 export type PeekActions = {
   label?: PeekActionLabel;

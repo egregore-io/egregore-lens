@@ -4885,10 +4885,14 @@ describe("plugin ctx.nav", () => {
       expect((sideDraft as HTMLInputElement).value).toBe("unfinished");
       expect(screen.getByRole("textbox", { name: "main draft" })).toBe(mainDraft);
       const id = probe.layout.state.regions.bottom.activeSurfaceId;
-      expect(probe.layout.state.surfaces[id!]?.params).toEqual({ taskRef: "T-12", threadRef: "TH-2" });
+      const params = probe.layout.state.surfaces[id!]?.params;
+      expect(params).toEqual({
+        taskRef: "T-12", threadRef: "TH-2", ...(existing ? { threadOpenRequest: expect.any(String) } : {}),
+      });
       if (existing) expect(id).toBe(existingId);
       fireEvent.click(sideOpen);
       expect(probe.layout.state.regions.bottom.activeSurfaceId).toBe(id);
+      expect(probe.layout.state.surfaces[id!]?.params?.threadOpenRequest).not.toBe(params?.threadOpenRequest);
       act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "other-chat", regionAffinity: "bottom", placement: "tab" }); });
       const bottomDraft = screen.getByRole("textbox", { name: "bottom draft" });
       const bottomOpen = bottomDraft.parentElement!.querySelector("button")!;

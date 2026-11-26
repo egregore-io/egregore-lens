@@ -21,12 +21,13 @@ import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
 import "./chips.css";
 
-export type ChipKind = "ticket" | "decision" | "channel" | "agent" | "file" | "link";
+export type ChipKind = "ticket" | "decision" | "discussion" | "channel" | "agent" | "file" | "link";
 export type ChipState = "loading" | "done" | "cancelled" | "withdrawn" | "missing";
 
 const ROLE: Record<ChipKind, string> = {
   ticket: "ticket",
   decision: "decision",
+  discussion: "discussion",
   channel: "channel",
   agent: "agent",
   file: "file",

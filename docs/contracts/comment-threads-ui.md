@@ -938,6 +938,18 @@ expansion and scrolling the last table column into view inside the comment.
   (the provider's reason, or no recipient: "Saved as TH-n#m. Not sent to an
   agent…"); `{ok: false, saved: false, message}` when nothing was saved
   (`useDecisionNoteSender.test.tsx`).
+- A ticket or decision discussion can be opened from prose or an inline code
+  span using its address, such as `T-355/TH-194` or `D-8/TH-9`. A bare
+  `TH-194` opens the discussion when the alias resolves to a ticket or decision.
+  The chip verifies the thread’s stored owner and opens that owner’s side tab
+  with the requested thread selected, including above a maximized chat.
+  Reopening an address selects its thread and expands its history. Switching
+  between threads of the same decision preserves each thread’s unsent reply.
+  When opens overlap, the latest click selects the thread. The hover preview
+  follows new comments in the active runtime. A failed read shows that the
+  latest comment is unavailable. A successful read with no authored comments
+  shows the empty state. Fenced code, Markdown links and relative filenames
+  keep their original meaning.
 - Decision comments in the Nexus chat: a `message-thread` envelope of type
   `decision` with id `D-<n>/TH-<m>` draws as the task's comment tile (same
   glyph, "comment" lane, sender, `D-<n> · TH-<m>` tag, Markdown body, no

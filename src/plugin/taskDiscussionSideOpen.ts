@@ -48,6 +48,11 @@ export function openTaskTab(layout: LayoutPort, taskRef: string): void {
   notifyTicketRailOpened();
 }
 
+/** Reissue the thread selection to an already mounted tab without remounting its drafts. */
+export function requestDiscussionReselection(layout: LayoutPort, surfaceId: string): void {
+  layout.updateSurfaceParams(surfaceId, { threadOpenRequest: crypto.randomUUID() });
+}
+
 export function openTaskDiscussionSide(
   layout: LayoutPort,
   extensionId: string,
@@ -67,6 +72,8 @@ export function openTaskDiscussionSide(
 
   const state = layout.state;
   const id = input.surfaceId;
+  const existing = state.surfaces[id];
+  if (existing && refs.threadRef) requestDiscussionReselection(layout, id);
   const floating = state.floating.find(overlay => overlay.ref.surfaceId === id);
   if (floating) {
     if (options.rail) {
@@ -85,7 +92,6 @@ export function openTaskDiscussionSide(
   // A comment discussion opened from the rail goes below it (its draft stays
   // mounted); a ticket always goes to the rail itself.
   const destination = options.rail || originRegion !== "right" ? "right" : "bottom";
-  const existing = state.surfaces[id];
   const region = existing && state.regions[existing.regionAffinity];
   if (region && region.mode !== "open" && region.id !== "main" && region.id !== "left") {
     layout.restoreRegion(region.id);

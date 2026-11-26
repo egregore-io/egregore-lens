@@ -108,6 +108,8 @@ export type CommentThreadsProps = {
   marks?: boolean;
   /** Discussion alias to expand and select when this panel opens. */
   initialThreadRef?: string;
+  /** Changes when the same addressed thread is explicitly reopened in this pane. */
+  threadOpenRequest?: string;
   /**
    * Show only these of the subject's threads (the Files reader shows one section's
    * threads of a file). The new-thread composer opens when none is shown.
@@ -191,6 +193,7 @@ function CommentThreadsPanel({
   tight = false,
   marks = false,
   initialThreadRef,
+  threadOpenRequest,
   threadFilter,
   scope,
   newThreadBlocked = null,
@@ -255,6 +258,11 @@ function CommentThreadsPanel({
   const initial = visibleThreads.find(({ thread }) =>
     initialThreadRef ? thread.alias === initialThreadRef : thread.id === contextThreadId,
   );
+  useLayoutEffect(() => {
+    if (!initialThreadRef) return;
+    setReplyThreads(previous => local in previous ? withoutKey(previous, local) : previous);
+    setComposingNew(current => current === local ? null : current);
+  }, [local, initialThreadRef, threadOpenRequest]);
   const selectedId = replyThreads[local] ?? initial?.thread.id;
   // While paging to a requested thread, keep the composer off other threads.
   const replyThread = selectedId || requestedThread
@@ -878,6 +886,7 @@ function CommentThreadsPanel({
         <CommentThreadCard
           preview={compact}
           initiallyExpanded={entry === initial}
+          openRequest={entry === initial ? threadOpenRequest : undefined}
           previewActions={compact && canWrite ? <>{threadAction}{index === 0 && newThreadAction}</> : undefined}
           thread={thread}
           entries={entry.entries}

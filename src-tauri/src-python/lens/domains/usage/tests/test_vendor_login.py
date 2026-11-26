@@ -110,6 +110,7 @@ def test_google_discovery_uses_vendor_project_and_keeps_registration_secret_off_
 
 def test_missing_registration_does_not_open_browser(monkeypatch):
     monkeypatch.delenv("LENS_AGY_OAUTH_CLIENT_ID")
+    monkeypatch.setitem(oauth._DEFAULT_CLIENT, "agy", ("", ""))
     monkeypatch.setattr(oauth.webbrowser, "open", lambda *_: pytest.fail("Unexpected browser launch"))
     with pytest.raises(ValueError, match="registration"):
         oauth.start_login("agy", 1)

@@ -1,0 +1,311 @@
+"""End-to-end sign-in tests for Claude and Antigravity with built-in CLIProxyAPI defaults."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import logging
+import os
+import socket
+import stat
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import pytest
+
+from lens.domains.usage import credential_store as vault, oauth, vendor_quota
+
+CLAUDE_DEFAULT_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+CLAUDE_REFRESH_SCOPE = "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
+CLAUDE_AUTHORIZE_SCOPE = "org:create_api_key " + CLAUDE_REFRESH_SCOPE
+
+AGY_DEFAULT_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
+AGY_EXPECTED_SCOPES = {
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "https://www.googleapis.com/auth/aicode",
+    "https://www.googleapis.com/auth/cclog",
+    "https://www.googleapis.com/auth/experimentsandconfigs",
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    for name in ("CLAUDE", "CODEX", "AGY"):
+        monkeypatch.delenv(f"LENS_{name}_OAUTH_CLIENT_ID", raising=False)
+        monkeypatch.delenv(f"LENS_{name}_OAUTH_CLIENT_SECRET", raising=False)
+    monkeypatch.setattr(oauth, "_bind_port", lambda _provider: 0)
+    if hasattr(oauth, "_ONBOARD_POLL_DELAY"):
+        monkeypatch.setattr(oauth, "_ONBOARD_POLL_DELAY", 0)
+
+
+def _send_callback(params, *, code="synthetic-code", state=None, error=None):
+    redirect = urlsplit(params["redirect_uri"][0])
+    client = http.client.HTTPConnection("127.0.0.1", redirect.port, timeout=2)
+    peer = None
+    if os.environ.get("LENS_PYTEST_NETWORK_MODE") != "loopback":
+        client.sock, peer = socket.socketpair()
+    query = {"state": params["state"][0] if state is None else state}
+    if error is not None:
+        query["error"] = error
+    elif code is not None:
+        query["code"] = code
+    try:
+        client.request("GET", redirect.path + "?" + urlencode(query), headers={"Host": redirect.netloc})
+        if peer:
+            server = next(f.server for f in oauth._flows.values() if f.state == params["state"][0])
+            with peer:
+                oauth._Handler(peer, ("127.0.0.1", 1), server)
+        response = client.getresponse()
+        body = response.read()
+        if code:
+            assert code.encode() not in body
+        return response.status
+    finally:
+        client.close()
+
+
+def test_claude_signin_zero_env_vars_code_fragment_refresh_and_quota(monkeypatch, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    opened = []
+    token_calls = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        token_calls.append((url, list(fields.keys()), dict(fields), json_body, token))
+        if fields.get("grant_type") == "authorization_code":
+            return {"access_token": "claude-access-1", "refresh_token": "claude-refresh-1", "expires_in": 3600}
+        assert fields.get("grant_type") == "refresh_token"
+        return {"access_token": "claude-access-2", "refresh_token": "claude-refresh-2", "expires_in": 3600}
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login("claude", 2)
+    assert started["status"] == "pending" and len(opened) == 1
+    auth_url = urlsplit(opened[0])
+    params = parse_qs(auth_url.query)
+
+    assert auth_url.scheme == "https" and auth_url.hostname == "claude.ai" and auth_url.path == "/oauth/authorize"
+    assert params["client_id"] == [CLAUDE_DEFAULT_CLIENT_ID]
+    assert params["code"] == ["true"]
+    assert params["response_type"] == ["code"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert params["scope"] == [CLAUDE_AUTHORIZE_SCOPE]
+    assert urlsplit(params["redirect_uri"][0]).path == "/callback"
+
+    # Deliver callback with code#state fragment (matching CLIProxyAPI parseCodeAndState)
+    assert _send_callback(params, code="raw-auth-code#fragment-state-xyz") == 200
+    assert oauth.finish_login("claude", 2, started["login_id"]) == {"status": "connected"}
+
+    assert len(token_calls) == 1
+    url, keys, fields, json_body, token = token_calls[0]
+    assert url == "https://platform.claude.com/v1/oauth/token"
+    assert json_body is True and token is None
+    assert keys == ["grant_type", "code", "redirect_uri", "client_id", "code_verifier", "state"]
+    assert fields["grant_type"] == "authorization_code"
+    assert fields["code"] == "raw-auth-code"
+    assert fields["state"] == "fragment-state-xyz"
+    assert fields["client_id"] == CLAUDE_DEFAULT_CLIENT_ID
+    assert "client_secret" not in fields
+    expected_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(fields["code_verifier"].encode()).digest()
+    ).decode().rstrip("=")
+    assert params["code_challenge"] == [expected_challenge]
+
+    # Verify private SQLite persistence and owner-only permissions
+    cred = vault.load_credential("claude", 2)
+    assert cred is not None and cred.access_token == "claude-access-1" and cred.refresh_token == "claude-refresh-1"
+    assert cred.project_id is None
+    assert "claude-access-1" not in repr(cred) and "claude-refresh-1" not in repr(cred)
+    assert stat.S_IMODE(vault._path().parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(vault._path().stat().st_mode) == 0o600
+
+    # Force expiry and verify token refresh rotation includes Claude refresh scope (no org:create_api_key)
+    with vault.transaction() as db:
+        db.execute("UPDATE credentials SET expires_at=1 WHERE provider='claude' AND slot=2")
+    refreshed = oauth.fresh_credential("claude", 2)
+    assert refreshed.access_token == "claude-access-2" and refreshed.refresh_token == "claude-refresh-2"
+    assert len(token_calls) == 2
+    r_url, _r_keys, r_fields, r_json, _r_tok = token_calls[1]
+    assert r_url == "https://platform.claude.com/v1/oauth/token" and r_json is True
+    assert r_fields == {
+        "client_id": CLAUDE_DEFAULT_CLIENT_ID,
+        "grant_type": "refresh_token",
+        "refresh_token": "claude-refresh-1",
+        "scope": CLAUDE_REFRESH_SCOPE,
+    }
+
+    # Feed refreshed credential into vendor_quota.read_quota
+    def fake_quota_wire(method, q_url, headers, payload=None):
+        assert method == "GET" and q_url == vendor_quota._CLAUDE
+        assert headers["Authorization"] == "Bearer claude-access-2"
+        assert headers["anthropic-beta"] == "oauth-2025-04-20"
+        return 200, None, {"seven_day": {"utilization": 25.0, "resets_at": "2026-12-01T00:00:00Z"}}
+
+    monkeypatch.setattr(vendor_quota, "_wire", fake_quota_wire)
+    reading = vendor_quota.read_quota("claude", refreshed)
+    assert reading.auth_state == "ok"
+    assert len(reading.windows) == 1 and reading.windows[0].percent_left == 75.0
+
+    # Verify zero secret/token leakage to stdout/stderr/logs
+    captured = capsys.readouterr()
+    for secret in ("claude-access-1", "claude-access-2", "claude-refresh-1", "claude-refresh-2"):
+        assert secret not in captured.out and secret not in captured.err and secret not in caplog.text
+
+
+def test_agy_signin_zero_env_vars_load_code_assist_refresh_and_quota(monkeypatch, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    opened = []
+    calls = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        calls.append((url, dict(fields), json_body, token))
+        if url == "https://oauth2.googleapis.com/token":
+            if fields.get("grant_type") == "authorization_code":
+                return {"access_token": "agy-access-1", "refresh_token": "agy-refresh-1", "expires_in": 3600}
+            return {"access_token": "agy-access-2", "expires_in": 3600}
+        assert url == "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+        assert json_body is True and token == "agy-access-1"
+        return {"cloudaicompanionProject": {"id": "agy-proj-42"}}
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login("agy", 1)
+    assert started["status"] == "pending" and len(opened) == 1
+    auth_url = urlsplit(opened[0])
+    params = parse_qs(auth_url.query)
+
+    assert auth_url.scheme == "https" and auth_url.hostname == "accounts.google.com"
+    assert params["client_id"] == [AGY_DEFAULT_CLIENT_ID]
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["consent"]
+    assert params["response_type"] == ["code"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert set(params["scope"][0].split()) == AGY_EXPECTED_SCOPES
+    assert "client_secret" not in params
+    assert "GOCSPX-" not in opened[0]
+    assert urlsplit(params["redirect_uri"][0]).path == "/oauth-callback"
+
+    assert _send_callback(params, code="agy-code-1") == 200
+    assert oauth.finish_login("agy", 1, started["login_id"]) == {"status": "connected"}
+
+    assert len(calls) == 2
+    t_url, t_fields, t_json, t_tok = calls[0]
+    assert t_url == "https://oauth2.googleapis.com/token" and t_json is False and t_tok is None
+    assert t_fields["client_id"] == AGY_DEFAULT_CLIENT_ID
+    assert t_fields["client_secret"].startswith("GOCSPX-")
+    assert t_fields["grant_type"] == "authorization_code"
+    assert t_fields["code"] == "agy-code-1"
+
+    cred = vault.load_credential("agy", 1)
+    assert cred is not None and cred.access_token == "agy-access-1" and cred.refresh_token == "agy-refresh-1"
+    assert cred.project_id == "agy-proj-42"
+    assert stat.S_IMODE(vault._path().parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(vault._path().stat().st_mode) == 0o600
+
+    # Force expiry and verify Google refresh keeps prior refresh_token when omitted in response
+    with vault.transaction() as db:
+        db.execute("UPDATE credentials SET expires_at=1 WHERE provider='agy' AND slot=1")
+    refreshed = oauth.fresh_credential("agy", 1)
+    assert refreshed.access_token == "agy-access-2" and refreshed.refresh_token == "agy-refresh-1"
+    assert refreshed.project_id == "agy-proj-42"
+    assert len(calls) == 3
+    r_url, r_fields, r_json, _ = calls[2]
+    assert r_url == "https://oauth2.googleapis.com/token" and r_json is False
+    assert r_fields["client_id"] == AGY_DEFAULT_CLIENT_ID
+    assert r_fields["client_secret"].startswith("GOCSPX-")
+    assert r_fields["refresh_token"] == "agy-refresh-1"
+
+    # Feed refreshed credential into vendor_quota.read_quota
+    def fake_quota_wire(method, q_url, headers, payload=None):
+        assert method == "POST" and q_url == vendor_quota._AGY
+        assert headers["Authorization"] == "Bearer agy-access-2"
+        assert payload == {"project": "agy-proj-42"}
+        return 200, None, {
+            "groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [{"remainingFraction": 0.8, "window": "5h", "resetTime": "2026-12-01T00:00:00Z"}],
+            }]
+        }
+
+    monkeypatch.setattr(vendor_quota, "_wire", fake_quota_wire)
+    reading = vendor_quota.read_quota("agy", refreshed)
+    assert reading.auth_state == "ok"
+    assert len(reading.windows) == 1 and reading.windows[0].percent_left == 80.0
+
+    captured = capsys.readouterr()
+    for secret in ("agy-access-1", "agy-access-2", "agy-refresh-1", t_fields["client_secret"]):
+        assert secret not in captured.out and secret not in captured.err and secret not in caplog.text
+
+
+def test_agy_signin_falls_back_to_onboard_user_when_load_code_assist_omits_project(monkeypatch):
+    opened = []
+    calls = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        calls.append((url, dict(fields), json_body, token))
+        if url.endswith("/token"):
+            return {"access_token": "agy-onboard-access", "refresh_token": "agy-onboard-refresh", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            return {"allowedTiers": [{"id": "g1-pro-tier", "isDefault": True}]}
+        if url.endswith(":onboardUser"):
+            assert fields["tier_id"] == "g1-pro-tier"
+            assert fields["metadata"]["ide_type"] == "ANTIGRAVITY"
+            onboard_count = sum(1 for u, *_ in calls if u.endswith(":onboardUser"))
+            if onboard_count == 1:
+                return {"done": False}
+            return {"done": True, "response": {"cloudaicompanionProject": {"id": "onboarded-proj-9"}}}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login("agy", 1)
+    params = parse_qs(urlsplit(opened[0]).query)
+    assert _send_callback(params, code="onboard-code") == 200
+    assert oauth.finish_login("agy", 1, started["login_id"]) == {"status": "connected"}
+    assert vault.load_credential("agy", 1).project_id == "onboarded-proj-9"
+    assert [urlsplit(u).path for u, *_ in calls] == [
+        "/token", "/v1internal:loadCodeAssist", "/v1internal:onboardUser", "/v1internal:onboardUser",
+    ]
+
+
+def test_env_override_does_not_leak_default_agy_secret(monkeypatch):
+    monkeypatch.setenv("LENS_AGY_OAUTH_CLIENT_ID", "custom-agy-client")
+    client, secret = oauth._registration("agy")
+    assert client == "custom-agy-client" and secret == ""
+
+
+@pytest.mark.parametrize("provider", ["claude", "agy"])
+def test_negative_paths_bad_state_denied_exchange_failure_and_cancel(monkeypatch, provider):
+    opened = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    # 1. Bad state is rejected with 400 and does not finish login; denied callback fails cleanly.
+    started = oauth.start_login(provider, 1)
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, state="wrong-state") == 400
+    assert oauth.finish_login(provider, 1, started["login_id"]) == {"status": "pending"}
+    assert _send_callback(params, error="access_denied") == 200
+    denied = oauth.finish_login(provider, 1, started["login_id"])
+    assert denied["status"] == "failed" and "declined" in denied["error"].lower()
+    assert vault.load_credential(provider, 1) is None
+
+    # 2. Token exchange failure returns safe error without persisting credentials.
+    monkeypatch.setattr(oauth, "_request", lambda *_a, **_kw: (_ for _ in ()).throw(
+        oauth.AuthorizationRejected("Vendor authorization was refused.")
+    ))
+    started2 = oauth.start_login(provider, 1)
+    params2 = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params2, code="secret-auth-code") == 200
+    failed = oauth.finish_login(provider, 1, started2["login_id"])
+    assert failed["status"] == "failed" and "secret-auth-code" not in failed["error"]
+    assert vault.load_credential(provider, 1) is None
+
+    # 3. Cancel retires flow cleanly and subsequent finish reports expired.
+    started3 = oauth.start_login(provider, 1)
+    assert oauth.cancel_login(provider, 1, started3["login_id"]) == {"status": "cancelled"}
+    assert oauth.finish_login(provider, 1, started3["login_id"]) == {"status": "expired"}

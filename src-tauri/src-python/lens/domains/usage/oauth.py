@@ -24,16 +24,39 @@ import webbrowser
 
 from . import credential_store as vault
 
-# Dedicated desktop registrations are provided at runtime. The native Codex
-# CLI owns its browser consent, listeners, and OAuth client registration.
+# Public installed-app registrations matching CLIProxyAPI rev 38fe929. Env vars
+# override these defaults for custom deployments and synthetic test servers.
+# The native Codex CLI owns its browser consent, listeners, and client ID.
 _AUTHORIZE = {"claude": "https://claude.ai/oauth/authorize", "agy": "https://accounts.google.com/o/oauth2/v2/auth"}
 _TOKEN = {"claude": "https://platform.claude.com/v1/oauth/token", "agy": "https://oauth2.googleapis.com/token"}
 _PROJECT = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
-_SCOPE = {"claude": "user:profile", "agy": "https://www.googleapis.com/auth/cloud-platform"}
+_ONBOARD = "https://daily-cloudcode-pa.googleapis.com/v1internal:onboardUser"
+_DEFAULT_CLIENT = {
+    "claude": ("9d1c250a-e61b-44d9-88ed-5944d1962f5e", ""),
+    "agy": (
+        "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
+        "",
+    ),
+}
+_CLAUDE_REFRESH_SCOPE = "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
+_SCOPE = {
+    "claude": "org:create_api_key " + _CLAUDE_REFRESH_SCOPE,
+    "agy": " ".join((
+        "https://www.googleapis.com/auth/cloud-platform",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/userinfo.profile",
+        "https://www.googleapis.com/auth/aicode",
+        "https://www.googleapis.com/auth/cclog",
+        "https://www.googleapis.com/auth/experimentsandconfigs",
+    )),
+}
+_REFRESH_SCOPE = {"claude": _CLAUDE_REFRESH_SCOPE}
 _PATH = {"claude": "/callback", "agy": "/oauth-callback"}
 _LIMIT = 256 * 1024
 _SECRET_LIMIT = 64 * 1024
 _TTL = 300
+_ONBOARD_POLL_DELAY = 2.0
+_ONBOARD_MAX_ATTEMPTS = 5
 _lock = threading.RLock()
 _flows = {}
 
@@ -55,15 +78,18 @@ def _bind_port(provider):
 
 
 def _registration(provider):
+    default_client, default_secret = _DEFAULT_CLIENT.get(provider, ("", ""))
     client = os.environ.get(f"LENS_{provider.upper()}_OAUTH_CLIENT_ID", "").strip()
-    if not client:
-        raise MissingRegistration("A vendor-authorized Lens OAuth client registration is required.")
     secret = os.environ.get(f"LENS_{provider.upper()}_OAUTH_CLIENT_SECRET", "").strip()
-    return client, secret
+    if client:
+        return client, secret
+    if default_client:
+        return default_client, secret or default_secret
+    raise MissingRegistration("A vendor-authorized Lens OAuth client registration is required.")
 
 
 def _request(url, fields, *, json_body=False, token=None):
-    if url not in {*_TOKEN.values(), _PROJECT} or (token is not None) != (url == _PROJECT):
+    if url not in {*_TOKEN.values(), _PROJECT, _ONBOARD} or (token is not None) != (url in (_PROJECT, _ONBOARD)):
         raise LoginError("Invalid OAuth destination.")
     target = urlsplit(url)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -103,21 +129,64 @@ def _secret(value):
 
 def _tokens(answer, prior_refresh=None):
     access = _secret(answer.get("access_token"))
-    refresh = _secret(answer.get("refresh_token", prior_refresh))
+    refresh = _secret(answer.get("refresh_token") or prior_refresh)
     lifetime = answer.get("expires_in")
     if type(lifetime) is not int or not 0 < lifetime <= 366 * 86400:
         raise LoginError("The vendor returned an invalid token expiry.")
     return access, refresh, int(time.time()) + lifetime
 
 
-def _project(access):
-    reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
+def _extract_project(reply):
+    if not isinstance(reply, dict):
+        return None
     for field in ("cloudaicompanionProject", "projectId", "project"):
         project = reply.get(field)
         if isinstance(project, dict):
             project = project.get("id")
-        if isinstance(project, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", project):
-            return project
+        if isinstance(project, str):
+            trimmed = project.strip()
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", trimmed):
+                return trimmed
+    return None
+
+
+def _default_tier(reply):
+    tiers = reply.get("allowedTiers") if isinstance(reply, dict) else None
+    if isinstance(tiers, list):
+        for tier in tiers:
+            if isinstance(tier, dict) and tier.get("isDefault") is True:
+                tier_id = tier.get("id")
+                if isinstance(tier_id, str) and tier_id.strip():
+                    return tier_id.strip()
+    current = reply.get("currentTier") if isinstance(reply, dict) else None
+    if isinstance(current, dict):
+        tier_id = current.get("id")
+        if isinstance(tier_id, str) and tier_id.strip():
+            return tier_id.strip()
+    return "free-tier"
+
+
+def _onboard_project(access, tier_id):
+    body = {"tier_id": tier_id, "metadata": {"ide_type": "ANTIGRAVITY", "ide_name": "antigravity"}}
+    for attempt in range(1, _ONBOARD_MAX_ATTEMPTS + 1):
+        reply = _request(_ONBOARD, body, json_body=True, token=access)
+        if reply.get("done") is True:
+            if reply.get("error"):
+                raise LoginError("Google could not complete Antigravity onboarding.")
+            return _extract_project(reply.get("response"))
+        if attempt < _ONBOARD_MAX_ATTEMPTS and _ONBOARD_POLL_DELAY > 0:
+            time.sleep(_ONBOARD_POLL_DELAY)
+    return None
+
+
+def _project(access):
+    reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
+    project = _extract_project(reply)
+    if project is not None:
+        return project
+    project = _onboard_project(access, _default_tier(reply))
+    if project is not None:
+        return project
     raise LoginError("Google did not return an authorized Antigravity project.")
 
 
@@ -332,12 +401,17 @@ def finish_login(provider, slot, login_id):
             vault.replace_oauth(provider, slot, access, refresh, expires, None, attempt=flow.attempt, native=document)
         else:
             client, secret = _registration(provider)
-            fields = {"grant_type":"authorization_code", "client_id":client, "code":flow.code,
-                      "redirect_uri":flow.redirect, "code_verifier":flow.verifier}
-            if secret:
-                fields["client_secret"] = secret
             if provider == "claude":
-                fields["state"] = flow.state
+                code, _, fragment_state = flow.code.partition("#")
+                if not code:
+                    raise LoginError("Vendor sign-in returned an empty authorization code.")
+                fields = {"grant_type": "authorization_code", "code": code, "redirect_uri": flow.redirect,
+                          "client_id": client, "code_verifier": flow.verifier, "state": fragment_state or flow.state}
+            else:
+                fields = {"grant_type": "authorization_code", "client_id": client, "code": flow.code,
+                          "redirect_uri": flow.redirect, "code_verifier": flow.verifier}
+                if secret:
+                    fields["client_secret"] = secret
             access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"))
             project = _project(access) if provider == "agy" else None
             vault.replace_oauth(provider, slot, access, refresh, expires, project, attempt=flow.attempt)
@@ -415,7 +489,11 @@ def fresh_credential(provider, slot):
                 raise LoginError("Codex could not refresh this account.") from None
         else:
             client, secret = _registration(provider)
-            fields = {"grant_type":"refresh_token", "client_id":client, "refresh_token":old.refresh_token}
+            if provider == "claude":
+                fields = {"client_id": client, "grant_type": "refresh_token", "refresh_token": old.refresh_token,
+                          "scope": _REFRESH_SCOPE["claude"]}
+            else:
+                fields = {"grant_type": "refresh_token", "client_id": client, "refresh_token": old.refresh_token}
             if secret:
                 fields["client_secret"] = secret
             access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"),

@@ -304,7 +304,7 @@ describe("the right-click menu, the same for every kind", () => {
     render(<View text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     act(() => chip("ticket").focus());
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await screen.findByRole("dialog", {}, { timeout: 2000 });
     fireEvent.click(await screen.findByRole("button", { name: "Go to board" }));
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ params: expect.objectContaining({ tab: "action-board" }) })]);

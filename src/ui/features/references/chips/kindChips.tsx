@@ -27,7 +27,7 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import { useReferenceData } from "./referenceData";
-import { aliasKey, aliasLoader, fileKey, fileLoader, type AliasTarget, type FileFacts } from "./referenceLoaders";
+import { useAliasData, fileKey, fileLoader, type FileFacts } from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
@@ -100,7 +100,7 @@ export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLab
 
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   const task = state?.status === "ready" && state.data.kind === "task" ? state.data.task : null;
   const stage = task ? ticketStage(task) : null;
   const chipState: ChipState | null =
@@ -149,7 +149,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
 
 export function DecisionChip({ alias, written = alias, referenceKind = "decision" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   const chipState: ChipState | null =
     state?.status === "missing" ? "missing"

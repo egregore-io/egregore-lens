@@ -166,18 +166,39 @@ def _default_tier(reply):
     return "free-tier"
 
 
-def _check_active(key, flow):
+@contextlib.contextmanager
+def _reserve_request(key, flow):
+    # Serialize request admission with retirement/expiry under _lock so every
+    # vendor call is either prevented before start or truthfully reported as
+    # in_flight on cancellation.
     with _lock:
-        live = not flow.closed and _flows.get(key) is flow and time.monotonic() < flow.deadline
-    if not live or not vault.attempt_active(flow.provider, flow.slot, flow.attempt):
-        raise LoginError("Sign-in has been superseded.")
+        if (flow.closed or _flows.get(key) is not flow
+                or time.monotonic() >= flow.deadline
+                or not vault.attempt_active(flow.provider, flow.slot, flow.attempt)):
+            raise LoginError("Sign-in has been superseded.")
+        flow.inflight += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            flow.inflight -= 1
+
+
+def _publish_oauth(key, flow, access, refresh, expires, project, *, native=None):
+    with _lock:
+        if flow.closed or _flows.get(key) is not flow or time.monotonic() >= flow.deadline:
+            raise LoginError("Sign-in has expired.")
+        vault.replace_oauth(
+            flow.provider, flow.slot, access, refresh, expires, project,
+            attempt=flow.attempt, native=native,
+        )
 
 
 def _onboard_project(access, tier_id, *, key, flow):
     body = {"tier_id": tier_id, "metadata": {"ide_type": "ANTIGRAVITY", "ide_name": "antigravity"}}
     for attempt in range(1, _ONBOARD_MAX_ATTEMPTS + 1):
-        _check_active(key, flow)
-        reply = _request(_ONBOARD, body, json_body=True, token=access)
+        with _reserve_request(key, flow):
+            reply = _request(_ONBOARD, body, json_body=True, token=access)
         if reply.get("done") is True:
             if reply.get("error"):
                 raise LoginError("Google could not complete Antigravity onboarding.")
@@ -193,8 +214,8 @@ def _onboard_project(access, tier_id, *, key, flow):
 
 
 def _project(access, *, key, flow):
-    _check_active(key, flow)
-    reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
+    with _reserve_request(key, flow):
+        reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
     project = _extract_project(reply)
     if project is not None:
         return project
@@ -311,6 +332,7 @@ class _Flow:
         self.id = secrets.token_urlsafe(24)
         self.state, self.verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
         self.code, self.denied, self.closed, self.finishing = "", False, False, False
+        self.inflight = 0
         self.retired = threading.Event()
         self.deadline = time.monotonic() + _TTL
         self.server = self.folder = self.child = self.timer = None
@@ -414,7 +436,7 @@ def finish_login(provider, slot, login_id):
             raise LoginError("Vendor sign-in was declined.")
         if provider == "codex":
             access, refresh, expires, document = _codex_document(Path(flow.folder.name))
-            vault.replace_oauth(provider, slot, access, refresh, expires, None, attempt=flow.attempt, native=document)
+            _publish_oauth(key, flow, access, refresh, expires, None, native=document)
         else:
             client, secret = _registration(provider)
             if provider == "claude":
@@ -428,10 +450,11 @@ def finish_login(provider, slot, login_id):
                           "redirect_uri": flow.redirect, "code_verifier": flow.verifier}
                 if secret:
                     fields["client_secret"] = secret
-            _check_active(key, flow)
-            access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"))
+            with _reserve_request(key, flow):
+                token_reply = _request(_TOKEN[provider], fields, json_body=provider == "claude")
+            access, refresh, expires = _tokens(token_reply)
             project = _project(access, key=key, flow=flow) if provider == "agy" else None
-            vault.replace_oauth(provider, slot, access, refresh, expires, project, attempt=flow.attempt)
+            _publish_oauth(key, flow, access, refresh, expires, project)
         return {"status": "connected"}
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
         return {"status":"failed", "error":str(exc) if isinstance(exc, LoginError) else "Could not complete vendor sign-in."}
@@ -441,11 +464,13 @@ def finish_login(provider, slot, login_id):
 
 
 def cancel_login(provider, slot, login_id):
+    in_flight = False
     with _lock:
         key, flow = _flow(provider, slot, login_id)
         if flow:
+            in_flight = flow.inflight > 0
             _retire(key, flow)
-    return {"status":"cancelled"}
+    return {"status": "cancelled", "in_flight": in_flight}
 
 
 async def _refresh_codex_account(folder):

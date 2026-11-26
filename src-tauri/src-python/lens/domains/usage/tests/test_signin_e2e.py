@@ -308,7 +308,7 @@ def test_negative_paths_bad_state_denied_exchange_failure_and_cancel(monkeypatch
 
     # 3. Cancel retires flow cleanly and subsequent finish reports expired.
     started3 = oauth.start_login(provider, 1)
-    assert oauth.cancel_login(provider, 1, started3["login_id"]) == {"status": "cancelled"}
+    assert oauth.cancel_login(provider, 1, started3["login_id"]) == {"status": "cancelled", "in_flight": False}
     assert oauth.finish_login(provider, 1, started3["login_id"]) == {"status": "expired"}
 
 
@@ -348,8 +348,9 @@ def test_agy_cancel_during_load_code_assist_fences_onboard_and_allows_fresh_logi
     worker.start()
     assert lookup_entered.wait(timeout=5)
 
-    # Cancel while loadCodeAssist is in flight, then allow loadCodeAssist to return without a project.
-    assert oauth.cancel_login("agy", 1, old["login_id"]) == {"status": "cancelled"}
+    # Cancel while loadCodeAssist is in flight: truthfully reports in_flight=True for the
+    # already-admitted lookup, then fences any subsequent onboardUser request.
+    assert oauth.cancel_login("agy", 1, old["login_id"]) == {"status": "cancelled", "in_flight": True}
     release_lookup.set()
     worker.join(timeout=5)
     assert not worker.is_alive()
@@ -450,4 +451,86 @@ def test_agy_expiry_during_onboard_retry_wait_fences_next_poll(monkeypatch):
     assert result["status"] == "failed"
     assert calls == ["/token", "/v1internal:loadCodeAssist", "/v1internal:onboardUser"]
     assert vault.load_credential("agy", 1) is None
+
+
+def test_agy_cancel_during_retry_wait_reports_no_in_flight_and_blocks_next_poll(monkeypatch):
+    opened = []
+    calls = []
+    first_onboard_done = threading.Event()
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(oauth, "_ONBOARD_POLL_DELAY", 0.5)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        calls.append(urlsplit(url).path)
+        if url.endswith("/token"):
+            return {"access_token": "access-wait", "refresh_token": "refresh-wait", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            return {"allowedTiers": [{"id": "free-tier", "isDefault": True}]}
+        if url.endswith(":onboardUser"):
+            first_onboard_done.set()
+            return {"done": False}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login("agy", 1)
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, code="wait-code") == 200
+
+    result = {}
+    worker = threading.Thread(
+        target=lambda: result.update(oauth.finish_login("agy", 1, started["login_id"])),
+        daemon=True,
+    )
+    worker.start()
+    assert first_onboard_done.wait(timeout=5)
+    time.sleep(0.05)
+
+    # Cancel while sleeping between retries (no request reserved): in_flight is False and no next poll starts.
+    assert oauth.cancel_login("agy", 1, started["login_id"]) == {"status": "cancelled", "in_flight": False}
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert result["status"] == "failed"
+    assert calls == ["/token", "/v1internal:loadCodeAssist", "/v1internal:onboardUser"]
+    assert vault.load_credential("agy", 1) is None
+
+
+@pytest.mark.parametrize("provider", ["claude", "agy"])
+def test_late_final_reply_after_deadline_with_delayed_timer_preserves_prior_slot(monkeypatch, provider):
+    prior_project = "prior-proj" if provider == "agy" else None
+    prior_gen = vault.replace_oauth(provider, 1, "prior-access", "prior-refresh", int(time.time()) + 3600, prior_project)
+    opened = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        if url.endswith("/token"):
+            if provider == "claude":
+                # Simulate deadline passing while final vendor reply is in flight and timer has not run.
+                for flow in oauth._flows.values():
+                    flow.deadline = time.monotonic() - 1
+            return {"access_token": "late-access", "refresh_token": "late-refresh", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            for flow in oauth._flows.values():
+                flow.deadline = time.monotonic() - 1
+            return {"cloudaicompanionProject": {"id": "late-proj"}}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login(provider, 1)
+    # Prevent timer cleanup from running so expiry enforcement at publication is tested directly.
+    for flow in oauth._flows.values():
+        if flow.timer:
+            flow.timer.cancel()
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, code="late-code") == 200
+
+    result = oauth.finish_login(provider, 1, started["login_id"])
+    assert result["status"] == "failed"
+    preserved = vault.load_credential(provider, 1)
+    assert preserved is not None
+    assert preserved.generation == prior_gen
+    assert preserved.access_token == "prior-access"
+    assert preserved.project_id == prior_project
+
 

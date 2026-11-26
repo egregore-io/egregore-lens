@@ -6,7 +6,9 @@
  */
 import type { LayoutPort } from "@/ports";
 import {
+  cardinalOccupant,
   isTileLeaf,
+  singletonReturnConflict,
   surfaceIdsInTree,
   surfaceOpenInputFromInstance,
   type RegionId,
@@ -24,7 +26,6 @@ type FramePort = Pick<
   | "maximizeSurface"
   | "restoreMaximizedSurface"
   | "floatSurface"
-  | "closeFloatingSurface"
   | "dockFloatingSurface"
 >;
 
@@ -77,6 +78,10 @@ export function surfaceFramePolicyFor({
   const isExpanded = expanded ?? port.state.maximized?.surfaceId === surface.id;
   const overlay = port.state.floating.find((candidate) => candidate.ref.surfaceId === surface.id);
 
+  const returnConflict = overlay && singletonReturnConflict(port.state, regionId, surface);
+  const closesExtraPane = returnConflict && !returnConflict.spare
+    && (overlay?.displacedOnReturn || returnConflict.occupant.closePolicy === "locked");
+
   const handlers: SurfaceFrameHandlers = {
     expand: () => {
       if (isExpanded) port.restoreMaximizedSurface();
@@ -112,7 +117,11 @@ export function surfaceFramePolicyFor({
   return {
     placement,
     title: decl?.identity?.title ?? surface.title,
-    locked,
+    locked: locked && !overlay,
+    closeLabel: closesExtraPane ? "Close extra pane" : undefined,
+    singleton: surface.cardinality === 1,
+    moveToMainReason: regionId === "main" ? "already in main"
+      : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined,
     exclusive: surface.regionClaim === "exclusive",
     detachable: surface.detachable ?? false,
     inspector,

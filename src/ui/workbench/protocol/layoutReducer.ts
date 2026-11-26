@@ -41,6 +41,7 @@ import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 import {
   assertRegionHasCapacity,
   cardinalOccupant,
+  singletonReturnConflict,
 } from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
@@ -1496,7 +1497,6 @@ export function moveSurface(
 
   // Detach from source.
   const source = cloneRegion(state.regions[sourceRegionId]);
-  const sourcePrev = source.tree;
   const sourceTree = source.tree ? closeLeaf(source.tree, surfaceId) : null;
 
   let next: WorkbenchLayoutState;
@@ -1505,7 +1505,7 @@ export function moveSurface(
       ...source,
       mode: "closed",
       tree: null,
-      previousTree: sourcePrev,
+      previousTree: null,
       activeSurfaceId: null,
     });
   } else {
@@ -1521,7 +1521,7 @@ export function moveSurface(
   next = { ...next, surfaces: { ...next.surfaces, [surfaceId]: movedSurface } };
 
   let target = cloneRegion(next.regions[targetRegion]);
-  if (target.mode !== "open" && targetRegion !== "main") {
+  if (target.mode !== "open" && targetRegion !== "main" && (target.tree || target.previousTree)) {
     next = restoreRegion(next, targetRegion as OptionalRegionId, ids);
     target = cloneRegion(next.regions[targetRegion]);
   }
@@ -1633,7 +1633,6 @@ export function floatSurface(
   if (!regionId) return state;
 
   const region = cloneRegion(state.regions[regionId]);
-  const prevTree = region.tree;
   const nextTree = region.tree ? closeLeaf(region.tree, surfaceId) : null;
   let next: WorkbenchLayoutState;
   if (nextTree === null && isOptionalRegion(regionId)) {
@@ -1641,7 +1640,7 @@ export function floatSurface(
       ...region,
       mode: "closed",
       tree: null,
-      previousTree: prevTree,
+      previousTree: null,
       activeSurfaceId: null,
     });
   } else {
@@ -1713,9 +1712,8 @@ export function dockFloatingSurface(
   if (!overlay) return state;
   const surfaceId = overlay.ref.surfaceId;
   const surface = state.surfaces[surfaceId];
-  if (surface) {
-    assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
-  }
+  const returning = surface?.regionAffinity === targetRegion;
+  if (surface && !returning) assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
   let next: WorkbenchLayoutState = {
     ...state,
     floating: state.floating.filter((o) => o.id !== overlayId),
@@ -1724,16 +1722,34 @@ export function dockFloatingSurface(
   if (!nextSurface) return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
 
   let target = cloneRegion(next.regions[targetRegion]);
-  if (target.mode !== "open" && targetRegion !== "main") {
-    next = restoreRegion(next, targetRegion as OptionalRegionId, ids);
+  if (target.mode !== "open" && targetRegion !== "main" && (target.tree || target.previousTree)) {
+    next = restoreRegion(next, targetRegion, ids);
     target = cloneRegion(next.regions[targetRegion]);
   }
-  // The target region's restored tree may still reference this surface: when a
-  // sole-occupant surface is floated, the region collapses and stashes its
-  // previousTree with the surface still in it (captured before closeLeaf), and
-  // restoreRegion above resurrects that tree. Scrub the surface out first so
-  // docking it back into its origin region lands it in exactly one leaf, not
-  // two (which would render as a doubled pane).
+  const conflict = singletonReturnConflict(next, targetRegion, nextSurface);
+  if (conflict) {
+    const { occupant, spare } = conflict;
+    if (overlay.displacedOnReturn || occupant.closePolicy === "locked") {
+      // A displaced pane can still return if a slot was freed. If all three
+      // slots remain occupied its explicit "Close extra pane" dismisses it.
+      return spare
+        ? dockFloatingSurface(state, overlayId, spare, ids)
+        : focusSurface(removeUnreferencedSurfaces(next), occupant.id);
+    }
+    if (spare) {
+      next = moveSurface(next, occupant.id, spare, ids);
+      target = cloneRegion(next.regions[targetRegion]);
+    } else {
+      target.tree = target.tree && closeLeaf(target.tree, occupant.id);
+      target.previousTree = target.previousTree && closeLeaf(target.previousTree, occupant.id);
+      if (!next.floating.some((item) => item.ref.surfaceId === occupant.id)) {
+        next.floating = [...next.floating, {
+          ...overlay, id: ids("overlay"), ref: { type: "surface", surfaceId: occupant.id }, displacedOnReturn: true,
+        }];
+      }
+    }
+  }
+  // Legacy snapshots can still reference the returning pane in a restored tree.
   const baseTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
   let tree: TileNode;
@@ -1862,18 +1878,23 @@ export function restoreRegion(
     return withRegion(state, regionId, { ...region, mode: "open" });
   }
   if (region.previousTree) {
-    return withRegion(state, regionId, {
-      ...region,
-      mode: "open",
-      tree: region.previousTree,
-      previousTree: null,
-      activeSurfaceId: firstSurfaceId(region.previousTree),
+    // Older snapshots could preserve a moved or floating pane in a closed rail.
+    let tree: TileNode | null = region.previousTree;
+    const floating = new Set(state.floating.map((overlay) => overlay.ref.surfaceId));
+    for (const id of surfaceIdsInTree(tree)) {
+      if (tree && (floating.has(id) || state.surfaces[id]?.regionAffinity !== regionId)) tree = closeLeaf(tree, id);
+    }
+    if (tree) return withRegion(state, regionId, {
+      ...region, mode: "open", tree, previousTree: null, activeSurfaceId: firstSurfaceId(tree),
     });
   }
   if (regionId === "left") {
     return withRegion(state, regionId, { ...region, mode: "open" });
   }
   const created = defaultRegionTree(regionId, ids);
+  const reserved = cardinalOccupant(state, regionId, created.surfaces[0]!);
+  const overlay = reserved && state.floating.find((candidate) => candidate.ref.surfaceId === reserved.id);
+  if (overlay) return dockFloatingSurface(state, overlay.id, regionId, ids);
   const surfaces = { ...state.surfaces };
   for (const surface of created.surfaces) surfaces[surface.id] = surface;
   const next = withRegion({ ...state, surfaces }, regionId, {

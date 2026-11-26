@@ -68,8 +68,11 @@ export type SurfaceFramePolicyInput = Readonly<{
   title: string;
   /** closePolicy "locked" (the main lane). */
   locked?: boolean;
+  closeLabel?: string;
   /** Holds an exclusive region claim (the ticket in the rail): no split. */
   exclusive?: boolean;
+  singleton?: boolean;
+  moveToMainReason?: string;
   /** May open in its own OS window. */
   detachable?: boolean;
   /** The session/agent brief: never pops out (Earl 2026-07-05). */
@@ -128,6 +131,8 @@ function describe(
   input: SurfaceFramePolicyInput,
 ): { label: string; icon: LucideIcon; reason?: string } {
   const { placement } = input;
+  const splitReason = input.exclusive ? (placement === "rail" ? "one ticket per rail" : "this surface holds its region")
+    : input.singleton ? "one per region" : undefined;
   switch (id) {
     case "expand":
       return input.expanded
@@ -137,19 +142,19 @@ function describe(
       return {
         label: "Split right",
         icon: Columns2,
-        ...(input.exclusive ? { reason: placement === "rail" ? "one ticket per rail" : "this surface holds its region" } : {}),
+        reason: splitReason,
       };
     case "split-down":
       return {
         label: "Split down",
         icon: Rows2,
-        ...(input.exclusive ? { reason: placement === "rail" ? "one ticket per rail" : "this surface holds its region" } : {}),
+        reason: splitReason,
       };
     case "move-to-main":
       return {
         label: "Move to main",
         icon: ArrowUpToLine,
-        ...(input.locked ? { reason: "locked here" } : {}),
+        reason: input.locked ? "locked here" : input.moveToMainReason,
       };
     case "pop-out":
       return {
@@ -185,7 +190,7 @@ function describe(
       };
     case "close":
       return {
-        label: "Close",
+        label: input.closeLabel ?? "Close",
         icon: X,
         ...(input.locked ? { reason: "main lane stays open" } : {}),
       };

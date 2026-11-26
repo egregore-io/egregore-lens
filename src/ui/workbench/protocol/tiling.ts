@@ -172,6 +172,8 @@ export type FloatingOverlayRef = { type: "surface"; surfaceId: string };
 export type FloatingOverlay = {
   id: string;
   ref: FloatingOverlayRef;
+  /** A legacy singleton displaced from its tile because every region was full. */
+  displacedOnReturn?: true;
   bounds: WindowBounds;
   state: FloatingWindowState;
   zIndex: number;

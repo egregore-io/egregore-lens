@@ -58,7 +58,12 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    surface only closes, and closing (or Esc) puts it back in the region it
    came from: into the right rail as a tab of the rail again, into main or
    bottom beside the active tile. A surface reaches the rail by opening
-   there; dragging is a later step.
+   there; dragging is a later step. Splitting an expanded pane reveals the
+   split. A singleton keeps its slot while popped out; the frame disables
+   splits and moves that would duplicate it. If an older layout already
+   parked a second singleton in the origin, a spare region takes the
+   displaced tile. At full capacity it stays open as an extra popup; its
+   explicit Close dismisses it. A locked occupant keeps its slot.
 4. **Hidden at rest.** The general controls are transparent at rest and
    keep their space (opacity only); shown while the pointer is over the
    pane or the row, while a control in the row has keyboard focus

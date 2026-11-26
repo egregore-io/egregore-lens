@@ -52,8 +52,11 @@ export function cardinalOccupant(
 ): SurfaceInstance | null {
   if (candidate.cardinality !== 1) return null;
   const key = surfaceDefinitionKey(candidate);
+  const floatingFromRegion = state.floating
+    .map((overlay) => overlay.ref.surfaceId)
+    .filter((id) => state.surfaces[id]?.regionAffinity === regionId);
   return (
-    ownedSurfaceIds(state, regionId)
+    [...ownedSurfaceIds(state, regionId), ...floatingFromRegion]
       .filter((id) => id !== excludingSurfaceId)
       .map((id) => state.surfaces[id])
       .find(
@@ -61,6 +64,21 @@ export function cardinalOccupant(
           surface?.cardinality === 1 && surfaceDefinitionKey(surface) === key,
       ) ?? null
   );
+}
+
+/** Recovery for layouts saved before floating singletons reserved their origin. */
+export function singletonReturnConflict(
+  state: WorkbenchLayoutState,
+  origin: Exclude<RegionId, "left">,
+  surface: SurfaceInstance,
+) {
+  if (surface.regionAffinity !== origin || surface.cardinality !== 1) return null;
+  const occupant = cardinalOccupant({ ...state, floating: [] }, origin, surface, surface.id);
+  if (!occupant) return null;
+  const spare = (["main", "right", "bottom"] as const).find(
+    (region) => region !== origin && !cardinalOccupant(state, region, surface),
+  );
+  return { occupant, spare };
 }
 
 export function assertRegionHasCapacity(

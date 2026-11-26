@@ -8,11 +8,15 @@ import { parseAskUserMarker } from "@/ui/features/chat/askUser/askUserModel";
 import { registerInteractiveElementType, type InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { referenceFor } from "../references";
 import { QuestionPeek } from "./QuestionPeek";
+import { ReferencePeek } from "./ReferencePeek";
 import { QuestionReference } from "./QuestionReference";
 
 vi.mock("./ReferencePeek", async (original) => {
   const real = await original<typeof import("./ReferencePeek")>();
-  return { ...real, usePeekDiscussion: () => ({ discussionOpen: true, setDiscussionOpen: () => {} }) };
+  return { ...real, usePeekDiscussion() {
+    const host = real.usePeekDiscussion();
+    return real.useInsidePeek() ? host : { discussionOpen: true, setDiscussionOpen: () => {} };
+  }};
 });
 
 const send = vi.fn<(text: string) => Promise<void>>();
@@ -204,4 +208,43 @@ it("rechecks the deadline on submit before the expiry timer updates the form or 
   } finally {
     vi.useRealTimers();
   }
+});
+
+async function openQuestionFooter(instance = element()) {
+  render(<InteractiveElementsProvider ownerKey={owner} elements={[instance]}>
+    <ReferencePeek target={target} label="Question preview" actions={{}}><button>Question chip</button></ReferencePeek>
+  </InteractiveElementsProvider>);
+  fireEvent.pointerEnter(screen.getByRole("button", {name:"Question chip"}), {pointerType:"mouse"});
+  const toggle = await screen.findByRole("button", {name:"Discussion about Visibility"}, {timeout:4000});
+  fireEvent.click(toggle);
+  return toggle;
+}
+
+it("discards the visible free answer when Escape closes question discussion", async () => {
+  const toggle = await openQuestionFooter();
+  const field = screen.getByRole("textbox", {name:"Answer Visibility"});
+  fireEvent.change(field, {target:{value:"Dismiss this answer"}});
+  fireEvent.keyDown(field, {key:"Escape"});
+  expect(document.activeElement).toBe(toggle);
+  fireEvent.click(toggle);
+  expect(screen.getByRole<HTMLInputElement>("textbox", {name:"Answer Visibility"}).value).toBe("");
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("Escape during a pending question reply clears only a newer draft (edited=%s)", async edited => {
+  const instance = element();
+  instance.payload.resolution = {status:"accept", at:Date.now(), answers:{[question.id]:"Always visible"}};
+  let reject!: (reason: Error) => void;
+  send.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const toggle = await openQuestionFooter(instance);
+  const field = screen.getByRole("textbox", {name:"Reply about Visibility"});
+  fireEvent.change(field, {target:{value:"Pending reply"}});
+  fireEvent.submit(field.closest("form")!);
+  if (edited) fireEvent.change(field, {target:{value:"My new draft"}});
+  fireEvent.keyDown(field, {key:"Escape"});
+  await act(async () => reject(new Error("offline")));
+  fireEvent.click(toggle);
+  expect(screen.getByRole<HTMLInputElement>("textbox", {name:"Reply about Visibility"}).value)
+    .toBe(edited ? "" : "Pending reply");
+  expect(send).toHaveBeenCalledTimes(1);
 });

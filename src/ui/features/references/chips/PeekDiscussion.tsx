@@ -6,7 +6,7 @@ import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
 import { CommentAuthorAvatar } from "@/ui/features/comments/CommentThreadParts";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { usePeekDiscussion } from "./ReferencePeek";
+import { useDiscardPeekReply, usePeekDiscussion } from "./ReferencePeek";
 import "./peekDiscussion.css";
 
 type PeekSubject = Extract<CommentSubjectInput, { kind: "task" | "decision" }>;
@@ -77,6 +77,11 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
   const needsDestination = !busy && !chosen && !!drafts[""] && state.threads.length > 0;
   const destination = needsDestination || (busy && !chosen) ? "" : chosen || selected?.thread.id || "";
   const draft = drafts[destination] ?? "";
+  useDiscardPeekReply(() => {
+    const current = editor.snapshot();
+    if (state.phase !== "ready" || current.busy || !current.drafts[destination]) return;
+    editor.update({ drafts: { ...current.drafts, [destination]: "" } });
+  });
   const field = useRef<HTMLInputElement>(null);
   const selector = useRef<HTMLSelectElement>(null);
   const focused = useRef(false);

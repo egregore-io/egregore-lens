@@ -9,10 +9,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactElement,
+  type RefObject,
   type SyntheticEvent,
 } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
@@ -39,13 +41,20 @@ export const PEEK_OPEN_DELAY_MS = 350;
 export const PEEK_CLOSE_DELAY_MS = 150;
 
 const InsidePeek = createContext(false);
-const PeekDiscussion = createContext({
-  discussionOpen: false,
-  setDiscussionOpen: (_open: boolean) => {},
-});
+const PeekDiscussion = createContext<{
+  discussionOpen: boolean;
+  setDiscussionOpen(open: boolean): void;
+  discardReply: RefObject<(() => void) | null> | null;
+}>({ discussionOpen: false, setDiscussionOpen: () => {}, discardReply: null });
 
 export function usePeekDiscussion() {
   return useContext(PeekDiscussion);
+}
+
+/** The mounted discussion knows which draft the host's Escape would dismiss. */
+export function useDiscardPeekReply(discard: () => void) {
+  const { discardReply } = useContext(PeekDiscussion);
+  useImperativeHandle(discardReply, () => discard, [discard]);
 }
 
 const focusable = "button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled)";
@@ -110,6 +119,7 @@ export function ReferencePeek({
   const [expanded, setExpanded] = useState(false);
   const [discussionOpen, setDiscussionOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const discardReply = useRef<(() => void) | null>(null);
   const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question";
   const pinned = interactive && (discussionOpen || expanded || editing);
   const content = useRef<HTMLDivElement>(null);
@@ -167,6 +177,7 @@ export function ReferencePeek({
     event.preventDefault();
     event.stopPropagation();
     if (pinned) {
+      if (discussionOpen) discardReply.current?.();
       setDiscussionOpen(false);
       setExpanded(false);
       const toggle = content.current?.querySelector<HTMLElement>(
@@ -275,7 +286,7 @@ export function ReferencePeek({
       >
         <div ref={content}>
           <InsidePeek.Provider value>
-            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen }}>
+            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
               <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
                 <PeekCard
                   target={target}

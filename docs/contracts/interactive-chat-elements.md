@@ -59,5 +59,8 @@ mode override. A single-choice question accepts an explicit option click or
 submitted free-text answer. Multi-select and multi-question sets keep the
 set editor and its explicit Send answers action. An accepted answer closes
 answer selection. Follow-up discussion messages carry the same set and
-question IDs through the owning chat. Sterile, expired, dismissed and
-unwritable questions remain read-only.
+question IDs through the owning chat. Escape closes the open discussion and
+discards its visible unsent reply or free-text answer. An untouched reply
+awaiting acknowledgement remains available for retry if it fails. Other
+questions keep their drafts and answer selections. Sterile, expired,
+dismissed and unwritable questions remain read-only.

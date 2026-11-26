@@ -174,7 +174,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
-- 2026-11-27 — T-352 extends C40, C43 and the interactive chat element contract to reference peeks. Replies use the selected subject discussion, choices use the displayed decision revision, and question answers use the owning transcript’s sender. Drafts survive discussion and lookup transitions within their owner. Acknowledged decisions retire the old revision immediately.
+- 2026-11-27 — T-352 extends C40, C43 and the interactive chat element contract to reference peeks. Replies use the selected subject discussion, choices use the displayed decision revision, and question answers use the owning transcript’s sender. Drafts survive disclosure, Tab and lookup transitions within their owner. Escape in an open discussion discards its active unsent text. Acknowledged decisions retire the old revision immediately.
 
 - 2026-11-26 — C35 and C40 share Fleet’s bound chat tab for project-bound agent faces on the Board, in Activity and in discussions. A stored discussion author requires one matching Fleet identity in the thread project at the time of the comment, including trusted Projects links without a provider stamp.
 

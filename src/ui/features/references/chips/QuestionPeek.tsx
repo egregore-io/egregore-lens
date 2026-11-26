@@ -12,7 +12,7 @@ import { useInteractiveSender } from "../../chat/interactive/useInteractiveSende
 import { useBoundedLocalRecord } from "../../chat/interactive/boundedLocalRecords";
 import { interactiveElementKey } from "../../chat/interactive/interactiveElementPins";
 import { interactiveElementPreferences } from "../../chat/interactive/interactiveElementPreferences";
-import { usePeekDiscussion, type PeekTarget, type PeekActions } from "./ReferencePeek";
+import { useDiscardPeekReply, usePeekDiscussion, type PeekTarget, type PeekActions } from "./ReferencePeek";
 import { isAsk, type AskInstance } from "./QuestionReference";
 import { PeekFoot } from "./PeekFoot";
 import "./question-peek.css";
@@ -63,6 +63,11 @@ function OwnedQuestionPeek({ instance, questionId, ...foot }: Omit<Props, "targe
   const draft = drafts[question.id]!;
   const reply = useAskUserThreadReply(key, set, question, sender ? sendDiscussion : undefined);
   const text = freeAnswer ? draft.other ?? "" : reply.text;
+  useDiscardPeekReply(() => {
+    if (!sender || sending || !text) return;
+    if (freeAnswer) setAskUserQuestionDraft(key, question.id, { ...draft, other: null });
+    else reply.discard();
+  });
   const stateLabel = pending ? "Open" : phase === "accept" ? "Answered" : phase === "decline" ? "Dismissed" : "Expired";
   const Icon = phase === "accept" ? Check : CircleHelp;
 

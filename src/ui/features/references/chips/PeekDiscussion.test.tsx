@@ -4,15 +4,22 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CommentEntryView, CommentsChange, CommentsPort, CommentSubjectInput, CommentThreadPageView } from "@/ports/comments/CommentsPort";
 import { PeekDiscussion } from "./PeekDiscussion";
+import { ReferencePeek } from "./ReferencePeek";
 
 const ports = vi.hoisted(() => ({ current: null as CommentsPort | null }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => ports.current }));
-vi.mock("./ReferencePeek", async original => ({
-  ...await original<typeof import("./ReferencePeek")>(),
-  usePeekDiscussion: () => {
+vi.mock("./ReferencePeek", async original => {
+  const real = await original<typeof import("./ReferencePeek")>();
+  return { ...real, usePeekDiscussion() {
+    const inside = real.useInsidePeek();
+    const host = real.usePeekDiscussion();
     const [discussionOpen, setDiscussionOpen] = React.useState(false);
-    return { discussionOpen, setDiscussionOpen };
-  },
+    return inside ? host : { discussionOpen, setDiscussionOpen };
+  }};
+});
+vi.mock("./peekCards", () => ({
+  default: () => <PeekDiscussion subject={subject} alias="T-42" renderFooter={toggle =>
+    <footer className="lens-peek-foot">{toggle}</footer>} />,
 }));
 
 function entry(id: number, threadId = "t-a"): CommentEntryView {
@@ -190,4 +197,54 @@ it("preserves an unaddressed draft until the writer chooses the newly opened thr
   expect(editor.value).toBe("Ready for review?");
   fireEvent.submit(editor.closest("form")!);
   await waitFor(() => expect(api.appendComment).toHaveBeenCalledWith("new-from-peer", "Ready for review?"));
+});
+
+function ticketChip() {
+  render(<ReferencePeek label="T-42 preview" target={{kind:"ticket",alias:"T-42"}} actions={{}}>
+    <button>T-42</button>
+  </ReferencePeek>);
+  return screen.getByRole("button", {name:"T-42"});
+}
+
+it("discards only the active thread draft on explicit Escape and returns focus in two steps", async () => {
+  pages = [thread("one", 1), thread("two", 2)];
+  const chip = ticketChip();
+  fireEvent.pointerEnter(chip, {pointerType:"mouse"});
+  const discuss = await screen.findByRole("button", {name:/Discussion, 6/});
+  fireEvent.click(discuss);
+  const picker = await screen.findByRole("combobox");
+  fireEvent.change(picker, {target:{value:"one"}});
+  fireEvent.change(screen.getByRole("textbox"), {target:{value:"Keep the first draft"}});
+  fireEvent.change(picker, {target:{value:"two"}});
+  const field = screen.getByRole("textbox");
+  fireEvent.change(field, {target:{value:"Discard this draft"}});
+  fireEvent.keyDown(field, {key:"Escape"});
+  expect(document.activeElement).toBe(discuss);
+  fireEvent.keyDown(discuss, {key:"Escape"});
+  expect(document.activeElement).toBe(chip);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.pointerEnter(chip, {pointerType:"mouse"});
+  fireEvent.click(await screen.findByRole("button", {name:/Discussion, 6/}));
+  expect((await screen.findByRole<HTMLInputElement>("textbox")).value).toBe("");
+  fireEvent.change(screen.getByRole("combobox"), {target:{value:"one"}});
+  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Keep the first draft");
+  expect(api.appendComment).not.toHaveBeenCalled();
+});
+
+it("keeps the retry draft when Escape collapses a reply still awaiting its receipt", async () => {
+  let reject!: (reason: Error) => void;
+  api.appendComment.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const chip = ticketChip();
+  fireEvent.pointerEnter(chip, {pointerType:"mouse"});
+  const discuss = await screen.findByRole("button", {name:/Discussion, 3/});
+  fireEvent.click(discuss);
+  const field = await screen.findByRole("textbox");
+  fireEvent.change(field, {target:{value:"Already submitted"}});
+  fireEvent.submit(field.closest("form")!);
+  fireEvent.keyDown(field, {key:"Escape"});
+  fireEvent.click(discuss);
+  expect((await screen.findByRole<HTMLInputElement>("textbox")).readOnly).toBe(true);
+  await act(async () => reject(new Error("offline")));
+  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("Already submitted");
+  expect(api.appendComment).toHaveBeenCalledTimes(1);
 });

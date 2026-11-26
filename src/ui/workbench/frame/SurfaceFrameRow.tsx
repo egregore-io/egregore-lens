@@ -187,20 +187,28 @@ const CONTEXT_PARTS: MenuParts = {
 };
 
 /** The rows of the ⋯ menu and of the tab's right-click menu (one list, two doors). */
-function FrameMenuRows({
-  parts,
+function FrameMenuContent({
+  kind,
   title,
   placement,
   folded,
   actions,
 }: {
-  parts: MenuParts;
+  kind: "context" | "more";
   title: string;
   placement: SurfacePlacement;
   folded: readonly SurfaceHeaderItem[];
   actions: readonly SurfaceFrameAction[];
 }) {
-  const { Item, Label, Separator } = parts;
+  const { Item, Label, Separator } = kind === "context" ? CONTEXT_PARTS : DROPDOWN_PARTS;
+  const afterClose = useRef<(() => void) | null>(null);
+  const onCloseAutoFocus = (event: Event) => {
+    const run = afterClose.current;
+    if (!run) return;
+    event.preventDefault();
+    afterClose.current = null;
+    run();
+  };
   const rows: ReactNode[] = [];
   rows.push(
     <Label key="label" className="lens-surface-frame-menu-label">
@@ -261,7 +269,11 @@ function FrameMenuRows({
       <Item
         key={action.id}
         disabled={!action.enabled}
-        onSelect={() => action.run()}
+        onSelect={() => {
+          // Once the menu's focus trap releases, Pop out can focus the new frame.
+          if (action.id === "pop-out") afterClose.current = action.run;
+          else action.run();
+        }}
         data-frame-action={action.id}
         data-frame-enabled={action.enabled ? "true" : "false"}
       >
@@ -273,7 +285,14 @@ function FrameMenuRows({
       </Item>,
     );
   }
-  return <>{rows}</>;
+  const contentProps = {
+    className: "lens-surface-frame-menu",
+    "data-surface-frame-menu": kind,
+    onCloseAutoFocus,
+  };
+  return kind === "context"
+    ? <ContextMenuContent {...contentProps}>{rows}</ContextMenuContent>
+    : <DropdownMenuContent {...contentProps} align="end">{rows}</DropdownMenuContent>;
 }
 
 /** The tab's right-click menu: the same rows as ⋯. Wrap the tab in `ContextMenu` + `ContextMenuTrigger`. */
@@ -287,9 +306,7 @@ export function SurfaceFrameContextMenuContent({
   actions: readonly SurfaceFrameAction[];
 }) {
   return (
-    <ContextMenuContent className="lens-surface-frame-menu" data-surface-frame-menu="context">
-      <FrameMenuRows parts={CONTEXT_PARTS} title={title} placement={placement} folded={[]} actions={actions} />
-    </ContextMenuContent>
+    <FrameMenuContent kind="context" title={title} placement={placement} folded={[]} actions={actions} />
   );
 }
 
@@ -479,15 +496,13 @@ export function SurfaceFrameRow({
                   <MoreHorizontal className="lens-surface-frame-action-icon" aria-hidden="true" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="lens-surface-frame-menu" data-surface-frame-menu="more">
-                <FrameMenuRows
-                  parts={DROPDOWN_PARTS}
-                  title={title}
-                  placement={placement}
-                  folded={folded}
-                  actions={menuActions}
-                />
-              </DropdownMenuContent>
+              <FrameMenuContent
+                kind="more"
+                title={title}
+                placement={placement}
+                folded={folded}
+                actions={menuActions}
+              />
             </DropdownMenu>
           ) : null}
           {rowActions

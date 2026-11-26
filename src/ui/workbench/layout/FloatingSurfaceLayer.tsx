@@ -160,6 +160,7 @@ function FloatingWindow({
       }
       className="lens-floating-surface"
       data-floating-overlay={overlay.id}
+      tabIndex={-1}
       data-surface-id={surface.id}
       style={{
         ...(floatingChromeStyleVars(chrome) as CSSProperties),

@@ -74,6 +74,7 @@ export function TileFrame({
       )}
       data-region-controls={chrome?.controls}
       data-surface-kind={surface.kind}
+      tabIndex={-1}
       data-surface-id={surface.id}
       style={chrome?.styleVars as CSSProperties | undefined}
       onMouseDownCapture={handleMouseDownCapture}

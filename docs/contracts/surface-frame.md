@@ -64,6 +64,8 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    parked a second singleton in the origin, a spare region takes the
    displaced tile. At full capacity it stays open as an extra popup; its
    explicit Close dismisses it. A locked occupant keeps its slot.
+   Pop out makes the floating pane active and focuses its frame. Escape
+   or Ctrl+W there returns the pane and focuses its frame in the origin.
 4. **Hidden at rest.** The general controls are transparent at rest and
    keep their space (opacity only); shown while the pointer is over the
    pane or the row, while a control in the row has keyboard focus

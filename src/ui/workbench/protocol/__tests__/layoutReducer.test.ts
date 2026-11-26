@@ -453,6 +453,7 @@ test("floatSurface detaches a surface from its region into a floating overlay", 
   assert.equal(floated.floating.length, 1);
   assert.equal(floated.floating[0].ref.type, "surface");
   assert.ok(floated.surfaces[id], "surface kept alive by overlay");
+  assert.equal(floated.activeSurfaceId, id);
   assertMainInvariant(floated);
 });
 
@@ -470,6 +471,7 @@ test("closeFloatingSurface removes the overlay and GCs its surface", () => {
   const closed = closeFloatingSurface(floated, overlayId, ids);
   assert.equal(closed.floating.length, 0);
   assert.equal(closed.surfaces[id], undefined, "floated surface GC'd on overlay close");
+  assert.ok(closed.surfaces[closed.activeSurfaceId], "focus falls back to a surviving pane");
   assertMainInvariant(closed);
 });
 

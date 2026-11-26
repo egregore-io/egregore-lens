@@ -1658,9 +1658,12 @@ export function floatSurface(
     state: "normal",
     zIndex: nextFloatingZ(next.floating),
   };
-  next = { ...next, floating: [...next.floating, overlay] };
-  next = refocusAfterRemoval(next, surfaceId);
-  return ensureMainInvariant(next, ids);
+  return ensureMainInvariant({
+    ...next,
+    floating: [...next.floating, overlay],
+    activeSurfaceId: surfaceId,
+    activeRegionId: regionId,
+  }, ids);
 }
 
 export function focusFloatingSurface(
@@ -1693,12 +1696,10 @@ export function closeFloatingSurface(
   overlayId: string,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  if (!state.floating.some((o) => o.id === overlayId)) return state;
-  const next = {
-    ...state,
-    floating: state.floating.filter((o) => o.id !== overlayId),
-  };
-  return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
+  const overlay = state.floating.find((item) => item.id === overlayId);
+  if (!overlay) return state;
+  const next = { ...state, floating: state.floating.filter((o) => o.id !== overlayId) };
+  return removeUnreferencedSurfaces(ensureMainInvariant(refocusAfterRemoval(next, overlay.ref.surfaceId), ids));
 }
 
 /** Dock a floating overlay's surface back into a region through the tree. */

@@ -6,6 +6,7 @@ import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotk
 import { useCommandPaletteHotkey } from "@/ui/workbench/chrome/useCommandPaletteHotkey";
 import { __resetOverlaysForTest, isOverlayKindOpen } from "@/stores/workbench/overlays/overlayStore";
 import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { TerminalPane } from "../TerminalPane";
 import { clearTerminalSessionsForTest } from "../terminalSessionRegistry";
 import { clearTerminalProvidersForTest, registerTerminalProvider } from "../provider/terminalProviderRegistry";
@@ -101,6 +102,33 @@ describe("wtermGhosttyAdapter", () => {
     adapter.dispose();
     host.remove();
   });
+});
+
+it.each(["frame", "other field"])("keeps focus on the %s when the popped-out WTerm finishes loading", async (target) => {
+  const view = render(<>
+    <input aria-label="Other field" />
+    <SurfaceFrame frameKey="terminal" placement="overlay" title="Terminal" tabIndex={-1}
+      policy={() => ({ placement: "overlay", title: "Terminal", handlers: {} })}>
+      <div data-testid="engine-host" />
+    </SurfaceFrame>
+  </>);
+  const frame = view.container.querySelector<HTMLElement>('[data-surface-frame="overlay"]')!;
+  const host = view.getByTestId("engine-host");
+  frame.focus();
+  const pending = createWtermGhosttyAdapter(host, {
+    cols: 80, rows: 24, writable: true, onData: vi.fn(), onTitle: vi.fn(),
+  });
+  const expectedFocus = target === "frame" ? frame : view.getByRole("textbox", { name: "Other field" });
+  expectedFocus.focus();
+  const adapter = await pending;
+  try {
+    expect(document.activeElement).toBe(expectedFocus);
+    fireEvent.click(host);
+    expect(document.activeElement).toBe(host.querySelector("textarea"));
+  } finally {
+    adapter.dispose();
+    view.unmount();
+  }
 });
 
 it("forwards Ctrl+W and Ctrl+K from the focused WTerm to its provider with shell shortcuts mounted", async () => {

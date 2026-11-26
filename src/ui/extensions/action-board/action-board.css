@@ -1480,6 +1480,25 @@
     color: var(--lens-text-muted);
   }
 
+  /* Measure the footer itself: opening a rail can narrow just one column. */
+  .lens-project-action-card-meta, .lens-abc-foot {
+    container: ticket-footer / inline-size;
+    flex-wrap: wrap;
+  }
+
+  @container ticket-footer (max-width: 14rem) {
+    .lens-project-action-card-meta .lens-project-action-age, .lens-abc-foot .lens-abl-age {
+      display: none;
+    }
+  }
+
+  @container ticket-footer (max-width: 9.5rem) {
+    .lens-project-action-card-meta > :is(.lens-assoc-mark, .lens-task-submark, .lens-comments-discussion-mark),
+    .lens-abc-foot > :is(.lens-abl-sub, .lens-abl-talk) {
+      display: none;
+    }
+  }
+
   .lens-project-action-card-meta .lens-project-action-age {
     margin-inline-start: auto;
   }

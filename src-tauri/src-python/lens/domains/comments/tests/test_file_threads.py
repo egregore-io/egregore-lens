@@ -553,3 +553,36 @@ def test_repeat_titles_with_distinct_unchanged_continuations_keep_their_ranges(d
     assert [(a.start_line, a.end_line, a.state, a.change_ref) for a in anchors] == [
         (3, 4, "placed", None), (5, 6, "placed", None),
     ]
+
+
+def test_moving_one_sibling_does_not_merge_discussions_from_two_lists(doc):
+    old = "# Plan\n\n- Confirm\n- Move\n\n---\n\n- Confirm\n- Stay"
+    new = "# Plan\n\n- Replacement\n\n---\n\n- Confirm\n- Stay\n- Move"
+    write(doc, old, 4_000_000_000)
+    upper = open_file_thread(file_subject(doc, 3, 3, "- Confirm", "list_item"))
+    lower = open_file_thread(file_subject(doc, 8, 8, "- Confirm", "list_item"))
+    assert observe(doc).changed is False
+
+    write(doc, new, 5_000_000_000)
+    change = observe(doc).change
+    assert change is not None
+    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
+    lower_now, upper_now = anchors[lower.id], anchors[upper.id]
+    assert (lower_now.start_line, lower_now.end_line, lower_now.state, lower_now.change_ref) == (7, 7, "placed", None)
+    assert upper_now.state == "drifted" or (upper_now.start_line, upper_now.end_line, upper_now.state) == (3, 3, "edited")
+    assert upper_now.change_ref == change.ref
+
+
+def test_footer_preserves_both_identical_single_item_lists_across_a_rule(doc):
+    old = "# Plan\n\n- Verify\n\n---\n\n- Verify"
+    write(doc, old, 4_000_000_000)
+    upper = open_file_thread(file_subject(doc, 3, 3, "- Verify", "list_item"))
+    lower = open_file_thread(file_subject(doc, 7, 7, "- Verify", "list_item"))
+    assert observe(doc).changed is False
+
+    write(doc, old + "\n\nNotes.", 5_000_000_000)
+    assert observe(doc).changed
+    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
+    assert [(a.start_line, a.end_line, a.state, a.change_ref) for a in (anchors[upper.id], anchors[lower.id])] == [
+        (3, 3, "placed", None), (7, 7, "placed", None),
+    ]

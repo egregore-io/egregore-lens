@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -68,15 +69,19 @@ class Item:
     section: tuple[str, ...]
     parents: tuple[str, ...]
 
-    def shares_scope(self, other: Item) -> bool:
-        return self.section == other.section and self.parents == other.parents
-
 
 @dataclass
 class ItemIndex:
     items: list[Item]
     sections: set[tuple[str, ...]]
     paragraphs: set[str]
+
+    @cached_property
+    def lists(self) -> dict[ListBlock, list[Item]]:
+        groups: dict[ListBlock, list[Item]] = defaultdict(list)
+        for item in self.items:
+            groups[item.block].append(item)
+        return groups
 
 
 def _parse(lines: list[str]) -> ItemIndex:
@@ -156,78 +161,120 @@ class ListItemRevisions:
         return _parse(self.new_lines)
 
     @staticmethod
-    def _lists_in_scope(index: ItemIndex, previous: Item) -> dict[ListBlock, list[Item]]:
-        by_list: dict[ListBlock, list[Item]] = defaultdict(list)
-        for item in index.items:
-            if item.shares_scope(previous) and item.block.kind == previous.block.kind:
-                by_list[item.block].append(item)
-        return by_list
-
-    @staticmethod
     def _list_source(lines: list[str], members: list[Item]) -> list[str]:
         return lines[members[0].start:members[-1].stop]
 
-    def _siblings(self, previous: Item, hint: int) -> tuple[list[Item], list[Item]]:
-        """Find the corresponding parsed list before matching any of its items."""
-        old = self._lists_in_scope(self.before, previous)
-        new = self._lists_in_scope(self.after, previous)
-        siblings = old[previous.block]
-        if not new:
-            # A newly enclosing heading can change the scope of an intact list.
-            # Require the unique item at its mapped line, and reject a move into
-            # a different section that already existed in the previous revision.
-            moved = [item for item in self.after.items if item.title == previous.title
-                     and item.start == hint and item.block.kind == previous.block.kind
-                     and item.parents == previous.parents and item.section not in self.before.sections]
-            if len(old) == len(moved) == 1:
-                return siblings, [item for item in self.after.items if item.block == moved[0].block]
-            return siblings, []
-
-        # An introductory paragraph or independently surviving sibling must
-        # identify one list on both sides. Competing witnesses indicate a split.
-        witnesses: set[ListBlock] = set()
-        intro = previous.block.introduction
-        if intro and sum(block.introduction == intro for block in old) == 1:
-            matches = [block for block in new if block.introduction == intro]
-            if len(matches) == 1:
-                witnesses.add(matches[0])
-
-        def owners(groups: dict[ListBlock, list[Item]]) -> dict[str, set[ListBlock]]:
-            result: dict[str, set[ListBlock]] = defaultdict(set)
-            for block, members in groups.items():
-                for member in members:
-                    result[member.title].add(block)
-            return result
-
-        if len(old) == len(new) == 1:
-            candidate = next(iter(new))
-            if candidate.introduction == intro:
-                return siblings, new[candidate]
-        old_owners, new_owners = owners(old), owners(new)
-        for item in siblings:
-            targets = new_owners.get(item.title)
-            if item.title != previous.title and len(old_owners[item.title]) == 1 and targets and len(targets) == 1:
-                witnesses.update(targets)
-        # The complete list can also identify its container when introductions
-        # repeat. A list cannot acquire an existing other list's introduction
-        # merely because the same text appeared there.
+    @cached_property
+    def list_matches(self) -> dict[ListBlock, ListBlock]:
+        """One assignment for the entire observation, independent of which items have threads."""
         assert self.old_lines is not None
-        original = self._list_source(self.old_lines, siblings)
-        if sum(self._list_source(self.old_lines, group) == original for group in old.values()) == 1:
-            copies = [block for block, group in new.items() if self._list_source(self.new_lines, group) == original]
-            if len(copies) == 1:
-                witnesses.add(copies[0])
-        if len(witnesses) == 1:
-            candidate = witnesses.pop()
-            if candidate.introduction == intro or (intro not in self.after.paragraphs
-                                                   and candidate.introduction not in self.before.paragraphs):
-                return siblings, new[candidate]
-        return siblings, []
+        old, new = self.before.lists, self.after.lists
+        result: dict[ListBlock, ListBlock] = {}
+        reserved: set[ListBlock] = set()
+
+        def bind(pairs: set[tuple[ListBlock, ListBlock]]) -> None:
+            # Accept a correspondence only if neither endpoint has a competing claim.
+            available = {(a, b) for a, b in pairs if a not in result and b not in reserved
+                         and (a.introduction == b.introduction or
+                              (a.introduction not in self.after.paragraphs and b.introduction not in self.before.paragraphs))}
+            sources = Counter(a for a, _ in available)
+            targets = Counter(b for _, b in available)
+            for a, b in available:
+                if sources[a] == targets[b] == 1:
+                    result[a] = b
+                    reserved.add(b)
+
+        def evidence(groups: dict[ListBlock, list[Item]], lines: list[str]) -> dict[tuple, list[ListBlock]]:
+            index: dict[tuple, list[ListBlock]] = defaultdict(list)
+            for block, items in groups.items():
+                scope = (items[0].section, items[0].parents, block.kind)
+                source = tuple(self._list_source(lines, items))
+                index["scope", scope].append(block)
+                index["body", scope, source].append(block)
+                index["whole", block.kind, source].append(block)
+                if block.introduction:
+                    index["intro", scope, block.introduction].append(block)
+            return index
+
+        before = evidence(old, self.old_lines)
+        after = evidence(new, self.new_lines)
+
+        def unique_pairs(kinds: set[str]) -> set[tuple[ListBlock, ListBlock]]:
+            return {(blocks[0], after[key][0]) for key, blocks in before.items()
+                    if key[0] in kinds and len(blocks) == 1 and len(after.get(key, ())) == 1}
+
+        # Distinct lists can move together with their introduction or full text.
+        bind(unique_pairs({"intro", "body"}))
+
+        bind(self._unchanged_lists(before, after))
+
+        # A sole list can be edited throughout while its container persists.
+        bind({(a, b) for a, b in unique_pairs({"scope"}) if a.introduction == b.introduction})
+
+        # Adding an enclosing heading changes scope, even for an intact list.
+        bind({(a, b) for a, b in unique_pairs({"whole"})
+              if new[b][0].section not in self.before.sections and old[a][0].parents == new[b][0].parents
+              and (old[a][0].section not in self.after.sections or
+                   new[b][0].section[:len(old[a][0].section)] == old[a][0].section)})
+        return result
+
+    def _unchanged_lists(self, before: dict[tuple, list[ListBlock]],
+                         after: dict[tuple, list[ListBlock]]) -> set[tuple[ListBlock, ListBlock]]:
+        assert self.old_lines is not None
+        old, new = self.before.lists, self.after.lists
+        # Preserve complete old spans in unchanged regions, even when several
+        # lists have the same text. Require stable copy counts for identical
+        # lists. For an extended list also require its preceding boundary to
+        # have survived: moving one sibling across a divider proves no transfer.
+        runs = SequenceMatcher(None, self.old_lines, self.new_lines).get_matching_blocks()
+        starts = [run.a for run in runs]
+        destinations = {(item.start, item.block.level): item for item in self.after.items}
+        unchanged = set()
+        for key, blocks in before.items():
+            if key[0] != "body":
+                continue
+            for block in blocks:
+                members = old[block]
+                mapped = []
+                for item in members:
+                    position = bisect_right(starts, item.start) - 1
+                    if position < 0:
+                        break
+                    run = runs[position]
+                    start = run.b + item.start - run.a
+                    dest = destinations.get((start, block.level))
+                    if (item.stop > run.a + run.size or dest is None or dest.stop - dest.start != item.stop - item.start
+                            or (dest.section, dest.parents, dest.block.kind) != (item.section, item.parents, block.kind)):
+                        break
+                    mapped.append((dest, run))
+                if len(mapped) != len(members):
+                    continue
+                first, left_run = mapped[0]
+                last, right_run = mapped[-1]
+                target = first.block
+                if any(item.block != target for item, _ in mapped):
+                    continue
+                count_after = len(after.get(key, ()))
+                if len(members) == len(new[target]):
+                    if len(blocks) == count_after:
+                        unchanged.add((block, target))
+                elif len(blocks) == 1 and count_after == 0:
+                    # Direct siblings can be inserted anywhere. Require the
+                    # old list's unchanged items to retain a boundary too.
+                    left = first == new[target][0] and (block.start == target.start == 0 or
+                           any(line.strip() for line in self.old_lines[left_run.a:block.start]))
+                    end = members[-1].stop
+                    right = last == new[target][-1] and ((end == len(self.old_lines) and last.stop == len(self.new_lines)) or
+                            any(line.strip() for line in self.old_lines[end:right_run.a + right_run.size]))
+                    if left or right:
+                        unchanged.add((block, target))
+        return unchanged
 
     def match(self, previous: Item, hint: int) -> Item | None:
-        before, after = self._siblings(previous, hint)
-        if not after:
+        block = self.list_matches.get(previous.block)
+        if block is None:
             return None
+        before, after = self.before.lists[previous.block], self.after.lists[block]
         old_copies = [item for item in before if item.title == previous.title]
         new_copies = [item for item in after if item.title == previous.title]
         if len(old_copies) == len(new_copies) == 1:

@@ -161,7 +161,9 @@ derived from the subject at creation that never changes afterwards.
   On observation, an item comment follows the same Markdown item across
   renumbering. Its current range ends with that item, including its nested
   content. Moving a child out of the item marks the parent edited. Separate
-  Markdown lists under one heading retain their own comments. Within an
+  Markdown lists under one heading retain their own comments. Each observed
+  list matches at most one current list, regardless of how many threads are open.
+  An edit outside a list preserves its unchanged item ranges. Within an
   identified list, the full item text distinguishes repeated titles. An
   ambiguous or missing item is marked drifted. A change to a quoted ordinal or a number
   recorded inside fenced code counts as an edit when the quoted text is lost.

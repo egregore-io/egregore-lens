@@ -286,3 +286,26 @@ def test_identical_introductory_paragraphs_can_still_have_distinct_complete_list
     for start in (3, 8):
         anchor = "\n".join(old[start - 1:start + 1])
         assert relocate(anchor, start, start + 1, old, new, block="list_item") == Placement(start, start + 1, "placed")
+
+
+def test_inserting_a_transferred_sibling_preserves_only_the_receiving_lists_confirm():
+    def document(upper, lower):
+        return ["# Plan", "", *upper, "", "---", "", *lower]
+
+    receiving = ["- Confirm", "- Stay"]
+    donating = ["- Confirm", "- Move"]
+    for upwards in (False, True):
+        old = document(receiving, donating) if upwards else document(donating, receiving)
+        for position in range(3):
+            extended = [*receiving[:position], "- Move", *receiving[position:]]
+            new = document(extended, ["- Replacement"]) if upwards else document(["- Replacement"], extended)
+            line = new.index("- Confirm") + 1
+            survivor, removed = (3, 8) if upwards else (8, 3)
+            assert relocate("- Confirm", survivor, survivor, old, new, block="list_item") == Placement(line, line, "placed")
+            assert relocate("- Confirm", removed, removed, old, new, block="list_item").state == "drifted"
+
+
+def test_a_new_unrelated_section_cannot_claim_the_last_list_of_a_surviving_section():
+    old = ["# North", "- Confirm", "", "# South", "- Ship"]
+    new = ["# North", "Cancelled.", "", "# South", "- Ship", "", "# West", "- Confirm"]
+    assert relocate("- Confirm", 2, 2, old, new, block="list_item").state == "drifted"

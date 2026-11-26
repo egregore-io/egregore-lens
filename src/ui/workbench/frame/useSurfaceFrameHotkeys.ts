@@ -126,15 +126,17 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
       // The palette owns focus on the second stroke. Keep the frame that
       // received Ctrl+K even when the user reached it solely by keyboard.
       const surfaceId = chordAction ? chordSurfaceId : focusedSurfaceId;
-      const run = () => {
+      const handle = () => {
+        // Closing a tab can move focus to the body before the held W repeats.
+        if (wanted === "close" && event.repeat) return true;
         const ran = runSurfaceFrameAction(port, wanted, surfaceId);
         if (ran && chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");
         return ran;
       };
       // Inside an editor (Vim's Ctrl+W, Find's keys) the editor sees the key
       // first; the frame acts only on a key the editor left alone.
-      if (!chordArmed && afterEditorKeyHandled(event, () => void run())) return;
-      if (!run()) return;
+      if (!chordArmed && afterEditorKeyHandled(event, () => void handle())) return;
+      if (!handle()) return;
       event.preventDefault();
       event.stopPropagation();
     };

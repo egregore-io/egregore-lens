@@ -28,6 +28,8 @@ future consumers.
   state.
 - Ctrl+W (Cmd+W on macOS) in a strip uses the focused tab's identity. If
   focus is on another control in the strip, it uses the selected tab.
+  Each physical press can close one tab. Repeated keydowns stay consumed
+  even if closing the tab moves focus to its pane or the document body.
   Each strip calls its own close action. Fixed tabs, locked tabs, and a
   Session launcher without an open inspector leave the selection intact.
 - Closing an inactive tab preserves the selected tab and its displayed

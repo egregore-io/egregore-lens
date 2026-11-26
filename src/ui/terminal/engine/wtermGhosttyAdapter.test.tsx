@@ -159,8 +159,11 @@ it("forwards Ctrl+W and Ctrl+K from the focused WTerm to its provider with shell
     });
     input.focus();
     expect(document.activeElement).toBe(input);
-    for (const key of ["w", "k"]) fireEvent.keyDown(input, { key, ctrlKey: true });
-    expect(write.mock.calls).toEqual([["\x17"], ["\x0b"]]);
+    fireEvent.keyDown(input, { key: "w", ctrlKey: true });
+    fireEvent.keyDown(input, { key: "w", ctrlKey: true, repeat: true });
+    fireEvent.keyUp(input, { key: "w", ctrlKey: true });
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    expect(write.mock.calls).toEqual([["\x17"], ["\x17"], ["\x0b"]]);
     expect(port.closeSurface).not.toHaveBeenCalled();
     expect(isOverlayKindOpen("command-palette")).toBe(false);
   } finally {

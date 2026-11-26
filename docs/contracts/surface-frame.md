@@ -95,7 +95,8 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    a surface, workbench shortcuts use the active pane.
    Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
    Ctrl+K Ctrl+T move to main, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
-   copy link, Ctrl+W close. Ctrl+K alone still toggles the command
+   copy link, Ctrl+W close. Holding Ctrl+W or Cmd+W closes at most one
+   tab, pane or ticket popup until W is released. Ctrl+K alone still toggles the command
    palette. Both chord strokes require Ctrl (or Cmd). Within 1.5 s the second
    modified stroke runs an available action and closes the palette. Plain
    letters continue to enter the focused query. Standalone frame shortcuts

@@ -71,6 +71,26 @@ function Documents({ initial, onClose, disabled, onOuterKey }: {
 }
 
 describe("TabStrip close shortcuts", () => {
+  it("closes only one selected tab per press while focus stays on the strip action", () => {
+    const closed = vi.fn();
+    const outer = vi.fn();
+    render(<Documents initial="Notes" onClose={closed} onOuterKey={outer} />);
+    const action = screen.getByRole("button", { name: "Add document" });
+    action.focus();
+    const key = { key: "w", code: "KeyW", metaKey: true };
+    fireEvent.keyDown(action, key);
+    expect(document.activeElement).toBe(action);
+    expect(closed.mock.calls).toEqual([["Notes"]]);
+    expect(fireEvent.keyDown(action, { ...key, repeat: true })).toBe(false);
+    expect(closed.mock.calls).toEqual([["Notes"]]);
+    expect(outer).not.toHaveBeenCalled();
+
+    fireEvent.keyUp(action, key);
+    fireEvent.keyDown(action, key);
+    expect(closed.mock.calls).toEqual([["Notes"], ["Brief"]]);
+    expect(screen.getByRole("article", { name: "Logs" })).toBeTruthy();
+  });
+
   it.each([
     { selected: "Notes", focus: "Logs", close: "Logs" },
     { selected: "Logs", focus: "Notes", close: "Notes" },

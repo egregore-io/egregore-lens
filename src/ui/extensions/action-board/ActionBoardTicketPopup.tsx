@@ -46,7 +46,7 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
       const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
       if ((event.key !== "Escape" && !closeKey) || event.defaultPrevented) return;
       event.preventDefault();
-      close();
+      if (!closeKey || !event.repeat) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

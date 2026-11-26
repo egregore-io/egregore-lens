@@ -24,7 +24,7 @@ export function paneTabStripShortcuts(selectedId: string | null = null, closeTab
       const tab = event.target.closest<HTMLElement>("[data-pane-tab-id]");
       event.preventDefault();
       event.stopPropagation();
-      if (!closeTab) return;
+      if (event.repeat || !closeTab) return;
       if (tab && event.currentTarget.contains(tab)) {
         if (tab.dataset.paneTabId) closeTab(tab.dataset.paneTabId);
       } else if (selectedId && !event.target.closest('[role="tab"]')) {

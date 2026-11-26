@@ -143,4 +143,18 @@ describe("the pop-up", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(origin.focus).toHaveBeenCalledOnce();
   });
+
+  it("ignores a held close key reaching the popup until W is pressed again", async () => {
+    render(<ActionBoardTicketPopupHost />);
+    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+    act(() => void openTicketPopup(ticket, origin));
+    const dialog = await screen.findByRole("dialog");
+    const key = { key: "w", ctrlKey: true };
+    expect(fireEvent.keyDown(dialog, { ...key, repeat: true })).toBe(false);
+    expect(readTicketPopup()?.taskId).toBe(ticket.id);
+    fireEvent.keyUp(dialog, key);
+    fireEvent.keyDown(dialog, key);
+    expect(origin.focus).toHaveBeenCalledOnce();
+    expect(readTicketPopup()).toBeNull();
+  });
 });

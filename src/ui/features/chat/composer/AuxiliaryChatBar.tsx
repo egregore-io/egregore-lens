@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
   Forward,
+  HelpCircle,
   MoreHorizontal,
   Pencil,
+  Shield,
   Square,
   Terminal,
   Trash2,
@@ -18,7 +24,10 @@ import { Button, IconButton, Spinner } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
-import type { ControlRequestContract } from "@/ui/workbench/contracts";
+import type {
+  ControlRequestContract,
+  ControlRequestSettledNotice,
+} from "@/ui/workbench/contracts";
 import { useChatContract } from "../chatContractContext";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { fireUserAction, runUserAction } from "@/stores/userActions";
@@ -34,11 +43,82 @@ import {
   controlRequestDetail,
   controlRequestKicker,
   controlRequestTitle,
-  selectVisibleControlRequestForSession,
+  selectVisibleControlRequestsForSession,
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
+
+type HeldControlPress = {
+  requestKey: string;
+  action: string;
+  released: boolean;
+};
+
+type ControlPressGuard = {
+  beginPress(requestKey: string, action: string): void;
+  consumeClick(requestKey: string, action: string): boolean;
+};
+
+function useHeldControlPressGuard(): ControlPressGuard {
+  const heldRef = useRef<HeldControlPress | null>(null);
+  const clearTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const scheduleRelease = () => {
+      if (!heldRef.current) return;
+      heldRef.current.released = true;
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+      }
+      clearTimerRef.current = window.setTimeout(() => {
+        clearTimerRef.current = null;
+        if (heldRef.current?.released) {
+          heldRef.current = null;
+        }
+      }, 0);
+    };
+    window.addEventListener("pointerup", scheduleRelease, true);
+    window.addEventListener("mouseup", scheduleRelease, true);
+    window.addEventListener("keyup", scheduleRelease, true);
+    window.addEventListener("blur", scheduleRelease);
+    return () => {
+      window.removeEventListener("pointerup", scheduleRelease, true);
+      window.removeEventListener("mouseup", scheduleRelease, true);
+      window.removeEventListener("keyup", scheduleRelease, true);
+      window.removeEventListener("blur", scheduleRelease);
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  return useMemo<ControlPressGuard>(
+    () => ({
+      beginPress(requestKey, action) {
+        if (clearTimerRef.current !== null) {
+          window.clearTimeout(clearTimerRef.current);
+          clearTimerRef.current = null;
+        }
+        heldRef.current = { requestKey, action, released: false };
+      },
+      consumeClick(requestKey, action) {
+        const held = heldRef.current;
+        if (
+          held !== null &&
+          (held.requestKey !== requestKey || held.action !== action)
+        ) {
+          heldRef.current = null;
+          return false;
+        }
+        heldRef.current = null;
+        return true;
+      },
+    }),
+    [],
+  );
+}
 
 interface AuxiliaryChatBarProps {
   children?: ReactNode;
@@ -49,6 +129,8 @@ interface AuxiliaryChatBarProps {
   onToggleTranscript?: () => void;
 }
 
+const SETTLED_RETIRE_MS = 2800;
+
 // TODO(product): rename this surface to ComposerAffordance once the queue
 // contract migration settles; it now owns composer controls, not auxiliary chat.
 export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
@@ -56,6 +138,13 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   // plugin-backed lanes. The richer queue/files/terminal strips remain native
   // session affordances and never call session hooks for plugin conversations.
   const contract = useChatContract();
+  const pressGuard = useHeldControlPressGuard();
+  const [selectedRequestKey, setSelectedRequestKey] = useState<string | null>(
+    null,
+  );
+  const [retiredSettledKey, setRetiredSettledKey] = useState<string | null>(
+    null,
+  );
   const runtimeQueue =
     contract.addOns.queue.available &&
     contract.addOns.queue.authority === "runtime"
@@ -64,22 +153,78 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   const sessionBacked =
     contract.addOns.queue.available &&
     contract.addOns.queue.authority !== "runtime";
-  if (!sessionBacked) {
-    const controls = contract.addOns.controlRequests;
-    const request = controls.available
-      ? selectVisibleControlRequestForSession(controls.requests, contract.core.identity.sessionId ?? null)
+  const controls = contract.addOns.controlRequests;
+  const visibleRequests = useMemo(
+    () =>
+      !sessionBacked && controls.available
+        ? selectVisibleControlRequestsForSession(
+            controls.requests,
+            contract.core.identity.sessionId ?? null,
+          )
+        : [],
+    [sessionBacked, controls, contract.core.identity.sessionId],
+  );
+  const settledNotice =
+    !sessionBacked && controls.available
+      ? (controls.settledNotice ?? null)
       : null;
+
+  useEffect(() => {
+    if (!settledNotice || visibleRequests.length > 0) return;
+    if (retiredSettledKey === settledNotice.key) return;
+    const timer = window.setTimeout(() => {
+      setRetiredSettledKey(settledNotice.key);
+    }, SETTLED_RETIRE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settledNotice, visibleRequests.length, retiredSettledKey]);
+
+  if (!sessionBacked) {
+    const selectedIndex =
+      selectedRequestKey !== null
+        ? visibleRequests.findIndex((item) => item.key === selectedRequestKey)
+        : -1;
+    const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
+    const request = visibleRequests[activeIndex] ?? null;
+    const showSettled =
+      request === null &&
+      settledNotice !== null &&
+      retiredSettledKey !== settledNotice.key;
     return (
       <div className={cn("lens-composer-auxbar", props.className)}>
-        {request && (
+        {request ? (
           <ControlRequestRow
+            key={request.key}
             entry={{ ...request, requestId: request.id }}
             presentation={request.presentation}
             respond={request.respond}
+            pressGuard={pressGuard}
+            queueIndex={activeIndex}
+            queueCount={visibleRequests.length}
+            onPrev={
+              activeIndex > 0
+                ? () =>
+                    setSelectedRequestKey(
+                      visibleRequests[activeIndex - 1]!.key,
+                    )
+                : undefined
+            }
+            onNext={
+              activeIndex < visibleRequests.length - 1
+                ? () =>
+                    setSelectedRequestKey(
+                      visibleRequests[activeIndex + 1]!.key,
+                    )
+                : undefined
+            }
             onToggleTranscript={props.onToggleTranscript}
             transcriptOpen={props.transcriptOpen ?? false}
           />
-        )}
+        ) : showSettled ? (
+          <SettledControlRequestRow
+            key={settledNotice.key}
+            notice={settledNotice}
+          />
+        ) : null}
         {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
         {props.children}
         {contract.core.composer.workingDirectory ? (
@@ -88,7 +233,7 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
       </div>
     );
   }
-  return <SessionAuxiliaryChatBar {...props} />;
+  return <SessionAuxiliaryChatBar {...props} pressGuard={pressGuard} />;
 }
 
 function SessionAuxiliaryChatBar({
@@ -98,7 +243,8 @@ function SessionAuxiliaryChatBar({
   showWorkingState = false,
   transcriptOpen = false,
   onToggleTranscript,
-}: AuxiliaryChatBarProps) {
+  pressGuard,
+}: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
   const chat = useChatPort();
   const { sessionId } = chat;
   const { inFlight, pendingMessages: pending, toolCalls } = chat;
@@ -129,10 +275,12 @@ function SessionAuxiliaryChatBar({
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   const allControlRequests = useControlRequests();
-  const activeControlRequest: ControlRequestEntry | null = useMemo(
-    () => selectVisibleControlRequestForSession(allControlRequests, sessionId),
+  const visibleControlRequests: ControlRequestEntry[] = useMemo(
+    () => selectVisibleControlRequestsForSession(allControlRequests, sessionId),
     [allControlRequests, sessionId],
   );
+  const activeControlRequest: ControlRequestEntry | null =
+    visibleControlRequests[0] ?? null;
 
   const hasContent =
     activeControlRequest !== null ||
@@ -174,7 +322,9 @@ function SessionAuxiliaryChatBar({
         <>
           {activeControlRequest !== null ? (
             <ControlRequestRow
+              key={activeControlRequest.key}
               entry={activeControlRequest}
+              pressGuard={pressGuard}
               onToggleTranscript={onToggleTranscript}
               transcriptOpen={transcriptOpen}
               respond={(action) => respondToControlRequest(runtime, activeControlRequest, action)}
@@ -626,93 +776,467 @@ function durableQueueStateLabel(
   return "Queued";
 }
 
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(
+    target.closest('[contenteditable="true"], [contenteditable=""], .cm-editor'),
+  );
+}
+
+function formatCountdown(seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = String(clamped % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+function SettledControlRequestRow({
+  notice,
+}: {
+  notice: ControlRequestSettledNotice;
+}) {
+  const icon =
+    notice.state === "lens" ? (
+      <Check className="lens-composer-icon-sm" aria-hidden="true" />
+    ) : notice.state === "tui" ? (
+      <Terminal className="lens-composer-icon-sm" aria-hidden="true" />
+    ) : notice.state === "unknown" ? (
+      <HelpCircle className="lens-composer-icon-sm" aria-hidden="true" />
+    ) : (
+      <Clock className="lens-composer-icon-sm" aria-hidden="true" />
+    );
+
+  return (
+    <div
+      className="lens-composer-auxbar-settled u-row u-gap-2"
+      data-settled-state={notice.state}
+      role="status"
+      aria-live="polite"
+    >
+      <span
+        className="lens-composer-auxbar-settled-icon u-shrink-0"
+        data-state={notice.state}
+      >
+        {icon}
+      </span>
+      <span className="lens-composer-auxbar-settled-what u-shrink-0">
+        {notice.summary}
+      </span>
+      {notice.state === "tui" && (
+        <span className="lens-composer-auxbar-settled-meta u-shrink-0">
+          in the terminal
+        </span>
+      )}
+      {notice.detail && (
+        <span className="lens-composer-auxbar-settled-of u-min-w-0 u-truncate">
+          {notice.detail}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function ControlRequestRow({
   entry,
   onToggleTranscript,
   transcriptOpen,
   presentation,
   respond,
+  pressGuard,
+  queueIndex = 0,
+  queueCount = 1,
+  onPrev,
+  onNext,
 }: {
-  entry: Pick<ControlRequestEntry, "requestId" | "purpose" | "metadata" | "audience" | "allowedActions" | "sessionId"> & { answering?: boolean };
+  entry: Pick<
+    ControlRequestEntry,
+    "key" | "requestId" | "purpose" | "metadata" | "audience" | "allowedActions" | "sessionId"
+  > & { answering?: boolean };
   presentation?: ControlRequestContract["presentation"];
   respond(action: string): Promise<unknown>;
+  pressGuard: ControlPressGuard;
+  queueIndex?: number;
+  queueCount?: number;
+  onPrev?: () => void;
+  onNext?: () => void;
   onToggleTranscript?: () => void;
   transcriptOpen: boolean;
 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const deadlineAtMs = presentation?.deadlineAtMs;
+  const deadlineMs = presentation?.deadlineMs;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (deadlineAtMs === undefined) return;
+    setNowMs(Date.now());
+    const interval = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [deadlineAtMs]);
+
   const kicker = presentation?.kicker ?? controlRequestKicker(entry);
   const title = presentation?.title ?? controlRequestTitle(entry);
   const detail = presentation ? presentation.detail : controlRequestDetail(entry);
   const userMayAnswer = userMayAnswerControlRequest(entry);
+  const details = presentation?.details;
+  const hasExpandableDetails = Boolean(
+    details &&
+      (details.command ||
+        (details.diffLines && details.diffLines.length > 0) ||
+        details.formattedArgs),
+  );
+  const isPermissionBar = Boolean(
+    presentation &&
+      (details ||
+        presentation.actionTones ||
+        presentation.deadlineAtMs !== undefined ||
+        queueCount > 1),
+  );
+
+  const remainingSec =
+    deadlineAtMs !== undefined
+      ? Math.max(0, Math.ceil((deadlineAtMs - nowMs) / 1000))
+      : null;
+  const countdownLow = remainingSec !== null && remainingSec <= 20;
+  const countdownRingRadius = 5;
+  const countdownCircumference = 2 * Math.PI * countdownRingRadius;
+  const countdownFraction =
+    remainingSec !== null && deadlineMs && deadlineMs > 0
+      ? Math.max(0, Math.min(1, (remainingSec * 1000) / deadlineMs))
+      : null;
+
+  const formatAction = useCallback(
+    (action: string) => {
+      if (presentation) {
+        const label = Object.hasOwn(presentation.actionLabels, action)
+          ? presentation.actionLabels[action]
+          : action;
+        const tone =
+          presentation.actionTones &&
+          Object.hasOwn(presentation.actionTones, action)
+            ? presentation.actionTones[action]
+            : undefined;
+        const shortcut =
+          presentation.actionShortcuts &&
+          Object.hasOwn(presentation.actionShortcuts, action)
+            ? presentation.actionShortcuts[action]
+            : undefined;
+        return { label, tone, shortcut };
+      }
+      const nativeFmt = controlActionFormat(entry, action);
+      return {
+        label: nativeFmt.label,
+        tone: nativeFmt.tone as "primary" | "default" | "danger" | undefined,
+        shortcut: undefined,
+      };
+    },
+    [entry, presentation],
+  );
+
+  const triggerAction = useCallback(
+    (action: string) => {
+      const fmt = formatAction(action);
+      fireUserAction(() => respond(action), {
+        area: "control",
+        action: "respond",
+        details: {
+          ...(presentation ? {} : { controlAction: action }),
+          requestId: entry.requestId,
+          sessionId: entry.sessionId,
+        },
+        message: presentation
+          ? "Could not answer control request."
+          : `Could not answer control request (${fmt.label}).`,
+      });
+    },
+    [entry.requestId, entry.sessionId, formatAction, presentation, respond],
+  );
+
+  useEffect(() => {
+    const shortcuts = presentation?.actionShortcuts;
+    if (!shortcuts || !userMayAnswer || entry.answering) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.repeat ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (!/^[1-4]$/.test(event.key)) return;
+      if (
+        isEditableEventTarget(event.target) ||
+        isEditableEventTarget(document.activeElement)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      const matched = entry.allowedActions.find(
+        (action) =>
+          Object.hasOwn(shortcuts, action) && shortcuts[action] === event.key,
+      );
+      if (!matched) return;
+      event.preventDefault();
+      triggerAction(matched);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    entry.allowedActions,
+    entry.answering,
+    presentation?.actionShortcuts,
+    triggerAction,
+    userMayAnswer,
+  ]);
+
+  const renderActionButtons = () =>
+    userMayAnswer ? (
+      entry.allowedActions.map((action) => {
+        const fmt = formatAction(action);
+        return (
+          <Button
+            key={`${entry.key}:${action}`}
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={entry.answering}
+            title={
+              fmt.shortcut ? `${fmt.label} (${fmt.shortcut})` : fmt.label
+            }
+            data-shortcut={fmt.shortcut}
+            className={cn(
+              "lens-composer-auxbar-control-btn",
+              fmt.tone === "primary" &&
+                "lens-composer-auxbar-control-btn-primary",
+              fmt.tone === "danger" &&
+                "lens-composer-auxbar-control-btn-danger",
+            )}
+            onPointerDown={() => pressGuard.beginPress(entry.key, action)}
+            onMouseDown={() => pressGuard.beginPress(entry.key, action)}
+            onKeyDown={(event) => {
+              if (event.key === " " || event.key === "Enter") {
+                pressGuard.beginPress(entry.key, action);
+              }
+            }}
+            onClick={() => {
+              if (!pressGuard.consumeClick(entry.key, action)) return;
+              triggerAction(action);
+            }}
+          >
+            {fmt.label}
+          </Button>
+        );
+      })
+    ) : (
+      <span className="lens-composer-auxbar-meta u-shrink-0">
+        Agent will answer
+      </span>
+    );
+
+  if (!isPermissionBar) {
+    return (
+      <div className="lens-composer-auxbar-primary u-row u-gap-2">
+        <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
+          <span className="lens-composer-auxbar-control-kicker u-shrink-0">
+            {kicker}
+          </span>
+          <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+            {title}
+          </span>
+          {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
+        </div>
+        <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+          {renderActionButtons()}
+          {onToggleTranscript && (
+            <IconButton
+              type="button"
+              onClick={onToggleTranscript}
+              variant="ghost"
+              size="icon-xs"
+              className="lens-composer-auxbar-icon-btn"
+              title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+              aria-label="Toggle transcript"
+            >
+              <ChevronRight
+                className="lens-composer-icon lens-composer-auxbar-chevron"
+                data-open={transcriptOpen ? "true" : "false"}
+              />
+            </IconButton>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const previewLine = details?.previewLine ?? detail;
+
   return (
-    <div className="lens-composer-auxbar-primary u-row u-gap-2">
-      <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
+    <div className="lens-composer-auxbar-perm" data-request-key={entry.key}>
+      <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
-          {kicker}
+          <Shield className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
+          <span>{kicker}</span>
         </span>
-        <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+        <span className="lens-composer-auxbar-label u-min-w-0 u-flex-1 u-truncate">
           {title}
         </span>
-        {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
-      </div>
-      <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
-        {userMayAnswer ? (
-          entry.allowedActions.map((action) => {
-            const fmt = presentation
-              ? { label: Object.hasOwn(presentation.actionLabels, action) ? presentation.actionLabels[action] : action }
-              : controlActionFormat(entry, action);
-            return (
-              <Button
-                key={action}
+        <div className="lens-composer-auxbar-perm-meta u-row u-shrink-0">
+          {remainingSec !== null && (
+            <span
+              className="lens-composer-auxbar-countdown"
+              data-low={countdownLow ? "true" : "false"}
+              title="Time left to answer"
+              aria-label={`Time remaining ${formatCountdown(remainingSec)}`}
+            >
+              {countdownFraction !== null && (
+                <svg
+                  className="lens-composer-auxbar-countdown-ring"
+                  viewBox="0 0 14 14"
+                  aria-hidden="true"
+                >
+                  <circle
+                    className="lens-composer-auxbar-countdown-bg"
+                    cx="7"
+                    cy="7"
+                    r={countdownRingRadius}
+                  />
+                  <circle
+                    className="lens-composer-auxbar-countdown-fg"
+                    cx="7"
+                    cy="7"
+                    r={countdownRingRadius}
+                    strokeDasharray={countdownCircumference.toFixed(2)}
+                    strokeDashoffset={(
+                      countdownCircumference *
+                      (1 - countdownFraction)
+                    ).toFixed(2)}
+                  />
+                </svg>
+              )}
+              <span>{formatCountdown(remainingSec)}</span>
+            </span>
+          )}
+          {queueCount > 1 && (
+            <span className="lens-composer-auxbar-pager">
+              <IconButton
                 type="button"
-                size="xs"
                 variant="ghost"
-                disabled={entry.answering}
-                className={cn(
-                  "lens-composer-auxbar-control-btn",
-                  fmt.tone === "danger" &&
-                    "lens-composer-auxbar-control-btn-danger",
-                )}
-                onClick={() => {
-                  fireUserAction(
-                    () => respond(action),
-                    {
-                      area: "control",
-                      action: "respond",
-                      details: {
-                        ...(presentation ? {} : { controlAction: action }),
-                        requestId: entry.requestId,
-                        sessionId: entry.sessionId,
-                      },
-                      message: presentation ? "Could not answer control request." : `Could not answer control request (${fmt.label}).`,
-                    },
-                  );
-                }}
+                size="icon-xs"
+                disabled={!onPrev}
+                onClick={onPrev}
+                className="lens-composer-auxbar-icon-btn"
+                aria-label="Previous request"
+                title="Previous request"
               >
-                {fmt.label}
-              </Button>
-            );
-          })
+                <ChevronLeft className="lens-composer-icon-sm" />
+              </IconButton>
+              <span className="lens-composer-auxbar-pager-count">
+                {queueIndex + 1}/{queueCount}
+              </span>
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!onNext}
+                onClick={onNext}
+                className="lens-composer-auxbar-icon-btn"
+                aria-label="Next request"
+                title="Next request"
+              >
+                <ChevronRight className="lens-composer-icon-sm" />
+              </IconButton>
+            </span>
+          )}
+          {hasExpandableDetails && (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setDetailsOpen((open) => !open)}
+              className="lens-composer-auxbar-icon-btn"
+              aria-expanded={detailsOpen}
+              aria-label={detailsOpen ? "Collapse details" : "Expand details"}
+              title={detailsOpen ? "Collapse details" : "Show full details"}
+            >
+              <ChevronDown
+                className="lens-composer-icon-sm lens-composer-auxbar-expand-chevron"
+                data-open={detailsOpen ? "true" : "false"}
+              />
+            </IconButton>
+          )}
+        </div>
+      </div>
+
+      {hasExpandableDetails && (
+        <div
+          className="lens-composer-auxbar-details"
+          data-open={detailsOpen ? "true" : "false"}
+        >
+          <div className="lens-composer-auxbar-details-inner u-min-h-0">
+            <div className="lens-composer-auxbar-perm-detail-body">
+              {details?.path && (
+                <div className="lens-composer-auxbar-perm-path u-row">
+                  <FileText
+                    className="lens-composer-icon-sm u-shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="u-truncate">{details.path}</span>
+                </div>
+              )}
+              <pre className="lens-composer-auxbar-perm-pre">
+                {details?.diffLines && details.diffLines.length > 0
+                  ? details.diffLines.map((line, index) => (
+                      <span
+                        key={index}
+                        className={
+                          line.kind === "add"
+                            ? "lens-composer-auxbar-diff-add"
+                            : line.kind === "del"
+                              ? "lens-composer-auxbar-diff-del"
+                              : undefined
+                        }
+                      >
+                        {line.text}
+                        {index < details.diffLines!.length - 1 ? "\n" : ""}
+                      </span>
+                    ))
+                  : (details?.command ?? details?.formattedArgs ?? "")}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="lens-composer-auxbar-perm-actions u-row">
+        {!detailsOpen && previewLine ? (
+          hasExpandableDetails ? (
+            <button
+              type="button"
+              className="lens-composer-auxbar-perm-oneline"
+              onClick={() => setDetailsOpen(true)}
+              title={previewLine}
+            >
+              {previewLine}
+            </button>
+          ) : (
+            <span
+              className="lens-composer-auxbar-perm-oneline"
+              title={previewLine}
+            >
+              {previewLine}
+            </span>
+          )
         ) : (
-          <span className="lens-composer-auxbar-meta u-shrink-0">
-            Agent will answer
-          </span>
+          <span className="lens-composer-auxbar-perm-spacer" />
         )}
-        {onToggleTranscript && (
-          <IconButton
-            type="button"
-            onClick={onToggleTranscript}
-            variant="ghost"
-            size="icon-xs"
-            className="lens-composer-auxbar-icon-btn"
-            title={transcriptOpen ? "Hide transcript" : "Show transcript"}
-            aria-label="Toggle transcript"
-          >
-            <ChevronRight
-              className="lens-composer-icon lens-composer-auxbar-chevron"
-              data-open={transcriptOpen ? "true" : "false"}
-            />
-          </IconButton>
-        )}
+        <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+          {renderActionButtons()}
+        </div>
       </div>
     </div>
   );

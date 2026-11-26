@@ -2017,6 +2017,8 @@ class NexusBackend:
             except NexusProtocolError as error:
                 raise PluginCommandError(str(error), kind="upstream") from None
         await self._check_captured_source(gateway, auth)
+        if reply is not None and isinstance(result, HookReceipt) and result.state == "delivery_unknown":
+            self._hook_watches.record_receipt(reply, gateway, auth, result)
         return result
 
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:

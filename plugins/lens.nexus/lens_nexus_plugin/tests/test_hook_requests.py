@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 
 from lens_nexus.config import NexusAuth
-from lens_nexus.models.hook_requests import HookReply, HookScope, HookWatch, HookUnwatch, parse_snapshot
+from lens_nexus.models.hook_requests import HookReply, HookScope, HookWatch, HookUnwatch, parse_frame, parse_snapshot
 from lens_nexus.transport.websocket import SessionStream, SessionTarget
 from lens_nexus_plugin.projections.observe import ObserveReader
 from lens_nexus_plugin.backend import NexusBackend, register
@@ -177,3 +177,139 @@ def test_elicitation_projects_and_answers_with_only_the_pinned_fields(mode, acti
     reply = HookReply(gatewayUrl="http://localhost:1", watchId="w", requestId="q1", method=item["method"],
                       action=action, **SCOPE, **content)
     assert reply.payload() == {"runtimeId": "r_test", "method": item["method"], "action": action, **content}
+
+
+@pytest.mark.parametrize("rule_context", [
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "native_hook"},
+    {"projectId": "proj_1", "toolId": "mcp", "mcpServer": "github", "mcpTool": "create_issue",
+     "actionDigest": "cd" * 32, "provenance": "native_acp"},
+])
+@pytest.mark.parametrize("as_snapshot", [True, False])
+def test_optional_rule_context_accepted_when_present(rule_context, as_snapshot):
+    item = {**ITEM, "ruleContext": rule_context}
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["ruleContext"] == rule_context
+
+
+def test_absent_rule_context_never_fabricated_on_pty_agy_prompt():
+    snap = parse_snapshot({**SCOPE, "items": [ITEM]}, agent_id="a_test", session_id="s_test")
+    assert "ruleContext" not in snap["items"][0]
+    frame = parse_frame({"t": "acp.request", **SCOPE, "streamIncarnation": "inc", "seq": 1, **ITEM}, "a_test", "s_test")
+    assert "ruleContext" not in frame
+
+
+@pytest.mark.parametrize("bad_rule_context", [
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "pty_scrape"},
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "not-a-sha256", "provenance": "native_hook"},
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "native_hook", "extra": "nope"},
+])
+def test_invalid_rule_context_rejected(bad_rule_context):
+    with pytest.raises(ValueError):
+        parse_snapshot({**SCOPE, "items": [{**ITEM, "ruleContext": bad_rule_context}]},
+                       agent_id="a_test", session_id="s_test")
+
+
+def test_rule_context_stripped_on_elicitation():
+    item = {
+        **ITEM,
+        "method": "elicitation/create",
+        "params": {"mode": "url", "message": "Sign in", "url": "https://example.test"},
+        "ruleContext": {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "native_acp"},
+    }
+    result = parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
+    assert "ruleContext" not in result["items"][0]
+
+
+def test_200_cancelled_outcome_accepts_resolved_by_cancelled():
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
+                      outcome={"outcome": "cancelled"})
+    async def handler(_request):
+        return httpx.Response(200, json={
+            "requestId": "q1", "state": "dismissed", "resolvedBy": "cancelled", "settledAtMs": 55,
+        })
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            evidence = await send_hook_reply(client, reply)
+        assert evidence.first_winner is True
+        assert evidence.receipt.state == "dismissed"
+        assert evidence.receipt.resolved_by == "cancelled"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error_code", ["request_detached", "persistence_failed"])
+def test_503_detached_or_persistence_failed_returns_delivery_unknown_and_retires_offer(error_code):
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    auth = NexusAuth(bearer="fixture", gateway=url)
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
+                      outcome={"outcome": "selected", "optionId": "o1"})
+    posts = []
+    async def handler(request):
+        posts.append(request.url.path)
+        return httpx.Response(503, json={"error": error_code, "message": "PRIVATE_DETAIL"})
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            evidence = await send_hook_reply(client, reply)
+        assert evidence.first_winner is False
+        assert evidence.receipt.request_id == "q1"
+        assert evidence.receipt.state == "delivery_unknown"
+        assert evidence.receipt.resolved_by == "lens"
+        assert evidence.receipt.error == error_code
+        dumped = evidence.receipt.model_dump(by_alias=True, exclude_none=True)
+        assert "PRIVATE_DETAIL" not in json.dumps(dumped)
+
+        # Also verify backend + HookWatchRegistry retire the offer cleanly on 503 without corrupting other offers.
+        watches = HookWatchRegistry()
+        backend = NexusBackend.__new__(NexusBackend)
+        backend._host = SimpleNamespace(require_capability=Mock())
+        backend._hook_watches = watches
+        backend._captured_source = AsyncMock(return_value=(None, url, auth))
+        backend._check_captured_source = AsyncMock()
+        backend._require_portable_session_write_auth = Mock()
+        backend._client = AsyncMock(
+            side_effect=lambda: (httpx.AsyncClient(base_url=url, headers=auth.headers_for(url),
+                                                   transport=httpx.MockTransport(handler)), url)
+        )
+        from lens_nexus.transport.hook_requests import HookStream
+        from lens_nexus_plugin.hook_watches import _Watch
+        watch = _Watch(HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]), auth), lambda _e: None,
+                       {**LANE, "gatewayUrl": url, "watchId": "w"})
+        watch.publish({"kind": "frame", "frame": parse_frame(
+            {"t": "acp.requests.snapshot", **SCOPE, "streamIncarnation": "inc", "seq": 0,
+             "items": [ITEM, {**ITEM, "requestId": "q2"}]},
+            LANE["agentId"], LANE["sessionId"],
+        )})
+        watches._watches["w"] = watch
+        res = await backend.hook_request_reply(reply, None)
+        assert res.state == "delivery_unknown" and res.error == error_code
+        # Second pending offer q2 remains intact; q1 is retired to cached receipt so replay doesn't re-post.
+        assert "q2" in watch.offers
+        assert "q1" not in watch.offers
+        replay = await backend.hook_request_reply(reply, None)
+        assert replay == res
+        assert len(posts) == 2  # 1 direct send_hook_reply + 1 backend call; replay hit cached receipt
+
+    asyncio.run(scenario())
+
+
+def test_503_unrecognized_error_still_raises_without_leaking_body():
+    from lens_nexus.errors import NexusProtocolError
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
+                      outcome={"outcome": "selected", "optionId": "o1"})
+    async def handler(_request):
+        return httpx.Response(503, json={"error": "unexpected_503", "secret": "PRIVATE_503_SECRET"})
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(NexusProtocolError) as caught:
+                await send_hook_reply(client, reply)
+        assert "PRIVATE_503_SECRET" not in str(caught.value)
+    asyncio.run(scenario())

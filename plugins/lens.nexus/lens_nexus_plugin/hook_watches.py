@@ -149,6 +149,19 @@ class HookWatchRegistry:
                     raise ValueError("Always allow requires a scoped Lens approval rule")
             return receipt
 
+    def record_receipt(self, body, gateway, auth, receipt):
+        """Retire a single offer locally on a terminal/detached HTTP receipt without touching other offers."""
+        with self._lock:
+            watch = self._watches.get(body.watch_id)
+            if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
+                    or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
+                return
+            offer = watch.offers.pop(body.request_id, None)
+            if offer is not None:
+                watch.receipts[body.request_id] = (offer, receipt)
+                if len(watch.receipts) > 128:
+                    watch.receipts.popitem(last=False)
+
     def rule_offer(self, body, gateway, auth):
         with self._lock:
             try:

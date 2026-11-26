@@ -559,3 +559,37 @@ it("keeps a streamed denial free of rule attribution if a late 200 leaves out th
     expect(f.store.forLane(lane)[0].approvalRuleId).toBeUndefined();
   } finally { f.store.dispose(); }
 });
+
+it.each(["request_detached", "persistence_failed"] as const)(
+  "settles a 503 %s delivery_unknown receipt cleanly without corrupting other queued requests",
+  async (errorCode) => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.emit(watch, snap([item("r1"), item("r2")]));
+      const [first] = f.store.forLane(lane);
+      f.invoke.mockResolvedValue({
+        requestId: "r1",
+        state: "delivery_unknown",
+        resolvedBy: "lens",
+        settledAtMs: 900,
+        error: errorCode,
+      });
+      await f.store.reply(first, selected);
+      const rows = f.store.forLane(lane);
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({
+        requestId: "r1",
+        state: "delivery_unknown",
+        resolvedBy: "lens",
+        error: errorCode,
+      });
+      expect(rows[1]).toMatchObject({ requestId: "r2", state: "pending" });
+      // Must NOT reset or re-watch the lane.
+      expect(f.watches()).toHaveLength(1);
+    } finally {
+      f.store.dispose();
+    }
+  },
+);

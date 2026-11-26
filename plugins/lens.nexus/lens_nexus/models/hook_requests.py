@@ -124,6 +124,16 @@ class _Lane(HookWire):
 Digest = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
 
 
+class RuleContext(HookArgs):
+    """Optional Gateway-attested rule authority context (T-118 Stage 2)."""
+    project_id: Identity
+    tool_id: Identity
+    mcp_server: Identity | None = None
+    mcp_tool: Identity | None = None
+    action_digest: Digest
+    provenance: Literal["native_hook", "native_acp"]
+
+
 class HookRuleRequest(HookWatch):
     runtime_id: Identity
     request_id: Segment
@@ -140,8 +150,16 @@ class _Open(_Lane):
     deadline_at_ms: Counter
     deadline_ms: Counter
     params: _Permission | _Elicitation
-    # The Gateway hook envelope has no ratified rule-authority fields. Its
-    # unknown extras (including purported Lens rule context) are discarded.
+    rule_context: RuleContext | None = None
+    # Unratified Gateway extras (such as policyContext or lensRuleContext)
+    # remain discarded; only ratified top-level ruleContext crosses the wire.
+
+    @model_validator(mode="before")
+    @classmethod
+    def strip_elicitation_rule_context(cls, data):
+        if isinstance(data, dict) and data.get("method") == ELICITATION:
+            return {k: v for k, v in data.items() if k not in ("ruleContext", "rule_context")}
+        return data
 
     @model_validator(mode="after")
     def check_params(self):
@@ -160,12 +178,16 @@ class HookSnapshot(_Lane):
     items: list[_Open] = Field(max_length=512)
 
 
+HookDeliveryError = Literal["persistence_failed", "request_detached"]
+
+
 class HookReceipt(HookWire):
     request_id: Segment
     state: Literal["settled", "dismissed", "expired", "delivery_unknown"]
     resolved_by: Literal["lens", "tui", "timeout", "policy", "cancelled"]
     settled_at_ms: Counter
     selected_option_id: Identity | None = None
+    error: HookDeliveryError | None = None
 
 
 class _Cursor(_Lane):

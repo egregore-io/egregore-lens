@@ -343,11 +343,11 @@ C32 is enforced by:
 
 The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes. The plugin owns watches and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
 
-A reply names the watch, Gateway, agent, session, runtime, request and method. The adapter checks the current offer before sending the structured reply to the Gateway. A terminal-first conflict supplies the winning receipt. Permission bodies and form answers stay out of transcript recording and persistent UI state.
+A reply names the watch, Gateway, agent, session, runtime, request and method. The adapter checks the current offer before sending the structured reply to the Gateway. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single offer as `delivery_unknown` ("Check the terminal") without corrupting other queued requests. Permission bodies and form answers stay out of transcript recording and persistent UI state.
 
 ## Lens-owned approval rules
 
-The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request. The Gateway may omit this evidence. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.
+The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request via the optional top-level `ruleContext` (`projectId`, `toolId`, optional `mcpServer`/`mcpTool`, `actionDigest`, `provenance: "native_hook" | "native_acp"`). The Gateway may omit `ruleContext` (for example on PTY-detected `agy` prompts); Lens preserves its absence and never fabricates it from display text. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.
 
 The operator can authorize an exact match for one Gateway, operator identity, agent, harness, project, tool and action. A match can select a single currently offered one-time allow option. Other requests remain pending. The plugin checks its current authenticated session, live request and enabled rule before sending the same structured Gateway response used for a manual decision.
 

@@ -36,12 +36,15 @@ type Elicitation = {
   elicitationId?: string;
 };
 
+export type HookDeliveryError = "persistence_failed" | "request_detached";
+
 export type HookSettlement = {
   requestId: string;
   state: "settled" | "dismissed" | "expired" | "delivery_unknown";
   resolvedBy: "tui" | "lens" | "policy" | "timeout" | "cancelled";
   selectedOptionId?: string;
   settledAtMs: number;
+  error?: HookDeliveryError;
 };
 export type HookOfferWitness = { streamIncarnation: string; offerSeq: number };
 
@@ -58,6 +61,7 @@ export type LaneHookRequest = ExactAgentIdentity &
     resolvedBy?: HookSettlement["resolvedBy"];
     selectedOptionId?: string;
     settledAtMs?: number;
+    error?: HookDeliveryError;
     approvalRuleId?: string;
     submitting: boolean;
   };
@@ -186,6 +190,8 @@ export function readSettlement(v: unknown): HookSettlement | null {
     resolvedBy,
     settledAtMs: v.settledAtMs,
     selectedOptionId: typeof v.selectedOptionId === "string" ? v.selectedOptionId : undefined,
+    error:
+      v.error === "persistence_failed" || v.error === "request_detached" ? v.error : undefined,
   };
 }
 
@@ -196,6 +202,7 @@ export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHook
     settledAtMs: receipt.settledAtMs,
     resolvedBy: receipt.resolvedBy,
     selectedOptionId: receipt.selectedOptionId,
+    error: receipt.error,
     submitting: false,
   };
   return row.method === "session/request_permission"

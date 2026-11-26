@@ -81,6 +81,9 @@ async def apply_offer(backend, body: HookRuleRequest, *, always: bool):
             outcome = "delivery_unknown"
             evidence = await send_hook_reply(client, reply)
             receipt = evidence.receipt
+            if receipt.state == "delivery_unknown":
+                watches.record_receipt(reply, gateway, auth, receipt)
+                return RuleResult(status="delivery_unknown", receipt=receipt, rule_id=rule_id)
             if not evidence.first_winner or receipt.state in ("dismissed", "expired"):
                 outcome = "already_settled"
                 return RuleResult(status=outcome, receipt=receipt, rule_id=rule_id)

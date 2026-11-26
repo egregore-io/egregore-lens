@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -11,7 +12,7 @@ import httpx
 
 from ..config import NexusAuth
 from ..errors import NexusProtocolError
-from ..models.hook_requests import HOOK_FRAMES, SNAPSHOT, HookReceipt, HookSnapshot, parse_frame, parse_snapshot
+from ..models.hook_requests import HOOK_FRAMES, PERMISSION, SNAPSHOT, HookReceipt, HookSnapshot, parse_frame, parse_snapshot
 from .websocket import SessionTarget
 
 
@@ -36,7 +37,7 @@ async def _read_hook_response(client, scope, reply):
             status = response.status_code
             if status in (400, 401, 403, 404, 422):
                 raise HookResponseRefused(f"Gateway refused the hook request ({status})")
-            if status != 200 and not (reply is not None and status == 409):
+            if status != 200 and not (reply is not None and status in (409, 503)):
                 raise NexusProtocolError(f"Gateway refused the hook request ({status})")
             raw = bytearray()
             async for chunk in response.aiter_bytes(chunk_size=65536):
@@ -46,12 +47,40 @@ async def _read_hook_response(client, scope, reply):
             value = json.loads(raw)
             if reply is None:
                 return HookSnapshot.model_validate(parse_snapshot(value, agent_id=scope.agent_id, session_id=scope.session_id))
+            if status == 503:
+                error_code = value.get("error") if isinstance(value, dict) else None
+                if error_code not in ("persistence_failed", "request_detached"):
+                    raise NexusProtocolError(f"Gateway refused the hook request ({status})")
+                raw_ts = value.get("settledAtMs")
+                settled_at_ms = (
+                    raw_ts
+                    if isinstance(raw_ts, int) and not isinstance(raw_ts, bool) and raw_ts >= 0
+                    else int(time.time() * 1000)
+                )
+                receipt = HookReceipt(
+                    request_id=reply.request_id,
+                    state="delivery_unknown",
+                    resolved_by="lens",
+                    settled_at_ms=settled_at_ms,
+                    error=error_code,
+                )
+                return HookReplyEvidence(receipt, first_winner=False)
+            if status == 409:
+                if not isinstance(value, dict) or value.get("error") != "already_settled":
+                    raise ValueError("unrecognized hook receipt")
+                receipt = HookReceipt.model_validate({k: v for k, v in value.items() if k != "error"})
+                if receipt.request_id != reply.request_id:
+                    raise ValueError("unrecognized hook receipt")
+                return HookReplyEvidence(receipt, first_winner=False)
             receipt = HookReceipt.model_validate(value)
-            if (receipt.request_id != reply.request_id
-                    or (status == 409 and value.get("error") != "already_settled")
-                    or (status == 200 and receipt.resolved_by != "lens")):
+            is_cancel = (
+                (reply.method == PERMISSION and reply.outcome.outcome == "cancelled")
+                or (reply.method != PERMISSION and reply.action == "cancel")
+            )
+            allowed_resolvers = ("lens", "cancelled") if is_cancel else ("lens",)
+            if receipt.request_id != reply.request_id or receipt.resolved_by not in allowed_resolvers:
                 raise ValueError("unrecognized hook receipt")
-            return HookReplyEvidence(receipt, first_winner=status == 200)
+            return HookReplyEvidence(receipt, first_winner=True)
     except (httpx.HTTPError, ValueError, TypeError, RecursionError):
         raise NexusProtocolError("Could not confirm the Gateway hook response") from None
 

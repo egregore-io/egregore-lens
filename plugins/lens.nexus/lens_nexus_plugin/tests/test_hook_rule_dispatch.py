@@ -52,6 +52,8 @@ def dispatch(tmp_path, monkeypatch):
             opts["after_send"]()
         if opts["status"] == 502:
             return httpx.Response(502)
+        if opts["status"] == 503:
+            return httpx.Response(503, json={"error": opts.get("error", "request_detached")})
         receipt = {"requestId": req.url.path.split("/")[-2], "state": "settled", "resolvedBy": opts["actor"],
                    "settledAtMs": 12345}
         if opts["status"] == 409:
@@ -101,11 +103,16 @@ def test_only_winning_manual_reply_can_create_then_auto_use_once(dispatch):
                         "outcome": {"outcome": "selected", "optionId": "o1"}} for _, body in dispatch.posts)
 
 
-@pytest.mark.parametrize("status,actor,outcome", [(409, "lens", "already_settled"), (409, "tui", "already_settled"),
-                                                (502, "lens", "delivery_unknown")])
-def test_conflict_or_unconfirmed_never_saves(dispatch, status, actor, outcome):
+@pytest.mark.parametrize("status,actor,outcome,error", [
+    (409, "lens", "already_settled", None),
+    (409, "tui", "already_settled", None),
+    (502, "lens", "delivery_unknown", None),
+    (503, "lens", "delivery_unknown", "request_detached"),
+    (503, "lens", "delivery_unknown", "persistence_failed"),
+])
+def test_conflict_or_unconfirmed_never_saves(dispatch, status, actor, outcome, error):
     b = dispatch.backend
-    dispatch.opts.update(status=status, actor=actor)
+    dispatch.opts.update(status=status, actor=actor, error=error)
     result = asyncio.run(b.hook_request_always_allow(dispatch.opening("first", ctx=CONTEXT), None))
     assert result.status == outcome and not result.rule_saved
     assert asyncio.run(b.hook_request_try_rule(dispatch.opening("second", ctx=CONTEXT), None)).status == "no_match"

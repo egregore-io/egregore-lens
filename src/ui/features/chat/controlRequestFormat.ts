@@ -50,14 +50,27 @@ export function controlRequestVisibleForSession(
   return !resolution && activeSessionId !== null && sessionId === activeSessionId;
 }
 
+export function selectVisibleControlRequestsForSession<T extends Pick<ControlRequestEntry, "resolution" | "sessionId" | "audience">>(
+  entries: readonly T[],
+  activeSessionId: string | null,
+): T[] {
+  const visible = entries.filter((entry) =>
+    controlRequestVisibleForSession(entry, activeSessionId),
+  );
+  const answerable: T[] = [];
+  const passive: T[] = [];
+  for (const entry of visible) {
+    if (userMayAnswerControlRequest(entry)) answerable.push(entry);
+    else passive.push(entry);
+  }
+  return [...answerable, ...passive];
+}
+
 export function selectVisibleControlRequestForSession<T extends Pick<ControlRequestEntry, "resolution" | "sessionId" | "audience">>(
   entries: readonly T[],
   activeSessionId: string | null,
 ): T | null {
-  const visible = entries.filter((entry) =>
-    controlRequestVisibleForSession(entry, activeSessionId),
-  );
-  return visible.find(userMayAnswerControlRequest) ?? visible[0] ?? null;
+  return selectVisibleControlRequestsForSession(entries, activeSessionId)[0] ?? null;
 }
 
 const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {

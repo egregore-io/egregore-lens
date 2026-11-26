@@ -112,3 +112,81 @@ it("exposes scoped rule confirmation and only proven automatic settlements to th
   await expect(offer.confirm()).rejects.toThrow();
   mounted.unmount();
 });
+
+it("projects rich permission details, tones, shortcuts, and quiet settled notices", () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a", sessionId: "s" };
+  const pendingReq: LaneHookRequest = {
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt",
+    requestId: "edit1",
+    harness: "agy",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "session/request_permission",
+    toolCall: {
+      toolCallId: "call",
+      kind: "Edit",
+      title: "Patch agy.rs",
+      rawInput: { path: "src/agy.rs", old_string: "old()", new_string: "new()" },
+    },
+    options: [
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "deny", kind: "reject_once", name: "Reject once" },
+      { optionId: "never", kind: "reject_always", name: "Always reject" },
+    ],
+    state: "pending",
+  };
+  let rows: LaneHookRequest[] = [pendingReq];
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn(),
+    alwaysAllow: vi.fn(),
+  };
+  const mounted = renderHook(() => usePermissionControls(store, lane, "Von", true));
+  const [ctrl] = mounted.result.current!.requests;
+  expect(ctrl.presentation?.kicker).toBe("Von · agy");
+  expect(ctrl.presentation?.title).toBe("Edit: Patch agy.rs");
+  expect(ctrl.presentation?.deadlineAtMs).toBe(61_000);
+  expect(ctrl.presentation?.actionTones).toMatchObject({ once: "primary", deny: "danger", never: "danger" });
+  expect(ctrl.presentation?.actionShortcuts).toEqual({ once: "1", deny: "2", never: "3" });
+  expect(ctrl.presentation?.details?.path).toBe("src/agy.rs");
+  expect(ctrl.presentation?.details?.diffLines).toEqual([
+    { kind: "del", text: "- old()" },
+    { kind: "add", text: "+ new()" },
+  ]);
+  expect(mounted.result.current!.settledNotice).toBeNull();
+
+  // Unknown settlement produces "Check the terminal" notice when no pending requests remain.
+  rows = [{ ...pendingReq, state: "delivery_unknown", resolvedBy: "lens", settledAtMs: 2000, toolCall: { toolCallId: "call", title: "Tool approval" }, options: [] }];
+  mounted.rerender();
+  expect(mounted.result.current!.requests).toHaveLength(0);
+  expect(mounted.result.current!.settledNotice).toMatchObject({
+    state: "unknown",
+    summary: "Outcome unknown",
+    detail: "Check the terminal",
+  });
+
+  // 503 request_detached and persistence_failed surface distinct user-facing "Check the terminal" notices.
+  rows = [{ ...pendingReq, state: "delivery_unknown", resolvedBy: "lens", settledAtMs: 2001, error: "request_detached", toolCall: { toolCallId: "call", title: "Tool approval" }, options: [] }];
+  mounted.rerender();
+  expect(mounted.result.current!.settledNotice).toMatchObject({
+    state: "unknown",
+    summary: "Request detached",
+    detail: "Check the terminal",
+  });
+
+  rows = [{ ...pendingReq, state: "delivery_unknown", resolvedBy: "lens", settledAtMs: 2002, error: "persistence_failed", toolCall: { toolCallId: "call", title: "Tool approval" }, options: [] }];
+  mounted.rerender();
+  expect(mounted.result.current!.settledNotice).toMatchObject({
+    state: "unknown",
+    summary: "Could not save response",
+    detail: "Check the terminal",
+  });
+  mounted.unmount();
+});

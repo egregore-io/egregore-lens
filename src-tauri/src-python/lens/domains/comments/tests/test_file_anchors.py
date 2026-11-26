@@ -334,3 +334,49 @@ def test_swapped_then_extended_lists_keep_the_discussion_with_its_distinct_sibli
     new = ["# Plan", "", *south, "- Export", "", "---", "", *north, "- Archive"]
     for before, after in ((3, 10), (9, 3)):
         assert relocate("- Confirm", before, before, old, new, block="list_item") == Placement(after, after, "placed")
+
+
+def test_intact_move_with_two_distinctive_members_survives_one_incoming_sibling():
+    north = ["- Confirm", "- Alpha", "- North"]
+    south = ["- Confirm", "- Beta", "- South"]
+    third = ["- Log", "- Move"]
+
+    def document(first, second, last):
+        return ["# Plan", "", *first, "", "---", "", *second, "", "---", "", *last]
+
+    old = document(north, south, third)
+    new = document([*south, "- Move"], [*north, "- Export"], ["- Log"])
+    for before, after in ((3, 10), (9, 3)):
+        assert relocate("- Confirm", before, before, old, new, block="list_item") == Placement(after, after, "placed")
+
+
+def test_transferred_sibling_can_make_the_receiver_look_exactly_like_the_old_donor():
+    old = ["# Plan", "", "- Confirm", "- Move", "", "---", "", "- Confirm"]
+    for rule in ("---", "***"):
+        new = ["# Plan", "", "- Replacement", "", rule, "", "- Confirm", "- Move"]
+        assert relocate("- Confirm", 3, 3, old, new, block="list_item").state == "drifted"
+        if rule == "---":
+            assert relocate("- Confirm", 8, 8, old, new, block="list_item") == Placement(7, 7, "placed")
+
+
+def test_two_transferred_siblings_cannot_displace_the_intact_list_in_its_slot():
+    old = ["# Plan", "", "- Confirm", "- Move A", "- Move B", "", "---", "", "- Confirm", "- Stay",
+           "", "---", "", "- Stay", "- Archive"]
+    new = ["# Plan", "", "- Replacement", "", "---", "", "- Confirm", "- Stay", "- Move A", "- Move B",
+           "", "---", "", "- Stay", "- Archive"]
+    assert relocate("- Confirm", 3, 3, old, new, block="list_item").state == "drifted"
+    assert relocate("- Confirm", 9, 9, old, new, block="list_item") == Placement(7, 7, "placed")
+
+
+def test_new_heading_does_not_let_a_shared_donor_claim_an_extended_list():
+    old = ["- Confirm", "- Move", "", "---", "", "- Confirm"]
+    new = ["# Plan", "", "- Replacement", "", "---", "", "- Confirm", "- Move"]
+    assert relocate("- Confirm", 1, 1, old, new, block="list_item").state == "drifted"
+
+
+def test_wrapping_unchanged_lists_in_a_heading_preserves_their_shared_items():
+    old = ["- Confirm", "- Move", "", "---", "", "- Confirm"]
+    new = ["# Plan", "", *old]
+    for line in (1, 6):
+        assert relocate("- Confirm", line, line, old, new, block="list_item") == Placement(
+            line + 2, line + 2, "placed")

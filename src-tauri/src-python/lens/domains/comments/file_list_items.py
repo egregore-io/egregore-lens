@@ -4,9 +4,10 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from functools import cached_property
+from functools import cache, cached_property
 
 from markdown_it import MarkdownIt
 
@@ -172,7 +173,7 @@ class ListItemRevisions:
         result: dict[ListBlock, ListBlock] = {}
         reserved: set[ListBlock] = set()
 
-        def bind(pairs: set[tuple[ListBlock, ListBlock]]) -> None:
+        def bind(pairs: Iterable[tuple[ListBlock, ListBlock]]) -> None:
             # Accept a correspondence only if neither endpoint has a competing claim.
             available = {(a, b) for a, b in pairs if a not in result and b not in reserved
                          and (a.introduction == b.introduction or
@@ -211,6 +212,7 @@ class ListItemRevisions:
                 for side, boundary in enumerate((preceding, following)):
                     if counts[boundary] == 1:
                         index["edges", scope, block.level, preceding, following, side].append(block)
+                        index["edge", scope, block.level, side, boundary].append(block)
                 for body in set(bodies[block]):
                     index["member", scope, body].append(block)
                 if block.introduction:
@@ -220,40 +222,76 @@ class ListItemRevisions:
         before = evidence(old, self.old_lines, old_bodies)
         after = evidence(new, self.new_lines, new_bodies)
 
-        def unique_pairs(kinds: set[str]) -> set[tuple[ListBlock, ListBlock]]:
-            return {(blocks[0], after[key][0]) for key, blocks in before.items()
-                    if key[0] in kinds and len(blocks) == 1 and len(after.get(key, ())) == 1}
+        def witnesses(kinds: set[str]) -> Iterator[tuple[ListBlock, ListBlock]]:
+            for key, blocks in before.items():
+                if key[0] in kinds and len(blocks) == 1 and len(after.get(key, ())) == 1:
+                    yield blocks[0], after[key][0]
 
-        # Distinct lists can move together with their introduction or full text.
-        bind(unique_pairs({"intro", "body"}))
+        def retains_members(a: ListBlock, b: ListBlock) -> bool:
+            remaining = iter(new_bodies[b])
+            return all(body in remaining for body in old_bodies[a])
 
-        # A moved list can gain siblings. Track members that distinguish a
-        # single source and destination; a transferred sibling alone is insufficient.
-        distinctive = unique_pairs({"member"})
-        destinations = Counter(a for a, _ in distinctive)
-        origins = Counter(b for _, b in distinctive)
-        intact = set()
-        for a, b in distinctive:
-            if destinations[a] == origins[b] == 1 and len(old_bodies[a]) > 1:
-                remaining = iter(new_bodies[b])
-                if all(body in remaining for body in old_bodies[a]):
-                    intact.add((a, b))
-        bind(intact)
+        bind(witnesses({"intro"}))
+        slots = set(witnesses({"edges"})) | self._separated_lists(before, after)
+        # An unchanged divider and an incumbent's complete sequence establish
+        # its destination even when every member also occurs in another list.
+        bind((a, b) for a, b in slots if retains_members(a, b))
 
-        slots = unique_pairs({"edges"}) | self._separated_lists(before, after)
-        bind({(a, b) for a, b in slots
-              if ((a, b) in distinctive or (not destinations[a] and not origins[b]))
-              and not set(old_bodies[a]).isdisjoint(new_bodies[b])})
-        bind(self._unchanged_lists(before, after))
+        # Each full member body votes once per list. An intact list can move
+        # across a divider and gain siblings when two distinct bodies identify
+        # its source and destination. One sibling alone can change lists.
+        member_votes = Counter(witnesses({"member"}))
+        bind((a, b) for (a, b), votes in member_votes.items() if votes >= 2 and retains_members(a, b))
+
+        # A duplicate label and one moved sibling can even reproduce the
+        # donor's exact old text. Raw text or a matching diff alone cannot
+        # relocate that composite without corroborating container context.
+        def shared_members(index: dict[tuple, list[ListBlock]]) -> set[ListBlock]:
+            return {block for key, blocks in index.items() if key[0] == "member" and len(blocks) > 1
+                    for block in blocks}
+
+        shared_old, shared_new = shared_members(before), shared_members(after)
+        edges = set(witnesses({"edge"}))
+
+        def corroborated(a: ListBlock, b: ListBlock) -> bool:
+            return (a, b) in edges or member_votes[a, b] >= 2 or (a not in shared_old and b not in shared_new)
+
+        bind((a, b) for a, b in witnesses({"body"}) if corroborated(a, b))
+        sources_with_votes = {a for a, _ in member_votes}
+        targets_with_votes = {b for _, b in member_votes}
+        bind((a, b) for a, b in slots
+             if (a, b) in member_votes or (a not in sources_with_votes and b not in targets_with_votes
+                                          and not set(old_bodies[a]).isdisjoint(new_bodies[b])))
+        bind((a, b) for a, b in self._unchanged_lists(before, after) if corroborated(a, b))
 
         # A sole list can be edited throughout while its container persists.
-        bind({(a, b) for a, b in unique_pairs({"scope"}) if a.introduction == b.introduction})
+        bind({(a, b) for a, b in witnesses({"scope"}) if a.introduction == b.introduction})
 
-        # Adding an enclosing heading changes scope, even for an intact list.
-        bind({(a, b) for a, b in unique_pairs({"whole"})
-              if new[b][0].section not in self.before.sections and old[a][0].parents == new[b][0].parents
-              and (old[a][0].section not in self.after.sections or
-                   new[b][0].section[:len(old[a][0].section)] == old[a][0].section)})
+        @cache
+        def wrapped_siblings(old_scope: tuple, new_scope: tuple) -> frozenset[tuple[ListBlock, ListBlock]]:
+            sources, targets = before["scope", old_scope], after["scope", new_scope]
+            if len(sources) != len(targets):
+                return frozenset()
+            original = self.old_lines[sources[0].start:old[sources[-1]][-1].stop]
+            current = self.new_lines[targets[0].start:new[targets[-1]][-1].stop]
+            return frozenset(zip(sources, targets)) if original == current else frozenset()
+
+        def wrapped_owner(a: ListBlock, b: ListBlock) -> bool:
+            if a not in shared_old and b not in shared_new:
+                return True
+            source = old[a][0].section, old[a][0].parents, a.kind
+            target = new[b][0].section, new[b][0].parents, b.kind
+            distinctive = sum(len(before["member", source, body]) == len(after["member", target, body]) == 1
+                              for body in set(old_bodies[a]))
+            return distinctive >= 2 or (a, b) in wrapped_siblings(source, target)
+
+        # A heading can change the scope of an intact group. Shared member
+        # bodies still need independent evidence of their original container.
+        bind((a, b) for a, b in witnesses({"whole"})
+             if new[b][0].section not in self.before.sections and old[a][0].parents == new[b][0].parents
+             and (old[a][0].section not in self.after.sections or
+                  new[b][0].section[:len(old[a][0].section)] == old[a][0].section)
+             and wrapped_owner(a, b))
         return result
 
     def _separated_lists(self, before: dict[tuple, list[ListBlock]],

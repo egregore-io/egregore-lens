@@ -165,11 +165,13 @@ derived from the subject at creation that never changes afterwards.
   list matches at most one current list, regardless of how many threads are open.
   An edit outside a list preserves its unchanged item ranges. Unchanged
   separators and surviving full items identify a list across edits
-  to neighbouring lists or its own siblings. Distinct siblings that move
-  together can identify a moved list. Within an
-  identified list, the full item text distinguishes repeated titles. An
-  ambiguous or missing item is marked drifted. A change to a quoted ordinal or a number
-  recorded inside fenced code counts as an edit when the quoted text is lost.
+  to neighbouring lists or its own siblings. An intact list at its original
+  boundary keeps its discussions when it receives items from another list.
+  Two independently identifiable siblings that move together can establish
+  a list move. Within an identified list, the full item text distinguishes
+  repeated titles. An ambiguous or missing item is marked drifted. A change
+  to a quoted ordinal or a number recorded inside fenced code counts as an
+  edit when the quoted text is lost.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
   source view) and the chosen lines' text as `anchor`.

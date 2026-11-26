@@ -616,3 +616,43 @@ def test_editing_another_item_preserves_the_untouched_item(doc, store, original,
     anchor = anchor_of(doc, thread.id)
     assert saved == (thread_line, thread_line, "placed", None)
     assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id, anchor.change_ref) == (*saved, None)
+
+
+@pytest.mark.parametrize("upward", [False, True], ids=["move-down", "move-up"])
+def test_one_transferred_sibling_preserves_the_shared_receiving_list(doc, store, upward):
+    donor = "- Confirm\n- Move"
+    receiver = "- Confirm\n- Stay"
+    third = "- Stay\n- Archive"
+    separator = "\n\n---\n\n"
+
+    def document(donating, receiving):
+        first_two = [receiving, donating] if upward else [donating, receiving]
+        return "# Plan\n\n" + separator.join([*first_two, third])
+
+    write(doc, document(donor, receiver), 4_000_000_000)
+    donor_line, receiver_line = (8, 3) if upward else (3, 8)
+    removed, surviving = [
+        open_file_thread(file_subject(doc, line, line, "- Confirm", "list_item"))
+        for line in (donor_line, receiver_line)
+    ]
+    assert observe(doc).changed is False
+
+    write(doc, document("- Replacement", receiver + "\n- Move"), 5_000_000_000)
+    change = observe(doc).change
+    assert change is not None
+    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
+    with sqlite3.connect(store["db"]) as conn:
+        for thread in (removed, surviving):
+            row = conn.execute(
+                "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
+                (thread.id,),
+            ).fetchone()
+            anchor = anchors[thread.id]
+            assert row == (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id)
+    survivor_line = 3 if upward else 7
+    actual = anchors[surviving.id]
+    assert (actual.start_line, actual.end_line, actual.state, actual.change_ref) == (
+        survivor_line, survivor_line, "placed", None,
+    )
+    assert anchors[removed.id].state == "drifted"
+    assert anchors[removed.id].change_ref == change.ref

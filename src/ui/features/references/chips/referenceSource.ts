@@ -1,6 +1,5 @@
 // The destination named by the chip menu and its peek.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
-import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
@@ -54,11 +53,11 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
   }
   if (target.kind === "scoped") return openScopedReference(target.reference, target.entry, target.scope);
   const record = await boardRecord(target.alias, target.kind === "ticket" ? "task" : "decision");
-  if (!record) return false;
+  if (!record || !context.navigation) return false;
   const task = record.kind === "task" && target.kind === "ticket" && record.task.ref === target.alias ? record.task : null;
   const decision = record.kind === "decision" && target.kind === "decision" && record.decision.ref === target.alias ? record.decision : null;
   const projectId = task?.egregoreProjectId || decision?.project_id;
-  if (projectId && context.navigation) {
+  if (projectId) {
     const view = projectsDashboardViewRef(projectId);
     if (view.kind !== "extension-surface") return false;
     context.navigation.to({
@@ -67,7 +66,12 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
     });
     return true;
   }
-  if (!task || !context.layout) return false;
-  openTaskTab(context.layout, target.alias);
+  if (!task) return false;
+  context.navigation.to({
+    kind: "extension-surface",
+    extensionId: "lens.action-board",
+    extensionSurfaceId: "action-board",
+    params: { taskRef: target.alias },
+  });
   return true;
 }

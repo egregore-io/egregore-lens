@@ -90,6 +90,7 @@ beforeEach(() => {
   installLensRuntime(createTestRuntime({
     projects: {
       lookupRef: async (ref: string) => {
+        if (ref === "T-243") return { ref, kind: "task", task: { ...task, id: "standalone", ref, egregoreProjectId: "" } };
         if (ref === "T-242") return { ref, kind: "task", task };
         if (ref === "D-45") return { ref, kind: "decision", decision: decided };
         if (ref === "D-46") return { ref, kind: "decision", decision: open };
@@ -243,6 +244,18 @@ describe("the right-click menu, the same for every kind", () => {
     expect(await menuOf(chip("ticket"))).toContain("Copy id");
     pick("Copy id");
     expect(writeText.mock.calls.map((call) => call[0])).toEqual(["!T-242", "T-242"]);
+  });
+
+  it("opens a projectless ticket on the global Action Board with that ticket selected", async () => {
+    render(<View text="see T-243" />);
+    await waitFor(() => expect(chip("ticket")?.dataset.chipState).toBe("ready"));
+    await menuOf(chip("ticket"));
+    pick("Go to board");
+    await settle();
+    expect(calls.to).toEqual([{
+      kind: "extension-surface", extensionId: "lens.action-board", extensionSurfaceId: "action-board", params: { taskRef: "T-243" },
+    }]);
+    expect(calls.layout).toEqual([]);
   });
 
   it("a decision, a channel, an agent, a message and a file each offer Go to source and their copies", async () => {

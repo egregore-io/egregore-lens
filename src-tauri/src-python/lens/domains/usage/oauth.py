@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+from datetime import datetime, timezone
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -152,11 +153,11 @@ def _codex_document(folder):
         if not isinstance(auth, dict) or auth.get("chatgpt_account_id", account) != account:
             raise LoginError("Codex returned conflicting account bindings.")
     expires = claims.get("exp")
-    if type(expires) is not int:
-        raise LoginError("Codex returned an invalid token expiry.")
+    if type(expires) is not int or expires <= time.time() + 10:
+        raise LoginError("Codex did not return a current access token.")
     # Persist only the native fields needed to rehydrate this slot's CLI
     # refresh. Never include native config, environment or other accounts.
-    doc = {"auth_mode": "chatgpt", "tokens": {
+    doc = {"auth_mode": "chatgpt", "last_refresh": datetime.now(timezone.utc).isoformat(), "tokens": {
         "access_token": access, "refresh_token": refresh, "id_token": id_token, "account_id": account}}
     return access, refresh, expires, doc
 
@@ -376,7 +377,7 @@ async def _refresh_codex_account(folder):
     try:
         async with asyncio.timeout(12):
             await send({"id":1, "method":"initialize", "params":{
-                "clientInfo":{"name":"egregore-lens","version":"1"}, "capabilities":{}}})
+                "clientInfo":{"name":"egregore-lens","title":"Egregore Lens","version":"1"}, "capabilities":{}}})
             await receive(1)
             await send({"method":"initialized"})
             await send({"id":2, "method":"account/read", "params":{"refreshToken":True}})
@@ -394,7 +395,7 @@ def fresh_credential(provider, slot):
     # rotate the same single-use refresh token, or publish it over a new login.
     with vault.transaction() as db:
         old = vault._load(db, provider, slot)
-        if old is None or provider in vault.KEYS or old.expires_at > time.time() + 60:
+        if old is None or provider in vault.KEYS or old.expires_at is None or old.expires_at > time.time() + 60:
             return old
         native = None
         if provider == "codex":

@@ -165,7 +165,9 @@ def test_codex_uses_native_login_only_in_fresh_lens_owned_home(tmp_path, monkeyp
     monkeypatch.setattr(oauth.subprocess, "Popen", spawn)
     started = oauth.start_login("codex", 3)
     assert oauth.finish_login("codex", 3, started["login_id"])["status"] == "connected"
-    assert vault.load_credential("codex", 3).account_id == "fixture-account"
+    retained = vault.load_credential("codex", 3)
+    assert retained.account_id == "fixture-account"
+    assert json.loads(retained.native)["last_refresh"]
     assert not launch[0].exists()
 
 
@@ -217,3 +219,16 @@ def test_token_transport_never_follows_a_redirect_or_echoes_vendor_body(monkeypa
     with pytest.raises(oauth.LoginError, match="vendor"):
         oauth._request("https://oauth2.googleapis.com/token", {"refresh_token":"fixture"})
     assert visited == ["oauth2.googleapis.com"]
+
+def test_codex_refresh_with_unchanged_expired_native_file_requires_reauth(monkeypatch):
+    jwt = "x." + base64.urlsafe_b64encode(json.dumps({"exp": 1}).encode()).decode().rstrip("=") + ".y"
+    doc = {"auth_mode":"chatgpt", "last_refresh":"2000-01-01T00:00:00Z", "tokens":{
+        "access_token":jwt,"id_token":jwt,"account_id":"test-account","refresh_token":"old-refresh"}}
+    stamp = vault.replace_oauth("codex", 1, jwt, "old-refresh", 1, None, native=doc)
+    async def unchanged(folder):
+        assert json.loads((folder / "auth.json").read_text()) == doc
+    # A successful account/read response can accompany a failed refresh.
+    monkeypatch.setattr(oauth, "_refresh_codex_account", unchanged)
+    with pytest.raises(oauth.LoginError):
+        oauth.fresh_credential("codex", 1)
+    assert vault.generation("codex", 1) == stamp

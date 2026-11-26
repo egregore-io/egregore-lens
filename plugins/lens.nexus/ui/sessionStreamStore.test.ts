@@ -3221,3 +3221,30 @@ it("does not erase a restored aggregate when the opening update replays at its e
   store.apply({ session: "otto", op: "append_text", rowId: "occ", delta: "!", sourceSeq: "21", sourceEventId: "new" });
   expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello!");
 });
+
+describe.each(["text", "reasoning", "tool arguments"] as const)("restoring unfinished %s", (kind) => {
+  it.each(["while reading", "after reading"])("paints cached content when START arrives %s", (order) => {
+    const store = new NexusSessionStreamStore();
+    const isTool = kind === "tool arguments";
+    const id = "occ";
+    const row = { id, occurrenceId: id, messageId: isTool ? null : "m", sourceSeq: "1",
+      role: isTool ? "tool" : "agent", channel: kind === "reasoning" ? "reasoning" as const : null,
+      when: 1, text: "", tool: isTool ? { id: "run", name: "run", args: "", result: "", status: "running" } : null };
+    const cached = isTool ? { ...row, tool: { ...row.tool!, args: "start" } } : { ...row, text: "start" };
+    const startRevision = store.getSnapshot("otto").revision;
+    const replayStart = () => store.apply({ session: "otto", op: "upsert", row, sourceEventId: "start", sourceSeq: "1" });
+    const content = () => {
+      const held = store.getSnapshot("otto").rows.get(id);
+      return isTool ? held?.tool?.args : held?.text;
+    };
+    if (order === "while reading") replayStart();
+    store.seed("otto", [cached], true, startRevision);
+    if (order === "after reading") replayStart();
+    expect(content()).toBe("start");
+    const op = isTool ? "append_tool_args" as const : "append_text" as const;
+    store.apply({ session: "otto", op, rowId: id, delta: "start", sourceEventId: "replayed-content", sourceSeq: 1 });
+    expect(content()).toBe("start");
+    store.apply({ session: "otto", op, rowId: id, delta: "+", sourceEventId: "next-content", sourceSeq: 2 });
+    expect(content()).toBe("start+");
+  });
+});

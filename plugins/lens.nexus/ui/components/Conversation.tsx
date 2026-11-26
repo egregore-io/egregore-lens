@@ -144,7 +144,7 @@ export function ReferenceLanding({
   return null;
 }
 
-type HeldDraft = { chatId: string; text: string };
+type HeldDraft = { chatId: string; text: string; generation: number };
 
 export function makeConversation(
   ui: NexusUi,
@@ -155,8 +155,19 @@ export function makeConversation(
     const snapshot = useNexusSnapshot(ui.store);
     const viewer = ui.store.cacheAuthority;
     const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
-    const draft = useMemo<HeldDraft>(() => ({ chatId: "", text: "" }),
-      [viewer, mode, gatewayUrl, target, agentId, sessionId, me]);
+    const drafts = useMemo(() => ({
+      viewer: null as string | null,
+      current: { chatId: "", text: "", generation: 0 },
+    }), [mode, gatewayUrl, target, agentId, sessionId, me]);
+    // Typing before first sign-in belongs to the open editor. Only replacing
+    // a previously verified viewer retires that editor and its held text.
+    if (drafts.viewer && viewer !== drafts.viewer) {
+      drafts.current = { chatId: "", text: "", generation: drafts.current.generation + 1 };
+      drafts.viewer = null;
+    }
+    if (viewer && !ui.store.replacingPublishedAuthority && snapshot.status?.writeAuthenticated &&
+        snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
+    const draft = drafts.current;
     if (snapshot.gatewayOffline) {
       return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
     }
@@ -1676,7 +1687,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
                   <Composer
-                    key={ui.store.cacheAuthority}
+                    key={draft.generation}
                     defaultValue={draft.chatId === conversationIdentity.chatId ? draft.text : ""}
                     onChange={text => { draft.chatId = conversationIdentity.chatId; draft.text = text; }}
                   />

@@ -163,7 +163,9 @@ derived from the subject at creation that never changes afterwards.
   content. Moving a child out of the item marks the parent edited. Separate
   Markdown lists under one heading retain their own comments. Each observed
   list matches at most one current list, regardless of how many threads are open.
-  An edit outside a list preserves its unchanged item ranges. Unchanged
+  An edit outside a list preserves its unchanged item ranges. Inserting
+  a separate checklist preserves the ranges of intact lists on
+  either side when the number of identical lists stays the same. Unchanged
   separators and surviving full items identify a list across edits
   to neighbouring lists or its own siblings. An intact list at its original
   boundary keeps its discussions when it receives items from another list.

@@ -231,6 +231,7 @@ class ListItemRevisions:
             remaining = iter(new_bodies[b])
             return all(body in remaining for body in old_bodies[a])
 
+        bind(self._lists_outside_insertion(before, after))
         bind(witnesses({"intro"}))
         slots = set(witnesses({"edges"})) | self._separated_lists(before, after)
         # An unchanged divider and an incumbent's complete sequence establish
@@ -293,6 +294,32 @@ class ListItemRevisions:
                   new[b][0].section[:len(old[a][0].section)] == old[a][0].section)
              and wrapped_owner(a, b))
         return result
+
+    def _lists_outside_insertion(self, before: dict[tuple, list[ListBlock]],
+                                 after: dict[tuple, list[ListBlock]]) -> Iterator[tuple[ListBlock, ListBlock]]:
+        """Map intact parsed lists across one insertion of complete source lines."""
+        assert self.old_lines is not None
+        old, new = self.old_lines, self.new_lines
+        added = len(new) - len(old)
+        if added <= 0:
+            return
+        split = next((i for i, line in enumerate(old) if line != new[i]), len(old))
+        if old[split:] != new[split + added:]:
+            return
+        for key, blocks in before.items():
+            targets = after.get(key, ())
+            # The body key includes the whole parsed list source and scope.
+            # An extra indistinguishable copy leaves the original uncertain.
+            if key[0] != "body" or len(blocks) != len(targets):
+                continue
+            destinations = {(b.start, b.level): b for b in targets}
+            for block in blocks:
+                if block.start < split < self.before.lists[block][-1].stop:
+                    continue
+                start = block.start + added if block.start >= split else block.start
+                target = destinations.get((start, block.level))
+                if target is not None:
+                    yield block, target
 
     def _separated_lists(self, before: dict[tuple, list[ListBlock]],
                          after: dict[tuple, list[ListBlock]]) -> set[tuple[ListBlock, ListBlock]]:

@@ -656,3 +656,31 @@ def test_one_transferred_sibling_preserves_the_shared_receiving_list(doc, store,
     )
     assert anchors[removed.id].state == "drifted"
     assert anchors[removed.id].change_ref == change.ref
+
+
+@pytest.mark.parametrize(("insert_at", "new_lines"), [
+    pytest.param(0, (7, 11, 15), id="prepend"),
+    pytest.param(1, (3, 11, 15), id="between"),
+    pytest.param(3, (3, 7, 11), id="append"),
+])
+def test_inserting_a_different_list_preserves_all_unchanged_singletons(doc, store, insert_at, new_lines):
+    def plan(blocks):
+        return "# Plan\n\n" + "\n\n---\n\n".join(blocks)
+
+    lists = ["- Verify"] * 3
+    write(doc, plan(lists), 4_000_000_000)
+    threads = [open_file_thread(file_subject(doc, line, line, "- Verify", "list_item")) for line in (3, 7, 11)]
+    assert not observe(doc).changed
+    lists.insert(insert_at, "- Publish")
+    write(doc, plan(lists), 5_000_000_000)
+    assert observe(doc).changed
+    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
+    with sqlite3.connect(store["db"]) as conn:
+        for line, thread in zip(new_lines, threads):
+            stored = conn.execute(
+                "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
+                (thread.id,),
+            ).fetchone()
+            anchor = anchors[thread.id]
+            assert stored == (line, line, "placed", None)
+            assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == stored

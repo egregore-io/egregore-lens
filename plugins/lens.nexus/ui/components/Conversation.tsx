@@ -144,6 +144,8 @@ export function ReferenceLanding({
   return null;
 }
 
+type HeldDraft = { chatId: string; text: string };
+
 export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
@@ -151,10 +153,14 @@ export function makeConversation(
   const LiveConversation = makeLiveConversation(ui, surfaceRole);
   return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    const viewer = ui.store.cacheAuthority;
+    const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
+    const draft = useMemo<HeldDraft>(() => ({ chatId: "", text: "" }),
+      [viewer, mode, gatewayUrl, target, agentId, sessionId, me]);
     if (snapshot.gatewayOffline) {
       return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
     }
-    return <LiveConversation {...props} snapshot={snapshot} />;
+    return <LiveConversation {...props} snapshot={snapshot} draft={draft} />;
   };
 }
 
@@ -210,7 +216,7 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
 }
 
 function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
-  return function NexusConversation({ params, active, snapshot }: SurfaceRenderProps & { snapshot: NexusSnapshot }) {
+  return function NexusConversation({ params, active, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
     // In-place sign-in (Paul, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
@@ -1669,7 +1675,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
-                  <Composer />
+                  <Composer
+                    key={ui.store.cacheAuthority}
+                    defaultValue={draft.chatId === conversationIdentity.chatId ? draft.text : ""}
+                    onChange={text => { draft.chatId = conversationIdentity.chatId; draft.text = text; }}
+                  />
                 </>
               )}
             />

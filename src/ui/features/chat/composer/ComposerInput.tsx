@@ -78,6 +78,7 @@ export function ComposerInput({
   autoFocus = false,
   disabled = false,
   value,
+  defaultValue = "",
   onChange,
   onSubmit,
   placeholder,
@@ -87,6 +88,7 @@ export function ComposerInput({
   autoFocus?: boolean;
   disabled?: boolean;
   value?: string;
+  defaultValue?: string;
   onChange?: (value: string) => void;
   onSubmit?: (
     text: string,
@@ -129,7 +131,7 @@ export function ComposerInput({
     surfaceAcceptsImages && modelAcceptsAttachments !== false;
   const attachTitle = "Add content";
   const controlled = value !== undefined;
-  const [internalDraft, setInternalDraft] = useState("");
+  const [internalDraft, setInternalDraft] = useState(defaultValue);
   const draft = controlled ? value : internalDraft;
   const draftRef = useRef(draft);
   const draftRevisionRef = useRef(0);

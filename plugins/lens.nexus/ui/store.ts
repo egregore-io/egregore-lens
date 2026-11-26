@@ -150,7 +150,7 @@ export class NexusStore {
     // its URL. Let status prove the unavailable source before retaining rows.
     const diagnostic = gatewayDiagnostic(error);
     if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl &&
-        (diagnostic.startsWith("no healthy nexus gateway — candidates tried: ") ||
+        (noHealthyGateway(diagnostic) ||
          diagnostic === "Gateway saved history unavailable: TransportError"))
       void this.refresh();
     return false;
@@ -369,7 +369,8 @@ export class NexusStore {
     const [threads, members] = await Promise.all([
       this.read<{ threads: NexusThread[] }>("threads", errors,
         status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
-      this.read<{ members: NexusMember[] }>("members", errors),
+      this.read<{ members: NexusMember[] }>("members", errors,
+        status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
     ]);
     if (this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
@@ -377,6 +378,10 @@ export class NexusStore {
     if (gateway && failures.length && failures.every(error => isGatewayTransportFailure(error, gateway)) &&
         this.holdOffline(gateway, failures[0]!)) return;
     if (this.offlineViewer) {
+      // This recovery already confirmed the same viewer. A failed resolution
+      // on a subsequent read leaves the view held for the next status check.
+      if (gateway && failures.length && failures.every(error =>
+        isGatewayTransportFailure(error, gateway) || noHealthyGateway(error))) return;
       if (!threads || !members) {
         this.revokeOfflineView();
         this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: Object.values(errors)[0] }, errors });
@@ -388,7 +393,7 @@ export class NexusStore {
           await probe.read();
         } catch (error) {
           if (startedUnder !== this.snapshot.sourceEpoch) return;
-          if (gateway && isGatewayTransportFailure(error, gateway)) return;
+          if (gateway && (isGatewayTransportFailure(error, gateway) || noHealthyGateway(error))) return;
           this.revokeOfflineView();
           this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: String(error) } });
           return;
@@ -521,6 +526,10 @@ function gatewayDiagnostic(error: unknown): string {
   return message.replace(/^Error: /, "")
     .replace(/^Error invoking remote method 'lens:invoke': Error: /, "")
     .replace(/^nexus\.[a-z_]+: /, "");
+}
+
+function noHealthyGateway(error: unknown): boolean {
+  return gatewayDiagnostic(error).startsWith("no healthy nexus gateway — candidates tried: ");
 }
 
 function isGatewayTransportFailure(error: unknown, gateway: string): boolean {

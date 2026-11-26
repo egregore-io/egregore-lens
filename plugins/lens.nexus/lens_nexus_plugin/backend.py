@@ -134,6 +134,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusHistoryEntry,
     NexusHistoryResult,
     NexusMember,
+    NexusMembersArgs,
     NexusMembersResult,
     NexusRuntime,
     NexusRuntimesResult,
@@ -1836,23 +1837,24 @@ class NexusBackend:
         return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
 
     async def members(
-        self, body: NexusEmptyArgs, app_handle: "AppHandle"
+        self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
-        portable = await (await self._nexus()).members.list()
+        gateway = getattr(body, "expected_gateway_url", None)
+        captured = None
+        if gateway:
+            client, url, auth = await self._captured_source(gateway)
+            captured = (url, auth)
+        else:
+            client = await self._nexus()
+        portable = await client.members.list()
         # The rail is live from here on: presence updates arrive as
         # `nexus:fleet` events (sys.fleet.status), not by re-polling this read.
-        try:
-            url, _source = await self._resolve_gateway()
-            _assert_loopback(url)
-            self._ensure_fleet_reader(url, app_handle)
-        except Exception:  # noqa: BLE001 — push lane is best-effort
-            logger.exception("fleet status reader start failed")
         members = [
             NexusMember.model_validate(row)
             for row in portable.model_dump(by_alias=True)["members"]
         ]
         await asyncio.gather(
-            *(self._enrich_member_affordances(member) for member in members)
+            *(self._enrich_member_affordances(member, captured) for member in members)
         )
         for member in members:
             # NEVER fabricate an agent id from the session id: a durable a_*
@@ -1870,6 +1872,17 @@ class NexusBackend:
                 member.agent = (
                     "human" if _member_has_nature(member, "human") else "other"
                 )
+        if captured:
+            await self._check_captured_source(*captured)
+        try:
+            if captured:
+                self._ensure_fleet_reader(captured[0], app_handle, auth=captured[1])
+            else:
+                url, _source = await self._resolve_gateway()
+                _assert_loopback(url)
+                self._ensure_fleet_reader(url, app_handle)
+        except Exception:  # push is best effort after roster verification
+            logger.exception("fleet status reader start failed")
         return NexusMembersResult(members=members)
 
     async def channel_roster(
@@ -1891,9 +1904,10 @@ class NexusBackend:
         page = await client.members.list()
         return NexusMembersResult.model_validate(page.model_dump(by_alias=True))
 
-    async def _lens_agent_affordances(self, agent_ref: str) -> dict[str, str]:
+    async def _lens_agent_affordances(self, agent_ref: str, captured=None) -> dict[str, str]:
         payload = await self._get(
-            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
+            **({"captured_scope": captured} if captured else {}),
         )
         metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
         lens = metadata.get("lens", {}) if isinstance(metadata, dict) else {}
@@ -1922,14 +1936,14 @@ class NexusBackend:
             {"metadata": metadata},
         )
 
-    async def _enrich_member_affordances(self, member: NexusMember) -> None:
+    async def _enrich_member_affordances(self, member: NexusMember, captured=None) -> None:
         if not _member_has_nature(member, "agent"):
             return
         agent_ref = member.agent_id or member.name
         if not agent_ref:
             return
         try:
-            affordances = await self._lens_agent_affordances(agent_ref)
+            affordances = await self._lens_agent_affordances(agent_ref, captured)
         except Exception:  # noqa: BLE001 — labels never suppress the roster
             logger.exception("agent metadata read failed for %s", agent_ref)
             return

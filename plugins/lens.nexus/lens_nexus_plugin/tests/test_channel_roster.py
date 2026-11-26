@@ -164,10 +164,20 @@ def test_a_roster_read_while_the_source_changed_is_discarded(monkeypatch, tmp_pa
 def test_the_ambient_members_route_is_unchanged(monkeypatch, tmp_path):
     backend, state, requests, readers = _fenced_backend(monkeypatch, tmp_path)
     assert backend_module.NexusBackend.members.__annotations__["body"] in (
-        "NexusEmptyArgs", bridge_models_module.NexusEmptyArgs,
+        "NexusMembersArgs", bridge_models_module.NexusMembersArgs,
     )
-    monkeypatch.setattr(backend, "_enrich_member_affordances", lambda member: asyncio.sleep(0))
-    result = _run(backend.members(bridge_models_module.NexusEmptyArgs(), object()))
+    monkeypatch.setattr(backend, "_enrich_member_affordances", lambda member, captured=None: asyncio.sleep(0))
+    result = _run(backend.members(bridge_models_module.NexusMembersArgs(), object()))
     assert len(requests) == 1
     assert len(readers) == 1  # the ordinary route still starts its fleet reader
     assert [row.name for row in result.members] == ["trisha", "earl"]
+
+
+@pytest.mark.parametrize("switch_at", [1, 2, 3])
+def test_display_roster_checks_its_gateway_before_and_after_read(monkeypatch, tmp_path, switch_at):
+    backend, state, requests, readers = _fenced_backend(monkeypatch, tmp_path, "bearer")
+    state["on_resolve"][switch_at] = "gateway"
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(backend.members(bridge_models_module.NexusMembersArgs(expectedGatewayUrl=_A), object()))
+    assert all(str(request.url).startswith(_A + "/") for request in requests)
+    assert readers == []

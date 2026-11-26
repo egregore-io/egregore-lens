@@ -11,13 +11,13 @@ import "./composer.css";
 //   MIDDLE — lens-docked-composer: the textarea + model/send chrome row
 //   BOTTOM — ProjectScopeBar: quiet project-scope chip row (always rendered)
 
-export function Composer() {
+export function Composer({ defaultValue, onChange }: { defaultValue?: string; onChange?: (value: string) => void } = {}) {
   return (
     <div className="lens-composer-root u-min-w-0">
       <div className="lens-chat-bar-column lens-composer-column u-stack">
         <AuxiliaryChatBar>
           <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
-            <ComposerInput />
+            <ComposerInput defaultValue={defaultValue} onChange={onChange} />
           </div>
         </AuxiliaryChatBar>
       </div>

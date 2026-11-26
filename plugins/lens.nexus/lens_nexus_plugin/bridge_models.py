@@ -328,6 +328,10 @@ class _ExactSessionMutationArgs(_ExactSessionArgs, _GatewaySelectorArgs):
 # URL, not the same thread: a rename, or a delete and re-create under the same
 # name, is not detected. Omitted: the legacy ambient behaviour. Present: the
 # route refuses unless it is exactly the one Gateway the request resolves to.
+class NexusMembersArgs(_GatewaySelectorArgs):
+    pass
+
+
 class NexusThreadsArgs(_GatewaySelectorArgs):
     pass
 

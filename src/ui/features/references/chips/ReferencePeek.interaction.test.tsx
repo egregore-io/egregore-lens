@@ -64,3 +64,18 @@ it("retains a free-text question draft when its chat scrolls", async () => {
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("keeps an unsent reply open when the keyboard leaves the final control", async () => {
+  render(<><ReferencePeek label="T-1" target={{kind: "ticket", alias: "T-1"}} actions={{}}>
+    <button>Ticket</button></ReferencePeek><button>Outside</button></>);
+  fireEvent.pointerEnter(screen.getByText("Ticket"), {pointerType: "mouse"});
+  fireEvent.click(await screen.findByText("Discussion"));
+  const field = screen.getByRole("textbox") as HTMLInputElement;
+  fireEvent.input(field, {target: {value: "Unsent"}});
+  const last = screen.getByText("Expand");
+  act(() => last.focus());
+  fireEvent.keyDown(last, {key: "Tab"});
+  act(() => screen.getByText("Outside").focus());
+  expect(screen.getByRole("dialog").contains(field)).toBe(true);
+  expect(field.value).toBe("Unsent");
+});

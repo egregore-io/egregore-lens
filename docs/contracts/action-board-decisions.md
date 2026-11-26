@@ -142,9 +142,12 @@ command with that decision’s id, displayed revision, `via: "change"` and
 the stored option key. Reopen uses the current decided revision. Both
 operations preserve the usual history and change-event semantics.
 
-Each occurrence of the reference shares the same alias read. The selected
-option and green check come from the recorded answer. After a write or
-revision conflict, every mounted occurrence reads the alias again. A
+Occurrences in one runtime visit share an alias read bound to that visit.
+Installing another runtime retires the displayed record and its writer
+together, even when both boards have the same alias, id and revision.
+The selected option and green check come from the recorded answer. A write
+or revision conflict supplies the canonical decision for every occurrence
+before controls are enabled. The following alias read reconciles that record. A
 failed write shows its error in the peek. A decided record must be reopened
 before another answer can be recorded.
 

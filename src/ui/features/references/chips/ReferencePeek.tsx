@@ -16,6 +16,7 @@ import {
   type SyntheticEvent,
 } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
+import { PeekReplyProvider } from "./peekReplyDraft";
 import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../references";
 
 /** What a peek shows: its target, as the chip knows it. */
@@ -198,7 +199,7 @@ export function ReferencePeek({
     }
   };
 
-  return (
+  const card = (
     <HoverCard
       open={open}
       onOpenChange={(next) => {
@@ -256,7 +257,11 @@ export function ReferencePeek({
           const position = buttons.indexOf(document.activeElement as HTMLElement);
           const next = buttons[position + (event.shiftKey ? -1 : 1)];
           if (next) { event.preventDefault(); next.focus(); }
-          else { focusAnchor(); close(); }
+          else {
+            const editingDraft = hasDraft(content.current);
+            focusAnchor();
+            if (!editingDraft) close();
+          }
         }}
         aria-label={label}
         data-expanded={expanded ? "true" : "false"}
@@ -285,4 +290,5 @@ export function ReferencePeek({
       </HoverCardContent>
     </HoverCard>
   );
+  return target.kind === "ticket" || target.kind === "decision" ? <PeekReplyProvider>{card}</PeekReplyProvider> : card;
 }

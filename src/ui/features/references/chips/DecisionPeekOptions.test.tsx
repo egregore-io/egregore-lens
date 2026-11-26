@@ -2,16 +2,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
-import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { installLensRuntime, LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import type { ActionDecision, ActionDecisionWriteResult } from "@/runtime/types/projects";
 import { DecisionChip } from "./kindChips";
-import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
-import { resetReferenceDataForTests, useReferenceData } from "./referenceData";
-import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
+import { resetReferenceDataForTests } from "./referenceData";
+import PeekCard from "./peekCards";
 
 const question = {
-  id: "decision-7", ref: "D-7", revision: 3, state: "open", title: "When?",
+  id: "decision-7", ref: "D-7", revision: 3, state: "open", title: "When?", context: "", created_at: 1,
   options: [{key: "a", label: "Now", description: ""}, {key: "b", label: "Later", description: ""}],
   recommended_key: "a", answer: null,
 } as ActionDecision;
@@ -20,8 +19,8 @@ const decided = {
 } as ActionDecision;
 const reopened = { ...question, revision: 5 };
 
-function setup() {
-  let stored = question;
+function setup(initial = question) {
+  let stored = initial;
   const lookupRef = vi.fn(async () => ({ ref: stored.ref, kind: "decision", decision: stored }));
   const answer = vi.fn(async (): Promise<ActionDecisionWriteResult> => {
     stored = decided;
@@ -31,17 +30,16 @@ function setup() {
     stored = reopened;
     return { status: "ok", decision: stored };
   });
-  installLensRuntime(createTestRuntime({
+  const runtime = createTestRuntime({
     projects: {lookupRef}, actionItems: { answerDecision: answer, reopenDecision: reopen, listDecisions: vi.fn(), withdrawDecision: vi.fn() },
-  } as never));
-  return { answer, reopen, lookupRef, set: (value: ActionDecision) => {stored = value;} };
+  } as never);
+  installLensRuntime(runtime);
+  return { runtime, answer, reopen, lookupRef, set: (value: ActionDecision) => {stored = value;} };
 }
 
 function View() {
-  const cell = useReferenceData<AliasTarget>(aliasKey("D-7"), aliasLoader("D-7", "decision"));
-  const row = cell?.status === "ready" && cell.data.kind === "decision" ? cell.data.decision : null;
   return <><DecisionChip alias="D-7" /><DecisionChip alias="D-7" />
-    {row && <><DecisionPeekOptions decision={row} /><DecisionReopen decision={row} /></>}
+    <PeekCard target={{kind: "decision", alias: "D-7"}} actions={{}} expanded={false} onExpand={() => {}} />
   </>;
 }
 
@@ -111,4 +109,62 @@ it("uses the board's decision change when a chip's initial lookup predates the c
     finish();
   });
   await waitFor(() => expect(marks()).toHaveLength(2));
+});
+
+it("retires the displayed options and writer when a replacement runtime reuses their keys", async () => {
+  const secondQuestion = {
+    ...question, options: [{ key: "b", label: "Cancel permanently", description: "" }],
+  };
+  const first = setup();
+  const second = setup(secondQuestion);
+  let release!: () => void;
+  second.lookupRef.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ref: "D-7", kind: "decision", decision: secondQuestion});
+  }));
+  const view = render(<LensRuntimeProvider runtime={first.runtime}><View /></LensRuntimeProvider>);
+  const oldOption = await screen.findByRole("button", {name: /Later/});
+  view.rerender(<LensRuntimeProvider runtime={second.runtime}><View /></LensRuntimeProvider>);
+  fireEvent.click(oldOption);
+  expect(second.answer).not.toHaveBeenCalled();
+  expect(first.answer).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", {name: /Later/})).toBeNull();
+  await waitFor(() => expect(second.lookupRef).toHaveBeenCalledWith("D-7"));
+  await act(async () => release());
+  fireEvent.click(await screen.findByRole("button", {name: /Cancel permanently/}));
+  expect(second.answer).toHaveBeenCalledWith("decision-7", 3, {via: "change", option_key: "b"});
+});
+
+it("uses the acknowledged revision on all chips before the follow-up read settles", async () => {
+  const api = setup();
+  render(<View />);
+  const oldOption = await screen.findByRole("button", {name: /Later/});
+  let release!: () => void;
+  api.lookupRef.mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve({ref: "D-7", kind: "decision", decision: decided});
+  }));
+  await act(async () => fireEvent.click(oldOption));
+  fireEvent.click(oldOption);
+  expect(api.answer).toHaveBeenCalledTimes(1);
+  expect(oldOption.getAttribute("aria-pressed")).toBe("true");
+  expect(marks()).toHaveLength(2);
+  await act(async () => release());
+});
+
+it("discards a late acknowledgement after leaving and returning to the same runtime", async () => {
+  const first = setup();
+  const second = setup({ ...question, options: [{key: "b", label: "Cancel permanently", description: ""}] });
+  let acknowledge!: (value: ActionDecisionWriteResult) => void;
+  first.answer.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+  const view = render(<LensRuntimeProvider runtime={first.runtime}><View /></LensRuntimeProvider>);
+  fireEvent.click(await screen.findByRole("button", {name: /Later/}));
+  view.rerender(<LensRuntimeProvider runtime={second.runtime}><View /></LensRuntimeProvider>);
+  await screen.findByRole("button", {name: /Cancel permanently/});
+  first.set(reopened);
+  view.rerender(<LensRuntimeProvider runtime={first.runtime}><View /></LensRuntimeProvider>);
+  await screen.findByRole("button", {name: /Later/});
+  expect(first.lookupRef).toHaveBeenCalledTimes(2);
+  await act(async () => acknowledge({status: "ok", decision: decided}));
+  expect(first.lookupRef).toHaveBeenCalledTimes(2);
+  expect(marks()).toHaveLength(0);
+  expect(screen.queryByRole("button", {name: /Reopen the decision/})).toBeNull();
 });

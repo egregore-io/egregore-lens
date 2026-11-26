@@ -23,12 +23,10 @@ import {
 } from "../references";
 import { useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
-  aliasKey,
-  aliasLoader,
+  useAliasData,
   filePeekLoader,
   scopedPeekKey,
   scopedPeekLoader,
-  type AliasTarget,
   type FilePeek,
 } from "./referenceLoaders";
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
@@ -117,7 +115,7 @@ const STAGE_CLASS: Record<string, string> = {
 };
 
 function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <Missing {...props} lead={<TicketMark status={null} />} title={alias} note={`No ticket ${alias} on this board now.`} />;
@@ -163,7 +161,7 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
 // ---- decision --------------------------------------------------------------
 
 function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <Missing {...props} lead={<DecisionMark state={null} />} title={alias} note={`No decision ${alias} on this board now.`} />;

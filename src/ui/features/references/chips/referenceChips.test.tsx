@@ -10,6 +10,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
@@ -90,6 +91,7 @@ beforeEach(() => {
     projects: {
       lookupRef: (ref: string) => lookupRef(ref),
     },
+    comments: { listThreads: async () => ({ threads: [], threads_before: null, last_sent: null }) },
     workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
   } as never));
 });
@@ -416,4 +418,19 @@ describe("keyboard", () => {
     const fresh = await screen.findByRole("dialog", {}, { timeout: 2000 });
     expect(fresh.querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("false");
   });
+});
+it("recovers a ticket’s unsent reply after a temporary alias lookup failure", async () => {
+  render(<ReferenceText text="T-242" />);
+  act(() => chip("ticket").focus());
+  fireEvent.click(await screen.findByRole("button", { name: /^Discussion/ }, { timeout: 2500 }));
+  const field = await screen.findByRole("textbox", { name: "Reply or ask on T-242" });
+  fireEvent.change(field, { target: { value: "Hold until Friday, please." } });
+  const refresh = () => act(() => { window.dispatchEvent(new Event(LENS_ACTION_ITEMS_REFRESH_EVENT)); });
+  records["T-242"] = new Error("Backend briefly offline");
+  refresh();
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  records["T-242"] = task();
+  refresh();
+  const recovered = await screen.findByRole("textbox", { name: "Reply or ask on T-242" }) as HTMLInputElement;
+  expect(recovered.value).toBe("Hold until Friday, please.");
 });

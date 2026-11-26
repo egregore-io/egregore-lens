@@ -162,3 +162,32 @@ it("keeps a targeted draft readable if its thread disappears during editing", as
   expect(kept.readOnly).toBe(true);
   expect(screen.queryByRole("button", { name: "Post reply" })).toBeNull();
 });
+
+it("retains a reply across disclosure collapse and reopen", async () => {
+  peek();
+  const toggle = await screen.findByRole("button", { name: /Discussion, 3/ });
+  fireEvent.click(toggle);
+  fireEvent.change(await screen.findByRole("textbox"), {target: {value: "Keep my draft"}});
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(toggle);
+  expect((await screen.findByRole("textbox") as HTMLInputElement).value).toBe("Keep my draft");
+});
+
+it("preserves an unaddressed draft until the writer chooses the newly opened thread", async () => {
+  pages = [];
+  peek();
+  fireEvent.click(await screen.findByRole("button", {name: /Discussion, 0/}));
+  fireEvent.change(await screen.findByRole("textbox"), {target: {value: "Ready for review?"}});
+  await act(async () => {
+    pages = [thread("new-from-peer", 2)];
+    listeners.forEach(notify => notify({threadId: "new-from-peer", subjectKind: "task", subjectKey: "real-task", change: "opened"}));
+  });
+  expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("Ready for review?");
+  expect(screen.queryByRole("button", {name: "Post reply"})).toBeNull();
+  fireEvent.change(screen.getByRole("combobox"), {target: {value: "new-from-peer"}});
+  const editor = screen.getByRole("textbox") as HTMLInputElement;
+  expect(editor.value).toBe("Ready for review?");
+  fireEvent.submit(editor.closest("form")!);
+  await waitFor(() => expect(api.appendComment).toHaveBeenCalledWith("new-from-peer", "Ready for review?"));
+});

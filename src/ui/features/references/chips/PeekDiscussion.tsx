@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUp, Check, MessageSquare } from "lucide-react";
 import type { CommentEntryView, CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
-import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { PeekReplyDraft, useNewPeekReplyOwner, usePeekReplyOwner, type PeekReplyOwner } from "./peekReplyDraft";
 import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
 import { CommentAuthorAvatar } from "@/ui/features/comments/CommentThreadParts";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
@@ -61,20 +61,21 @@ function Entry({ entry, posted }: { entry: CommentEntryView; posted: boolean }) 
   </li>;
 }
 
-function DiscussionBody({ port, subject, alias, onPost }: {
+function DiscussionBody({ editor, port, subject, alias, onPost }: {
+  editor: PeekReplyDraft;
   port: CommentsPort; subject: PeekSubject; alias: string; onPost: () => void;
 }) {
   const comments = useCommentThreads(port, subject, "preview");
   const { state } = comments;
-  const [chosen, setChosen] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const { chosen, drafts, busy } = useSyncExternalStore(editor.subscribe, editor.snapshot);
   const [posted, setPosted] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const posting = useRef(false);
   const sole = state.threads.length === 1 && state.olderThreads === null ? state.threads[0].thread.id : "";
   const selected = state.threads.find(row => row.thread.id === (chosen || sole));
-  const destination = chosen || selected?.thread.id || "";
+  // Before any thread exists, the author owns an unaddressed draft. A peer
+  // opening a thread does not grant that new thread the draft.
+  const needsDestination = !busy && !chosen && !!drafts[""] && state.threads.length > 0;
+  const destination = needsDestination || (busy && !chosen) ? "" : chosen || selected?.thread.id || "";
   const draft = drafts[destination] ?? "";
   const field = useRef<HTMLInputElement>(null);
   const selector = useRef<HTMLSelectElement>(null);
@@ -91,28 +92,28 @@ function DiscussionBody({ port, subject, alias, onPost }: {
   }, [posted]);
 
   const closed = Boolean(state.subjectClosed || selected?.thread.state === "closed");
-  const chooseThread = state.threads.length > 1 || state.olderThreads !== null;
-  const canPost = !closed && !state.unavailable && !state.storeUnavailable && !state.loadError &&
+  const chooseThread = needsDestination || state.threads.length > 1 || state.olderThreads !== null;
+  const canPost = !needsDestination && !closed && !state.unavailable && !state.storeUnavailable && !state.loadError &&
     (!!selected || (!chosen && !state.threads.length && state.olderThreads === null));
   async function post() {
-    if (!canPost || !draft.trim() || posting.current) return;
-    posting.current = true; setBusy(true); setError("");
+    if (!canPost || !draft.trim() || editor.snapshot().busy) return;
+    editor.update({ busy: true }); setError("");
     try {
       const result = selected ? await comments.appendTo(destination, draft.trim()) : await comments.startThread(draft.trim());
       // An open can succeed before its first append fails. Its existing thread owns the retry.
-      if (result.threadId) setChosen(result.threadId);
+      if (result.threadId) editor.update({ chosen: result.threadId });
       if (!result.ok) {
         if (result.threadId && result.threadId !== destination) {
-          setDrafts(old => ({ ...old, [destination]: "", [result.threadId!]: draft }));
+          editor.update({ drafts: { ...editor.snapshot().drafts, [destination]: "", [result.threadId]: draft } });
         }
         setError([result.error.message, result.error.detail].filter(Boolean).join(" "));
         return;
       }
-      setDrafts(old => ({ ...old, [destination]: "" }));
+      editor.update({ drafts: { ...editor.snapshot().drafts, [destination]: "" } });
       setPosted(result.entry?.id ?? "");
       onPost();
     } catch { setError("Could not post this reply."); }
-    finally { posting.current = false; setBusy(false); }
+    finally { editor.update({ busy: false }); }
   }
 
   const keptDraft = draft && <input className="lens-peek-kept-draft" aria-label={"Unposted reply on " + alias} value={draft} readOnly />;
@@ -121,8 +122,13 @@ function DiscussionBody({ port, subject, alias, onPost }: {
     return <><p role="alert">{state.loadError?.message || "Discussion unavailable"}</p>{keptDraft}</>;
   }
   return <>
-    {chooseThread && <select aria-label="Discussion thread" ref={selector} value={selected?.thread.id ?? ""}
-      disabled={busy} onChange={e => { setChosen(e.target.value); setError(""); }}>
+    {chooseThread && <select aria-label="Discussion thread" ref={selector} value={destination}
+      disabled={busy} onChange={e => {
+        const chosen = e.target.value;
+        const assigned = needsDestination ? { ...drafts, "": "", [chosen]: draft } : drafts;
+        editor.update({ chosen, drafts: assigned });
+        setError("");
+      }}>
       <option value="" disabled>Choose a discussion</option>
       {state.threads.map(({ thread }) => <option key={thread.id} value={thread.id}>
         {thread.alias}{thread.title ? " · " + thread.title : ""}{thread.state === "closed" ? " · closed" : ""}
@@ -140,8 +146,8 @@ function DiscussionBody({ port, subject, alias, onPost }: {
         aria-label={"Reply or ask on " + alias} placeholder="Reply or ask"
         onChange={e => {
           const value = e.target.value;
-          if (destination) setChosen(destination);
-          setDrafts(old => ({ ...old, [destination]: value })); setError("");
+          editor.update({ chosen: destination, drafts: { ...drafts, [destination]: value } });
+          setError("");
         }} />
       <button type="submit" aria-label="Post reply" title="Post reply" disabled={busy || !draft.trim()}><ArrowUp aria-hidden="true" /></button>
     </form>}
@@ -149,20 +155,36 @@ function DiscussionBody({ port, subject, alias, onPost }: {
   </>;
 }
 
-export function PeekDiscussion({ subject, alias, renderFooter }: Props) {
+export function PeekDiscussion(props: Props) {
+  const owner = usePeekReplyOwner();
+  return owner ? <SubjectDiscussion {...props} owner={owner} />
+    : <StandaloneDiscussion {...props} />;
+}
+
+function StandaloneDiscussion(props: Props) {
+  const owner = useNewPeekReplyOwner();
+  return <SubjectDiscussion {...props} owner={owner} />;
+}
+
+function SubjectDiscussion({ subject, alias, renderFooter, owner }: Props & { owner: PeekReplyOwner }) {
   const { discussionOpen, setDiscussionOpen } = usePeekDiscussion();
-  const port = useRuntimeCommentsPort();
+  const { port } = owner;
   const { count, refresh } = useCount(port, subject);
   const panelId = useId();
   const id = subject.kind === "task" ? subject.taskId : subject.decisionId;
   const projectId = subject.kind === "decision" ? subject.projectId : null;
-  // A profile switch may reuse both the alias and the stable subject id.
-  const visit = useRef({ port, generation: 0 });
-  if (visit.current.port !== port) visit.current = { port, generation: visit.current.generation + 1 };
+  const visit = useRef({ owner, generation: 0 });
+  if (visit.current.owner !== owner) visit.current = { owner, generation: visit.current.generation + 1 };
+  const key = JSON.stringify([subject.kind, id, projectId]);
+  const editor = useMemo(() => {
+    let draft = owner.editors.get(key);
+    if (!draft) { draft = new PeekReplyDraft(); owner.editors.set(key, draft); }
+    return draft;
+  }, [owner, key]);
   const label = count === null ? "Discussion" : `Discussion, ${count} ${count === 1 ? "comment" : "comments"}`;
   return <>
     {discussionOpen && <section className="lens-peek-discussion" aria-label={alias + " discussion"} id={panelId}>
-      {port ? <DiscussionBody key={JSON.stringify([visit.current.generation, subject.kind, id, projectId])}
+      {port ? <DiscussionBody key={visit.current.generation + key} editor={editor}
         port={port} subject={subject} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
     </section>}
     {renderFooter(<button type="button" className="lens-peek-discuss" data-peek-discuss=""

@@ -1103,4 +1103,7 @@ history. Posting requires an open destination. A committed append shows Posted.
 The full discussion owns recipient selection, explicit agent sending and delivery
 receipts. A failed append retains its draft. If the first thread opened before
 the append failed, retry uses that thread. Switching subjects or comment-store
-owners starts a separate visit.
+owners starts a separate visit. Collapsing discussion, tabbing out with a draft,
+or a temporary alias lookup failure preserves the text for the same resolved
+subject and runtime. If a peer opens the first thread while a reply has no
+destination, its author must choose a thread before posting the draft.

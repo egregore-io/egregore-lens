@@ -2,29 +2,41 @@ import { useRef, useState } from "react";
 import { Check, Undo2 } from "lucide-react";
 import type { ActionDecision, ActionDecisionWriteResult } from "@/runtime/types/projects";
 import { useDecisionWriter } from "@/stores/extensions/extensionRuntime";
-import { refreshReferenceData } from "./referenceData";
-import { aliasKey } from "./referenceLoaders";
+import { readReferenceData, refreshReferenceData } from "./referenceData";
+import { aliasKey, type AliasTarget } from "./referenceLoaders";
 import "./decisionPeekOptions.css";
 
 function useDecisionMutation(decision: ActionDecision) {
   const writer = useDecisionWriter();
+  const key = aliasKey(decision.ref);
   const running = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function record(send: () => Promise<ActionDecisionWriteResult>) {
-    if (running.current) return;
+    const shown = readReferenceData<AliasTarget>(key);
+    if (running.current || key !== aliasKey(decision.ref) || shown?.status !== "ready" ||
+        shown.data.kind !== "decision" || shown.data.decision !== decision) return;
     running.current = true;
     setBusy(true);
     setError("");
+    let confirmed: AliasTarget | undefined;
     try {
       const result = await send();
+      if (key !== aliasKey(decision.ref)) return;
+      const row = result.decision;
+      const current = readReferenceData<AliasTarget>(key);
+      const latest = current?.status === "ready" && current.data.kind === "decision"
+        ? current.data.decision.revision : decision.revision;
+      if (row.id === decision.id && row.ref === decision.ref && row.revision >= latest) {
+        confirmed = {kind: "decision", decision: row};
+      }
       if (result.status === "conflict") setError("This decision changed. Showing its latest answer.");
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "Could not record the change.");
     } finally {
       // The backend also emits action_items.changed. The exact re-read covers
       // conflicts (no event), lost acknowledgements and chip-only hosts.
-      refreshReferenceData(aliasKey(decision.ref));
+      if (key === aliasKey(decision.ref)) refreshReferenceData(key, confirmed);
       running.current = false;
       setBusy(false);
     }

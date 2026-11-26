@@ -5,7 +5,7 @@
 // for the peek), the desktop bridge's image thumbnail, and a plugin kind's
 // own peek for agents, channels and messages.
 import { isCredentialPreviewPath } from "@/lib/filePreviewName";
-import { getLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { getLensRuntime, lensRuntimeVisit, useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
   peekScopedReference,
@@ -14,7 +14,7 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
-import type { ReferenceDataState, ReferenceLoader } from "./referenceData";
+import { useReferenceData, type ReferenceDataState, type ReferenceLoader } from "./referenceData";
 
 export type AliasTarget =
   | { kind: "task"; task: PersistedActionItem }
@@ -35,11 +35,19 @@ function runtimeOrNull() {
 }
 
 /** A ticket or decision alias (`T-24`, `D-8`): the store's own record, by its exact alias. */
-export const aliasKey = (alias: string) => `ref:${alias}`;
+export const aliasKey = (alias: string) => `ref:${lensRuntimeVisit()}:${alias}`;
 
-export function aliasLoader(alias: string, want: "task" | "decision"): ReferenceLoader<AliasTarget> {
+/** The view, cache key and lookup belong to the same installed runtime visit. */
+export function useAliasData(alias: string, kind: "task" | "decision") {
+  const runtime = useLensRuntimeOptional();
+  const key = runtime && runtime === runtimeOrNull() ? aliasKey(alias) : null;
+  const state = useReferenceData(key, aliasLoader(alias, kind, runtime));
+  return state ?? { status: "unavailable" as const };
+}
+
+export function aliasLoader(alias: string, want: "task" | "decision", runtime = runtimeOrNull()): ReferenceLoader<AliasTarget> {
+  const lookup = runtime?.projects?.lookupRef;
   return async () => {
-    const lookup = runtimeOrNull()?.projects?.lookupRef;
     if (!lookup) return { status: "unavailable" };
     try {
       const found = await lookup(alias);

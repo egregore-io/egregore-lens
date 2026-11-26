@@ -176,6 +176,14 @@ describe("only the daemon's envelope is a delivery", () => {
     expect(delivery?.items).toMatchObject([{ id: "m_marker", body: text }]);
   });
 
+  it("keeps unmatched backticks in adjacent messages with their own senders", () => {
+    const first = bus({ from: "paul", scope: "dm", id: "m_first" }, "unfinished `command");
+    const second = bus({ from: "Bob", scope: "dm", id: "m_second" }, "another `command");
+    expect(rowInboxItems(row(first + second)).map(item => [item.from, item.body])).toEqual([
+      ["paul", "unfinished `command"], ["Bob", "another `command"],
+    ]);
+  });
+
   it("preserves an unfinished opener and the words before a real trailing batch", () => {
     const typed = "Is this valid?\n<nexus-batch\nPlease keep this line.";
     const delivery = sessionDelivery(row(`${typed}\n${batch(DM)}`));

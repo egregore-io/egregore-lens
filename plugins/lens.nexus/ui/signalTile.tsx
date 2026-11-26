@@ -17,16 +17,79 @@ export const NEXUS_SIGNAL_KIND = "nexus_signal";
 const ATTRIBUTES = String.raw`(?:[ \t]+[\w-]+="[^"<\r\n]*")*[ \t]*`;
 export const NEXUS_BATCH_OPEN = new RegExp(`^<nexus-batch${ATTRIBUTES}>`);
 const BATCH_TAG = new RegExp(`<nexus-batch${ATTRIBUTES}>|</nexus-batch>`, "g");
-// A daemon child carries quoted attributes. Bare tag names in a DM are
-// ordinary text; an attributed child opener before the close is malformed.
-const BODY = String.raw`\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|(?:[^<]|<(?!/nexus>|nexus[ \t]+[\w-]+="))*`;
-const NEXUS_BLOCK = new RegExp(`<nexus(${ATTRIBUTES})>(${BODY})</nexus>`, "g");
+const CHILD_OPEN = new RegExp(`<nexus(${ATTRIBUTES})>`, "g");
+const CHILD_CLOSE = "</nexus>";
+// Discussion payloads are JSON. Markup inside a JSON string belongs to the payload.
+const JSON_BODY = /\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*(?=<\/nexus>)/y;
 
-/** One bus block starting exactly at `at` (sticky), or null. */
+/** Match each backtick run to the next run of the same width on its line.
+ * Unmatched backticks are prose and cannot hide a missing message boundary. */
+function codeSpanEnds(text: string, start: number, lineEnd: number): Map<number, number> {
+  const runs = [...text.slice(start, lineEnd).matchAll(/`+|<\/nexus>[ \t]*(?=<\/?nexus(?:-batch)?[\s>])/g)];
+  const next = new Map<number, number>();
+  const ends = new Map<number, number>();
+  for (const run of runs.reverse()) {
+    if (run[0][0] === "<") {
+      // Compact envelopes can put the next child or wrapper on this line.
+      // A backtick from that next message cannot close this one's span.
+      next.clear();
+      continue;
+    }
+    const at = start + run.index!;
+    const width = run[0].length;
+    const end = next.get(width);
+    if (end !== undefined) ends.set(at, end);
+    next.set(width, at + width);
+  }
+  return ends;
+}
+
+function childClose(text: string, start: number): number {
+  JSON_BODY.lastIndex = start;
+  const json = JSON_BODY.exec(text);
+  if (json) return JSON_BODY.lastIndex;
+
+  const tokens = /`+|<\/nexus>|<nexus(?=[\s>])/g;
+  tokens.lastIndex = start;
+  let codeLineEnd = -1;
+  let spans: Map<number, number> | undefined;
+  for (let token; (token = tokens.exec(text)); ) {
+    const at = token.index;
+    if (token[0][0] === "`") {
+      if (at >= codeLineEnd) {
+        const newline = text.indexOf("\n", at);
+        codeLineEnd = newline < 0 ? text.length : newline;
+        spans = codeSpanEnds(text, at, codeLineEnd);
+      }
+      tokens.lastIndex = spans?.get(at) ?? tokens.lastIndex;
+      continue;
+    }
+    if (token[0] === CHILD_CLOSE) return at;
+    // Children start on their own framing lines. Reject even a bare or
+    // line-broken second opener before the first child closes. An inline
+    // attributed opener is also ambiguous unless the author quoted it.
+    let before = at - 1;
+    while (text[before] === " " || text[before] === "\t") before--;
+    if (text[before] === "\n" || text[before] === "\r" || /[ \t]/.test(text[tokens.lastIndex]!)) return -1;
+  }
+  return -1;
+}
+
+function finishBlock(content: string, match: RegExpExecArray): RegExpExecArray | null {
+  const start = match.index + match[0].length;
+  const close = childClose(content, start);
+  if (close < 0) return null;
+  match[0] = content.slice(match.index, close + CHILD_CLOSE.length);
+  match[2] = content.slice(start, close);
+  return match;
+}
+
+/** One bus block starting exactly at `at`, with the verbatim body in group 2. */
 export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
-  const sticky = new RegExp(NEXUS_BLOCK.source, "y");
-  sticky.lastIndex = at;
-  return sticky.exec(content);
+  const opener = new RegExp(CHILD_OPEN.source, "y");
+  opener.lastIndex = at;
+  const match = opener.exec(content);
+  return match && finishBlock(content, match);
 }
 
 export function hasNexusTag(content: string): boolean {
@@ -54,13 +117,16 @@ export function parseNexusSegments(content: string): NexusSegment[] {
 function parseSegments(content: string): NexusSegment[] {
   const segments: NexusSegment[] = [];
   let cursor = 0;
-  NEXUS_BLOCK.lastIndex = 0;
+  const openers = new RegExp(CHILD_OPEN, "g");
   // The paste envelope is removed before the row gets here (chatContract),
   // and only when well formed; anything left is the person's own text.
   const stripWrapper = (text: string) =>
     text.replace(BATCH_TAG, "").trim();
-  for (const match of content.matchAll(NEXUS_BLOCK)) {
-    const index = match.index ?? 0;
+  for (let candidate; (candidate = openers.exec(content)); ) {
+    const index = candidate.index;
+    const match = finishBlock(content, candidate);
+    if (!match) continue;
+    openers.lastIndex = index + match[0].length;
     const before = stripWrapper(content.slice(cursor, index));
     if (before) segments.push({ type: "text", text: before });
     const attrs: Record<string, string> = {};
@@ -75,7 +141,7 @@ function parseSegments(content: string): NexusSegment[] {
         scope: attrs.scope ?? "",
         thread: attrs.thread ?? null,
         id: attrs.id ?? null,
-        body: match[2]!.trim(),
+        body: match[2]!,
       },
     });
     cursor = index + match[0]!.length;

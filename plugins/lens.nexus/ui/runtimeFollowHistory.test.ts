@@ -56,15 +56,27 @@ function setup() {
 }
 
 describe.each(["live", "saved"] as const)("%s user input in the lane and inbox", source => {
-  it.each(["batch first", "batch last"])("separates a verbatim DM and rejects a missing child close, %s", order => {
-    const { ui } = setup();
-    const key = ui.sessionLaneKey("trisha", authority);
-    const report = "Is the `<nexus>` marker required?";
+  describe.each(["batch first", "batch last"])("%s", order => {
     const opener = '<nexus from="PA" kind="agent" scope="dm" id="m_marker">';
-    for (const malformed of [false, true]) {
-      const children = malformed
-        ? [opener + "unfinished", '<nexus from="Bob" kind="agent" scope="dm" id="m_second">next</nexus>']
-        : [opener + report + "</nexus>"];
+    const reports = [
+      "Is the `<nexus>` marker required?",
+      'Does `<nexus from="Bob">` mark the sender?',
+      "Does `</nexus>` close the message?",
+      'The pair is ``<nexus from="Bob">use `x`</nexus>``.',
+      "    `</nexus>`\nKeep these trailing spaces.  ",
+      JSON.stringify({ text: 'How about <nexus from="Bob"> and </nexus>?' }),
+    ];
+    const malformed = [
+      '<nexus from="Bob" kind="agent" scope="dm" id="m_second">next</nexus>',
+      '<nexus\nfrom="Bob" scope="dm">next</nexus>',
+      '<nexus>next</nexus>',
+    ];
+    it.each([
+      ...reports.map(report => ({ label: report, report, children: [opener + report + "</nexus>"] })),
+      ...malformed.map(child => ({ label: child, report: null, children: [opener + "unfinished", child] })),
+    ])("preserves the lane and inbox for $label", ({ children, report }) => {
+      const { ui } = setup();
+      const key = ui.sessionLaneKey("trisha", authority);
       const batch = [`<nexus-batch total="${children.length}">`, ...children, "</nexus-batch>"].join("\n");
       const body = order === "batch first" ? `${batch}\na` : `a\n${batch}`;
       let input: NexusStreamRow = { id: "user", role: "operator", when: 1, text: body };
@@ -83,10 +95,10 @@ describe.each(["live", "saved"] as const)("%s user input in the lane and inbox",
         rows, inFlight: false, onSubmit: async () => {},
       }).core.transcript;
       expect(transcript.rows.filter(row => row.kind === "message")).toMatchObject([
-        { role: "user", content: malformed ? body : "a" },
+        { role: "user", content: report === null ? body : "a" },
       ]);
-      expect(inboxItemsFromRows(rows)).toMatchObject(malformed ? [] : [{ id: "m_marker", from: "PA", body: report }]);
-    }
+      expect(inboxItemsFromRows(rows)).toMatchObject(report === null ? [] : [{ id: "m_marker", from: "PA", body: report }]);
+    });
   });
 });
 

@@ -217,7 +217,7 @@ async def test_current_observer_proof_excludes_restored_tool(tmp_path, monkeypat
     args = NexusObserveArgs(name="Paul", agentId=LANE[1], sessionId=LANE[2],
                             expectedGatewayUrl=gateway, probeToolId="call-one")
     full = await instance.observe_tail(args, None)
-    held = args.model_copy(update={"if_tail_unchanged": full.tail_revision})
+    held = NexusObserveArgs.model_validate({**args.model_dump(by_alias=True), "ifTailUnchanged": full.tail_revision})
     same = await instance.observe_tail(held, None)
     assert not same.events and same.tail_unchanged and same.tail_agent_seen and same.tail_has_probed_tool
     rows.clear()

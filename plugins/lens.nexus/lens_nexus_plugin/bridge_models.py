@@ -849,7 +849,7 @@ class NexusOkResult(_Camel):
 
 class NexusObserveArgs(_GatewaySelectorArgs):
     probe_tool_id: StrictStr | None = Field(default=None, alias="probeToolId", max_length=4096)
-    if_tail_unchanged: StrictStr | None = Field(default=None, alias="ifTailUnchanged", max_length=64)
+    if_tail_unchanged: StrictStr | None = Field(default=None, alias="ifTailUnchanged", max_length=132)
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")

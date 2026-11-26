@@ -302,10 +302,12 @@ it("handles mixed structured diff, string patch, non-string oldText/newText, and
   ]);
   expect(controls[4].presentation?.details?.diffLines).toBeUndefined();
   expect(controls[4].presentation?.details?.formattedArgs).toContain("nested");
-  expect(controls[5].presentation?.details?.diffLines).toEqual([
-    { kind: "del", text: "- rawOld" },
-    { kind: "add", text: "+ rawNew" },
-  ]);
+  expect(controls[5].presentation?.details?.path).toBeUndefined();
+  expect(controls[5].presentation?.details?.diffLines).toBeUndefined();
+  expect(controls[5].presentation?.details?.formattedArgs).toContain("rawNew");
+  expect(controls[5].presentation?.details?.formattedArgs).toContain("cNew");
+  expect(controls[5].presentation?.details?.formattedArgs).toContain("toolNew");
+  expect(controls[5].presentation?.details?.previewLine).toBe("src/f.ts (+other edits)");
   mounted.unmount();
 });
 
@@ -392,6 +394,39 @@ it("falls back to faithful full arguments instead of misattributing multi-file o
         { type: "diff", path: "src/a.ts", oldText: "a3", newText: "a4" },
       ],
     }),
+    // Combined single-file sources: rawInput.edits [A] + toolCall.content [B]
+    makePermission(
+      "combined-edits-plus-content",
+      { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      { content: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }] },
+    ),
+    // Combined single-file sources: rawInput.diff [A] + rawInput.edits [B]
+    makePermission("combined-diff-plus-edits", {
+      diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    }),
+    // Combined single-file sources: rawInput.patch [A] + rawInput.edits [B]
+    makePermission("combined-patch-plus-edits", {
+      patch: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n-a1\n+a2",
+      edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    }),
+    // Combined single-file sources: direct old_string/new_string [A] + toolCall.content [B]
+    makePermission(
+      "combined-direct-plus-content",
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      { content: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }] },
+    ),
+    // Same-file two distinct sources across sibling keys never hides hunk2
+    makePermission("same-file-distinct-sources", {
+      diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      edits: [{ path: "src/a.ts", oldText: "a3", newText: "a4" }],
+    }),
+    // Positive control: single-file direct rawInput with identical mirror in toolCall.content
+    makePermission(
+      "single-file-identical-mirror",
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      { content: [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+    ),
   ];
 
   const store = {
@@ -406,7 +441,7 @@ it("falls back to faithful full arguments instead of misattributing multi-file o
   const controls = mounted.result.current!.requests;
   expect(controls).toHaveLength(rows.length);
 
-  for (const idx of [0, 1, 2, 3]) {
+  for (const idx of [0, 1, 2, 3, 6, 7, 8, 9]) {
     const details = controls[idx].presentation?.details;
     expect(details?.path).toBeUndefined();
     expect(details?.diffLines).toBeUndefined();
@@ -432,5 +467,21 @@ it("falls back to faithful full arguments instead of misattributing multi-file o
     { kind: "del", text: "- a3" },
     { kind: "add", text: "+ a4" },
   ]);
+
+  const sameFileDistinct = controls[10].presentation?.details;
+  expect(sameFileDistinct?.path).toBeUndefined();
+  expect(sameFileDistinct?.diffLines).toBeUndefined();
+  expect(sameFileDistinct?.formattedArgs).toContain("src/a.ts");
+  expect(sameFileDistinct?.formattedArgs).toContain("a2");
+  expect(sameFileDistinct?.formattedArgs).toContain("a4");
+  expect(sameFileDistinct?.previewLine).toBe("src/a.ts (+other edits)");
+
+  const identicalMirror = controls[11].presentation?.details;
+  expect(identicalMirror?.path).toBe("src/a.ts");
+  expect(identicalMirror?.diffLines).toEqual([
+    { kind: "del", text: "- a1" },
+    { kind: "add", text: "+ a2" },
+  ]);
+  expect(identicalMirror?.formattedArgs).toBeUndefined();
   mounted.unmount();
 });

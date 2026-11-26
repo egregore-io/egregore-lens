@@ -400,6 +400,57 @@ function buildFallbackPayload(
   return { input, content: extraContent };
 }
 
+function diffSourceSignature(diff: ExtractedDiff): string {
+  const normalizedPaths = [...diff.paths].sort();
+  return JSON.stringify({
+    paths: normalizedPaths,
+    lines: diff.lines.map((line) => `${line.kind}:${line.text}`),
+  });
+}
+
+function hasDiffEvidence(diff: ExtractedDiff): boolean {
+  return diff.ambiguous || diff.lines.length > 0;
+}
+
+function combineDiffSources(
+  sources: readonly ExtractedDiff[],
+  basePaths: readonly string[] = [],
+  baseAmbiguous = false,
+): ExtractedDiff {
+  const paths: string[] = [];
+  for (const path of basePaths) pushUniquePath(paths, path);
+
+  let anyAmbiguous = baseAmbiguous;
+  const seenSignatures = new Set<string>();
+  const distinctSources: ExtractedDiff[] = [];
+
+  for (const source of sources) {
+    if (!hasDiffEvidence(source)) continue;
+    for (const path of source.paths) pushUniquePath(paths, path);
+    if (source.ambiguous) {
+      anyAmbiguous = true;
+      continue;
+    }
+    if (source.lines.length > 0) {
+      const signature = diffSourceSignature(source);
+      if (!seenSignatures.has(signature)) {
+        seenSignatures.add(signature);
+        distinctSources.push(source);
+      }
+    }
+  }
+
+  if (paths.length > 1) anyAmbiguous = true;
+
+  if (anyAmbiguous || distinctSources.length > 1) {
+    return { lines: [], paths, ambiguous: true };
+  }
+  if (distinctSources.length === 1) {
+    return { lines: distinctSources[0]!.lines, paths, ambiguous: false };
+  }
+  return { lines: [], paths, ambiguous: baseAmbiguous || paths.length > 1 };
+}
+
 function extractDiffFromValue(
   value: unknown,
   options: { allowPlainStrings: boolean; inheritedPath?: string; depth?: number },
@@ -464,11 +515,13 @@ function extractDiffFromValue(
     };
   };
 
+  const sources: ExtractedDiff[] = [];
+
   const oldText = pickString(value, "old_string", "oldText");
   const newText = pickString(value, "new_string", "newText");
   const pairLines = diffLinesFromOldNew(oldText, newText);
   if (pairLines.length > 0) {
-    return { lines: pairLines, paths: basePaths, ambiguous: baseAmbiguous };
+    sources.push({ lines: pairLines, paths: basePaths, ambiguous: baseAmbiguous });
   }
 
   if ("diff" in value) {
@@ -477,8 +530,8 @@ function extractDiffFromValue(
       inheritedPath: effectivePath,
       depth: depth + 1,
     });
-    if (fromDiff.ambiguous || fromDiff.lines.length > 0) {
-      return mergeWithBase(fromDiff);
+    if (hasDiffEvidence(fromDiff)) {
+      sources.push(mergeWithBase(fromDiff));
     }
   }
 
@@ -488,8 +541,8 @@ function extractDiffFromValue(
       inheritedPath: effectivePath,
       depth: depth + 1,
     });
-    if (fromPatch.ambiguous || fromPatch.lines.length > 0) {
-      return mergeWithBase(fromPatch);
+    if (hasDiffEvidence(fromPatch)) {
+      sources.push(mergeWithBase(fromPatch));
     }
   }
 
@@ -502,18 +555,20 @@ function extractDiffFromValue(
       inheritedPath: effectivePath,
       depth: depth + 1,
     });
-    if (fromEdits.ambiguous || fromEdits.lines.length > 0) {
-      return mergeWithBase(fromEdits);
+    if (hasDiffEvidence(fromEdits)) {
+      sources.push(mergeWithBase(fromEdits));
     }
   }
 
   if (value.type === "diff" && typeof value.text === "string" && value.text.length > 0) {
     const patchInfo = extractUnifiedDiffPaths(value.text);
-    return mergeWithBase({
-      lines: parseControlDiffLines(value.text),
-      paths: patchInfo.paths,
-      ambiguous: patchInfo.ambiguous,
-    });
+    sources.push(
+      mergeWithBase({
+        lines: parseControlDiffLines(value.text),
+        paths: patchInfo.paths,
+        ambiguous: patchInfo.ambiguous,
+      }),
+    );
   }
 
   if ("content" in value && (Array.isArray(value.content) || isPlainObject(value.content))) {
@@ -522,8 +577,8 @@ function extractDiffFromValue(
       inheritedPath: effectivePath,
       depth: depth + 1,
     });
-    if (fromContent.ambiguous || fromContent.lines.length > 0) {
-      return mergeWithBase(fromContent);
+    if (hasDiffEvidence(fromContent)) {
+      sources.push(mergeWithBase(fromContent));
     }
   }
 
@@ -533,12 +588,12 @@ function extractDiffFromValue(
       inheritedPath: effectivePath,
       depth: depth + 1,
     });
-    if (fromArgs.ambiguous || fromArgs.lines.length > 0) {
-      return mergeWithBase(fromArgs);
+    if (hasDiffEvidence(fromArgs)) {
+      sources.push(mergeWithBase(fromArgs));
     }
   }
 
-  return { lines: [], paths: basePaths, ambiguous: baseAmbiguous };
+  return combineDiffSources(sources, basePaths, baseAmbiguous);
 }
 
 export function extractControlRequestDetails(
@@ -557,30 +612,26 @@ export function extractControlRequestDetails(
     ? pickNonEmptyString(input, "path", "file_path", "filePath")?.trim()
     : undefined;
 
-  let extracted: ExtractedDiff = isPlainObject(input)
+  const fromInput: ExtractedDiff = isPlainObject(input)
     ? extractDiffFromValue(input, { allowPlainStrings: false })
     : { lines: [], paths: [], ambiguous: false };
-  let extractedFromExtra = false;
+  const fromExtra: ExtractedDiff =
+    extraContent !== undefined
+      ? extractDiffFromValue(extraContent, {
+          allowPlainStrings: false,
+          inheritedPath: topPath,
+        })
+      : { lines: [], paths: [], ambiguous: false };
 
-  if (extraContent !== undefined) {
-    const fromExtra = extractDiffFromValue(extraContent, {
-      allowPlainStrings: false,
-      inheritedPath: topPath,
-    });
-    if (fromExtra.ambiguous) {
-      const mergedPaths = [...extracted.paths];
-      for (const path of fromExtra.paths) pushUniquePath(mergedPaths, path);
-      extracted = { lines: [], paths: mergedPaths, ambiguous: true };
-      extractedFromExtra = true;
-    } else if (
-      !extracted.ambiguous &&
-      extracted.lines.length === 0 &&
-      fromExtra.lines.length > 0
-    ) {
-      extracted = fromExtra;
-      extractedFromExtra = true;
-    }
-  }
+  const sources: ExtractedDiff[] = [];
+  if (hasDiffEvidence(fromInput)) sources.push(fromInput);
+  const extraHasDiff = hasDiffEvidence(fromExtra);
+  if (extraHasDiff) sources.push(fromExtra);
+
+  const extracted = combineDiffSources(
+    sources,
+    topPath ? [topPath] : [],
+  );
 
   if (!extracted.ambiguous && extracted.lines.length > 0) {
     const path = extracted.paths[0] ?? topPath;
@@ -595,7 +646,7 @@ export function extractControlRequestDetails(
     };
   }
 
-  const payload = buildFallbackPayload(input, extraContent, extractedFromExtra);
+  const payload = buildFallbackPayload(input, extraContent, extraHasDiff);
   if (!payload || typeof payload !== "object") return undefined;
 
   try {

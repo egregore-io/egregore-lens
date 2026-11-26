@@ -504,6 +504,82 @@ it("renders two-file permission diffs as faithful full arguments without showing
   expect(directPre?.textContent).toContain("src/b.ts");
   expect(directPre?.textContent).toContain("+a2");
   expect(directPre?.textContent).toContain("+b2");
+  directView.unmount();
+
+  // Combined single-file sources: { edits: [A] } + separate content [B], and { diff: [A], edits: [B] }.
+  const combinedCases = [
+    {
+      id: "combined-edits-content",
+      details: extractControlRequestDetails(
+        { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+        [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      ),
+    },
+    {
+      id: "combined-diff-edits",
+      details: extractControlRequestDetails({
+        diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      }),
+    },
+  ];
+  for (const item of combinedCases) {
+    const combinedReq: ControlRequestContract = {
+      ...multiFileReq,
+      id: item.id,
+      key: `lane:${item.id}`,
+      presentation: { ...multiFileReq.presentation!, details: item.details },
+    };
+    const combinedView = render(chat([combinedReq]));
+    fireEvent.click(screen.getByRole("button", { name: "src/a.ts (+1 file)" }));
+    expect(combinedView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+    const combinedPre = combinedView.container.querySelector(".lens-composer-auxbar-perm-pre");
+    expect(combinedPre?.textContent).toContain("src/a.ts");
+    expect(combinedPre?.textContent).toContain("a2");
+    expect(combinedPre?.textContent).toContain("src/b.ts");
+    expect(combinedPre?.textContent).toContain("b2");
+    combinedView.unmount();
+  }
+
+  // Same-file two distinct sources never hides the second hunk.
+  const sameFileDistinctReq: ControlRequestContract = {
+    ...multiFileReq,
+    id: "same-file-distinct",
+    key: "lane:same-file-distinct",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: extractControlRequestDetails({
+        diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        edits: [{ path: "src/a.ts", oldText: "a3", newText: "a4" }],
+      }),
+    },
+  };
+  const sameFileView = render(chat([sameFileDistinctReq]));
+  fireEvent.click(screen.getByRole("button", { name: "src/a.ts (+other edits)" }));
+  expect(sameFileView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const sameFilePre = sameFileView.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(sameFilePre?.textContent).toContain("a2");
+  expect(sameFilePre?.textContent).toContain("a4");
+  sameFileView.unmount();
+
+  // Positive control: single-file direct edit with identical content mirror stays crisp single-file diff.
+  const mirrorReq: ControlRequestContract = {
+    ...multiFileReq,
+    id: "single-file-mirror",
+    key: "lane:single-file-mirror",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: extractControlRequestDetails(
+        { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+        [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      ),
+    },
+  };
+  const mirrorView = render(chat([mirrorReq]));
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  expect(mirrorView.container.querySelector(".lens-composer-auxbar-perm-path")?.textContent).toBe("src/a.ts");
+  expect(screen.getByText(/- a1/)).toBeTruthy();
+  expect(screen.getByText(/\+ a2/)).toBeTruthy();
 });
 
 it("shows quiet settled feedback for lens, terminal, expired, and unknown outcomes and auto-retires", () => {

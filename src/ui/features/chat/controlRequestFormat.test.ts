@@ -61,23 +61,24 @@ describe("userMayAnswerControlRequest", () => {
 });
 
 describe("extractControlRequestDetails and normalizeControlRequestDetails", () => {
-  it("handles mixed structured diff object/array and string patch without throwing", () => {
+  it("handles mixed structured diff object/array and string patch without throwing or hiding distinct edits", () => {
     const objAndPatch = extractControlRequestDetails({
       path: "src/a.ts",
       diff: { oldText: "a", newText: "b" },
       patch: "- x\n+ y",
     });
-    expect(objAndPatch?.path).toBe("src/a.ts");
-    expect(objAndPatch?.diffLines).toEqual([
-      { kind: "del", text: "- a" },
-      { kind: "add", text: "+ b" },
-    ]);
+    expect(objAndPatch?.path).toBeUndefined();
+    expect(objAndPatch?.diffLines).toBeUndefined();
+    expect(objAndPatch?.formattedArgs).toContain('"newText": "b"');
+    expect(objAndPatch?.formattedArgs).toContain("+ y");
+    expect(objAndPatch?.previewLine).toBe("src/a.ts (+other edits)");
 
     const malformedDiffAndPatch = extractControlRequestDetails({
       path: "src/b.ts",
       diff: { unrelated: 1 },
       patch: "- old\n+ new",
     });
+    expect(malformedDiffAndPatch?.path).toBe("src/b.ts");
     expect(malformedDiffAndPatch?.diffLines).toEqual([
       { kind: "del", text: "- old" },
       { kind: "add", text: "+ new" },
@@ -88,10 +89,11 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
       diff: "- left\n+ right",
       patch: [{ type: "diff", oldText: "p1", newText: "p2" }],
     });
-    expect(stringDiffAndStructuredPatch?.diffLines).toEqual([
-      { kind: "del", text: "- left" },
-      { kind: "add", text: "+ right" },
-    ]);
+    expect(stringDiffAndStructuredPatch?.path).toBeUndefined();
+    expect(stringDiffAndStructuredPatch?.diffLines).toBeUndefined();
+    expect(stringDiffAndStructuredPatch?.formattedArgs).toContain("+ right");
+    expect(stringDiffAndStructuredPatch?.formattedArgs).toContain('"newText": "p2"');
+    expect(stringDiffAndStructuredPatch?.previewLine).toBe("src/c.ts (+other edits)");
   });
 
   it("extracts mixed arrays of structured diffs, raw strings, nulls, numbers, and malformed objects safely", () => {
@@ -139,15 +141,17 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(onlyNonStrings?.formattedArgs).toContain('"bad": 1');
   });
 
-  it("handles rawInput patch alongside structured content blocks without crashing", () => {
+  it("handles rawInput patch alongside structured content blocks without crashing or hiding other files", () => {
     const withPatchAndContent = extractControlRequestDetails(
       { patch: "- fromPatch\n+ toPatch", content: [{ type: "diff", path: "src/x.ts", oldText: "a", newText: "b" }] },
       [{ type: "diff", path: "src/y.ts", oldText: "c", newText: "d" }],
     );
-    expect(withPatchAndContent?.diffLines).toEqual([
-      { kind: "del", text: "- fromPatch" },
-      { kind: "add", text: "+ toPatch" },
-    ]);
+    expect(withPatchAndContent?.path).toBeUndefined();
+    expect(withPatchAndContent?.diffLines).toBeUndefined();
+    expect(withPatchAndContent?.formattedArgs).toContain("fromPatch");
+    expect(withPatchAndContent?.formattedArgs).toContain("src/x.ts");
+    expect(withPatchAndContent?.formattedArgs).toContain("src/y.ts");
+    expect(withPatchAndContent?.previewLine).toBe("src/x.ts (+1 file)");
 
     const fallbackToContent = extractControlRequestDetails(
       { diff: { broken: true } },
@@ -398,6 +402,138 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(sameFilePatch?.path).toBe("src/a.ts");
     expect(sameFilePatch?.diffLines?.some((line) => line.text === "+a2")).toBe(true);
     expect(sameFilePatch?.diffLines?.some((line) => line.text === "+a4")).toBe(true);
+  });
+
+  it("never short-circuits across combined single-file diff sources and preserves genuine single-source mirrors", () => {
+    // 1. rawInput.edits [A] + separate extraContent/toolCall.content [B]
+    const editsPlusExtra = extractControlRequestDetails(
+      { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    );
+    expect(editsPlusExtra?.path).toBeUndefined();
+    expect(editsPlusExtra?.diffLines).toBeUndefined();
+    expect(editsPlusExtra?.formattedArgs).toContain("src/a.ts");
+    expect(editsPlusExtra?.formattedArgs).toContain("a2");
+    expect(editsPlusExtra?.formattedArgs).toContain("src/b.ts");
+    expect(editsPlusExtra?.formattedArgs).toContain("b2");
+    expect(editsPlusExtra?.previewLine).toBe("src/a.ts (+1 file)");
+
+    // 2. rawInput.diff [A] + rawInput.edits [B]
+    const diffPlusEdits = extractControlRequestDetails({
+      diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    });
+    expect(diffPlusEdits?.path).toBeUndefined();
+    expect(diffPlusEdits?.diffLines).toBeUndefined();
+    expect(diffPlusEdits?.formattedArgs).toContain("src/a.ts");
+    expect(diffPlusEdits?.formattedArgs).toContain("a2");
+    expect(diffPlusEdits?.formattedArgs).toContain("src/b.ts");
+    expect(diffPlusEdits?.formattedArgs).toContain("b2");
+    expect(diffPlusEdits?.previewLine).toBe("src/a.ts (+1 file)");
+
+    // 3. rawInput.patch [A] + rawInput.edits [B]
+    const patchPlusEdits = extractControlRequestDetails({
+      patch: "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n-a1\n+a2",
+      edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    });
+    expect(patchPlusEdits?.path).toBeUndefined();
+    expect(patchPlusEdits?.diffLines).toBeUndefined();
+    expect(patchPlusEdits?.formattedArgs).toContain("src/a.ts");
+    expect(patchPlusEdits?.formattedArgs).toContain("+a2");
+    expect(patchPlusEdits?.formattedArgs).toContain("src/b.ts");
+    expect(patchPlusEdits?.formattedArgs).toContain("b2");
+    expect(patchPlusEdits?.previewLine).toBe("src/a.ts (+1 file)");
+
+    // 4a. Direct old_string/new_string [A] + separate extraContent [B]
+    const directPlusExtra = extractControlRequestDetails(
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    );
+    expect(directPlusExtra?.path).toBeUndefined();
+    expect(directPlusExtra?.diffLines).toBeUndefined();
+    expect(directPlusExtra?.formattedArgs).toContain("src/a.ts");
+    expect(directPlusExtra?.formattedArgs).toContain("a2");
+    expect(directPlusExtra?.formattedArgs).toContain("src/b.ts");
+    expect(directPlusExtra?.formattedArgs).toContain("b2");
+    expect(directPlusExtra?.previewLine).toBe("src/a.ts (+1 file)");
+
+    // 4b. Direct old_string/new_string [A] + nested rawInput.content [B]
+    const directPlusNestedContent = extractControlRequestDetails({
+      path: "src/a.ts",
+      old_string: "a1",
+      new_string: "a2",
+      content: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    });
+    expect(directPlusNestedContent?.path).toBeUndefined();
+    expect(directPlusNestedContent?.diffLines).toBeUndefined();
+    expect(directPlusNestedContent?.formattedArgs).toContain("src/a.ts");
+    expect(directPlusNestedContent?.formattedArgs).toContain("a2");
+    expect(directPlusNestedContent?.formattedArgs).toContain("src/b.ts");
+    expect(directPlusNestedContent?.formattedArgs).toContain("b2");
+    expect(directPlusNestedContent?.previewLine).toBe("src/a.ts (+1 file)");
+
+    // 5a. Same-file two distinct sources across sibling keys (diff + edits) never hides hunk2
+    const sameFileDiffPlusEdits = extractControlRequestDetails({
+      diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      edits: [{ path: "src/a.ts", oldText: "a3", newText: "a4" }],
+    });
+    expect(sameFileDiffPlusEdits?.path).toBeUndefined();
+    expect(sameFileDiffPlusEdits?.diffLines).toBeUndefined();
+    expect(sameFileDiffPlusEdits?.formattedArgs).toContain("src/a.ts");
+    expect(sameFileDiffPlusEdits?.formattedArgs).toContain("a2");
+    expect(sameFileDiffPlusEdits?.formattedArgs).toContain("a4");
+    expect(sameFileDiffPlusEdits?.previewLine).toBe("src/a.ts (+other edits)");
+
+    // 5b. Same-file two distinct sources across rawInput.edits + extraContent never hides hunk2
+    const sameFileEditsPlusExtra = extractControlRequestDetails(
+      { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      [{ type: "diff", path: "src/a.ts", oldText: "a3", newText: "a4" }],
+    );
+    expect(sameFileEditsPlusExtra?.path).toBeUndefined();
+    expect(sameFileEditsPlusExtra?.diffLines).toBeUndefined();
+    expect(sameFileEditsPlusExtra?.formattedArgs).toContain("src/a.ts");
+    expect(sameFileEditsPlusExtra?.formattedArgs).toContain("a2");
+    expect(sameFileEditsPlusExtra?.formattedArgs).toContain("a4");
+    expect(sameFileEditsPlusExtra?.previewLine).toBe("src/a.ts (+other edits)");
+
+    // 6. Positive controls: genuine single-file diff with identical mirror or no extra diff
+    const identicalMirror = extractControlRequestDetails(
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+    );
+    expect(identicalMirror?.path).toBe("src/a.ts");
+    expect(identicalMirror?.diffLines).toEqual([
+      { kind: "del", text: "- a1" },
+      { kind: "add", text: "+ a2" },
+    ]);
+    expect(identicalMirror?.formattedArgs).toBeUndefined();
+
+    const singleDirectOnly = extractControlRequestDetails({
+      path: "src/a.ts",
+      old_string: "a1",
+      new_string: "a2",
+    });
+    expect(singleDirectOnly?.path).toBe("src/a.ts");
+    expect(singleDirectOnly?.diffLines).toEqual([
+      { kind: "del", text: "- a1" },
+      { kind: "add", text: "+ a2" },
+    ]);
+    expect(singleDirectOnly?.formattedArgs).toBeUndefined();
+
+    const singleEditsMultiHunk = extractControlRequestDetails({
+      edits: [
+        { path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { path: "src/a.ts", oldText: "a3", newText: "a4" },
+      ],
+    });
+    expect(singleEditsMultiHunk?.path).toBe("src/a.ts");
+    expect(singleEditsMultiHunk?.diffLines).toEqual([
+      { kind: "del", text: "- a1" },
+      { kind: "add", text: "+ a2" },
+      { kind: "del", text: "- a3" },
+      { kind: "add", text: "+ a4" },
+    ]);
+    expect(singleEditsMultiHunk?.formattedArgs).toBeUndefined();
   });
 });
 

@@ -272,6 +272,7 @@ export interface LensScaffoldsRuntime {
 export interface LensWorkspaceRuntime {
   getUserHomePath: typeof Ipc.getUserHomePath;
   readFile: typeof Ipc.readWorkspaceFile;
+  readImageThumbnail: typeof Ipc.readWorkspaceImageThumbnail;
   beginFileEdit: typeof Ipc.beginWorkspaceFileEdit;
   saveFileEdit: typeof Ipc.saveWorkspaceFileEdit;
   readTree: typeof Ipc.readWorkspaceTree;

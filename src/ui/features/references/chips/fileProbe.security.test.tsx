@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 // Passive chips only inspect metadata. Peeks request bounded contents on interaction.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { resetReferenceDataForTests } from "./referenceData";
+
+const { openFile } = vi.hoisted(() => ({ openFile: vi.fn() }));
+vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => ({
+  ...(await original<object>()),
+  requestExplorerFileOpen: openFile,
+}));
 
 const ROOT = "/home/u/proj";
 const LINKED = "/home/u/linked-notes";
@@ -24,6 +30,7 @@ beforeEach(async () => {
   thumbnail.mockReset();
   thumbnail.mockImplementation(defaultThumbnail);
   fullImage.mockClear();
+  openFile.mockClear();
   (window as unknown as { lensElectron?: unknown }).lensElectron = { readToolImageThumbnail: thumbnail, readWorkspaceImageDataUrl: fullImage };
   installLensRuntime(createTestRuntime({
     projects: {
@@ -72,6 +79,33 @@ describe("file chip reads", () => {
     expect(document.body.textContent).not.toContain("SECRET=1");
   });
 
+  it.each([
+    ["/home/u/.ssh/id_ed25519", "/home/u/.ssh/id_ed25519"],
+    ["/home/u/tmp/private.key", "/home/u/tmp/private.key"],
+    ["/home/u/downloads/refresh-token.json", "/home/u/downloads/refresh-token.json"],
+    ["/home/u/downloads/githubToken", "/home/u/downloads/githubToken"],
+    ["/home/u/downloads/credentials.json", "/home/u/downloads/credentials.json"],
+    ["/home/u/downloads/production.env", "/home/u/downloads/production.env"],
+    ["/home/u/downloads/link.txt", "/home/u/.aws/credentials"],
+    ["/home/u/downloads/link.png", "/home/u/.ssh/proof.png"],
+  ])("hovering %s keeps contents private and the chip openable", async (path, canonical) => {
+    readFile.mockImplementation(async () => ({ path: canonical, size_bytes: 14, contents: "DO NOT PREVIEW" }));
+    render(<StreamdownMarkdown content={path} />);
+    const [chip] = chips();
+    hover(chip);
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(peek.querySelector(".lens-peek-loading")).toBeNull());
+    expect(readFile.mock.calls.filter((call) => call[2] !== 0)).toEqual([]);
+    expect(thumbnail).not.toHaveBeenCalled();
+    expect(peek.textContent).not.toContain("DO NOT PREVIEW");
+    expect(chip.getAttribute("href")).toBe(path);
+    expect(chip.getAttribute("aria-disabled")).toBeNull();
+    expect(within(peek).getByText("14 B")).toBeTruthy();
+    expect(within(peek).queryByText("Preview unavailable.")).toBeNull();
+    fireEvent.click(within(peek).getByRole("button", { name: "Open" }));
+    expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
+  });
+
   it("reads are capped, and an image goes only through the thumbnail bridge, never the full image", async () => {
     render(<StreamdownMarkdown content={`at ${ROOT}/big.rs:100000 and ${ROOT}/shot.png`} />);
     await waitFor(() => expect(chips().every((chip) => chip.dataset.chipState === "ready")).toBe(true));
@@ -86,7 +120,7 @@ describe("file chip reads", () => {
     const peekReads = readFile.mock.calls.filter((call) => call[2] !== 0);
     expect(peekReads.length).toBeGreaterThan(0);
     for (const call of peekReads) expect(call[2]).toBeLessThanOrEqual(65_536);
-    expect(thumbnail).toHaveBeenCalledWith(`${ROOT}/shot.png`);
+    expect(thumbnail).toHaveBeenCalledWith(`${ROOT}/shot.png`, `${ROOT}/shot.png`);
     expect(fullImage).not.toHaveBeenCalled();
   });
 

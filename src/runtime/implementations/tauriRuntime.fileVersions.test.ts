@@ -15,6 +15,7 @@ import {
   prepareFileRestore,
   readFileVersion,
   readWorkspaceFile,
+  readWorkspaceImageThumbnail,
   type FileVersionRef,
 } from "./tauriCommands";
 
@@ -75,5 +76,16 @@ describe("file-version canonical wires", () => {
         },
       }),
     );
+  });
+  it("binds peek reads and thumbnails to the inspected canonical target", async () => {
+    await readWorkspaceFile("/repo/ref.txt", null, 8192, null, "/repo/notes.txt");
+    await readWorkspaceImageThumbnail("/repo/ref.png", "/repo/image.png");
+    expect(invokeBackendWithDevFallback).toHaveBeenCalledWith(expect.objectContaining({
+      command: "workspace.read_workspace_file",
+      args: { path: "/repo/ref.txt", cwd: null, max_bytes: 8192, expected_path: "/repo/notes.txt" },
+    }));
+    expect(invokeBackend).toHaveBeenCalledWith("workspace.read_image_thumbnail", {
+      path: "/repo/ref.png", expected_path: "/repo/image.png",
+    });
   });
 });

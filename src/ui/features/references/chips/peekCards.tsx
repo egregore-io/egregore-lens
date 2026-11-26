@@ -292,7 +292,7 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
   }
   const data = state.status === "ready" ? state.data : null;
   const type = data?.type === "folder" ? "folder" : fileMarkType(path);
-  const size = data?.type === "text" || data?.type === "image" ? sizeText(data.size) : null;
+  const size = data && data.type !== "folder" ? sizeText(data.size) : null;
   return (
     <>
       <div className="lens-peek-row">
@@ -334,6 +334,7 @@ function UnavailableFile({ name, folder, line, state, note }: { name: string; fo
 }
 
 function FileBody({ data, path, line }: { data: FilePeek; path: string; line?: number }) {
+  if (data.type === "metadata") return null;
   if (data.type === "folder") return <div className="lens-peek-note">A folder.</div>;
   if (data.type === "image") {
     return data.src ? <img className="lens-peek-thumb" src={data.src} alt="" /> : null;

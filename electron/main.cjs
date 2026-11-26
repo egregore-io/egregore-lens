@@ -7,7 +7,6 @@ const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const {
   readImageDataUrl,
-  readToolImageThumbnail,
   readWorkspaceImageDataUrl,
 } = require("./imageDataUrl.cjs");
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
@@ -302,8 +301,11 @@ ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) =>
   return readWorkspaceImageDataUrl(filePath, { maxBytes: maxImageDataUrlBytes });
 });
 
-ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
-  return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
+ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath, expectedPath) => {
+  const result = await bridge.invoke("workspace.read_image_thumbnail", {
+    path: filePath, expected_path: expectedPath ?? null, max_bytes: maxImageDataUrlBytes,
+  });
+  return result.data_url;
 });
 
 ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootPath, options) => {

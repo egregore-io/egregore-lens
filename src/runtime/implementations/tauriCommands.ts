@@ -702,6 +702,7 @@ export async function readWorkspaceFile(
   max_bytes?: number | null,
   // Files pane only: the host records that this visit read this selected path.
   visit_id?: string | null,
+  expected_path?: string | null,
 ): Promise<WorkspaceFileReadResult> {
   return invokeBackendWithDevFallback<WorkspaceFileReadResult>({
     command: "workspace.read_workspace_file",
@@ -710,11 +711,13 @@ export async function readWorkspaceFile(
       cwd: cwd ?? null,
       max_bytes: max_bytes ?? null,
       ...(visit_id ? { visit_id } : {}),
+      ...(expected_path ? { expected_path } : {}),
     },
     fallback: async () => {
       const params = new URLSearchParams({ path });
       if (cwd) params.set("cwd", cwd);
       if (max_bytes != null) params.set("max_bytes", String(max_bytes));
+      if (expected_path) params.set("expected_path", expected_path);
       const response = await fetch(`/__lens/workspace-file?${params.toString()}`);
       if (!response.ok) {
         const body = await response.json().catch(() => null);
@@ -724,6 +727,13 @@ export async function readWorkspaceFile(
     },
     fallbackPolicy: "onlyWithoutBackend",
   });
+}
+
+export async function readWorkspaceImageThumbnail(path: string, expectedPath: string): Promise<string> {
+  const result = await invokeBackend<{ data_url: string }>("workspace.read_image_thumbnail", {
+    path, expected_path: expectedPath,
+  });
+  return result.data_url;
 }
 
 /**

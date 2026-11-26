@@ -15,6 +15,8 @@ class ReadWorkspaceFileArgs(BaseModel):
     # Set only by the Files pane: the host records that this visit read this
     # selected path, which a later workspace edit must show (C30 admission).
     visit_id: str | None = None
+    # A hover read must still reach the canonical target from its metadata probe.
+    expected_path: str | None = None
 
 
 class WorkspaceFileReadResult(BaseModel):
@@ -25,6 +27,16 @@ class WorkspaceFileReadResult(BaseModel):
     size_bytes: int
     truncated: bool = False
     binary: bool = False
+
+
+class WorkspaceImageThumbnailArgs(BaseModel):
+    path: str
+    expected_path: str | None = None
+    max_bytes: int = 25_000_000
+
+
+class WorkspaceImageThumbnailResult(BaseModel):
+    data_url: str
 
 
 class ReadWorkspaceTreeArgs(BaseModel):

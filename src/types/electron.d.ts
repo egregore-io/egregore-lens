@@ -40,7 +40,7 @@ declare global {
       convertFileSrc(filePath: string): string;
       readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
       readWorkspaceImageDataUrl?(filePath: string): Promise<string>;
-      readToolImageThumbnail?(filePath: string): Promise<string>;
+      readToolImageThumbnail?(filePath: string, expectedPath?: string): Promise<string>;
       registerArtifactRoot?(
         scope: "lens" | "project",
         rootPath: string,

@@ -76,7 +76,11 @@ path, and `workspace.read_workspace_file` follows links and decodes with
 `errors="replace"`, so its preview is neither a write grant nor an edit
 baseline. File chips request `max_bytes=0` to display file metadata across
 project boundaries. A zero-byte request never opens the file or records an
-edit visit. Opening a peek requests a bounded preview. The host admits a
+edit visit. Hover and focus check both the displayed and canonical paths for
+credential locations and names. Protected paths still open in Files. Content
+and thumbnail reads must reach the same canonical target as the probe. The
+`workspace.read_image_thumbnail` command bounds raster input and returns only
+the first frame, scaled to fit 256 × 256 pixels. The host admits a
 file for a workspace edit only when both hold:
 
 1. **Exactly what Files showed in this visit.** Every Files read sends the

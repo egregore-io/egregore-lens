@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from lens.schemas import (
     WorkspaceFileReadResult,
@@ -30,18 +35,13 @@ def resolve_workspace_file_target(path: str, cwd: str | None, default_cwd: str) 
     return target
 
 
-def read_workspace_file(
-    path: str,
-    *,
-    cwd: str | None = None,
-    default_cwd: str | None = None,
-    max_bytes: int | None = None,
-) -> WorkspaceFileReadResult:
+def _workspace_file_metadata(path: str, cwd: str | None, expected_path: str | None) -> tuple[Path, os.stat_result]:
     raw = Path(path).expanduser()
     if not raw.is_absolute():
-        base = Path(cwd or default_cwd or os.getcwd()).expanduser()
-        raw = base / raw
+        raw = Path(cwd or os.getcwd()).expanduser() / raw
     resolved = raw.resolve(strict=False)
+    if expected_path is not None and str(resolved) != expected_path:
+        raise ValueError("File preview target changed")
     # The Files pane shows these messages as they are.
     try:
         metadata = resolved.stat()
@@ -52,6 +52,32 @@ def read_workspace_file(
     if not stat.S_ISREG(metadata.st_mode):
         raise ValueError(f"{resolved} is not a regular file")
 
+    return resolved, metadata
+
+
+@contextmanager
+def _open_regular_file(resolved: Path, metadata: os.stat_result, expected_path: str | None) -> Iterator[BinaryIO]:
+    # A replaced FIFO must never block a preview, and a changed symlink must
+    # never redirect a read after the renderer checked its canonical target.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(resolved, flags), "rb") as stream:
+        actual = os.fstat(stream.fileno())
+        if not stat.S_ISREG(actual.st_mode) or not os.path.samestat(metadata, actual):
+            raise ValueError("File preview target changed")
+        if expected_path is not None and str(resolved.resolve(strict=True)) != expected_path:
+            raise ValueError("File preview target changed")
+        yield stream
+
+
+def read_workspace_file(
+    path: str,
+    *,
+    cwd: str | None = None,
+    default_cwd: str | None = None,
+    max_bytes: int | None = None,
+    expected_path: str | None = None,
+) -> WorkspaceFileReadResult:
+    resolved, metadata = _workspace_file_metadata(path, cwd or default_cwd, expected_path)
     size_bytes = metadata.st_size
     if max_bytes == 0:
         return WorkspaceFileReadResult(
@@ -61,7 +87,7 @@ def read_workspace_file(
     limit = max_bytes or _WORKSPACE_FILE_PREVIEW_MAX_BYTES
     limit = max(1, min(int(limit), 10 * 1024 * 1024))
 
-    with resolved.open("rb") as f:
+    with _open_regular_file(resolved, metadata, expected_path) as f:
         raw_bytes = f.read(limit + 1)
 
     truncated = len(raw_bytes) > limit
@@ -80,6 +106,35 @@ def read_workspace_file(
         truncated=truncated,
         binary=binary,
     )
+
+
+def workspace_image_thumbnail(
+    path: str, *, expected_path: str | None = None, max_bytes: int = 25_000_000
+) -> str:
+    """Decode one bounded frame locally and transmit only the resized pixels."""
+    from PIL import Image
+
+    if Path(path).suffix.lower() not in {".png", ".apng", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif"}:
+        raise ValueError("Unsupported image format")
+    limit = min(max_bytes, 25_000_000)
+    resolved, metadata = _workspace_file_metadata(path, None, expected_path)
+    if metadata.st_size > limit:
+        raise ValueError("Image is too large to preview")
+    with _open_regular_file(resolved, metadata, expected_path) as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Image is too large to preview")
+    with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP", "AVIF"]) as image:
+        if image.width * image.height > 32_000_000:
+            raise ValueError("Image dimensions are too large to preview")
+        # RGBA at 256px fits under the Electron bridge's 500,000-character
+        # string cap even for incompressible pixels after base64 encoding.
+        image.thumbnail((256, 256))
+        thumb = image.convert("RGBA")
+        thumb.info.clear()
+        encoded = io.BytesIO()
+        thumb.save(encoded, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
 
 
 def external_editor_command(target: Path, command_override: str | None) -> list[str]:

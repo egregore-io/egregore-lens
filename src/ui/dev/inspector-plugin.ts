@@ -106,6 +106,7 @@ export function inspectorPlugin(): Plugin {
               url.searchParams.get("path"),
               url.searchParams.get("cwd"),
               url.searchParams.get("max_bytes"),
+              url.searchParams.get("expected_path"),
             ),
           );
         } catch (error) {
@@ -319,14 +320,13 @@ function readDevSessionUiMap() {
 
 const DEV_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
-function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, rawMax: string | null) {
+function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, rawMax: string | null, expectedPath: string | null) {
   if (!rawPath) {
     throw new Error("missing path");
   }
   const cwd = rawCwd ? path.resolve(rawCwd) : process.cwd();
-  const resolved = path.isAbsolute(rawPath)
-    ? path.resolve(rawPath)
-    : path.resolve(cwd, rawPath);
+  const resolved = fs.realpathSync.native(path.isAbsolute(rawPath) ? rawPath : cwd + path.sep + rawPath);
+  if (expectedPath && resolved !== expectedPath) throw new Error("File preview target changed");
   const stat = fs.statSync(resolved);
   if (stat.isDirectory()) throw new Error(`${resolved} is a folder, not a file`);
   if (!stat.isFile()) throw new Error(`${resolved} is not a regular file`);
@@ -335,8 +335,14 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
   const limit = Math.min(max, DEV_FILE_MAX_BYTES);
   let slice: Buffer = Buffer.alloc(0);
   if (limit > 0) {
-    const fd = fs.openSync(resolved, "r");
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(resolved, flags);
     try {
+      const actual = fs.fstatSync(fd);
+      if (!actual.isFile() || actual.ino !== stat.ino || actual.dev !== stat.dev
+        || (expectedPath && fs.realpathSync.native(resolved) !== expectedPath)) {
+        throw new Error("File preview target changed");
+      }
       const buffer = Buffer.alloc(Math.min(limit + 1, Math.max(4096, stat.size + 1)));
       const count = fs.readSync(fd, buffer);
       slice = buffer.subarray(0, count);

@@ -222,6 +222,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
     workspace: {
       getUserHomePath: ipc.getUserHomePath,
       readFile: ipc.readWorkspaceFile,
+      readImageThumbnail: ipc.readWorkspaceImageThumbnail,
       beginFileEdit: ipc.beginWorkspaceFileEdit,
       saveFileEdit: ipc.saveWorkspaceFileEdit,
       readTree: ipc.readWorkspaceTree,

@@ -85,6 +85,7 @@ export function fileLoader(path: string): ReferenceLoader<FileFacts> {
 export type FilePeek =
   | { type: "text"; lines: readonly string[]; start: number; size: number | null; binary: boolean; empty: boolean }
   | { type: "image"; src: string | null; size: number | null }
+  | { type: "metadata"; size: number | null }
   | { type: "folder" };
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
@@ -97,7 +98,24 @@ export function isImagePath(path: string): boolean {
   return IMAGE.test(path);
 }
 
-type ThumbnailBridge = { readToolImageThumbnail?: (path: string) => Promise<string> };
+// The Files surface may open these paths on request. An automatic hover/focus
+// preview must not put their contents into the rendered transcript.
+const CREDENTIAL_FOLDERS = new Set([
+  ".ssh", ".aws", ".gnupg", ".password-store", ".kube", ".docker", ".pki",
+  ".azure", ".gcloud", ".gnome2_private", "keyrings", "gcloud", "secrets", "tokens",
+]);
+const CREDENTIAL_FILE = /^(?:\.env(?:\..*)?|\.(?:netrc|npmrc|pypirc|git-credentials)|id_(?:rsa|dsa|ed25519|ecdsa)(?:[._-].*)?|auth\.json|shadow|gshadow)$/i;
+const CREDENTIAL_PART = /(?:^|[._-])(?:tokens?|credentials?|secrets?|passwords?|api[-_]?keys?)(?:[._-]|$)/i;
+const KEY_EXTENSION = /\.(?:key|pem|p12|pfx|ppk|keytab|keyring|jks|kdbx|env)$/i;
+
+function privatePreviewPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/").replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+  const parts = normalized.split("/");
+  const name = parts.pop() ?? "";
+  return parts.some((part) => CREDENTIAL_FOLDERS.has(part))
+    || CREDENTIAL_FILE.test(name) || CREDENTIAL_PART.test(name) || KEY_EXTENSION.test(name)
+    || /\/\.git\/config$|\/\.config\/gh\/|^\/(?:dev|proc|sys)\//.test(normalized);
+}
 
 /** The peek's file read: the lines at the reference (or the first lines), or an image thumbnail. */
 export const filePeekKey = (path: string, line: number | undefined) => `filepeek:${path}:${line ?? 0}`;
@@ -108,19 +126,28 @@ export function filePeekLoader(path: string, line: number | undefined): Referenc
     const read = runtime?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
     if (signal.aborted) return { status: "unavailable" };
-    let size: number | null = null;
-    if (isImagePath(path)) {
-      try {
-        const facts = await read(path, null, 0);
-        size = typeof facts?.size_bytes === "number" ? facts.size_bytes : null;
-      } catch (error) {
-        return fileFailure(error);
+    let canonical: string;
+    let size: number | null;
+    try {
+      const facts = await read(path, null, 0);
+      if (!facts?.path) return { status: "unavailable" };
+      canonical = facts.path;
+      size = typeof facts.size_bytes === "number" ? facts.size_bytes : null;
+      if (privatePreviewPath(path) || privatePreviewPath(canonical)) {
+        return { status: "ready", data: { type: "metadata", size } };
       }
-      // Images only through the desktop bridge's thumbnail (never the full image), capped.
-      const bridge = (typeof window !== "undefined" ? window.lensElectron : undefined) as unknown as ThumbnailBridge | undefined;
-      if (signal.aborted || !bridge?.readToolImageThumbnail) return { status: "ready", data: { type: "image", src: null, size } };
+    } catch (error) {
+      if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { type: "folder" } };
+      return fileFailure(error);
+    }
+    if (signal.aborted) return { status: "unavailable" };
+    if (isImagePath(path)) {
+      // Only bounded thumbnail pixels cross this bridge.
+      const thumbnail = (typeof window !== "undefined" ? window.lensElectron?.readToolImageThumbnail : null)
+        ?? runtime?.workspace?.readImageThumbnail;
+      if (!thumbnail) return { status: "ready", data: { type: "image", src: null, size } };
       try {
-        const src = await bridge.readToolImageThumbnail(path);
+        const src = await thumbnail(path, canonical);
         const ok = typeof src === "string" && src.startsWith("data:image/") && src.length <= THUMBNAIL_MAX_CHARS;
         return { status: "ready", data: { type: "image", src: ok ? src : null, size } };
       } catch {
@@ -130,7 +157,7 @@ export function filePeekLoader(path: string, line: number | undefined): Referenc
     // Enough for the lines at a referenced line, never more than 64 KB.
     const bytes = line ? Math.min(FILE_PEEK_MAX_BYTES, Math.max(8_192, line * 120)) : 8_192;
     try {
-      const file = await read(path, null, bytes);
+      const file = await read(path, null, bytes, null, canonical);
       const all = String(file?.contents ?? "").split(/\r?\n/);
       size = typeof file?.size_bytes === "number" ? file.size_bytes : null;
       if (TEXT_DOC.test(path) && !line) {

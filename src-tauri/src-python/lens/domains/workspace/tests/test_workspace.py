@@ -11,7 +11,7 @@ import pytest
 from lens.domains.workspace.files import read_workspace_file
 from lens.domains.workspace.service import WorkspaceService
 from lens.domains.workspace.tree import workspace_tree_payload
-from lens.runtime.command import _REGISTRY
+from lens.runtime.command import _REGISTRY, dispatch
 from lens.schemas import (
     ExportConversationArgs,
     OpenExternalEditorArgs,
@@ -50,6 +50,7 @@ def test_workspace_commands_registered():
     expected = {
         "workspace.export_conversation",
         "workspace.read_workspace_file",
+        "workspace.read_image_thumbnail",
         "workspace.read_workspace_tree",
         "workspace.open_external_editor",
         "workspace.begin_file_edit",
@@ -86,10 +87,44 @@ def test_read_workspace_file_real(tmp_path, monkeypatch):
     assert result.size_bytes == 12
 
 
+def test_hover_read_rejects_a_retargeted_link_before_reading_any_bytes(tmp_path, monkeypatch):
+    shown = tmp_path / "notes.md"
+    shown.write_text("notes", encoding="utf-8")
+    protected = tmp_path / "private.key"
+    protected.write_text("keep private", encoding="utf-8")
+    link = tmp_path / "linked.md"
+    link.symlink_to(shown)
+    approved = read_workspace_file(str(link), max_bytes=0).path
+    link.unlink()
+    link.symlink_to(protected)
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("opened retargeted file"))
+    with pytest.raises(ValueError, match="changed"):
+        read_workspace_file(str(link), max_bytes=8192, expected_path=approved)
+
+
+def test_workspace_thumbnail_scales_real_png_before_transport(tmp_path):
+    import base64
+    import io
+    from PIL import Image
+
+    target = tmp_path / "external.png"
+    Image.frombytes("RGB", (1024, 768), os.urandom(1024 * 768 * 3)).save(target)
+    assert target.stat().st_size > 1_500_000
+    WorkspaceService()
+    reply = asyncio.run(dispatch("workspace.read_image_thumbnail", {"path": str(target), "expected_path": str(target)}, _FakeHandle()))
+    data = reply.data_url
+    assert len(data) < 500_000
+    kind, encoded = data.split(",", 1)
+    assert kind == "data:image/png;base64"
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as thumb:
+        assert 0 < thumb.width <= 256 and 0 < thumb.height <= 256
+        assert thumb.width * 3 == thumb.height * 4
+
+
 def test_metadata_only_workspace_file_never_opens_the_file(tmp_path, monkeypatch):
     target = tmp_path / ".env"
     target.write_text("secret", encoding="utf-8")
-    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("unexpected content read"))
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("unexpected content read"))
     result = read_workspace_file(str(target), max_bytes=0)
     assert result.path == str(target)
     assert result.size_bytes == 6
@@ -112,7 +147,7 @@ def test_metadata_request_cannot_admit_a_workspace_edit(tmp_path, monkeypatch):
 def test_file_reader_rejects_nonregular_files_without_opening_them(tmp_path, monkeypatch, limit):
     fifo = tmp_path / "named-pipe"
     os.mkfifo(fifo)
-    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("opened a pipe"))
+    monkeypatch.setattr(os, "open", lambda *args, **kwargs: pytest.fail("opened a pipe"))
     with pytest.raises(ValueError, match="not a regular file"):
         read_workspace_file(str(fifo), max_bytes=limit)
 

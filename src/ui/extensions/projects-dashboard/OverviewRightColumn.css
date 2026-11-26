@@ -1,35 +1,25 @@
 @layer lens-features {
   .overview-side-panel {
-    min-width: 0;
+    min-width: 0; height: auto;
     border: 1px solid var(--lens-border-default);
     border-radius: var(--lens-radius-lg);
-    background: var(--lens-bg-secondary);
     overflow: hidden;
   }
-  .overview-side-panel h3 {
-    margin: 0; padding: 12px 14px; display: flex; align-items: center; gap: 8px;
-    color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 590;
-  }
-  .overview-side-panel h3 > svg, .overview-tracker > svg { width: 16px; height: 16px; color: var(--lens-text-muted); }
+  .overview-side-panel > header { padding: var(--lens-space-3); display: flex; align-items: center; gap: var(--lens-space-2); }
+  .overview-side-panel h3 { margin: 0; font-size: var(--lens-text-sm); }
+  .overview-side-panel header > svg, .overview-tracker > svg { width: 1rem; height: 1rem; color: var(--lens-text-muted); }
   .overview-side-panel ul { list-style: none; padding: 0; margin: 0; }
-  .overview-side-panel small {
-    padding: 1px 5px; border: 1px solid var(--lens-border-default); border-radius: 5px;
-    color: var(--lens-text-muted); font: 500 var(--lens-text-xs)/1.35 var(--lens-font-mono); white-space: nowrap;
-  }
-  .overview-side-panel p, .overview-track-row, .overview-worker, .overview-tracker {
+  .overview-side-panel .lens-empty-state, .overview-track-row, .overview-worker, .overview-tracker {
     border-top: 1px solid var(--lens-border-subtle); min-height: 40px; margin: 0;
-    padding: 8px 14px; align-items: center; gap: 8px;
+    padding: var(--lens-space-2) var(--lens-space-3); align-items: center; gap: var(--lens-space-2);
   }
-  .overview-side-panel p { display: flex; color: var(--lens-text-muted); font-size: var(--lens-text-sm); }
-  .overview-side-panel button { border-inline: 0; border-bottom: 0; background: transparent; color: inherit; cursor: pointer; }
-  .overview-side-panel button:hover:enabled { background: var(--lens-bg-hover); }
+  .overview-side-panel .lens-empty-state { display: flex; color: var(--lens-text-muted); font-size: var(--lens-text-sm); }
   .overview-worker, .overview-tracker { display: flex; width: 100%; text-align: left; font-size: var(--lens-text-sm); }
   .overview-worker svg { width: 20px; height: 20px; flex: none; }
   .overview-worker b { font-weight: 560; max-width: 45%; }
   .overview-worker :is(b, span), .overview-tracker span, .overview-track-row > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .overview-worker > span { min-width: 0; flex: 1; color: var(--lens-text-muted); }
-  .overview-worker > i { width: 7px; height: 7px; flex: none; border-radius: 50%; }
-  .overview-worker[data-state="working"] > i { background: var(--lens-good); }
+  .overview-worker > span:not(.lens-chip) { min-width: 0; flex: 1; color: var(--lens-text-muted); }
+  .overview-worker > i { background: var(--activity-ink); width: 7px; height: 7px; flex: none; border-radius: 50%; }
   .overview-worker:not([data-state="working"]) { color: var(--lens-text-muted); }
   .overview-other-workers {
     display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 32px; width: 100%;
@@ -38,20 +28,13 @@
   .overview-other-workers svg { width: 13px; height: 13px; }
   .overview-track-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(32px, 29%) auto; font-size: var(--lens-text-sm); }
   .overview-track-row > small { grid-column: -2; min-width: 3.5ch; border: 0; text-align: right; padding: 0; }
-  .overview-track-bar { display: flex; height: 5px; border-radius: 3px; background: var(--lens-border-strong); overflow: hidden; }
+  .overview-track-bar { display: flex; height: 5px; border-radius: var(--lens-radius-xs); background: var(--lens-border-strong); overflow: hidden; }
   .overview-track-legend {
-    display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 14px 12px; border-top: 1px solid var(--lens-border-subtle);
+    display: flex; flex-wrap: wrap; gap: var(--lens-space-3); padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-3); border-top: 1px solid var(--lens-border-subtle);
     font-size: var(--lens-text-xs); color: var(--lens-text-muted);
   }
-  .overview-track-legend i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; }
-  .overview-side-panel i[data-kind="done"] { background: var(--lens-text-secondary); }
-  .overview-side-panel i[data-kind="review"] { background: var(--lens-good); }
-  .overview-side-panel i[data-kind="active"] { background: var(--lens-warning); }
-  .overview-tracker span { flex: 1; }
-  .overview-manager-avatar { position: relative; display: inline-flex; width: 26px; height: 26px; border: 0; padding: 0; background: transparent; cursor: pointer; }
-  .overview-manager-avatar svg { width: 100%; height: 100%; }
-  .overview-manager-avatar small {
-    position: absolute; bottom: -3px; right: -5px; padding: 0 3px; border-radius: 3px;
-    background: var(--lens-text-secondary); color: var(--lens-bg-primary); font: 650 8px/1.4 var(--lens-font-mono);
-  }
+  .overview-track-legend i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: var(--lens-radius-xs); }
+  .overview-side-panel i[data-kind] { background: var(--activity-ink); }
+  .overview-tracker > span:not(.lens-chip) { flex: 1; }
+
 }

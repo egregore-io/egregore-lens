@@ -44,10 +44,31 @@ it("opens and collapses batch evidence and retires it on a project switch", asyn
   const fetcher = vi.fn(async (input: ProjectActivityListInput) =>
     page(input.project_id !== "alpha" ? [] : input.batch_id ? [entry(2), entry(3), entry(4)] : [bulk]));
   const view = render(<OverviewActivity projectId="alpha" fetcher={fetcher} />);
-  fireEvent.click(await screen.findByRole("button",{name:/Unassigned 3 tickets/}));
-  await screen.findByRole("button",{name:/Open T-2/});
+  const disclosure = await screen.findByRole("button",{name:/Unassigned 3 tickets/});
+  disclosure.focus();
+  fireEvent.click(disclosure);
+  const member = await screen.findByRole("button",{name:/Open T-2/});
+  expect(document.activeElement).toBe(disclosure);
+  fireEvent.click(member);
+  expect(openTask).toHaveBeenLastCalledWith("T-2");
   fireEvent.click(screen.getByRole("button",{name:/Unassigned 3 tickets/}));
   expect(screen.queryByRole("button",{name:/Open T-2/})).toBeNull();
   view.rerender(<OverviewActivity projectId="beta" fetcher={fetcher} />);
   await waitFor(()=>expect(screen.queryByText("Unassigned 3 tickets")).toBeNull());
+});
+
+it("uses shared activity tones and controls and keeps focus on reference controls", async () => {
+  const kinds = ["review", "verdict", "held", "column_waiting", "minor"];
+  const fetcher = async () => page(kinds.map((kind, index) => ({ ...entry(index), kind })));
+  render(<OverviewActivity projectId="alpha" fetcher={fetcher} />);
+  expect(screen.getByRole("region", { name: "Activity" }).classList.contains("lens-panel-surface")).toBe(true);
+  expect(screen.getByRole("heading", { name: "What changed" }).closest(".lens-section-header-count")).toBeTruthy();
+  expect(screen.getByRole("group", { name: "Activity filter" }).classList.contains("lens-pill-group")).toBe(true);
+  for (const [label, tone] of [["Moved to review", "accent"], ["Passed review", "good"], ["Review held", "warning"], ["Moved to a column currently used for waiting tickets", "danger"], ["Change", "neutral"]]) {
+    const glyph = await screen.findByTitle(label);
+    expect(glyph.dataset.activityTone).toBe(tone);
+    expect(glyph.closest('[role="button"],button')).toBeNull();
+    expect(glyph.closest(".lens-row")).toBeTruthy();
+  }
+  expect(screen.getByRole("button", { name: "Open T-0" }).classList.contains("lens-chip")).toBe(true);
 });

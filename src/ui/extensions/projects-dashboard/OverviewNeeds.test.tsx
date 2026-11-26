@@ -256,3 +256,20 @@ it.each(["Go", "Later"])("%s persists the install disposition and keeps the head
   await act(() => vi.advanceTimersByTimeAsync(55_000));
   expect(screen.getByTestId("header-count").textContent).toBe(action === "Later" ? "2" : "1");
 });
+
+it("uses the shared Needs you frame, count, answer controls and empty state", () => {
+  const page = render(<Panel {...base} />);
+  const panel = screen.getByRole("region", {name: "Needs you"});
+  expect(panel.classList.contains("lens-panel-surface")).toBe(true);
+  const ticketRow = within(panel).getByRole("button", {name: "T-1 Review package"});
+  expect(ticketRow.classList.contains("lens-styled-row")).toBe(true);
+  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("data-variant")).toBe("row");
+  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("role")).toBeNull();
+  expect(panel.querySelector(".lens-section-header-count .lens-chip")?.textContent).toBe("2");
+  fireEvent.click(within(panel).getByRole("button", {name: "D-2 Choose a window"}));
+  expect(within(panel).getByRole("button", {name: /Tonight/}).classList.contains("lens-button")).toBe(true);
+  expect(within(panel).getByText("A").classList.contains("lens-keyboard-hint")).toBe(true);
+  expect(within(panel).getByRole("textbox", {name: "Answer"}).classList.contains("lens-input")).toBe(true);
+  page.rerender(<Panel {...base} actions={[]} decisions={{ ...choices, view: {state: "current", decisions: [], openTotal: 0, readAt: 1} }}/>);
+  expect(screen.getByText("Nothing needs you in Nexus").closest(".lens-empty-state")).toBeTruthy();
+});

@@ -1391,7 +1391,9 @@ describe("ProjectsDashboardSurface navigation", () => {
       renderProject();
       const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
       const hero = within(heading.closest("section")!);
-      expect(hero.getByRole("group", { name: "Project counts" }).children).toHaveLength(4);
+      const metrics = hero.getByRole("group", { name: "Project counts" });
+      expect(metrics.classList.contains("lens-cluster")).toBe(true);
+      expect(metrics.querySelectorAll(".lens-chip")).toHaveLength(4);
       for (const label of ["Needs you", "Activity", "Working now", "Tracks", "Trackers"]) {
         expect(screen.getByRole("region", { name: label })).toBeTruthy();
       }

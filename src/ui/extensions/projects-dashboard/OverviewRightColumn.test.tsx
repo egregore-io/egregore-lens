@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ActionTrack, PersistedActionItem, ProjectStatusDigestResult } from "@/runtime/types/projects";
-import { OverviewRightColumn, type OverviewFleet } from "./OverviewRightColumn";
+import { OverviewManagerAvatar, OverviewRightColumn, type OverviewFleet } from "./OverviewRightColumn";
 import { createActionBoardProjectIntegration } from "../action-board/ActionBoardProjectIntegration";
 import { overviewTracks } from "./overviewTracks";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
@@ -45,6 +45,11 @@ it("opens working and idle agents, shows the PM, track progress and linked plan"
   render(<OverviewRightColumn projectId="p1" fleet={fleet} actions={items} actionsUnavailable={false} integrations={integrations}
     statusDigest={digest}
     onOpenPlan={onOpenPlan} />);
+  for (const name of ["Working now", "Tracks", "Trackers"]) {
+    const panel = screen.getByRole("region", { name });
+    expect(panel.classList.contains("lens-panel-surface")).toBe(true);
+    expect(within(panel).getByRole("heading").closest(".lens-section-header-count")).toBeTruthy();
+  }
   const roster = within(screen.getByRole("region", { name: "Working now" }));
   expect(roster.getByText("Checking T-7")).toBeTruthy();
   expect(roster.getByText("PM")).toBeTruthy();
@@ -73,4 +78,14 @@ it("withholds progress for just the affected track until the custom column kind 
   act(() => __actionColumnsTest.publish({ ...base, columns: [...base.columns, { ...done, id: "shipped" }] }));
   expect(panel.queryByText("Partial")).toBeNull();
   expect(panel.getAllByText("1/1")).toHaveLength(2);
+});
+
+it("uses the shared avatar action and PM badge for its designated manager", () => {
+  const enter = vi.fn();
+  render(<OverviewManagerAvatar fleet={{ ...fleet, manager: { ...work, open: enter } }} projectName="One" />);
+  const pm = screen.getByRole("button", { name: "Chat with Ada, project manager of One" });
+  expect(pm.classList.contains("lens-icon-button")).toBe(true);
+  expect(within(pm).getByText("PM").classList.contains("lens-chip")).toBe(true);
+  fireEvent.click(pm);
+  expect(enter).toHaveBeenCalledOnce();
 });

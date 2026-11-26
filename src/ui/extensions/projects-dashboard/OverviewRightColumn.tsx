@@ -3,7 +3,10 @@ import { ChevronDown, ChevronUp, FileText, Folder, UserRound } from "lucide-reac
 import { useLensRuntimeOptional } from "@/runtime";
 import type { PersistedActionItem, ProjectDetail, ProjectManagerState, ProjectRuntimeLink, ProjectStatusDigestResult } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
+import { ProjectManagerAvatar } from "./ProjectIndicators";
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
+import { Chip, EmptyState, PanelSurface, SectionHeaderCount, StyledRow, activityTone } from "@/ui/design/patterns";
+import { Button } from "@/ui/design/primitives";
 import { useActionColumns } from "@/ui/extensions/host";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectLinkedFleet } from "./useProjectLinkedFleet";
@@ -83,18 +86,19 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
 export function OverviewManagerAvatar({ fleet, projectName }: { fleet: OverviewFleet; projectName: string }) {
   const manager = fleet.manager;
   if (!manager) return null;
-  const label = `Chat with ${manager.name}, project manager of ${projectName}`;
-  return <button type="button" className="overview-manager-avatar" title={label} aria-label={label}
-    disabled={!manager.open} onClick={() => manager.open?.()}>
-    <Identicon seed={manager.name} /><small aria-hidden="true">PM</small>
-  </button>;
+  return <ProjectManagerAvatar name={manager.name} projectName={projectName} onOpen={manager.open ?? undefined} />;
 }
 
+const trackStatus = { done: "done", review: "in_review", active: "in_progress" } as const;
+
 function Panel({ name, count, partial, icon, children }: { name: string; count?: number | null; partial?: boolean; icon: ReactNode; children: ReactNode }) {
-  return <section className="overview-side-panel" aria-label={name}>
-    <h3>{icon}{name}{count !== undefined && <small aria-label={count === null ? "Count unavailable" : partial ? `At least ${count}` : String(count)}>{count ?? "–"}{partial && count != null ? "+" : ""}</small>}</h3>
+  return <PanelSurface className="overview-side-panel" role="region" aria-label={name}>
+    <SectionHeaderCount as="header" titleAs="h3" title={name} leading={icon}
+      count={count !== undefined && <Chip aria-label={count === null ? "Count unavailable" : partial ? `At least ${count}` : String(count)}>
+        {count ?? "–"}{partial && count != null ? "+" : ""}
+      </Chip>} />
     {children}
-  </section>;
+  </PanelSurface>;
 }
 
 function Workers({ fleet, actions }: { fleet: OverviewFleet; actions: readonly PersistedActionItem[] }) {
@@ -107,19 +111,19 @@ function Workers({ fleet, actions }: { fleet: OverviewFleet; actions: readonly P
       const refs = row.text?.match(/\bT-\d+\b/gi)?.map(ref => ref.toUpperCase());
       const ticket = actions.find(item => item.id === row.taskId || item.ref && refs?.includes(item.ref));
       return <li key={row.id}>
-        <button className="overview-worker" data-state={row.state} type="button" disabled={!row.open} onClick={() => row.open?.()}
+        <StyledRow as="button" density="compact" className="overview-worker" data-state={row.state} type="button" disabled={!row.open} onClick={() => row.open?.()}
           title={[row.name, row.state, row.text, ticket?.ref].filter(Boolean).join(" · ")}>
-          <Identicon seed={row.name} /><b>{row.name}</b><i aria-label={row.state} />
+          <Identicon seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} aria-label={row.state} />
           <span>{row.text ?? (row.state === "working" ? "" : row.state)}</span>
-          {row.id === fleet.manager?.id && <small>PM</small>}
-          {ticket?.ref && <small>{ticket.ref}</small>}
-        </button>
+          {row.id === fleet.manager?.id && <Chip>PM</Chip>}
+          {ticket?.ref && <Chip>{ticket.ref}</Chip>}
+        </StyledRow>
       </li>;
     })}</ul>
-    {!fleet.working && <p>{fleet.partial ? "Work status unavailable." : "No agents working."}</p>}
-    {others.length > 0 && <button className="overview-other-workers" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+    {!fleet.working && <EmptyState body={fleet.partial ? "Work status unavailable." : "No agents working."} />}
+    {others.length > 0 && <Button variant="ghost" size="sm" className="overview-other-workers" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {others.length} {extraLabel}{expanded ? <ChevronUp /> : <ChevronDown />}
-    </button>}
+    </Button>}
   </Panel>;
 }
 
@@ -136,9 +140,9 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
     <Workers key={projectId} fleet={fleet} actions={actions.filter(item => item.egregoreProjectId === projectId)} />
     <Panel name="Tracks" icon={<Folder />}>
       {TrackData && !actionsUnavailable ? <TrackData>{({ tracks, status }) => {
-        if (status.state !== "current") return <p>Track data unavailable.</p>;
+        if (status.state !== "current") return <EmptyState body="Track data unavailable." />;
         const groups = overviewTracks(projectId, tracks, actions);
-        if (!groups.length) return <p>No tracks.</p>;
+        if (!groups.length) return <EmptyState body="No tracks." />;
         return <><ul>{groups.map(group => {
           const known = `${group.done} done, ${group.review} in review, ${group.active} in progress, ${group.remaining} remaining`;
           const breakdown = group.unknown
@@ -147,19 +151,19 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
           return <li key={group.id ?? "unassigned"} className="overview-track-row" title={breakdown} aria-label={breakdown}>
             <span>{group.name}</span>
             {!group.unknown && <span className="overview-track-bar" aria-hidden="true">{(["done", "review", "active"] as const).map(bucket =>
-              group[bucket] > 0 && <i key={bucket} data-kind={bucket} style={{ width: `${group[bucket] / group.total * 100}%` }} />)}</span>}
+              group[bucket] > 0 && <i key={bucket} data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} style={{ width: `${group[bucket] / group.total * 100}%` }} />)}</span>}
             <small>{group.unknown ? "Partial" : `${group.done}/${group.total}`}</small>
           </li>;
         })}</ul>
-        <div className="overview-track-legend"><span><i data-kind="done" />done</span><span><i data-kind="review" />in review</span><span><i data-kind="active" />in progress</span></div></>;
-      }}</TrackData> : <p>Track data unavailable.</p>}
+        <div className="overview-track-legend"><span><i data-kind="done" data-activity-tone={activityTone(trackStatus.done)} />done</span><span><i data-kind="review" data-activity-tone={activityTone(trackStatus.review)} />in review</span><span><i data-kind="active" data-activity-tone={activityTone(trackStatus.active)} />in progress</span></div></>;
+      }}</TrackData> : <EmptyState body="Track data unavailable." />}
     </Panel>
     <Panel name="Trackers" count={digest ? docs.length : null} icon={<FileText />}>
       {docs.length ? <ul>{docs.map(doc => <li key={doc.slug}>
-        <button className="overview-tracker" type="button" title={doc.title} onClick={() => onOpenPlan(doc.slug)}>
-          <FileText /><span>{doc.title}</span>{doc.status && <small>{doc.status}</small>}
-        </button>
-      </li>)}</ul> : <p>{digest ? "No trackers." : "Tracker data unavailable."}</p>}
+        <StyledRow as="button" density="compact" className="overview-tracker" type="button" title={doc.title} onClick={() => onOpenPlan(doc.slug)}>
+          <FileText /><span>{doc.title}</span>{doc.status && <Chip>{doc.status}</Chip>}
+        </StyledRow>
+      </li>)}</ul> : <EmptyState body={digest ? "No trackers." : "Tracker data unavailable."} />}
     </Panel>
   </>;
 }

@@ -119,7 +119,7 @@ than inferring durable offline state.
 | C2 | Silent-failure surfacing | [failure-surfacing.md](./failure-surfacing.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/stores/userActions/failureSurfacingContract.ts` + catch-site audit |
 | C3 | Chat row-renderer registry / height boundary | [chat-row-renderer-registry.md](./chat-row-renderer-registry.md) | cara | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/rendering/chatRenderRegistry.ts` + plugin fallback/height/prime-law gate |
 | C4 | Wire command naming `<domain>.*` | [wire-naming.md](./wire-naming.md) | liv (cara countersign) | liv | 🟩 ENFORCED | registration door (command.py KERNEL_DOMAINS + register_wire_domain) · plugin-namespace door (host.py assert_plugin_namespace) · ts transport `WireCommandId` template type + runtime guard · 2 bare calls canonicalized |
-| C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/design/tokens/designTokenRegistry.ts` + style audit in CI |
+| C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/design/tokens/designTokenRegistry.ts` + shared row, ticket, tone and dialog presentation + style audit in CI |
 | C6 | Gateway/sidecar resolution | [gateway-resolution.md](./gateway-resolution.md) | cara | cara | 🟩 DONE | 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services. |
 | C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/workbench/protocol/surfaceOpenInputContract.ts` + openSurface door |
 | C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — exhaustive key policy live |
@@ -182,6 +182,8 @@ than inferring durable offline state.
 Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
 
 ## Update log
+
+- 2026-11-26 — T-360. Project Overview uses the shared ticket presentation, Activity tone mapping, widget headers and decision dialog frame. See [the project surface contract](./project-runtime-link-port.md#project-presentation-and-themes).
 
 - 2026-11-26 — C35 and C40 share Fleet’s bound chat tab for project-bound agent faces on the Board, in Activity and in discussions. A stored discussion author requires one matching Fleet identity in the thread project at the time of the comment, including trusted Projects links without a provider stamp.
 

@@ -1,9 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, CornerUpLeft, Diamond, Download, MessageSquareWarning, MessageSquare, Ticket } from "lucide-react";
-import { Identicon } from "@/ui/design/primitives/display";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { MessageSquareWarning } from "lucide-react";
+import { PanelSurface } from "@/ui/design/patterns";
+import { ProjectNeedEmpty, ProjectNeedHeading, ProjectNeedReceipt, ProjectNeedRow } from "./ProjectNeedPresentation";
 import {
   currentActionItemsVisit,
-  formatWaited,
   useActionColumnScopes,
   useActionColumnsRevision,
   projectActionables,
@@ -30,7 +30,6 @@ type Input = {
   decisions: ProjectOpenDecisions;
   discussionThreads?: readonly ProjectTaskCommentThread[] | null;
 };
-const glyphs = { ticket: Ticket, decision: Diamond, discussion: MessageSquare, install: Download };
 
 /** The section and header consume the same project-scoped rows, including active Undo receipts. */
 export function useOverviewNeeds({
@@ -114,62 +113,11 @@ function NeedRow({
   now: number;
   toggle(): void;
 }) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  const controls = useId();
-  if (receipt)
-    return (
-      <li className="pov-need-receipt">
-        <Check aria-hidden="true" />
-        <span role="status">
-          {row.ref || row.title} · {receipt.label}
-        </span>
-        {receipt.undo && (
-          <button type="button" onClick={() => void receipt.undo?.(decisions)}>
-            <CornerUpLeft aria-hidden="true" />
-            Undo
-          </button>
-        )}
-      </li>
-    );
-  const Kind = glyphs[row.body.kind];
-  return (
-    <li
-      className="pov-need-item"
-      data-open={open}
-      onKeyDown={(event) => {
-        if (!event.defaultPrevented && event.key === "Escape" && open) {
-          event.preventDefault();
-          event.stopPropagation();
-          toggle();
-          trigger.current?.focus();
-        }
-      }}
-    >
-      <button
-        type="button"
-        ref={trigger}
-        className="pov-need-row"
-        aria-expanded={open}
-        aria-controls={open ? controls : undefined}
-        aria-label={[row.ref, row.title].filter(Boolean).join(" ")}
-        title={row.why}
-        onClick={toggle}
-      >
-        <Kind aria-hidden="true" />
-        <span className="pov-need-ref">{row.ref}</span>
-        <span className="pov-need-title">{row.title}</span>
-        <span title={row.askedBy ?? undefined} className="pov-need-who">
-          {row.askedBy && <Identicon seed={row.askedBy} />}
-        </span>
-        <time dateTime={new Date(row.since).toISOString()}>{formatWaited(Math.max(0, now - row.since))}</time>
-      </button>
-      {open && (
-        <div className="pov-need-detail" id={controls}>
-          <ProjectNeedActions row={row} />
-        </div>
-      )}
-    </li>
-  );
+  if (receipt) return <li><ProjectNeedReceipt label={`${row.ref || row.title} · ${receipt.label}`}
+    undo={receipt.undo ? () => void receipt.undo?.(decisions) : undefined}/></li>;
+  return <ProjectNeedRow row={row} open={open} now={now} label={[row.ref, row.title].filter(Boolean).join(" ")} toggle={toggle}>
+    <ProjectNeedActions row={row}/>
+  </ProjectNeedRow>;
 }
 
 export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
@@ -179,15 +127,8 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
     if (committed) setExpanded(null);
   }, [committed]);
   return (
-    <section className="pov-needs" aria-label="Needs you">
-      <h2>
-        <MessageSquareWarning aria-hidden="true" />
-        Needs you
-        <span data-hot={needs.count > 0} title={needs.unknown ? "Some sources are unavailable" : undefined}>
-          {needs.count}
-          {needs.unknown && "+"}
-        </span>
-      </h2>
+    <PanelSurface className="project-need-panel pov-needs" role="region" aria-label="Needs you">
+      <ProjectNeedHeading count={needs.count} partial={needs.unknown} leading={<MessageSquareWarning aria-hidden="true"/>}/>
       {needs.rows.length ? (
         <ul>
           {needs.rows.map((row) => (
@@ -203,15 +144,14 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
           ))}
         </ul>
       ) : (
-        <p className="pov-need-empty">
-          {!needs.unknown && <Check aria-hidden="true" />}
+        <ProjectNeedEmpty clear={!needs.unknown}>
           {needs.unknown
             ? "Project activity is unavailable"
             : needs.name
               ? "Nothing needs you in " + needs.name
               : "Nothing needs you"}
-        </p>
+        </ProjectNeedEmpty>
       )}
-    </section>
+    </PanelSurface>
   );
 }

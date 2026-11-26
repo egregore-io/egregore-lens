@@ -28,7 +28,7 @@ import {
   DropdownMenuTrigger,
   Textarea,
 } from "@/ui/design/primitives";
-import { StatusBadge } from "@/ui/design/patterns";
+import { SectionHeader, StatusBadge } from "@/ui/design/patterns";
 import {
   createExtensionStorage,
   ensureProjectConciergeSession,
@@ -1629,6 +1629,9 @@ function ProjectHero({
       });
   };
 
+  const title = <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
+    {project?.name ?? fallbackName}
+  </h1>;
   return (
     <section className="lens-projects-hero" data-project="true" data-glance={glance ? true : undefined}>
       <span
@@ -1638,10 +1641,7 @@ function ProjectHero({
         {Mark ? <Mark size={25} aria-hidden="true" /> : (project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
         {glance?.working && <i className="lens-glance-working-dot" />}
       </span>
-      <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
-        {project?.name ?? fallbackName}
-      </h1>
-      {glance?.counts}
+      {glance ? <SectionHeader className="lens-glance-heading">{title}{glance.counts}</SectionHeader> : title}
       <div className="lens-projects-hero-actions">
         {glance && <>
           {glance.manager}

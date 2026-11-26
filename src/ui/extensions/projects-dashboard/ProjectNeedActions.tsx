@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Check, Clock3, CornerUpLeft, Send, X } from "lucide-react";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentEntryView } from "@/ports/comments/CommentsPort";
-import { Identicon } from "@/ui/design/primitives/display";
+import { Button, IconButton, Identicon, Input } from "@/ui/design/primitives";
+import { KeyboardHint } from "@/ui/design/patterns";
 import {
   changeNeedTicket,
   deferNeedWrite,
@@ -29,13 +30,13 @@ function Reply({
   const [text, setText] = useState("");
   return (
     <form
-      className="ph-need-reply"
+      className="project-need-reply"
       onSubmit={(event) => {
         event.preventDefault();
         if (text.trim() && !disabled) submit(text.trim());
       }}
     >
-      <input
+      <Input
         aria-label={label}
         placeholder={placeholder}
         value={text}
@@ -43,13 +44,19 @@ function Reply({
         disabled={disabled}
         onChange={(event) => setText(event.target.value)}
       />
-      <button type="submit" disabled={!text.trim() || disabled} aria-label={"Submit " + label.toLowerCase()}>
+      <IconButton
+        variant="ghost"
+        size="icon-sm"
+        type="submit"
+        disabled={!text.trim() || disabled}
+        aria-label={"Submit " + label.toLowerCase()}
+      >
         <Send />
-      </button>
+      </IconButton>
       {cancel && (
-        <button type="button" aria-label="Cancel" onClick={cancel}>
+        <IconButton variant="ghost" size="icon-sm" type="button" aria-label="Cancel" onClick={cancel}>
           <X />
-        </button>
+        </IconButton>
       )}
     </form>
   );
@@ -88,7 +95,7 @@ function Discussion({ row, threadId }: { row: ProjectsHomeNeed; threadId: string
       {error && <p role="alert">{error}</p>}
       {!port ? <p>Discussion unavailable.</p> : !entries && !error ? <p>Reading discussion…</p> : null}
       {entries?.map((entry) => (
-        <div key={entry.id} className="ph-need-msg">
+        <div key={entry.id} className="project-need-message">
           <Identicon seed={entry.author.id || entry.author.label || "user"} />
           <div>
             <small>{entry.author.label}</small>
@@ -119,20 +126,22 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     content = (
       <>
         {body.decision.context && <p>{body.decision.context}</p>}
-        <div className="ph-need-options">
+        <div className="project-need-options">
           {body.decision.options.map((option) => (
-            <button
+            <Button
+              variant="outline"
+              size="sm"
               key={option.key}
               type="button"
               disabled={!body.source.answer}
               onClick={() => answer({ kind: "option", key: option.key }, option.key + " · " + option.label)}
             >
               <strong>
-                <kbd>{option.key}</kbd>
+                <KeyboardHint>{option.key}</KeyboardHint>
                 {option.label}
               </strong>
               {option.description && <span>{option.description}</span>}
-            </button>
+            </Button>
           ))}
         </div>
         <Reply
@@ -145,14 +154,14 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
     );
   } else if (body.kind === "discussion") {
     content = <Discussion row={row} threadId={body.threadId} />;
-  } else {
+  } else if (body.kind === "ticket" || body.kind === "install") {
     const ticket = body.ticket;
     const Description = body.review?.Description;
     const install = body.kind === "install";
     content = (
       <>
         {ticket.description && (
-          <div className="ph-need-description">
+          <div className="project-need-description">
             {Description ? <Description text={ticket.description} /> : <p>{ticket.description}</p>}
           </div>
         )}
@@ -173,38 +182,46 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
           />
         ) : mode === "later" ? (
           <form
-            className="ph-need-actions"
+            className="project-need-actions"
             onSubmit={(event) => {
               event.preventDefault();
               if (new Date(windowTime).getTime() > Date.now())
                 changeNeedTicket(row, ticket, { kind: "later", time: windowTime });
             }}
           >
-            <input
+            <Input
               type="datetime-local"
               aria-label="Next install window"
               value={windowTime}
               onChange={(event) => setWindowTime(event.target.value)}
             />
-            <button type="submit" disabled={!(new Date(windowTime).getTime() > Date.now())}>
+            <Button
+              variant="outline"
+              size="sm"
+              type="submit"
+              disabled={!(new Date(windowTime).getTime() > Date.now())}
+            >
               Save window
-            </button>
-            <button type="button" onClick={() => setMode("normal")}>
+            </Button>
+            <Button variant="outline" size="sm" type="button" onClick={() => setMode("normal")}>
               Cancel
-            </button>
+            </Button>
           </form>
         ) : (
-          <div className="ph-need-actions">
-            <button
+          <div className="project-need-actions">
+            <Button
+              variant="primary"
+              size="sm"
               type="button"
-              className="ph-need-approve"
               title={install ? "Approve this install window" : "Accept and move this ticket to Done"}
               onClick={() => changeNeedTicket(row, ticket, { kind: install ? "approve-install" : "accept" })}
             >
               <Check />
               {install ? "Go" : "Accept"}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               type="button"
               title={
                 install
@@ -217,11 +234,11 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
             >
               {install ? <Clock3 /> : <CornerUpLeft />}
               {install ? "Later" : "Send back"}
-            </button>
+            </Button>
           </div>
         )}
       </>
     );
   }
-  return <div className="ph-need-detail">{content}</div>;
+  return <div className="project-need-detail">{content}</div>;
 }

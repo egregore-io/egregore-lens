@@ -1453,3 +1453,13 @@ board and supplies the current track list and read status to its child.
 The Overview filters by project, counts stories and standalone tickets using
 C37 column kinds, omits dropped tickets and archived tracks, and groups
 unassigned tickets under No track. This seat exposes no mutation methods.
+
+### Project presentation and themes
+
+Project widgets use `PanelSurface` and `SectionHeaderCount`. A ticket
+disclosure uses `TicketPresenter` and a native `StyledRow` button. Its
+project supplies the title, controls, selection and action handlers.
+Event badges use `activityTone` and the shared status badge paint so the
+same review or blocked event follows the current theme in both feeds.
+The decision popup uses the centered `DialogFrame`, names the decision,
+and returns keyboard focus to the surviving opener when dismissed.

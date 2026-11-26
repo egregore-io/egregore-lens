@@ -4,10 +4,9 @@
 // Action Board widget, and where a row opens: a ticket in the right rail, a
 // decision as its answer card in a pop-up over the page, a question at its
 // comment (the ticket opened at that thread).
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { DialogFrame } from "@/ui/design/patterns";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import {
   projectActionables,
@@ -62,14 +61,16 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
   onOpenActionBoardTab(selectedId: string | null, threadId?: string): void;
 }) {
   const openTaskTab = useOpenTaskTabOptional();
+  const opener = useRef<HTMLElement | null>(null);
   const [decisionId, setDecisionId] = useState<string | null>(null);
-  const open = (item: Actionable) => {
+  const open = (item: Actionable, from: Element | null) => {
     const target = item.target;
     if (target.kind === "ticket") {
       // The ticket's own rail tab, as everywhere; without a rail, the Action Board tab.
       if (target.ref && openTaskTab) openTaskTab(target.ref);
       else onOpenActionBoardTab(target.taskId);
     } else if (target.kind === "decision") {
+      opener.current = from instanceof HTMLElement ? from : null;
       setDecisionId(target.decisionId);
     } else if (target.kind === "discussion") {
       onOpenActionBoardTab(target.taskId, target.threadId);
@@ -84,14 +85,15 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
     <>
       <ActionablesBlock items={actionables.items} unknown={actionables.unknown} onOpen={open} />
       {decision && typeof document !== "undefined"
-        ? createPortal(<DecisionPopup decision={decision} decisions={decisions} onClose={() => setDecisionId(null)} />, document.body)
+        ? createPortal(<DecisionPopup decision={decision} decisions={decisions} opener={opener.current} onClose={() => setDecisionId(null)} />, document.body)
         : null}
     </>
   );
 }
 
 /** A decision's answer card, alone over the page (the Actionables' "decide"). */
-function DecisionPopup({ decision, decisions, onClose }: {
+function DecisionPopup({ decision, decisions, opener, onClose }: {
+  opener: HTMLElement | null;
   decision: AdmittedDecision;
   decisions: ProjectOpenDecisions;
   onClose(): void;
@@ -109,20 +111,14 @@ function DecisionPopup({ decision, decisions, onClose }: {
   }, [onClose]);
   const answer = decisions.answer;
   return (
-    <div className="lens-actionables-popup-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="lens-actionables-popup" role="dialog" aria-modal="true" aria-label={`${decision.ref} ${decision.title}`}>
-        <div className="lens-actionables-popup-close">
-          <IconButton type="button" variant="ghost" size="icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-            <X className="lens-projects-button-icon" />
-          </IconButton>
-        </div>
+    <DialogFrame placement="center" ariaLabel={`${decision.ref} ${decision.title}`} onClose={onClose}
+      returnFocusTo={opener} closeOnOverlayMouseDown panelClassName="lens-actionables-popup">
         {answer ? (
           <DecisionAnswerCard decision={decision} baseId={baseId} answer={answer} sender={sender}
             onRecorded={() => onClose()} {...(decisions.remove ? { remove: decisions.remove } : {})} />
         ) : (
           <p className="lens-actionables-popup-note">{decision.ref} {decision.title}: this window cannot record an answer.</p>
         )}
-      </div>
-    </div>
+    </DialogFrame>
   );
 }

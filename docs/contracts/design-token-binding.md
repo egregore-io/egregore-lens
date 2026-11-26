@@ -130,6 +130,17 @@ Rules:
    /home/user/Projects/egregore-lens/.github/workflows/test.yaml:39
    runs only `npm run test:ci`.
 
+### Shared presentation
+
+The adoption API is exported from `@/ui/design/patterns`.
+
+| Surface element | Shared owner | Feature-owned behavior |
+|---|---|---|
+| Interactive row | `StyledRow` with `selected` and normal or compact `density`. Use `as="button"` for a native button. | Select and activate through handlers. Nested controls own their own input. |
+| Ticket | `TicketPresenter` with `variant="row"` or `"card"`, `selected`, children, a forwarded div ref and div attributes. | Table columns, drag, selection, modifier gestures and routing. |
+| Activity and ticket status | `activityTone(kind)` for `data-activity-tone`. The resulting `--activity-ink` and `--activity-wash` follow semantic theme tokens. Unknown kinds have a neutral tone. | Status text, glyph shape, counts and domain state. |
+| Modal content | `DialogFrame` accepts the `ModalDialog` inputs and center or sheet `placement`. Frame elevation follows `--lens-shadow-popover`. | Content, dismiss action, return-focus target and placement requirements. |
+
 ## 3. Invariants (testable statements - each becomes a conformance test)
 
 I1. The token registry is exhaustive over CSS variables defined in

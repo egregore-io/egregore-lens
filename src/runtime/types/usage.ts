@@ -7,6 +7,12 @@ export interface SignInAttempt {
   authorization_url: null;
   callback_required: false;
 }
+export interface SignInPollStatus {
+  status: "pending" | "complete" | "failed" | "expired";
+  step?: string | null;
+  detail?: string | null;
+  error?: string | null;
+}
 export type ResetOutcome = "reset" | "already_redeemed" | "uncertain" | "refused";
 
 export interface UsageWindow {
@@ -49,7 +55,7 @@ export interface UsageTransport {
   addAccount(provider: UsageProvider): Promise<{slot: number; dashboard: UsageDashboard}>;
   removeAccount(provider: UsageProvider, slot: number, accountVersion: string | null): Promise<UsageDashboard>;
   beginSignIn(provider: OAuthProvider, slot: number): Promise<SignInAttempt>;
-  completeSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "pending" | "complete"}>;
+  completeSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<SignInPollStatus>;
   cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"; in_flight?: boolean}>;
   connectKey(provider: KeyProvider, slot: number, apiKey: string): Promise<UsageDashboard>;
   redeemReset(slot: number, accountVersion: string, requestId: string): Promise<{outcome: ResetOutcome; dashboard: UsageDashboard}>;

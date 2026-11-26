@@ -9,6 +9,7 @@ import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -57,12 +58,23 @@ _SECRET_LIMIT = 64 * 1024
 _TTL = 300
 _ONBOARD_POLL_DELAY = 2.0
 _ONBOARD_MAX_ATTEMPTS = 5
+_AGY_VERSION = "2.35.1"
+_AGY_UA = "antigravity/hub/2.35.1 (aidev_client; os_type=darwin; arch=arm64; cl=1029194470)"
+_AGY_ONBOARD_UA = _AGY_UA + " google-api-nodejs-client/10.3.0"
+_AGY_GOOG_API_CLIENT = "gl-node/22.21.1"
+_SAFE_DETAIL = re.compile(r"^[A-Za-z0-9 _.:-]{1,64}$")
 _lock = threading.RLock()
 _flows = {}
+logger = logging.getLogger(__name__)
 
 
 class LoginError(ValueError):
     """Safe for the account UI, including on malformed vendor responses."""
+
+    def __init__(self, message: str, *, step: str | None = None, detail: str | None = None):
+        super().__init__(message)
+        self.step = step
+        self.detail = detail
 
 
 class MissingRegistration(LoginError):
@@ -71,6 +83,12 @@ class MissingRegistration(LoginError):
 
 class AuthorizationRejected(LoginError):
     """The vendor explicitly rejected the token grant."""
+
+
+def _safe_detail(value: str | None, fallback: str = "error") -> str:
+    if isinstance(value, str) and _SAFE_DETAIL.fullmatch(value):
+        return value
+    return fallback
 
 
 def _bind_port(provider):
@@ -90,34 +108,42 @@ def _registration(provider):
 
 def _request(url, fields, *, json_body=False, token=None):
     if url not in {*_TOKEN.values(), _PROJECT, _ONBOARD} or (token is not None) != (url in (_PROJECT, _ONBOARD)):
-        raise LoginError("Invalid OAuth destination.")
+        raise LoginError("Invalid OAuth destination.", detail="invalid_destination")
     target = urlsplit(url)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.load_default_certs()
-    client = http.client.HTTPSConnection(target.hostname, timeout=8, context=context)
+    timeout = 30 if url == _ONBOARD else 15
+    client = http.client.HTTPSConnection(target.hostname, timeout=timeout, context=context)
     client.set_debuglevel(0)
     headers = {"Accept": "application/json", "Content-Type": "application/json" if json_body else "application/x-www-form-urlencoded"}
     if token is not None:
         headers["Authorization"] = "Bearer " + token
+    if url == _PROJECT:
+        headers["User-Agent"] = _AGY_UA
+    elif url == _ONBOARD:
+        headers["Accept"] = "*/*"
+        headers["User-Agent"] = _AGY_ONBOARD_UA
+        headers["X-Goog-Api-Client"] = _AGY_GOOG_API_CLIENT
     try:
         payload = json.dumps(fields) if json_body else urlencode(fields)
         client.request("POST", target.path, payload.encode(), headers)
         response = client.getresponse()
         if response.status in (400, 401, 403):
-            raise AuthorizationRejected("Vendor authorization was refused.")
+            raise AuthorizationRejected("Vendor authorization was refused.", detail=f"HTTP {response.status}")
         if response.status != 200:
-            raise LoginError("The vendor could not complete authorization.")
+            raise LoginError("The vendor could not complete authorization.", detail=f"HTTP {response.status}")
         body = response.read(_LIMIT + 1)
         if len(body) <= _LIMIT:
             value = json.loads(body)
             if isinstance(value, dict):
                 return value
+        raise LoginError("The vendor could not complete authorization.", detail="invalid_response")
     except (OSError, ValueError, http.client.HTTPException, RecursionError) as error:
         if isinstance(error, LoginError):
             raise
+        raise LoginError("The vendor could not complete authorization.", detail=type(error).__name__) from None
     finally:
         client.close()
-    raise LoginError("The vendor could not complete authorization.")
 
 
 def _secret(value):
@@ -196,34 +222,46 @@ def _publish_oauth(key, flow, access, refresh, expires, project, *, native=None)
 
 
 def _onboard_project(access, tier_id, *, key, flow):
-    body = {"tier_id": tier_id, "metadata": {"ide_type": "ANTIGRAVITY", "ide_name": "antigravity"}}
+    body = {
+        "tier_id": tier_id,
+        "metadata": {"ide_type": "ANTIGRAVITY", "ide_version": _AGY_VERSION, "ide_name": "antigravity"},
+    }
     for attempt in range(1, _ONBOARD_MAX_ATTEMPTS + 1):
-        with _reserve_request(key, flow):
-            reply = _request(_ONBOARD, body, json_body=True, token=access)
+        try:
+            with _reserve_request(key, flow):
+                reply = _request(_ONBOARD, body, json_body=True, token=access)
+        except LoginError as exc:
+            raise LoginError(str(exc), step=exc.step or "project_onboard", detail=exc.detail) from None
         if reply.get("done") is True:
             if reply.get("error"):
-                raise LoginError("Google could not complete Antigravity onboarding.")
+                raise LoginError("Google could not complete Antigravity onboarding.",
+                                 step="project_onboard", detail="onboard_error")
             return _extract_project(reply.get("response"))
         if attempt < _ONBOARD_MAX_ATTEMPTS:
             remaining = flow.deadline - time.monotonic()
             if remaining <= 0:
-                raise LoginError("Sign-in has expired.")
+                raise LoginError("Sign-in has expired.", step="expired", detail="expired")
             wait = min(_ONBOARD_POLL_DELAY, remaining)
             if wait > 0:
                 flow.retired.wait(wait)
-    return None
+    raise LoginError("Google did not complete Antigravity onboarding.",
+                     step="project_onboard", detail="onboard_incomplete")
 
 
 def _project(access, *, key, flow):
-    with _reserve_request(key, flow):
-        reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
+    try:
+        with _reserve_request(key, flow):
+            reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
+    except LoginError as exc:
+        raise LoginError(str(exc), step=exc.step or "project_lookup", detail=exc.detail) from None
     project = _extract_project(reply)
     if project is not None:
         return project
     project = _onboard_project(access, _default_tier(reply), key=key, flow=flow)
     if project is not None:
         return project
-    raise LoginError("Google did not return an authorized Antigravity project.")
+    raise LoginError("Google did not return an authorized Antigravity project.",
+                     step="project_onboard", detail="missing_project")
 
 
 def _claims(token):
@@ -428,22 +466,27 @@ def finish_login(provider, slot, login_id):
     with _lock:
         key, flow = _flow(provider, slot, login_id)
         if not flow:
-            return {"status": "expired"}
+            logger.warning("usage.oauth[%s:%d] expired step=expired detail=expired", provider, slot)
+            return {"status": "expired", "step": "expired", "detail": "expired", "error": "Sign-in timed out."}
         if flow.finishing or not (flow.code or flow.denied or (flow.child and flow.child.poll() is not None)):
             return {"status": "pending"}
         flow.finishing = True
+    current_step = "callback_denied"
     try:
         if flow.denied or (flow.child and flow.child.poll() != 0):
-            raise LoginError("Vendor sign-in was declined.")
+            raise LoginError("Vendor sign-in was declined.", step="callback_denied", detail="access_denied")
         if provider == "codex":
+            current_step = "storage_publish"
             access, refresh, expires, document = _codex_document(Path(flow.folder.name))
             _publish_oauth(key, flow, access, refresh, expires, None, native=document)
         else:
+            current_step = "token_exchange"
             client, secret = _registration(provider)
             if provider == "claude":
                 code, _, fragment_state = flow.code.partition("#")
                 if not code:
-                    raise LoginError("Vendor sign-in returned an empty authorization code.")
+                    raise LoginError("Vendor sign-in returned an empty authorization code.",
+                                     step="token_exchange", detail="empty_code")
                 fields = {"grant_type": "authorization_code", "code": code, "redirect_uri": flow.redirect,
                           "client_id": client, "code_verifier": flow.verifier, "state": fragment_state or flow.state}
             else:
@@ -454,11 +497,25 @@ def finish_login(provider, slot, login_id):
             with _reserve_request(key, flow):
                 token_reply = _request(_TOKEN[provider], fields, json_body=provider == "claude")
             access, refresh, expires = _tokens(token_reply)
-            project = _project(access, key=key, flow=flow) if provider == "agy" else None
+            if provider == "agy":
+                current_step = "project_lookup"
+                project = _project(access, key=key, flow=flow)
+            else:
+                project = None
+            current_step = "storage_publish"
             _publish_oauth(key, flow, access, refresh, expires, project)
         return {"status": "connected"}
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
-        return {"status":"failed", "error":str(exc) if isinstance(exc, LoginError) else "Could not complete vendor sign-in."}
+        step = (exc.step if isinstance(exc, LoginError) and exc.step else current_step)
+        raw_detail = exc.detail if isinstance(exc, LoginError) and exc.detail else type(exc).__name__
+        detail = _safe_detail(raw_detail, type(exc).__name__)
+        logger.warning("usage.oauth[%s:%d] failed step=%s detail=%s", provider, slot, step, detail)
+        return {
+            "status": "failed",
+            "step": step,
+            "detail": detail,
+            "error": str(exc) if isinstance(exc, LoginError) else "Could not complete vendor sign-in.",
+        }
     finally:
         with _lock:
             _retire(key, flow)

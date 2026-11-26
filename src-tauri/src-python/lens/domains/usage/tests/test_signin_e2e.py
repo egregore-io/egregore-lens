@@ -310,7 +310,7 @@ def test_negative_paths_bad_state_denied_exchange_failure_and_cancel(monkeypatch
     # 3. Cancel retires flow cleanly and subsequent finish reports expired.
     started3 = oauth.start_login(provider, 1)
     assert oauth.cancel_login(provider, 1, started3["login_id"]) == {"status": "cancelled", "in_flight": False}
-    assert oauth.finish_login(provider, 1, started3["login_id"]) == {"status": "expired"}
+    assert oauth.finish_login(provider, 1, started3["login_id"])["status"] == "expired"
 
 
 def test_agy_cancel_during_load_code_assist_fences_onboard_and_allows_fresh_login(monkeypatch):
@@ -667,6 +667,103 @@ def test_writer_wait_past_deadline_blocks_credential_publication_and_allows_fres
     assert oauth.finish_login("claude", 1, fresh["login_id"]) == {"status": "connected"}
     updated = vault.load_credential("claude", 1)
     assert updated is not None and updated.generation != prior_gen and updated.access_token == "fresh-access"
+
+
+@pytest.mark.parametrize(("scenario", "expected_step", "expected_detail"), [
+    ("callback_denied", "callback_denied", "access_denied"),
+    ("token_400", "token_exchange", "HTTP 400"),
+    ("project_403", "project_lookup", "HTTP 403"),
+    ("project_500", "project_lookup", "HTTP 500"),
+    ("onboard_timeout", "project_onboard", "TimeoutError"),
+    ("expired", "expired", "expired"),
+])
+def test_complete_sign_in_returns_sanitized_step_diagnostics_with_zero_secret_leakage(
+    monkeypatch, caplog, scenario, expected_step, expected_detail,
+):
+    import asyncio
+    from lens.domains.usage import service
+    from lens.runtime.command import dispatch
+
+    caplog.set_level(logging.WARNING)
+    service.UsageService()
+    opened = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    sentinels = (
+        "SECRET_AUTH_CODE_999",
+        "SECRET_ACCESS_TOK_888",
+        "SECRET_REFRESH_TOK_777",
+        "user-secret@example.invalid",
+        "acct-secret-id-666",
+    )
+
+    class FakeResp:
+        def __init__(self, status, body=b"{}"):
+            self.status = status
+            self._body = body
+        def read(self, _limit=-1):
+            return self._body
+
+    class FakeHTTPS:
+        def __init__(self, host, timeout=8, context=None):
+            self.host = host
+            self.path = ""
+            self.headers = {}
+        def set_debuglevel(self, _lvl):
+            pass
+        def request(self, method, path, body, headers):
+            self.path = path
+            self.headers = headers
+        def getresponse(self):
+            if self.path == "/token":
+                if scenario == "token_400":
+                    return FakeResp(400, f'{{"error":"invalid_grant","email":"{sentinels[3]}"}}'.encode())
+                return FakeResp(200, json.dumps({
+                    "access_token": sentinels[1], "refresh_token": sentinels[2], "expires_in": 3600,
+                }).encode())
+            if self.path.endswith(":loadCodeAssist"):
+                assert self.headers.get("User-Agent", "").startswith("antigravity/hub/")
+                if scenario == "project_403":
+                    return FakeResp(403, f'{{"error":"forbidden","account":"{sentinels[4]}"}}'.encode())
+                if scenario == "project_500":
+                    return FakeResp(500, b'{"error":"internal"}')
+                return FakeResp(200, b'{"allowedTiers":[{"id":"free-tier","isDefault":true}]}')
+            if self.path.endswith(":onboardUser"):
+                assert self.headers.get("User-Agent", "").startswith("antigravity/hub/")
+                assert self.headers.get("X-Goog-Api-Client") == "gl-node/22.21.1"
+                raise TimeoutError(f"timed out for {sentinels[1]}")
+            return FakeResp(404, b"{}")
+        def close(self):
+            pass
+
+    import json
+    monkeypatch.setattr(oauth.http.client, "HTTPSConnection", FakeHTTPS)
+
+    started = oauth.start_login("agy", 1)
+    params = parse_qs(urlsplit(opened[-1]).query)
+
+    if scenario == "expired":
+        oauth.cancel_login("agy", 1, started["login_id"])
+    elif scenario == "callback_denied":
+        assert _send_callback(params, error="access_denied") == 200
+    else:
+        assert _send_callback(params, code=sentinels[0]) == 200
+
+    res = asyncio.run(dispatch("usage.complete_sign_in", {
+        "provider": "agy", "slot": 1, "login_id": started["login_id"],
+    }, None))
+
+    expected_status = "expired" if scenario == "expired" else "failed"
+    assert res.status == expected_status
+    assert res.step == expected_step
+    assert res.detail == expected_detail
+
+    # Verify zero secret/token/code/email/account_id leakage in returned diagnostics and logs.
+    combined = f"{res.model_dump_json()} {caplog.text}"
+    for secret in sentinels:
+        assert secret not in combined
+    assert expected_step in caplog.text
+
 
 
 

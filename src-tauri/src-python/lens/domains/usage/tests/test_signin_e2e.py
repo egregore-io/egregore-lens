@@ -852,6 +852,49 @@ def test_project_backfill_does_not_hold_vault_writer_and_refuses_stale_write(mon
         assert current is not None and current.generation == new_gen and current.project_id == "new-proj"
 
 
+@pytest.mark.parametrize("replace", [False, True], ids=["disconnect", "replace"])
+@pytest.mark.parametrize("boundary", ["lookup", "poll"])
+def test_project_backfill_fences_each_outbound_onboard_request_against_retirement(monkeypatch, replace, boundary):
+    vault.replace_oauth("agy", 1, "old-access", "old-refresh", int(time.time()) + 3600, None)
+    calls = []
+    retired_at = None
+
+    def retire():
+        if replace:
+            vault.replace_oauth("agy", 1, "new-access", "new-refresh", int(time.time()) + 3600, "new-proj")
+        else:
+            vault.disconnect("agy", 1)
+
+    def fake(url, *args, **kwargs):
+        nonlocal retired_at
+        calls.append(url)
+        if url == oauth._PROJECT:
+            if boundary == "lookup":
+                retire()
+                retired_at = len(calls)
+            return {"allowedTiers": [{"id": "free-tier", "isDefault": True}]}
+        if url == oauth._ONBOARD:
+            if boundary == "poll" and retired_at is None:
+                retire()
+                retired_at = len(calls)
+            return {"done": False}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake)
+    with pytest.raises(oauth.LoginError):
+        oauth.fresh_credential("agy", 1)
+
+    assert retired_at is not None
+    # Zero additional outbound requests after the account was disconnected or replaced.
+    assert len(calls) == retired_at
+    saved = vault.load_credential("agy", 1)
+    if replace:
+        assert saved is not None and saved.project_id == "new-proj"
+    else:
+        assert saved is None
+
+
+
 
 
 

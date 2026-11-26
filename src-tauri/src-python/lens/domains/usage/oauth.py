@@ -563,8 +563,10 @@ async def _refresh_codex_account(folder):
         await proc.wait()
 
 
-def discover_project(access):
+def discover_project(access, *, ensure_active=None):
     """Discover an Antigravity project_id for an already-authorized access token."""
+    if ensure_active is not None:
+        ensure_active()
     reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
     project = _extract_project(reply)
     if project is not None:
@@ -574,6 +576,8 @@ def discover_project(access):
         "metadata": {"ide_type": "ANTIGRAVITY", "ide_version": _AGY_VERSION, "ide_name": "antigravity"},
     }
     for attempt in range(1, _ONBOARD_MAX_ATTEMPTS + 1):
+        if ensure_active is not None:
+            ensure_active()
         onboard = _request(_ONBOARD, body, json_body=True, token=access)
         if onboard.get("done") is True:
             if onboard.get("error"):
@@ -584,6 +588,8 @@ def discover_project(access):
                 return project
             break
         if attempt < _ONBOARD_MAX_ATTEMPTS and _ONBOARD_POLL_DELAY > 0:
+            if ensure_active is not None:
+                ensure_active()
             time.sleep(_ONBOARD_POLL_DELAY)
     raise LoginError("Google did not return an authorized Antigravity project.",
                      step="project_onboard", detail="missing_project")
@@ -636,10 +642,15 @@ def fresh_credential(provider, slot):
             current = old
 
     # Phase 2: Optional Antigravity project_id backfill runs OUTSIDE the vault
-    # writer lock so discovery/onboarding retries never block other slots, and
-    # writes back ONLY if the exact same generation is still installed.
+    # writer lock so discovery/onboarding retries never block other slots,
+    # fences every outbound discovery/onboarding request to the original
+    # generation, and writes back ONLY if that exact generation is still installed.
     if provider == "agy" and current is not None and not current.project_id:
-        project_id = discover_project(current.access_token)
+        def ensure_active():
+            if vault.generation(provider, slot) != current.generation:
+                raise LoginError("Account changed during project discovery.")
+
+        project_id = discover_project(current.access_token, ensure_active=ensure_active)
         with vault.transaction() as db:
             updated = db.execute(
                 """UPDATE credentials SET project_id=?

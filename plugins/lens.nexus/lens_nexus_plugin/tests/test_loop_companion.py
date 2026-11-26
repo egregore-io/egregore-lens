@@ -3,13 +3,44 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import runpy
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
 
+import pytest
+
 from lens_nexus_plugin import loop_companion as companion
+
+INSTALLER = Path(__file__).resolve().parents[2] / "loops-companion/install.py"
+
+
+@pytest.mark.parametrize("linked", [".", "loopworker", "loopworker/module.py"])
+def test_destination_preflight_rejects_redirected_paths(tmp_path, linked):
+    preflight = runpy.run_path(str(INSTALLER))["preflight"]
+    root = tmp_path / "package"
+    link = root / linked
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(tmp_path / "unused", target_is_directory=linked != "loopworker/module.py")
+    with pytest.raises(SystemExit, match="Unsafe companion installation path"):
+        preflight(root, [root / "loopworker/module.py"])
+
+
+@pytest.mark.parametrize("operation", [[], ["--remove"]], ids=["install", "remove"])
+def test_package_preflight_precedes_service_or_file_changes(tmp_path, operation):
+    dest = tmp_path / ".local/share/nexus/loops-companion"
+    dest.mkdir(parents=True)
+    (dest / ".companion-package").write_bytes(b"1\n")
+    (dest / "loopworker").symlink_to(tmp_path / "missing", target_is_directory=True)
+    env = dict(HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path / "config"), PATH="")
+    result = subprocess.run([sys.executable, "-I", str(INSTALLER), "--systemd", *operation],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "Unsafe companion installation path" in result.stderr
+    assert (dest / ".companion-package").read_bytes() == b"1\n"
+    assert not (tmp_path / "config").exists()
 
 
 def eventually(predicate, timeout=5):
@@ -79,8 +110,8 @@ def test_operator_package_install_run_rollback_without_worktree_imports(tmp_path
     fake_manager = bin_dir / "systemctl"
     fake_manager.write_text('#!/bin/sh\necho "$*" >> "$HOME/unit-actions"\n')
     fake_manager.chmod(0o700)
-    installer = Path(__file__).resolve().parents[2] / "loops-companion/install.py"
-    subprocess.run([sys.executable, "-I", str(installer), "--systemd"], check=True)
+    subprocess.run([sys.executable, "-I", str(INSTALLER), "--systemd"], check=True)
+    subprocess.run([sys.executable, "-I", str(INSTALLER), "--systemd"], check=True)
     installed = root / ".local/share/nexus/loops-companion"
     unit_dir = conf / "systemd/user"
     service = unit_dir / "lens-nexus-loops-companion.service"

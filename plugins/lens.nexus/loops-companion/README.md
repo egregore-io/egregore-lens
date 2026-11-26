@@ -12,6 +12,8 @@ python3 plugins/lens.nexus/loops-companion/install.py --systemd
 
 The installer copies the runtime into `~/.local/share/nexus/loops-companion/` and installs a companion service and a `nexus-daemon.service.d/70-lens-nexus-loops.conf` drop-in in the user unit directory. It reloads the user manager. If Nexus is running it starts the companion immediately. The drop-in starts it on subsequent daemon boots. Installation captures the current CLI directory, `NEXUS_HOME`, and `XDG_STATE_HOME`. Re-run the installer after moving the CLI or changing those paths.
 
+Installation and removal check all managed destinations before changing files or services. If an upgrade is interrupted after that check, rerun the installer from the desired release archive to restore its files.
+
 Verify the attachment with
 
 ```sh

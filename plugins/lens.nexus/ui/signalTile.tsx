@@ -17,9 +17,9 @@ export const NEXUS_SIGNAL_KIND = "nexus_signal";
 const ATTRIBUTES = String.raw`(?:[ \t]+[\w-]+="[^"<\r\n]*")*[ \t]*`;
 export const NEXUS_BATCH_OPEN = new RegExp(`^<nexus-batch${ATTRIBUTES}>`);
 const BATCH_TAG = new RegExp(`<nexus-batch${ATTRIBUTES}>|</nexus-batch>`, "g");
-// JSON discussion strings can quote literal tags. An ordinary body ends
-// before another Nexus tag, so a missing close cannot take the next child.
-const BODY = String.raw`\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|(?:[^<]|<(?!/?nexus(?:-batch)?(?=[\s>])))*`;
+// JSON discussion strings can quote literal tags. Ordinary DM text may name
+// the batch wrapper; only another message boundary can end its body.
+const BODY = String.raw`\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|(?:[^<]|<(?!/?nexus(?=[\s>])))*`;
 const NEXUS_BLOCK = new RegExp(`<nexus(${ATTRIBUTES})>(${BODY})</nexus>`, "g");
 
 /** One bus block starting exactly at `at` (sticky), or null. */

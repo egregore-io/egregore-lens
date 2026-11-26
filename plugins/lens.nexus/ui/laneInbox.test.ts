@@ -168,6 +168,14 @@ describe("only the daemon's envelope is a delivery", () => {
     expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["channel"]);
   });
 
+  it.each(["before", "after"])("keeps a literal batch marker in a DM queued %s the human text", position => {
+    const text = "Is the `<nexus-batch>` marker required?";
+    const envelope = batch(bus({ from: "paul", kind: "agent", scope: "dm", id: "m_marker" }, text));
+    const delivery = sessionDelivery(row(position === "before" ? `${envelope}\na` : `a\n${envelope}`));
+    expect(delivery?.typed).toBe("a");
+    expect(delivery?.items).toMatchObject([{ id: "m_marker", body: text }]);
+  });
+
   it("preserves an unfinished opener and the words before a real trailing batch", () => {
     const typed = "Is this valid?\n<nexus-batch\nPlease keep this line.";
     const delivery = sessionDelivery(row(`${typed}\n${batch(DM)}`));

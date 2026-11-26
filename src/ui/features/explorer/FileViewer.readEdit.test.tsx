@@ -92,6 +92,33 @@ describe("Vim file commands", () => {
     expect(save.mock.calls[0]![2]).not.toBe(save.mock.calls[1]![2]);
   });
 
+  it("records a separate cancelled attempt when :q! discards changes made after :w", async () => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    const file = fileOf("/repo/app.ts", "before");
+    const save = vi.fn(async (_binding: FileEditBinding, contents: string) => ({ ...file, contents }));
+    const close = vi.fn();
+    const facts: UserActionFact[] = [];
+    const off = subscribeUserActions(fact => facts.push(fact));
+    try {
+      const { container } = render(<FileViewer {...baseProps} activePath={file.path} file={file} openPaths={[file.path]}
+        onOpenFileEdit={workspaceOpen} onOpenWorkspaceFileEdit={workspaceOpen} onSaveFile={save} onCloseFile={close} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+      await typeInEditor(container, " first");
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+      await waitFor(() => expect(getCM(view)).toBeTruthy());
+      await act(async () => { Vim.handleEx(getCM(view)! as never, "w"); });
+      await typeInEditor(container, " discarded");
+      await act(async () => { Vim.handleEx(getCM(view)! as never, "q!"); });
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledWith(file.path);
+      expect(facts.map(fact => fact.phase)).toEqual(["intent", "started", "succeeded", "intent", "cancelled"]);
+      expect(facts[4]).toMatchObject({ action_id: facts[3]!.action_id, target: { id: file.path }, details: { mode: "workspace", reason: "discarded" } });
+      expect(facts[3]!.action_id).not.toBe(facts[0]!.action_id);
+    } finally {
+      off();
+    }
+  });
+
   it.each(["w", "wq", "x", "q!"])(":%s uses the open file's writer or explicitly discards", async command => {
     window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
     const file = fileOf("/repo/app.ts", "before");

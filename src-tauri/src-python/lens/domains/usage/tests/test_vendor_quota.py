@@ -267,3 +267,21 @@ def test_partial_google_summary_stops_on_vendor_backoff(wire):
     with pytest.raises(UsageUnavailable) as error:
         vendor.read_quota("agy",credential("agy"))
     assert error.value.retry_after == 510 and len(calls) == 2
+
+
+def test_agy_quota_sends_antigravity_user_agent_and_falls_back_on_primary_403(wire, caplog):
+    import logging
+    caplog.set_level(logging.WARNING)
+    calls, responses = wire
+    responses.extend([
+        result({"error": "forbidden"}, 403),
+        result({"groups": [{"displayName": "Gemini Models", "buckets": [{"window": "5h", "remainingFraction": 0.9}]}]}, 200),
+    ])
+    reading = vendor.read_quota("agy", credential("agy"))
+    assert reading.auth_state == "ok"
+    assert len(reading.windows) == 1 and reading.windows[0].percent_left == 90.0
+    assert len(calls) == 2
+    assert calls[0][2]["User-Agent"].startswith("antigravity/hub/")
+    assert calls[1][2]["User-Agent"].startswith("antigravity/hub/")
+    assert calls[1][1] == "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary"
+    assert "403" in caplog.text and "test-token" not in caplog.text and "bound-project" not in caplog.text

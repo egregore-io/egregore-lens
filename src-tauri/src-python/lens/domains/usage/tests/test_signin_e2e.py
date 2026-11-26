@@ -765,5 +765,31 @@ def test_complete_sign_in_returns_sanitized_step_diagnostics_with_zero_secret_le
     assert expected_step in caplog.text
 
 
+def test_agy_string_cloudaicompanion_project_and_lazy_backfill_on_fresh_credential(monkeypatch):
+    # 1. Existing saved agy credential with missing project_id lazily backfills via loadCodeAssist.
+    stamp = vault.replace_oauth("agy", 1, "saved-agy-access", "saved-agy-refresh", int(time.time()) + 3600, None)
+    calls = []
+
+    def fake_request(url, fields, *, json_body=False, token=None):
+        calls.append((url, dict(fields), json_body, token))
+        if url.endswith(":loadCodeAssist"):
+            return {"cloudaicompanionProject": "string-proj-7"}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_request)
+    refreshed = oauth.fresh_credential("agy", 1)
+    assert refreshed is not None
+    assert refreshed.generation == stamp
+    assert refreshed.project_id == "string-proj-7"
+    assert vault.load_credential("agy", 1).project_id == "string-proj-7"
+    assert len(calls) == 1 and calls[0][0].endswith(":loadCodeAssist")
+
+    # 2. Second call does NOT re-query loadCodeAssist once project_id is persisted.
+    again = oauth.fresh_credential("agy", 1)
+    assert again.project_id == "string-proj-7"
+    assert len(calls) == 1
+
+
+
 
 

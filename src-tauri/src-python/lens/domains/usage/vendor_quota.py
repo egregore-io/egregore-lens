@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import re
 import ssl
 import time
@@ -14,7 +15,10 @@ from lens.schemas.usage import QuotaReading
 
 from . import codex, readers
 from .credential_store import Credential
+from .oauth import _AGY_UA
 from .readers import UsageUnavailable
+
+logger = logging.getLogger(__name__)
 
 _CLAUDE = "https://api.anthropic.com/api/oauth/usage"
 _AGY = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
@@ -89,7 +93,8 @@ def _header_safe(value, limit):
 def _headers(provider, credential):
     if credential.provider != provider or not _header_safe(credential.access_token, 65536):
         return None
-    headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Egregore-Lens/1",
+    user_agent = _AGY_UA if provider == "agy" else "Egregore-Lens/1"
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": user_agent,
                "Authorization": credential.access_token if provider == "glm" else f"Bearer {credential.access_token}"}
     if provider == "claude":
         headers["anthropic-beta"] = "oauth-2025-04-20"
@@ -258,13 +263,20 @@ def read_quota(provider: str, credential: Credential | None) -> QuotaReading:
     if headers is None or (provider == "agy" and not _header_safe(credential.project_id, 256)):
         return QuotaReading(auth_state="no_access")
     if provider == "agy":
-        status, backoff, payload = _wire("POST", _AGY, headers, {"project": credential.project_id})
+        status = backoff = payload = None
+        for agy_url in (_AGY, *_AGY_PARTIAL_FALLBACKS):
+            status, backoff, payload = _wire("POST", agy_url, headers, {"project": credential.project_id})
+            if status == 200 or status in (401, 429) or backoff is not None:
+                break
+            logger.warning("usage.vendor_quota[agy] status=%s host=%s", status, urlsplit(agy_url).hostname)
     else:
         status, backoff, payload = _wire("GET", _URLS[provider], headers)
     now = int(time.time())
     if status in (401, 403):
+        logger.warning("usage.vendor_quota[%s] auth_error status=%s", provider, status)
         return QuotaReading(auth_state="expired" if status == 401 else "no_access", observed_at=now)
     if status != 200:
+        logger.warning("usage.vendor_quota[%s] unavailable status=%s", provider, status)
         raise UsageUnavailable(backoff)
     credits = plan = None
     if provider == "claude":

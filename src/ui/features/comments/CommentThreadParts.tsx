@@ -1410,6 +1410,7 @@ export function CommentThreadCard({
   entryDelivery,
   preview = false,
   initiallyExpanded = false,
+  openRequest,
   previewActions,
 }: {
   thread: CommentThreadView;
@@ -1424,6 +1425,7 @@ export function CommentThreadCard({
   entryDelivery?: (entry: CommentEntryView) => ReactNode;
   preview?: boolean;
   initiallyExpanded?: boolean;
+  openRequest?: string;
   previewActions?: ReactNode;
 }) {
   const marks = useCommentMarks();
@@ -1456,6 +1458,7 @@ export function CommentThreadCard({
         <Disclosure
           className="lens-comments-fold lens-comments-preview"
           defaultOpen={initiallyExpanded}
+          openRequest={openRequest}
           label={marks ? (
             <>
               <span className="lens-comments-state lens-comments-preview-count" title={commentCountLabel(thread.entryCount)}>

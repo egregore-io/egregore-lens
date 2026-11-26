@@ -18,11 +18,11 @@ vi.mock("@/stores/workbench/layout", async original => ({
 
 const task = {
   ownerKind: "task", ownerId: "task-7", ownerRef: "T-7", ownerTitle: "Ship report", projectId: "project",
-  threadId: "thread-42", threadRef: "TH-42", threadTitle: "Review the report", entryCount: 2,
+  threadId: "thread-42", threadRef: "TH-42", threadTitle: "Review the report",
 };
 const decision = {
   ...task, ownerKind: "decision", ownerId: "decision-2", ownerRef: "D-2", ownerTitle: "Release window",
-  threadId: "thread-43", threadRef: "TH-43", threadTitle: null, entryCount: 0,
+  threadId: "thread-43", threadRef: "TH-43", threadTitle: null,
 };
 
 beforeEach(() => {
@@ -34,9 +34,11 @@ beforeEach(() => {
     return null;
   });
   latest.mockReset().mockImplementation(async target => target.threadId === task.threadId ? {
-    id: "comment-2", ref: "TH-42#2", thread_id: task.threadId, body: "The report is ready to publish.",
-    author: { type: "agent", label: "Neon" }, created_at: Date.now(),
-  } : null);
+    status: "entry", entry: {
+      id: "comment-2", ref: "TH-42#2", thread_id: task.threadId, body: "The report is ready to publish.",
+      author: { type: "agent", label: "Neon" }, created_at: Date.now(),
+    },
+  } : { status: "empty" });
   open.mockReset().mockResolvedValue(true);
 });
 afterEach(cleanup);
@@ -134,11 +136,11 @@ describe("discussion references as chips", () => {
   });
 });
 
-function profile(name: string) {
+function profile(name: string, initialNote = true) {
   const owner = { id: name + "-owner", ref: "T-7", title: name + " task", egregoreProjectId: "project" };
   const thread = {
     id: name + "-thread", ref: "TH-42", subject_kind: "task", subject_key: owner.id,
-    subject_ref: owner.ref, subject: { kind: "task", v: 1, taskId: owner.id }, entry_count: 1,
+    subject_ref: owner.ref, subject: { kind: "task", v: 1, taskId: owner.id }, entry_count: initialNote ? 1 : 0,
   };
   let exists = true;
   const ownerResult = { ref: owner.ref, kind: "task", task: owner };
@@ -146,7 +148,7 @@ function profile(name: string) {
     if (ref === thread.ref) return { ref, kind: "comment_thread", thread };
     return exists && ref === owner.ref ? ownerResult : null;
   });
-  const comments = [{ thread_id: thread.id, ref: "TH-42#1", number: 1, kind: "note", body: name + " note" }];
+  const comments = initialNote ? [{ thread_id: thread.id, ref: "TH-42#1", number: 1, kind: "note", body: name + " note" }] : [];
   const entries = vi.fn(async () => ({ thread_id: thread.id, entries: [...comments], before: null }));
   const runtime = createTestRuntime({ projects: { lookupRef: lookup }, comments: { listEntries: entries } } as never);
   return {
@@ -200,6 +202,26 @@ describe("mounted discussions follow stored changes", () => {
     expect(screen.queryByRole("button")).toBeNull();
     await waitFor(() => expect(store.lookup.mock.calls.filter(([ref]) => ref === store.owner.ref)).toHaveLength(2));
     expect(view.container.textContent).toBe("TH-42");
+  });
+
+  it("shows a failed first-reply refresh as unavailable until a successful read returns the reply", async () => {
+    const store = profile("initially empty", false);
+    render(<LensRuntimeProvider runtime={store.runtime}><ReferenceText text="TH-42" /></LensRuntimeProvider>);
+    hover(await screen.findByRole("button", { name: "TH-42" }));
+    await screen.findByText("No comments yet.", {}, { timeout: 2000 });
+
+    const publish = () => window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { change: "appended", subjectKind: "task", subjectKey: store.owner.id, threadId: store.thread.id },
+    }));
+    store.append("First reply.");
+    store.entries.mockRejectedValueOnce(new Error("Entries unavailable"));
+    await act(async () => { publish(); });
+    expect(screen.queryByText("No comments yet.")).toBeNull();
+    expect(screen.getByText("Latest comment unavailable.")).toBeTruthy();
+
+    await act(async () => { publish(); });
+    await screen.findByText("First reply.");
+    expect(screen.queryByText("Latest comment unavailable.")).toBeNull();
   });
 
   it("rereads the changed discussion while its peek stays open, ignoring earlier responses", async () => {

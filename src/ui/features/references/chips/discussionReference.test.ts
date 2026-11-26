@@ -27,7 +27,7 @@ describe("a discussion alias and its stored owner", () => {
   it.each(["TH-8", "T-9/TH-8"])("resolves %s to its current ticket even when the ticket changed projects", async (written) => {
     expect(await loadDiscussionReference(written)).toEqual({
       ownerKind: "task", ownerRef: task.ref, ownerId: task.id, ownerTitle: task.title, projectId: task.egregoreProjectId,
-      threadRef: thread.ref, threadId: thread.id, threadTitle: null, entryCount: 3,
+      threadRef: thread.ref, threadId: thread.id, threadTitle: null,
     });
     expect(lookup.mock.calls).toEqual([["TH-8"], ["T-9"]]);
     expect(entries).not.toHaveBeenCalled();
@@ -103,18 +103,26 @@ describe("latest comment on a resolved discussion", () => {
   it("reads only this thread, paging past newer system entries", async () => {
     const target = (await loadDiscussionReference("TH-8"))!;
     entries.mockResolvedValueOnce(page([entry(3, "system")], 3)).mockResolvedValueOnce(page([entry(1, "ask"), entry(2)]));
-    expect(await loadDiscussionLatest(target)).toEqual(entry(2));
+    expect(await loadDiscussionLatest(target)).toEqual({ status: "entry", entry: entry(2) });
     expect(entries.mock.calls.map(([id, options]) => [id, options.before])).toEqual([[thread.id, undefined], [thread.id, 3]]);
   });
 
   it.each([
-    page([]), page([entry(3, "system")]), page([entry(3, "receipt")]),
+    page([]), page([entry(3, "system")]),
+  ])("reports an empty result after reading all pages without an authored comment", async (result) => {
+    const target = (await loadDiscussionReference("TH-8"))!;
+    entries.mockResolvedValue(result);
+    expect(await loadDiscussionLatest(target)).toEqual({ status: "empty" });
+  });
+
+  it.each([
+    page([entry(3, "receipt")]), { ...page([]), before: 0 }, { ...page([]), entries: {} },
     { ...page([entry(2)]), thread_id: "unrelated" },
     page([{ ...entry(2), thread_id: "unrelated" }]), page([{ ...entry(2), ref: "TH-9#2" }]),
   ])("withholds unrelated or unavailable comment text", async (result) => {
     const target = (await loadDiscussionReference("TH-8"))!;
     entries.mockResolvedValue(result);
-    expect(await loadDiscussionLatest(target)).toBeNull();
+    expect(await loadDiscussionLatest(target)).toEqual({ status: "unavailable" });
   });
 
   it("rejects a read that was cancelled while waiting for its entries", async () => {
@@ -124,20 +132,20 @@ describe("latest comment on a resolved discussion", () => {
       abort.abort();
       return page([entry(2)]);
     });
-    expect(await loadDiscussionLatest(target, abort.signal)).toBeNull();
+    expect(await loadDiscussionLatest(target, abort.signal)).toEqual({ status: "unavailable" });
   });
 
   it("reads newly appended comments when the same peek asks again", async () => {
     const target = (await loadDiscussionReference("TH-8"))!;
     entries.mockResolvedValueOnce(page([entry(2)])).mockResolvedValueOnce(page([entry(3)]));
-    expect((await loadDiscussionLatest(target))?.number).toBe(2);
-    expect((await loadDiscussionLatest(target))?.number).toBe(3);
+    expect(await loadDiscussionLatest(target)).toEqual({ status: "entry", entry: entry(2) });
+    expect(await loadDiscussionLatest(target)).toEqual({ status: "entry", entry: entry(3) });
   });
 
   it("does not use a verified id in a different installation", async () => {
     const target = (await loadDiscussionReference("TH-8"))!;
     installLensRuntime(runtime());
-    expect(await loadDiscussionLatest(target)).toBeNull();
+    expect(await loadDiscussionLatest(target)).toEqual({ status: "unavailable" });
     expect(entries).not.toHaveBeenCalled();
   });
 });

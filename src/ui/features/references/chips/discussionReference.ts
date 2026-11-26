@@ -11,7 +11,6 @@ export type DiscussionReference = Readonly<{
   threadId: string;
   threadRef: string;
   threadTitle: string | null;
-  entryCount: number;
 }>;
 
 // Opaque ids and aliases both belong to the runtime installation that supplied them.
@@ -59,7 +58,7 @@ export async function loadDiscussionReference(written: string, signal?: AbortSig
     const projectId = kind === "task" ? owner.task?.egregoreProjectId : owner.decision?.project_id;
     const target = Object.freeze({
       ownerKind: kind, ownerId, ownerRef, ownerTitle: record.title, projectId: projectId || null,
-      threadId: thread.id, threadRef, threadTitle: thread.title, entryCount: thread.entry_count,
+      threadId: thread.id, threadRef, threadTitle: thread.title,
     });
     visits.set(target, visit);
     return target;
@@ -68,27 +67,34 @@ export async function loadDiscussionReference(written: string, signal?: AbortSig
   }
 }
 
+export type DiscussionLatest =
+  | { status: "entry"; entry: CommentEntry }
+  | { status: "empty" }
+  | { status: "unavailable" };
+
 /** The scoped entries reader returns the newest page oldest first. Receipts are
  * attached to entries; lifecycle/system rows do not displace the last comment. */
-export async function loadDiscussionLatest(target: DiscussionReference, signal?: AbortSignal): Promise<CommentEntry | null> {
+export async function loadDiscussionLatest(target: DiscussionReference, signal?: AbortSignal): Promise<DiscussionLatest> {
   const visit = visits.get(target);
-  if (visit === undefined || !current(visit, signal)) return null;
+  if (visit === undefined || !current(visit, signal)) return { status: "unavailable" };
   try {
     const { comments } = getLensRuntime();
     let before: number | undefined;
     for (;;) {
       const page = await comments.listEntries(target.threadId, { limit: 8, ...(before === undefined ? {} : { before }) });
-      if (!current(visit, signal) || page?.thread_id !== target.threadId) return null;
+      if (!current(visit, signal) || page?.thread_id !== target.threadId || !Array.isArray(page.entries)) return { status: "unavailable" };
       for (let i = page.entries.length - 1; i >= 0; i--) {
         const row = page.entries[i];
-        if (row.thread_id !== target.threadId || row.ref !== `${target.threadRef}#${row.number}`) return null;
-        if (row.kind === "note" || row.kind === "ask" || row.kind === "reply") return row;
+        if (row.thread_id !== target.threadId || row.ref !== `${target.threadRef}#${row.number}`) return { status: "unavailable" };
+        if (row.kind === "note" || row.kind === "ask" || row.kind === "reply") return { status: "entry", entry: row };
+        if (row.kind !== "system") return { status: "unavailable" };
       }
       const cursor = page.before;
-      if (!Number.isSafeInteger(cursor) || cursor === null || cursor < 1 || (before !== undefined && cursor >= before)) return null;
+      if (cursor === null) return { status: "empty" };
+      if (!Number.isSafeInteger(cursor) || cursor < 1 || (before !== undefined && cursor >= before)) return { status: "unavailable" };
       before = cursor;
     }
   } catch {
-    return null;
+    return { status: "unavailable" };
   }
 }

@@ -69,6 +69,17 @@ describe("references", () => {
     }
   });
 
+  it("keeps a relative filename containing adjacent discussion addresses opaque", () => {
+    for (const filename of [
+      "T-7/TH-42—D-2/TH-43—summary.md",
+      "T-7/TH-42—D-2/TH-43—TH-42.md",
+      "T-7/TH-42—appendix.tar.gz",
+    ]) {
+      expect(texts(filename), filename).toEqual([]);
+      expect(codeSpanReferences(filename), filename).toEqual([]);
+    }
+  });
+
   it("stops at its limit, whatever the kinds return, without spreading them into one call", () => {
     const body = "T-1 ".repeat(131072);
     expect(scanReferences(body)).toHaveLength(REFERENCE_LINK_LIMIT);

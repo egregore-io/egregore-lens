@@ -729,6 +729,11 @@ function insideWord(text: string, { start, end, ref }: ReferenceSpan): boolean {
   let to = end;
   while (to < text.length && to - end < WORD_REACH && !WORD_EDGE.test(text[to])) to += 1;
   const word = text.slice(from, to);
+  // The last component of a relative path can contain several addresses and
+  // an extension, e.g. T-7/TH-42—D-2/TH-43—summary.md. Check it before
+  // discounting any slash as a discussion's subject separator.
+  const slash = word.lastIndexOf("/");
+  if (ref.kind === "discussion" && slash >= 0 && /\.[\p{L}\p{N}_]/u.test(word.slice(slash + 1))) return true;
   // Adjacent discussion addresses can share one punctuation-delimited word.
   // Their subject separators are allowed; any surrounding path still owns the word.
   const pathText = ref.kind === "discussion"

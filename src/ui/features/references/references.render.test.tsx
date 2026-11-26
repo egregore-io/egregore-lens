@@ -64,6 +64,14 @@ describe.each([["streamed blocks", {}], ["settled (static)", { mode: "static" as
     expect(root.querySelector('a')?.textContent).toBe("the original");
   });
 
+  it("leaves a backticked relative filename containing adjacent discussion addresses intact", async () => {
+    const filename = "T-7/TH-42—D-2/TH-43—summary.md";
+    const root = await rendered(`Generated file: \`${filename}\`. See TH-42.`, modeProps);
+    await waitFor(() => expect([...root.querySelectorAll(".lens-ref-slot")].map(el => el.textContent))
+      .toEqual(["TH-42"]));
+    expect(root.querySelector("code")?.textContent).toBe(filename);
+  });
+
   it("recognises whole discussion addresses in prose and backticks while leaving authored links and fences alone", async () => {
     const root = await rendered([
       "See T-355/TH-194, `D-8/TH-21` and `revisit TH-33 tomorrow`.",

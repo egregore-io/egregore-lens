@@ -259,12 +259,8 @@ function CommentThreadsPanel({
     initialThreadRef ? thread.alias === initialThreadRef : thread.id === contextThreadId,
   );
   useLayoutEffect(() => {
-    if (!threadOpenRequest || !initialThreadRef) return;
-    setReplyThreads(previous => {
-      const next = { ...previous };
-      delete next[local];
-      return next;
-    });
+    if (!initialThreadRef) return;
+    setReplyThreads(previous => local in previous ? withoutKey(previous, local) : previous);
     setComposingNew(current => current === local ? null : current);
   }, [local, initialThreadRef, threadOpenRequest]);
   const selectedId = replyThreads[local] ?? initial?.thread.id;
@@ -890,6 +886,7 @@ function CommentThreadsPanel({
         <CommentThreadCard
           preview={compact}
           initiallyExpanded={entry === initial}
+          openRequest={entry === initial ? threadOpenRequest : undefined}
           previewActions={compact && canWrite ? <>{threadAction}{index === 0 && newThreadAction}</> : undefined}
           thread={thread}
           entries={entry.entries}

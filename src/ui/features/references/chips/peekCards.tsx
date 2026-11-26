@@ -15,7 +15,7 @@ import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
-import type { ActionDecision, CommentEntry, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   scopedPeekKey,
@@ -34,7 +34,7 @@ import {
 } from "./referenceLoaders";
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
 import { PersonChip } from "./kindChips";
-import { loadDiscussionLatest, type DiscussionReference } from "./discussionReference";
+import { loadDiscussionLatest, type DiscussionLatest, type DiscussionReference } from "./discussionReference";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
@@ -96,7 +96,7 @@ function UnavailableFoot({ text }: { text: string }) {
 }
 
 function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
-  const [read, setRead] = useState<{ target: DiscussionReference; entry: CommentEntry | null }>();
+  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionLatest }>();
   const comments = useRuntimeCommentsPort();
   useEffect(() => {
     let pending: AbortController;
@@ -104,10 +104,10 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
-      const settle = (entry: CommentEntry | null) => {
-        if (!controller.signal.aborted) setRead({ target: discussion, entry });
+      const settle = (result: DiscussionLatest) => {
+        if (!controller.signal.aborted) setRead({ target: discussion, result });
       };
-      void loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle(null));
+      void loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle({ status: "unavailable" }));
     }
     const unsubscribe = comments?.subscribe(change => {
       if (change.threadId && change.threadId !== discussion.threadId) return;
@@ -121,8 +121,8 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
       pending.abort();
     };
   }, [comments, discussion]);
-  const current = read?.target === discussion ? read : null;
-  const comment = current?.entry;
+  const current = read?.target === discussion ? read.result : null;
+  const comment = current?.status === "entry" ? current.entry : null;
   return (
     <>
       <div className="lens-peek-row">
@@ -138,7 +138,7 @@ function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: Disc
               {comment.author?.label && <div className="lens-peek-meta">{comment.author.label}</div>}
               <div className="lens-peek-text">{props.expanded ? comment.body : firstLines(comment.body)}</div>
             </>
-          ) : current && <div className="lens-peek-note">{discussion.entryCount === 0 ? "No comments yet." : "Latest comment unavailable."}</div>}
+          ) : current && <div className="lens-peek-note">{current.status === "empty" ? "No comments yet." : "Latest comment unavailable."}</div>}
         </div>
       </div>
       <Foot {...props} />

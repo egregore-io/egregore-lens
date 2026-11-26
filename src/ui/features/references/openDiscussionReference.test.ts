@@ -55,7 +55,7 @@ it("rechecks the owner on click and leaves the current view in place when the re
 it("does not retarget a rendered bare alias when a new lookup returns a different thread", async () => {
   const displayed = {
     ownerKind: "task" as const, ownerId: "ticket", ownerRef: "T-355", ownerTitle: "Fix",
-    threadRef: written, threadId: "first", projectId: null, threadTitle: null, entryCount: 1,
+    threadRef: written, threadId: "first", projectId: null, threadTitle: null,
   };
   resolve.mockResolvedValue({ ...displayed, threadId: "other" });
   expect(await goToSource({ kind: "discussion", written, expected: displayed }, { layout })).toBe(false);

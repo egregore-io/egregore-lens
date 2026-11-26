@@ -36,6 +36,7 @@ export function SurfaceFrameHeaderSeat({
   const expand = actions.find((action) => action.id === "expand" && action.enabled);
   return (
     <SurfaceFrameRow
+      surfaceId={surface.id}
       data-seat="header"
       data-pane-hover={hovered ? "true" : undefined}
       data-surface-id-seated={surface.id}

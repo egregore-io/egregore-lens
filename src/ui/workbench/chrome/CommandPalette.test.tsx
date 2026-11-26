@@ -252,14 +252,17 @@ describe("CommandPalette error surfacing", () => {
 it("gives the palette standalone keys and dispatches an explicit frame chord", () => {
   registerOverlay("command-palette", CommandPalette);
   const ids = createIdFactory();
-  const { state } = openSurface(createDefaultLayout(ids), { kind: "logs", regionAffinity: "right" }, ids);
+  const first = openSurface(createDefaultLayout(ids), { kind: "logs", regionAffinity: "right" }, ids);
+  const { state } = openSurface(first.state, { kind: "files", regionAffinity: "right" }, ids);
   const port = { state, closeSurface: vi.fn(), splitSurface: vi.fn(), floatSurface: vi.fn() } as unknown as LayoutPort;
   function Host() {
     useCommandPaletteHotkey();
     useSurfaceFrameHotkeys(port);
-    return useOverlays().length ? (
-      <div data-overlay-kind="command-palette"><CommandPalette close={closeMock} overlayRef={overlayRef} /></div>
-    ) : null;
+    const open = useOverlays().length > 0;
+    return <>
+      <section data-frame-shortcut-owner={first.surfaceId}><button>More for Logs</button></section>
+      {open && <div data-overlay-kind="command-palette"><CommandPalette close={closeMock} overlayRef={overlayRef} /></div>}
+    </>;
   }
   const view = render(<Host />);
   try {
@@ -273,9 +276,11 @@ it("gives the palette standalone keys and dispatches an explicit frame chord", (
 
     fireEvent.keyDown(input, { key: "k", ctrlKey: true });
     expect(view.container.querySelector("input")).toBeNull();
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const more = view.getByRole("button", { name: "More for Logs" });
+    more.focus();
+    fireEvent.keyDown(more, { key: "k", ctrlKey: true });
     fireEvent.keyDown(view.getByTestId("palette-input"), { key: "f", ctrlKey: true });
-    expect(port.floatSurface).toHaveBeenCalledWith(state.activeSurfaceId);
+    expect(port.floatSurface).toHaveBeenCalledWith(first.surfaceId);
     expect(view.container.querySelector("input")).toBeNull();
   } finally {
     view.unmount();

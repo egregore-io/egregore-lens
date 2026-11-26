@@ -81,8 +81,11 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    4: ≤330) and is listed first in ⋯. A placement with no menu (popped out,
    window) folds nothing. The mark never goes; the identity shortens last,
    after an item marked `grow` (a ticket's title) has given up its room.
-7. **Shortcuts** (registered once, from the same table, for the ACTIVE
-   surface, in `useSurfaceFrameHotkeys` mounted by `WorkbenchShell`):
+7. **Shortcuts** come from the same action table. `WorkbenchShell` registers
+   them once through `useSurfaceFrameHotkeys`. A shortcut targets the surface
+   that owns keyboard focus, including its header controls and menus. A chord
+   started in a frame keeps that surface when the palette takes focus. Outside
+   a surface, workbench shortcuts use the active pane.
    Ctrl+K Ctrl+M expand, Ctrl+\ split right, Ctrl+Shift+\ split down,
    Ctrl+K Ctrl+T move to main, Ctrl+K Ctrl+F pop out, Ctrl+K Ctrl+O own window, Ctrl+K Ctrl+L
    copy link, Ctrl+W close. Ctrl+K alone still toggles the command

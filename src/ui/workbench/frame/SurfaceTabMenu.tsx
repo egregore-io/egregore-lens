@@ -37,6 +37,7 @@ export function SurfaceTabMenu({
     <ContextMenu>
       <ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
       <SurfaceFrameContextMenuContent
+        surfaceId={surface.id}
         title={decl?.identity?.title ?? surface.title}
         placement="rail"
         actions={menuActions}

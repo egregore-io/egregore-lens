@@ -188,12 +188,14 @@ const CONTEXT_PARTS: MenuParts = {
 
 /** The rows of the ⋯ menu and of the tab's right-click menu (one list, two doors). */
 function FrameMenuContent({
+  surfaceId,
   kind,
   title,
   placement,
   folded,
   actions,
 }: {
+  surfaceId: string;
   kind: "context" | "more";
   title: string;
   placement: SurfacePlacement;
@@ -223,7 +225,7 @@ function FrameMenuContent({
             {item.label}
           </DropdownMenuSubTrigger>
           <DropdownMenuPortal>
-            <DropdownMenuSubContent>{item.menuContent}</DropdownMenuSubContent>
+            <DropdownMenuSubContent data-frame-shortcut-owner={surfaceId}>{item.menuContent}</DropdownMenuSubContent>
           </DropdownMenuPortal>
         </DropdownMenuSub>,
       );
@@ -288,6 +290,7 @@ function FrameMenuContent({
   const contentProps = {
     className: "lens-surface-frame-menu",
     "data-surface-frame-menu": kind,
+    "data-frame-shortcut-owner": surfaceId,
     onCloseAutoFocus,
   };
   return kind === "context"
@@ -297,16 +300,18 @@ function FrameMenuContent({
 
 /** The tab's right-click menu: the same rows as ⋯. Wrap the tab in `ContextMenu` + `ContextMenuTrigger`. */
 export function SurfaceFrameContextMenuContent({
+  surfaceId,
   title,
   placement,
   actions,
 }: {
+  surfaceId: string;
   title: string;
   placement: SurfacePlacement;
   actions: readonly SurfaceFrameAction[];
 }) {
   return (
-    <FrameMenuContent kind="context" title={title} placement={placement} folded={[]} actions={actions} />
+    <FrameMenuContent surfaceId={surfaceId} kind="context" title={title} placement={placement} folded={[]} actions={actions} />
   );
 }
 
@@ -372,6 +377,7 @@ function IdentityTitle({
 }
 
 export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
+  surfaceId: string;
   placement: SurfacePlacement;
   title: string;
   /** The frame's default mark (contribution icon, extension logo). */
@@ -390,6 +396,7 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
 };
 
 export function SurfaceFrameRow({
+  surfaceId,
   placement,
   title: frameTitle,
   defaultMark,
@@ -434,6 +441,7 @@ export function SurfaceFrameRow({
       ref={rowRef}
       className={cn("lens-surface-frame-row", className)}
       data-surface-frame-row={placement}
+      data-frame-shortcut-owner={surfaceId}
       data-placement={placement}
       data-fold-level={level}
       data-general-visible={generalAlwaysVisible ? "true" : undefined}
@@ -497,6 +505,7 @@ export function SurfaceFrameRow({
                 </button>
               </DropdownMenuTrigger>
               <FrameMenuContent
+                surfaceId={surfaceId}
                 kind="more"
                 title={title}
                 placement={placement}

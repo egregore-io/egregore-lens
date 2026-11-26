@@ -1,6 +1,6 @@
 /**
  * The frame's keyboard shortcuts, registered from the same action list the
- * buttons and menus use (SURFACE_FRAME_SHORTCUTS), for the ACTIVE surface:
+ * buttons and menus use (SURFACE_FRAME_SHORTCUTS), for the focused pane:
  *
  *   Ctrl+K Ctrl+M expand · Ctrl+\ split right · Ctrl+Shift+\ split down
  *   Ctrl+K Ctrl+T move to main · Ctrl+K Ctrl+F pop out · Ctrl+K Ctrl+O own window
@@ -48,9 +48,19 @@ export function frameActionForKey(
   return null;
 }
 
-/** Run a frame action on the active surface; false when it cannot apply. */
-export function runFrameActionOnActiveSurface(port: LayoutPort, id: SurfaceFrameActionId): boolean {
-  const surfaceId = port.state.activeSurfaceId;
+/** Header seats and menu portals name their frame even outside its tile.
+ * An unrelated menu keeps its keyboard focus without targeting a pane. */
+function shortcutSurfaceId(target: EventTarget | null, activeSurfaceId: string): string | undefined {
+  const element = target instanceof Element ? target : document.activeElement;
+  const owner = element?.closest<HTMLElement>("[data-frame-shortcut-owner], [role=menu]");
+  return owner ? owner.dataset.frameShortcutOwner : activeSurfaceId;
+}
+
+export function runSurfaceFrameAction(
+  port: LayoutPort,
+  id: SurfaceFrameActionId,
+  surfaceId = port.state.activeSurfaceId,
+): boolean {
   const surface = surfaceId ? port.state.surfaces[surfaceId] : null;
   if (!surface) return false;
   const placement = placementOfTiledSurface(port, surface.id);
@@ -67,6 +77,7 @@ export function runFrameActionOnActiveSurface(port: LayoutPort, id: SurfaceFrame
 export function useSurfaceFrameHotkeys(port: LayoutPort): void {
   useEffect(() => {
     let armedUntil = 0;
+    let chordSurfaceId = port.state.activeSurfaceId;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       const chordArmed = Date.now() < armedUntil;
@@ -80,19 +91,29 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
         armedUntil = 0;
         return;
       }
+      const focusedSurfaceId = shortcutSurfaceId(event.target, port.state.activeSurfaceId);
+      if (!focusedSurfaceId) {
+        armedUntil = 0;
+        return;
+      }
       if (wanted === "arm-chord") {
         // The palette's own capture-phase Ctrl+K toggle still runs (and
         // marks the key handled); the chord only waits for its second key.
         armedUntil = Date.now() + CHORD_MS;
+        chordSurfaceId = focusedSurfaceId;
         return;
       }
       if (event.defaultPrevented) return;
       armedUntil = 0;
       // Only an explicit second stroke belongs to the chord that opened the
       // palette. A standalone shortcut (including Ctrl+W) stays in the dialog.
-      if (owner === "palette" && !(chordArmed && CHORD_KEYS[event.key.toLowerCase()] === wanted)) return;
+      const chordAction = chordArmed && CHORD_KEYS[event.key.toLowerCase()] === wanted;
+      if (owner === "palette" && !chordAction) return;
+      // The palette owns focus on the second stroke. Keep the frame that
+      // received Ctrl+K even when the user reached it solely by keyboard.
+      const surfaceId = chordAction ? chordSurfaceId : focusedSurfaceId;
       const run = () => {
-        const ran = runFrameActionOnActiveSurface(port, wanted);
+        const ran = runSurfaceFrameAction(port, wanted, surfaceId);
         if (ran && chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");
         return ran;
       };

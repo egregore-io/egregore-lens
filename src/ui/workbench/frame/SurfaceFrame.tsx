@@ -87,6 +87,7 @@ export function SurfaceFrame({
       <section
         className={cn("lens-surface-frame", className)}
         data-surface-frame={placement}
+        data-frame-shortcut-owner={frameKey}
         data-frame-seat={seat}
         onMouseEnter={seat === "header" ? () => setHoveredSurface(frameKey) : undefined}
         onMouseLeave={seat === "header" ? () => setHoveredSurface(null) : undefined}
@@ -94,6 +95,7 @@ export function SurfaceFrame({
       >
         {seat === "tile" ? (
           <SurfaceFrameRow
+            surfaceId={frameKey}
             placement={placement}
             title={title}
             defaultMark={defaultMark}

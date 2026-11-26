@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { LayoutPort } from "@/ports";
 import { createDefaultLayout, createIdFactory, openSurface, restoreRegion, focusSurface } from "@/ui/workbench/protocol";
-import { frameActionForKey, runFrameActionOnActiveSurface, useSurfaceFrameHotkeys } from "../useSurfaceFrameHotkeys";
+import { frameActionForKey, runSurfaceFrameAction, useSurfaceFrameHotkeys } from "../useSurfaceFrameHotkeys";
 
 afterEach(cleanup);
 
@@ -57,13 +57,37 @@ function railPort() {
   } as unknown as LayoutPort;
 }
 
-describe("runFrameActionOnActiveSurface", () => {
+describe("runSurfaceFrameAction", () => {
   it("runs the action on the active surface through the frame's list", () => {
     const port = railPort();
-    expect(runFrameActionOnActiveSurface(port, "move-to-main")).toBe(true);
+    expect(runSurfaceFrameAction(port, "move-to-main")).toBe(true);
     expect(port.moveSurface).toHaveBeenCalledWith(port.state.activeSurfaceId, "main");
-    expect(runFrameActionOnActiveSurface(port, "expand")).toBe(true);
+    expect(runSurfaceFrameAction(port, "expand")).toBe(true);
     expect(port.maximizeSurface).toHaveBeenCalled();
+  });
+
+  it("honors the locked main frame when its header seat is focused above an active rail pane", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <header data-frame-shortcut-owner={port.state.regions.main.activeSurfaceId}><button>More for main</button></header>;
+    }
+    const more = render(<Host />).getByRole("button");
+    more.focus();
+    fireEvent.keyDown(more, { key: "w", ctrlKey: true });
+    expect(port.closeSurface).not.toHaveBeenCalled();
+  });
+
+  it("keeps shortcuts in a menu without a frame owner", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <div role="menu"><button role="menuitem">Preferences</button></div>;
+    }
+    const item = render(<Host />).getByRole("menuitem");
+    item.focus();
+    fireEvent.keyDown(item, { key: "w", ctrlKey: true });
+    expect(port.closeSurface).not.toHaveBeenCalled();
   });
 
   it("leaves Close with the framed modal that has focus", () => {
@@ -98,7 +122,7 @@ describe("runFrameActionOnActiveSurface", () => {
 
   it("refuses an action the placement greys (no link to copy here)", () => {
     const port = railPort();
-    expect(runFrameActionOnActiveSurface(port, "copy-link")).toBe(false);
+    expect(runSurfaceFrameAction(port, "copy-link")).toBe(false);
   });
 
   it("is registered on the window where the app registers shortcuts", () => {

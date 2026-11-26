@@ -1,3 +1,4 @@
+import { SubjectDiscussionProvider } from "@/ui/extensions/host";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { MessageSquareWarning } from "lucide-react";
 import { PanelSurface } from "@/ui/design/patterns";
@@ -127,7 +128,7 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
     if (committed) setExpanded(null);
   }, [committed]);
   return (
-    <PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
+    <SubjectDiscussionProvider><PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
       <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown} leading={<MessageSquareWarning aria-hidden="true"/>}/>
       {needs.rows.length ? (
         <ul>
@@ -152,6 +153,6 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
               : "Nothing needs you"}
         </ProjectNeedEmpty>
       )}
-    </PanelSurface>
+    </PanelSurface></SubjectDiscussionProvider>
   );
 }

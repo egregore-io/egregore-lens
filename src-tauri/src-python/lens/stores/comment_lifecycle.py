@@ -136,10 +136,26 @@ def closed_subject_message(kind: str, ref: str | None, word: str) -> str:
     return f"{_label(kind, ref)} is {word}: reopen it to start a discussion"
 
 
+def allows_decision_followup(conn: Any, kind: str, key: str) -> bool:
+    return kind == "decision" and decision_terminal_word(conn, key)[1] == "decided"
+
+
+def reopen_for_reply(conn: Any, thread_id: str) -> bool:
+    """Only a subject-closed, currently decided discussion revives on a reply."""
+    row = conn.execute("SELECT state, subject_kind, subject_key FROM comment_threads WHERE id = ?", (thread_id,)).fetchone()
+    if row is None or row[0] != "closed" or not allows_decision_followup(conn, row[1], row[2]):
+        return False
+    if closure_reason(conn, thread_id) != "decision decided":
+        return False
+    conn.execute("UPDATE comment_threads SET state = 'open', closed_at = NULL WHERE id = ?", (thread_id,))
+    conn.execute("DELETE FROM comment_thread_closures WHERE thread_id = ?", (thread_id,))
+    return True
+
+
 def refuse_if_terminal(conn: Any, kind: str, key: str) -> None:
     """Refuse a new (or reopened) discussion on a terminal subject."""
     ref, word = subject_terminal(conn, kind, key)
-    if word is not None:
+    if word is not None and not allows_decision_followup(conn, kind, key):
         raise SubjectClosed(closed_subject_message(kind, ref, word))
 
 

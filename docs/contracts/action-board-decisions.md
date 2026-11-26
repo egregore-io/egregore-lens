@@ -392,3 +392,25 @@ the backend's validation errors.
   `src/runtime/agui/dashboardNeedsYou.test.tsx`: the Decisions tab's panel
   through the real path; `scripts/dev/seed-isolated-decisions.test.mjs`: the
   dev seeding refusals and its seeds against the fake.
+
+## Asking identity metadata and outcome delivery (T-389, T-392; Earl 2026-11-27)
+
+Trusted local IPC may accept `asker: {kind: person|agent|system, id}` and
+`linked_ticket_id` on create. These are bounded descriptive metadata, not
+caller authentication: `origin`, `asked_by` and history writer provenance stay
+host-stamped `local_user`. The linked ticket must exist in the same project.
+`projects.action_decision_metadata_update` changes only these two fields,
+checks `expected_revision` within the write transaction, and increments the
+revision without changing the frozen question, answer, state or history.
+Omitted fields stay unchanged; explicit null clears metadata. The authenticated
+Gateway `agent_door` remains a separate follow-up. Asker-avatar presentation
+awaits the approved v7 design.
+
+Recording an answer closes current discussions but does not prohibit further
+conversation on a decided decision. A follow-up reply reopens the addressed
+discussion without reopening the decision. Withdrawn decisions and terminal
+tickets retain their existing restrictions. A system outcome may be appended
+to a closed discussion. Outcome notification targets the asking identity and
+records its result independently of discussion openness; retries retain the
+same recorded answer and target. Notification failure is a quiet accessible
+mark with hover details and retry, never raw failure prose across the page.

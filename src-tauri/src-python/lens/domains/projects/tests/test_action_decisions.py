@@ -208,7 +208,7 @@ def test_service_registers_exactly_the_decision_verbs() -> None:
 
     ProjectsService()
     registered = {wire for wire in _REGISTRY if wire.startswith("projects.") and "decision" in wire}
-    assert registered == DECISION_WIRES
+    assert registered == DECISION_WIRES | {"projects.action_decision_metadata_update", "projects.action_decision_outcome_prepare", "projects.action_decision_outcome_receipt"}
 
 
 def test_no_function_of_the_module_takes_authority_fields() -> None:
@@ -1089,3 +1089,58 @@ def test_decisions_persist_across_store_reopen(tmp_path, events):
     answered = _answer(decision.id, 1, "approve").decision
     _connect_ui_cache_db().close()
     assert _list().decisions == [answered]
+
+# T-389: descriptive identity never impersonates the writer.
+def test_asking_metadata_keeps_writer_provenance_and_frozen_answer(tmp_path, events):
+    from lens.schemas import ActionDecisionMetadataUpdateArgs
+    from lens.domains.projects.action_decisions import action_decision_metadata_update_impl
+    decision = _create(asker={"kind": "agent", "id": "trisha"})
+    assert decision.asker.model_dump() == {"kind": "agent", "id": "trisha"}
+    assert decision.origin == "local_user" and decision.asked_by.type == "user"
+    answered = _answer(decision.id, decision.revision, "change", text="Yes").decision
+    args = ActionDecisionMetadataUpdateArgs(id=decision.id, expected_revision=answered.revision,
+                                            asker={"kind": "system", "id": "scheduler"})
+    result = _run(action_decision_metadata_update_impl(args, _FakeHandle()))
+    assert result.status == "ok" and result.decision.revision == answered.revision + 1
+    assert result.decision.answer == answered.answer and result.decision.state == "decided"
+    assert len(_events(decision.id).events) == 1
+    stale = _run(action_decision_metadata_update_impl(args, _FakeHandle()))
+    assert stale.status == "conflict" and stale.decision == result.decision
+
+@pytest.mark.parametrize("kind", ["person", "agent", "system"])
+def test_kind_qualified_askers_round_trip(kind, tmp_path, events):
+    decision = _create(asker={"kind": kind, "id": "alex"})
+    assert _list().decisions[0].asker == decision.asker
+    assert decision.asker.kind == kind
+
+@pytest.mark.parametrize("identity", [{"kind": "user", "id": "alex"}, {"kind": "agent", "id": ""},
+    {"kind": "agent", "id": "x\ny"}, {"kind": "agent", "id": "x" * 257}])
+def test_invalid_asking_identity_refused(identity, tmp_path, events):
+    with pytest.raises((ValueError, RuntimeError)):
+        _create(asker=identity)
+    assert _list().decisions == []
+
+def test_linked_ticket_must_exist_in_the_decisions_project(tmp_path, events):
+    from lens.domains.projects.action_items import action_item_create_impl
+    from lens.schemas import ActionItem, ActionItemCreateArgs
+    p = _project(); other = _project("Other")
+    ticket = _run(action_item_create_impl(ActionItemCreateArgs(item=ActionItem(
+        id="metadata-ticket", title="Source", egregoreProjectId=p.id, createdAt=1, updatedAt=1)), _FakeHandle()))
+    decision = _create(project_id=p.id, linked_ticket_id=ticket.id)
+    assert decision.linked_ticket_id == ticket.id
+    for project, link in [(other.id, ticket.id), (p.id, "missing")]:
+        with pytest.raises(RuntimeError, match="ticket"):
+            _create(project_id=project, linked_ticket_id=link)
+
+
+def test_metadata_correction_cannot_edit_the_question_and_explicit_null_clears_only_the_asker(tmp_path, events):
+    from lens.schemas import ActionDecisionMetadataUpdateArgs
+    from lens.domains.projects.action_decisions import action_decision_metadata_update_impl
+    d = _create(asker={"kind":"agent", "id":"trisha"})
+    with pytest.raises(ValueError):
+        ActionDecisionMetadataUpdateArgs(id=d.id, expected_revision=1, title="Changed")
+    args = ActionDecisionMetadataUpdateArgs(id=d.id, expected_revision=1, asker=None)
+    result = _run(action_decision_metadata_update_impl(args, _FakeHandle()))
+    assert result.decision.asker is None and result.decision.title == d.title
+    assert result.decision.asked_by == d.asked_by and result.decision.origin == "local_user"
+    assert result.decision.revision == 2 and _events(d.id).events == []

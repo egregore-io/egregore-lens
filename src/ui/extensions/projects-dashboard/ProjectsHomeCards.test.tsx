@@ -3,7 +3,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectMeta } from "@/ui/extensions/host";
-import { ProjectsHomeCards, ProjectsHomeCardStyles, useProjectsHomeCardStyle, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
+import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -13,15 +13,12 @@ const projects: ProjectMeta[] = ["Aster", "Birch", "Clover"].map(name => ({ id: 
 const chat = vi.fn(), go = vi.fn(), restore = vi.fn();
 const rows = projects.map(project => ({ project, working: 2, needs: 3, blocked: 1, review: 4,
   manager: <button onClick={() => chat(project.id)}>Chat with {project.name} PM</button>,
-  activityTimes: [Date.now() - 1000],
 }));
 
 function Home({ cards = rows, editing = false }: { cards?: ProjectsHomeCardRow[]; editing?: boolean } = {}) {
-  const [style, change] = useProjectsHomeCardStyle();
   const [expandedId, onExpand] = useState<string | null>(null);
   return <>
-    <ProjectsHomeCardStyles style={style} onChange={change} />
-    <ProjectsHomeCards style={style} rows={cards} archived={[{ ...projects[0], id: "old", name: "Archived project" }]}
+    <ProjectsHomeCards rows={cards} archived={[{ ...projects[0], id: "old", name: "Archived project" }]}
       expandedId={expandedId} onExpand={onExpand} onGo={go} onRestore={restore}
       renderNeeds={id => editing ? <input aria-label={`Answer for ${id}`} /> : <span>{id} work</span>} />
   </>;
@@ -30,34 +27,20 @@ beforeEach(() => { window.localStorage.clear(); vi.clearAllMocks(); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Projects Center cards", () => {
-  it("exposes shared theme targets for cards, counts, style choices and expanded controls", () => {
+  it("renders the approved cards without prototype style controls", () => {
     render(<Home />);
-    const styles = screen.getByRole("group", { name: "Card style" });
-    expect(styles.classList.contains("lens-pill-group")).toBe(true);
-    expect(within(styles).getByRole("button", { name: /Card style A/ }).closest('.lens-pill[data-active="true"]')).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Card style" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Card style [ABC]/ })).toBeNull();
+  });
+  it("exposes shared theme targets for cards, counts and expanded controls", () => {
+    render(<Home />);
     const card = screen.getByRole("button", { name: "Aster" });
-    expect(card.closest(".lens-surface")).toBeTruthy();
+    expect(card.closest(".lens-card-surface")).toBeTruthy();
     expect(within(card).getByLabelText("1 blocked").classList.contains("lens-chip")).toBe(true);
     fireEvent.click(card);
     const detail = screen.getByRole("region", { name: "Aster details" });
     expect(detail.classList.contains("lens-panel-surface")).toBe(true);
     expect(within(detail).getByRole("button", { name: "Close" }).classList.contains("lens-icon-button")).toBe(true);
-  });
-  it("defaults to A, remembers the choice and renders real C activity", () => {
-    const { unmount } = render(<Home />);
-    expect(screen.getByRole("button", { name: /Card style A/ }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: /Card style C/ }));
-    unmount();
-    render(<Home />);
-    expect(screen.getByRole("button", { name: /Card style C/ }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getAllByRole("img", { name: /activity.*24 hours/i })).toHaveLength(3);
-  });
-  it("keeps a saved B preference when returning to Projects Center", () => {
-    const view = render(<Home />);
-    fireEvent.click(screen.getByRole("button", { name: /Card style B/ }));
-    view.unmount();
-    render(<Home />);
-    expect(screen.getByRole("button", { name: /Card style B/ }).getAttribute("aria-pressed")).toBe("true");
   });
   it("shows saved project icons and opens the project to manage its unassigned PM", () => {
     const project = { ...projects[0], icon: "database" };
@@ -67,12 +50,6 @@ describe("Projects Center cards", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Aster to assign a project manager" }));
     expect(go).toHaveBeenCalledWith(project.id);
     expect(card.getAttribute("aria-expanded")).toBe("false");
-  });
-  it("keeps unavailable activity distinct from measured zero", () => {
-    render(<Home cards={[{ ...rows[0], activityTimes: undefined }, { ...rows[1], activityTimes: [] }]} />);
-    fireEvent.click(screen.getByRole("button", { name: /Card style C/ }));
-    expect(screen.getAllByRole("img", { name: /activity.*24 hours/i })).toHaveLength(1);
-    expect(screen.getByText("Activity unavailable")).toBeTruthy();
   });
   it("renders four accessible metrics and independent PM and project navigation buttons", () => {
     render(<Home />);
@@ -87,7 +64,6 @@ describe("Projects Center cards", () => {
   it("inserts the selected project under its row, exposes only that panel and returns focus on close", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     render(<Home />);
-    fireEvent.click(screen.getByRole("button", { name: /Card style A/ }));
     const a = screen.getByRole("button", { name: "Aster" });
     fireEvent.click(a);
     const panel = screen.getByRole("region", { name: "Aster details" });

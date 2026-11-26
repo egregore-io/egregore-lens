@@ -728,3 +728,14 @@ recognises it. The renderer supplies neither reply credentials nor inbound sende
 `CommentEntryAdmitResult`/`CommentDeliveryRecipient` type its result.
 `actionItems.delete(id, {delete_threads?})` sends the flag only when given,
 and `projects.lookupRef` returns `thread`/`comment` for `TH` aliases.
+
+### Decided-decision follow-up exception (T-392, Earl 2026-11-27)
+
+A discussion closed with reason `decision decided` may reopen atomically when
+its next local or authenticated/script agent reply is appended, provided its
+decision still exists and is decided. This never reopens or changes the decision
+or its answer. New discussions on decided decisions are permitted. Withdrawn
+decisions, terminal tickets, and manually closed discussions keep their existing
+restrictions. Recording an answer appends its system outcome to existing open
+discussions in the answer transaction before closing them. Notification is a
+separate durable direct message keyed by the answer, independent of a thread.

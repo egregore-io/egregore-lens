@@ -233,10 +233,10 @@ def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -
     state, kind, key = conn.execute(
         "SELECT state, subject_kind, subject_key FROM comment_threads WHERE id = ?", (thread_id,)
     ).fetchone()
-    if state != "open":
+    if state != "open" and not lifecycle.reopen_for_reply(conn, thread_id):
         raise ValueError(lifecycle.closed_thread_message(args.id, lifecycle.closure_reason(conn, thread_id)))
     ref, word = lifecycle.subject_terminal(conn, str(kind), str(key))
-    if word is not None:
+    if word is not None and not lifecycle.allows_decision_followup(conn, str(kind), str(key)):
         # Lens closes these when it next starts; the rule holds before that too.
         raise ValueError(f"{ref or args.id} is {word}: its discussions are closed")
     if not append_agent_reply(conn, thread_id, args.who, args.who, args.body, provider_id=SCRIPT_PROVIDER_ID):

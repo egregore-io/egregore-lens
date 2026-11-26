@@ -428,4 +428,12 @@ def ensure_action_board_schema(conn: Any) -> None:
     work runs inside ``BEGIN IMMEDIATE`` and re-checks under that lock. Any
     error rolls the whole step set back and propagates.
     """
-    ensure_steps(conn, _ACTION_BOARD_OBJECTS)
+    ensure_steps(conn, _ACTION_BOARD_OBJECTS + (
+        ("table", "action_decision_outcomes", """CREATE TABLE IF NOT EXISTS action_decision_outcomes (
+            id TEXT PRIMARY KEY, decision_id TEXT NOT NULL, answer_id TEXT NOT NULL UNIQUE,
+            recipient_json TEXT NOT NULL, body TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','accepted_by_bus','failed','unknown')),
+            provider_id TEXT, message_id TEXT, detail TEXT NOT NULL DEFAULT '')"""),
+        ("column", "action_decisions.asker_json", "ALTER TABLE action_decisions ADD COLUMN asker_json TEXT"),
+        ("column", "action_decisions.linked_ticket_id", "ALTER TABLE action_decisions ADD COLUMN linked_ticket_id TEXT"),
+    ))

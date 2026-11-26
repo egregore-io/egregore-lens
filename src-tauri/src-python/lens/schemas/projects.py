@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
-from lens.schemas.comments import CommentEntry, CommentThread
+from lens.schemas.comments import CommentEntry, CommentThread, CommentRecipientIdentity
 from lens.schemas.common import SessionMeta
 
 
@@ -797,6 +797,21 @@ class ActionDecisionActor(BaseModel):
     label: str
 
 
+class ActionDecisionAsker(BaseModel):
+    """Descriptive asking identity; never authentication or write provenance."""
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["person", "agent", "system"]
+    id: StrictStr
+
+
+class ActionDecisionMetadataUpdateArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr
+    expected_revision: StrictInt
+    asker: ActionDecisionAsker | None = None
+    linked_ticket_id: StrictStr | None = None
+
+
 class ActionDecisionEvent(BaseModel):
     """One immutable history row: an answer, a reopen or a withdrawal.
 
@@ -841,6 +856,8 @@ class ActionDecision(BaseModel):
     state: Literal["open", "decided", "withdrawn"]
     origin: Literal["local_user", "import", "agent_door"]
     asked_by: ActionDecisionActor
+    asker: ActionDecisionAsker | None = None
+    linked_ticket_id: str | None = None
     answer: ActionDecisionEvent | None = None
     revision: int
     created_at: int
@@ -892,6 +909,9 @@ class ActionDecisionCreateArgs(BaseModel):
     options: list[ActionDecisionOptionInput] = []
     recommended_key: StrictStr | None = None
     recommendation: StrictStr = ""
+
+    asker: ActionDecisionAsker | None = None
+    linked_ticket_id: StrictStr | None = None
 
 
 class ActionDecisionAnswerArgs(BaseModel):
@@ -1417,3 +1437,32 @@ class ProjectActivityListResult(BaseModel):
     next_cursor: str | None = None
     actors: list[str] = []
     kinds: list[str] = []
+
+
+class DecisionOutcomePrepareArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr
+    expected_revision: StrictInt
+    recipient: CommentRecipientIdentity
+
+
+class DecisionOutcomeReceiptArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: StrictStr
+    status: Literal["accepted_by_bus", "failed", "unknown"]
+    provider_id: StrictStr | None = None
+    message_id: StrictStr | None = None
+    detail: StrictStr = ""
+
+
+class DecisionOutcome(BaseModel):
+    id: str
+    decision_id: str
+    answer_id: str
+    recipient: CommentRecipientIdentity
+    body: str
+    delivery_key: str
+    status: Literal["pending", "accepted_by_bus", "failed", "unknown"]
+    provider_id: str | None = None
+    message_id: str | None = None
+    detail: str = ""

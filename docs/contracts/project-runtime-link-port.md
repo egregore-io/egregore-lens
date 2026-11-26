@@ -1448,3 +1448,8 @@ use warning ink; blocked events retain danger. The embedded v6 Board reserves
 a discussion/subtask-count track at medium and narrow widths so metadata stays
 on the ticket line. Shared presentation source matches T-360 `2ec3f557`, with
 `SectionHeader` native header support from `440223ae`.
+
+Projects Center uses the approved flat card layout (A) only. Prototype A/B/C
+selectors and persisted presentation variants are not product controls. Cards
+consume shared `CardSurface` hover/focus/selection and `ProjectMark`; all cards
+have the same resting emphasis unless an explicit disabled capability applies.

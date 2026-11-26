@@ -9,9 +9,7 @@
   .ph-header, .ph-chips { display: flex; align-items: center; }
   .ph-header { flex-wrap: wrap; gap: var(--lens-space-3); }
   .ph-header h1 { font-size: var(--lens-text-xl); font-weight: 630; letter-spacing: -.04em; line-height: 1.1; margin: 0; }
-  .ph-header .ph-card-styles { margin-inline-start: auto; }
   .ph-chips { gap: var(--lens-space-1); }
-  .ph-chips > .lens-chip { font: 600 var(--lens-text-micro)/1.2 var(--lens-font-mono); }
   .ph-chips svg { width: 1em; height: 1em; }
   .ph-chips i { border-radius: var(--lens-radius-full); width: .6em; height: .6em; background: var(--lens-text-faint); }
   .ph-chips i[data-working="true"] { background: var(--lens-good); }

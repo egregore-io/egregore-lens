@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { DialogFrame } from "@/ui/design/patterns";
 import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import {
+  InlineSubjectDiscussion,
   openReferenceOverlay,
   openTicketAnywhere,
   projectActionables,
@@ -121,6 +122,7 @@ function DecisionPopup({ decision, decisions, opener, onClose }: {
       returnFocusTo={opener} closeOnOverlayMouseDown panelClassName="lens-actionables-popup">
         {answer ? (
           <DecisionAnswerCard decision={decision} baseId={baseId} answer={answer} sender={sender}
+            thread={<InlineSubjectDiscussion alias={decision.ref} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref, projectId: decision.projectId }} />}
             onRecorded={() => onClose()} {...(decisions.remove ? { remove: decisions.remove } : {})} />
         ) : (
           <p className="lens-actionables-popup-note">{decision.ref} {decision.title}: this window cannot record an answer.</p>

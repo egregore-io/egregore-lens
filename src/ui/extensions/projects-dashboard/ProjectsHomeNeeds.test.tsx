@@ -32,7 +32,7 @@ beforeEach(() =>
     },
   ]),
 );
-const comments = vi.hoisted(() => ({ listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
+const comments = vi.hoisted(() => ({ subjectKey: (s: { kind: string; taskId?: string; decisionId?: string }) => s.taskId ?? s.decisionId, listThreads: vi.fn(async () => ({threads: [], olderThreads: null})), listRecipients: vi.fn(async () => []), listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
 vi.mock("@/ports/comments/runtimeCommentsPort", async (original) => ({
   ...(await original<object>()),
   useRuntimeCommentsPort: () => comments,
@@ -349,4 +349,17 @@ it.each(["accept", "return"] as const)("refuses a retired %s destination when th
   columns[kind === "accept" ? "done" : "active"] = null;
   await act(() => vi.advanceTimersByTimeAsync(5001));
   expect(update).not.toHaveBeenCalled();
+});
+
+it("offers Discuss for tickets and decisions without acting on either", async () => {
+  view();
+  fireEvent.click(screen.getByRole("button", { name: /Lens, Choose a layout/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
+  expect(await screen.findByRole("textbox", { name: "Reply or ask on D-5" })).toBeTruthy();
+  expect(comments.listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "decision", decisionId: "d", projectId: "p" }), expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: /Lens, Layouts/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
+  expect(await screen.findByRole("textbox", { name: "Reply or ask on T-1" })).toBeTruthy();
+  expect(comments.listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "task", taskId: "t" }), expect.anything());
+  expect(answer).not.toHaveBeenCalled(); expect(update).not.toHaveBeenCalled();
 });

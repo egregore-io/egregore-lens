@@ -197,7 +197,7 @@ def test_reopening_the_task_revives_nothing_and_allows_a_new_discussion(store) -
     append(fresh.id, "Back on it")
 
 
-def test_a_decided_decision_refuses_a_new_discussion_until_reopened(store) -> None:
+def test_a_decided_decision_allows_a_new_discussion_without_reopening(store) -> None:
     from lens.domains.projects.action_decisions import action_decision_answer_impl, action_decision_reopen_impl
     from lens.schemas import ActionDecisionAnswerArgs, ActionDecisionReopenArgs
 
@@ -205,11 +205,10 @@ def test_a_decided_decision_refuses_a_new_discussion_until_reopened(store) -> No
     old = open_decision_thread(asked.id)
     answered = run(action_decision_answer_impl(ActionDecisionAnswerArgs(
         id=asked.id, expected_revision=asked.revision, via="change", text="Postgres"), _FakeHandle()))
-    with pytest.raises(RuntimeError, match=rf"^{asked.ref} is decided: reopen it to start a discussion$"):
-        open_decision_thread(asked.id)
+    fresh = open_decision_thread(asked.id)
+    assert fresh.state == "open"
     run(action_decision_reopen_impl(ActionDecisionReopenArgs(
         id=asked.id, expected_revision=answered.decision.revision), _FakeHandle()))
-    fresh = open_decision_thread(asked.id)
     states = {t: s.state for t, s in threads_of(decision_subject(asked.id)).items()}
     assert states == {old.id: "closed", fresh.id: "open"}
 
@@ -317,3 +316,33 @@ def test_install_window_review_survives_readback_and_leaves_its_discussion_open(
     assert reloaded.latestUpdate.body == note
     assert reloaded.status == work.status
     assert threads_of(task_subject(work.id))[thread.id].state == "open"
+
+
+def test_followup_reply_reopens_decided_discussion_without_undoing_the_answer(store):
+    from lens.domains.projects.action_decisions import action_decision_answer_impl, action_decisions_list_impl
+    from lens.schemas import ActionDecisionAnswerArgs, ActionDecisionsListArgs
+    asked = decision(title="Database")
+    thread = open_decision_thread(asked.id)
+    answered = run(action_decision_answer_impl(ActionDecisionAnswerArgs(
+        id=asked.id, expected_revision=asked.revision, via="change", text="Postgres"), _FakeHandle())).decision
+    append(thread.id, "One more note")
+    assert threads_of(decision_subject(asked.id))[thread.id].state == "open"
+    current = run(action_decisions_list_impl(ActionDecisionsListArgs(), _FakeHandle())).decisions[0]
+    assert current.answer == answered.answer and current.revision == answered.revision and current.state == "decided"
+    assert _entries(thread.id).entries[-1].body == "One more note"
+
+
+def test_replayed_agent_reply_does_not_reopen_a_decided_discussion(store):
+    from lens.domains.projects.action_decisions import action_decision_answer_impl
+    from lens.schemas import ActionDecisionAnswerArgs
+    from lens.stores.comment_replies import append_agent_reply
+    asked = decision(); thread = open_decision_thread(asked.id)
+    with sqlite3.connect(store["db"]) as conn:
+        append_agent_reply(conn, thread.id, "trisha", "trisha", "Before", provider_id="fake", message_id="one")
+    run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=asked.id, expected_revision=1, via="change", text="Yes"), _FakeHandle()))
+    with sqlite3.connect(store["db"]) as conn:
+        assert append_agent_reply(conn, thread.id, "trisha", "trisha", "Before", provider_id="fake", message_id="one") is None
+    assert threads_of(decision_subject(asked.id))[thread.id].state == "closed"
+    with sqlite3.connect(store["db"]) as conn:
+        assert append_agent_reply(conn, thread.id, "trisha", "trisha", "After", provider_id="fake", message_id="two")
+    assert threads_of(decision_subject(asked.id))[thread.id].state == "open"

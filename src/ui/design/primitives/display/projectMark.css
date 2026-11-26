@@ -1,0 +1,33 @@
+@layer lens-primitives {
+  .lens-project-mark {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: 1.625rem;
+    block-size: 1.625rem;
+    border: 1px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-bg-tertiary);
+    font: 500 var(--lens-text-micro) / var(--lens-line-tight) var(--lens-font-mono);
+    color: var(--project-mark-ink, var(--lens-text-secondary));
+  }
+  .lens-project-mark > svg { inline-size: 65%; block-size: 65%; }
+  .lens-project-mark[data-size="lg"] {
+    inline-size: 2.5rem;
+    block-size: 2.5rem;
+    border-radius: var(--lens-radius-lg);
+    font-size: var(--lens-text-xs);
+  }
+  .lens-project-mark > i {
+    position: absolute;
+    inset-block-end: -.1875rem;
+    inset-inline-end: -.1875rem;
+    inline-size: .625rem;
+    block-size: .625rem;
+    border: 2px solid var(--lens-bg-secondary);
+    background: var(--lens-text-faint);
+    border-radius: var(--lens-radius-full);
+  }
+  .lens-project-mark > i[data-working="true"] { background: var(--lens-good); }
+}

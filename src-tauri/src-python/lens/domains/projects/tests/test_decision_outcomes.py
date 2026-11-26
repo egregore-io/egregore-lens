@@ -1,0 +1,30 @@
+from lens.domains.comments.tests.test_comment_admission import store, run, project, link, GATEWAY, _FakeHandle
+from lens.domains.comments.tests.test_decision_threads import open_decision_thread
+from lens.domains.comments.tests.test_comment_threads import _entries
+import pytest
+
+
+def test_decide_then_notify_uses_a_durable_direct_message_without_an_open_thread(store, monkeypatch):
+    from lens.domains.projects.action_decisions import action_decision_create_impl, action_decision_answer_impl
+    from lens.domains.projects.action_decision_outcomes import prepare_impl, receipt_impl
+    from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, DecisionOutcomePrepareArgs, DecisionOutcomeReceiptArgs
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change", lambda *a: None)
+    p = project(); link(p.id, "trisha")
+    d = run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id, title="Pick", asker={"kind":"agent", "id":"trisha"}), _FakeHandle()))
+    thread = open_decision_thread(d.id)
+    answered = run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=d.id, expected_revision=1, via="change", text="Yes"), _FakeHandle())).decision
+    assert _entries(thread.id).entries[-1].kind == "system"
+    args = DecisionOutcomePrepareArgs(id=d.id, expected_revision=answered.revision, recipient={"project_id":p.id,"kind":"nexus-agent","source":GATEWAY,"target_id":"trisha"})
+    message = run(prepare_impl(args, _FakeHandle()))
+    assert message.body == f"Decided {d.ref}: Yes"
+    assert message.delivery_key and message.status == "pending"
+    failed = run(receipt_impl(DecisionOutcomeReceiptArgs(id=message.id, status="failed", detail="offline"), _FakeHandle()))
+    assert failed.status == "failed"
+    retry = run(prepare_impl(args, _FakeHandle()))
+    assert retry.id == message.id and retry.body == message.body and retry.delivery_key == message.delivery_key
+    sent = run(receipt_impl(DecisionOutcomeReceiptArgs(id=message.id, status="accepted_by_bus", provider_id="lens.nexus", message_id="m1"), _FakeHandle()))
+    assert sent.status == "accepted_by_bus"
+    # An older failure arriving last cannot downgrade acceptance.
+    assert run(receipt_impl(DecisionOutcomeReceiptArgs(id=message.id, status="failed", detail="late"), _FakeHandle())).status == "accepted_by_bus"
+    with pytest.raises(RuntimeError, match="asking identity|linked"):
+        run(prepare_impl(args.model_copy(update={"recipient":args.recipient.model_copy(update={"target_id":"bob"})}), _FakeHandle()))

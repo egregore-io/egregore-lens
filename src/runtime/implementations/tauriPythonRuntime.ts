@@ -1,3 +1,4 @@
+import { usageTransport } from "./usage";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
@@ -204,6 +205,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       applyScaffoldProfile: domain.applyScaffoldProfile,
       deleteScaffoldProfile: domain.deleteScaffoldProfile,
     },
+    usage: usageTransport,
     providers: {
       list: ipc.listProviders,
       getSubscriptionUsage: domain.getSubscriptionUsage,

@@ -1,0 +1,35 @@
+import { useEffect, useSyncExternalStore } from "react";
+import { useLensRuntimeOptional } from "@/runtime";
+import { UsageStore } from "@/stores/usage/usageStore";
+import type { UsageTransport } from "@/runtime/types/usage";
+export type { UsageWindow, UsageAccount, UsageProvider } from "@/runtime/types/usage";
+
+const stores = new WeakMap<UsageTransport, UsageStore>();
+const unavailable = new UsageStore(null);
+
+function useStore() {
+  const api = useLensRuntimeOptional()?.usage;
+  if (!api) return unavailable;
+  let store = stores.get(api);
+  if (!store) {
+    store = new UsageStore(api);
+    stores.set(api, store);
+  }
+  return store;
+}
+
+/** Keep threshold observations running across workbench navigation. */
+export function UsageMonitorHost() {
+  const store = useStore();
+  useEffect(store.mount, [store]);
+  return null;
+}
+
+export function useUsage() {
+  const store = useStore();
+  useEffect(store.mount, [store]);
+  const view = useSyncExternalStore(store.subscribe, store.snapshot);
+  return { ...view, refresh: store.refresh, setEnabled: store.setEnabled,
+    setThresholds: store.setThresholds, resetCodex: store.resetCodex,
+    addProfile: store.addProfile, removeProfile: store.removeProfile };
+}

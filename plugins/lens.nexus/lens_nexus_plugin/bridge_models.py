@@ -245,6 +245,18 @@ class NexusRegisterArgs(_Camel):
     name: str
 
 
+class NexusQuotaNotificationArgs(_Camel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    provider: Literal["claude", "codex", "agy", "opencode-go", "glm"]
+    message: StrictStr = Field(min_length=1, max_length=512)
+    event_id: StrictStr = Field(alias="eventId", min_length=1, max_length=256)
+
+
+class NexusQuotaNotificationResult(_Camel):
+    delivered: bool
+
+
 class NexusDmAgentArgs(_Camel):
     """One DM to one agent by its stable id, for a Lens comment delivery.
 

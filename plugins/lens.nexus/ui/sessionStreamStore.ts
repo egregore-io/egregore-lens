@@ -315,6 +315,9 @@ export function isRowMarkdownSettled(
 
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
+  // Only rows assembled from live deltas can accept another distinct event
+  // at the same sequence. A fetched aggregate already includes that sequence.
+  private liveFragmentRows = new WeakSet<NexusStreamRow>();
   // Ordered, disposable membership only; bounded with rows in commit().
   private canonicalRows = new Map<string, Set<string>>();
   // Last saved content is distinct from its ordered slot: a live redraw can
@@ -1674,7 +1677,17 @@ export class NexusSessionStreamStore {
     if (retained && retained.sourceSeq != null) {
       if (isSourceNewer(retained.sourceSeq, sourceSeq)) return;
       const fragment = mutation.op === "append_text" || mutation.op === "append_tool_args";
-      if (fragment && sourceSeq != null && String(sourceSeq) === String(retained.sourceSeq)) return;
+      if (sourceSeq != null && String(sourceSeq) === String(retained.sourceSeq)) {
+        const hasContent = retained.tool ? Boolean(retained.tool.args || retained.tool.result) : Boolean(retained.text);
+        // START and CONTENT can share one update sequence. A blank START
+        // contains no fragment; distinct live CONTENT events are deduplicated
+        // above by their event IDs. A restored nonempty aggregate has no such
+        // receipt history, so replay must neither append to it nor reopen it.
+        if (hasContent && fragment && !(sourceIdentity && this.liveFragmentRows.has(retained))) return;
+        const opening = mutation.op === "upsert" && mutation.row && !mutation.row.settled &&
+          !mutation.row.text && (!mutation.row.tool || (mutation.row.tool.status === "running" && !mutation.row.tool.args));
+        if (hasContent && opening) return;
+      }
       const alreadyFinal = retained.settled && !isSourceNewer(sourceSeq, retained.sourceSeq);
       if (alreadyFinal && (fragment ||
           (mutation.op === "upsert" && !mutation.row?.settled))) return;
@@ -1753,22 +1766,26 @@ export class NexusSessionStreamStore {
     } else if (mutation.rowId && typeof mutation.delta === "string") {
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
-        rows.set(mutation.rowId, {
+        const updated = {
           ...existing,
           text: existing.text + mutation.delta,
           ...(existing.settled ? { settled: false } : {}),
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
-        });
+        };
+        this.liveFragmentRows.add(updated);
+        rows.set(mutation.rowId, updated);
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
         clearSettled(mutation.rowId);
       } else if (mutation.op === "append_tool_args" && existing.tool) {
-        rows.set(mutation.rowId, {
+        const updated = {
           ...existing,
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
           ...(existing.settled ? { settled: false } : {}),
           tool: { ...existing.tool, args: existing.tool.args + mutation.delta },
-        });
+        };
+        this.liveFragmentRows.add(updated);
+        rows.set(mutation.rowId, updated);
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
         clearSettled(mutation.rowId);

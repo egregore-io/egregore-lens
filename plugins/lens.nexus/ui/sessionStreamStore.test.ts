@@ -3197,3 +3197,27 @@ it("applies only new content to restored unfinished text and tool arguments", ()
   expect(rows.get("text")).toMatchObject({ text: "Hello!", sourceSeq: "5" });
   expect(rows.get("tool")).toMatchObject({ tool: { args: "abc" }, sourceSeq: "6" });
 });
+
+it.each([null, "reasoning"] as const)("keeps distinct live fragments sharing START's sequence on a %s row", (channel) => {
+  const store = new NexusSessionStreamStore();
+  const row = { id: "occ", occurrenceId: "occ", messageId: "native", role: "agent", when: 1, channel, text: "", sourceSeq: "20" };
+  store.apply({ session: "otto", op: "upsert", row, sourceSeq: "20", sourceEventId: "start" });
+  const first = { session: "otto", op: "append_text" as const, rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" };
+  store.apply(first);
+  store.apply(first);
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello");
+  store.apply({ ...first, delta: " again", sourceEventId: "other-content" });
+  store.apply({ ...first, delta: "!", sourceSeq: "21", sourceEventId: "next-content" });
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello again!");
+});
+
+it("does not erase a restored aggregate when the opening update replays at its exact sequence", () => {
+  const store = new NexusSessionStreamStore();
+  const row = { id: "occ", occurrenceId: "occ", messageId: "native", role: "agent", when: 1, text: "Hello", sourceSeq: "20" };
+  store.seed("otto", [row], false);
+  store.apply({ session: "otto", op: "upsert", row: { ...row, text: "" }, sourceSeq: "20", sourceEventId: "start" });
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello");
+  store.apply({ session: "otto", op: "append_text", rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" });
+  store.apply({ session: "otto", op: "append_text", rowId: "occ", delta: "!", sourceSeq: "21", sourceEventId: "new" });
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello!");
+});

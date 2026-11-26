@@ -38,6 +38,8 @@ export type NexusStreamCursor = {
 };
 
 export type NexusTranscriptPageMeta = {
+  /** A strict forward delta continues the previously held page. */
+  joinsPrevious?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -518,6 +520,24 @@ export class NexusSessionStreamStore {
       ordering.activityRevision === revision;
   }
 
+  /** Revoke display rows on operator/source replacement, independently of queue ownership. */
+  clearTranscriptRows(): void {
+    this.canonicalRows.clear();
+    this.canonicalContent.clear();
+    this.historyGaps.clear();
+    for (const [key, current] of this.sessions) {
+      if (!current.rows.size && !current.pactRootId) continue;
+      this.bumpArtifactRevision(key);
+      this.commit(key, {
+        ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
+        settledRowRevisions: EMPTY.settledRowRevisions, openRowIds: EMPTY.openRowIds,
+        seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
+        pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
+        followingHistory: false, loadingBefore: false,
+      });
+    }
+  }
+
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
     const removed = this.sessions.delete(session);
@@ -707,6 +727,9 @@ export class NexusSessionStreamStore {
         !page?.headRootId ||
         !current.pactRootId ||
         page.headRootId === current.pactRootId;
+      // A cached recording can paint while the latest read is in flight.
+      // Its native records cannot survive replacement of that recording.
+      if (!sameLedger && row.evidence) continue;
       // Settled means native generation ended, not that recording committed.
       // Absence from a bounded/lagging page cannot delete a live-only fact.
       const uncommitted = !sameCanonicalContent(
@@ -782,7 +805,7 @@ export class NexusSessionStreamStore {
     if (!sameLedger || (page && replaceSettledRows)) this.historyGaps.delete(session);
     // One page is one contiguous stretch; whether it joins the saved rows the
     // lane already holds is known only by overlap or adjacent positions.
-    if (page) this.recordHistoryPage(session, orderedRows, (id) => current.rows.has(id),
+    if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || current.rows.has(id),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
       settledRowRevisions.delete(evicted),

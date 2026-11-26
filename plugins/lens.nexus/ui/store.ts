@@ -121,6 +121,11 @@ export class NexusStore {
   // not yet published (it is published with its roster).
   private announcedAuthority: string | null | undefined = undefined;
 
+  /** A published viewer has been retired while the next status awaits its roster. */
+  get replacingPublishedAuthority(): boolean {
+    return this.snapshot.status !== null && this.announcedAuthority !== undefined;
+  }
+
   /** A status that names another source or authority begins a new source
    * epoch at once, retiring the old authority's answers, while the status
    * itself waits to be published with its own roster. */

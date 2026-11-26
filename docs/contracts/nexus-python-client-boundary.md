@@ -22,6 +22,11 @@ integration built on that client.
 
 ### Gateway-only recording ownership (2026-10-06)
 
+The Nexus plugin may persist bounded, viewer-scoped display copies in its own
+storage directory. C28 defines agent-lane hydration and reconciliation. Recording
+reads, native cursors and live observations continue to use the Gateway client.
+A display copy confers no input, queue or recording authority.
+
 #### Plain agent-hook observations (2026-10-10)
 
 The forward hook path records `nexus.recording.hook.v1`, not a fabricated

@@ -3734,8 +3734,17 @@
 [data-frame-owns-identity="true"] .lens-board-detail-back-btn,
 [data-frame-owns-identity="true"] .lens-board-detail-ring,
 [data-frame-owns-identity="true"] .lens-board-detail-alias,
-[data-frame-owns-identity="true"] .lens-board-detail-head-actions,
-[data-frame-owns-identity="true"] .lens-board-detail-edit {
+[data-frame-owns-identity="true"] .lens-board-detail-head-actions {
+  display: none;
+}
+
+[data-frame-item="assignee"] .lens-task-chip {
+  border: 0;
+  min-block-size: 0;
+  padding: 0;
+}
+
+:is([data-fold-level="3"], [data-fold-level="4"]) [data-frame-item="assignee"] :is(.lens-task-chip-name, .lens-project-action-glyph) {
   display: none;
 }
 

@@ -18,8 +18,7 @@ import {
 } from "./actionBoardTicketOpen";
 import { ActionBoardTicketDetail } from "./ActionBoardSurface";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
-import { usePersistentActionItems } from "./actionBoardStore";
-import { useTicketFrameHeader } from "./actionBoardTicketHeader";
+import { TicketFrameControls } from "./actionBoardTicketHeader";
 
 /** Mount once per place that can show the pop-up; the latest mounted draws it (and the cue). */
 export function ActionBoardTicketPopupHost() {
@@ -30,14 +29,6 @@ export function ActionBoardTicketPopupHost() {
   return popup && popup.host === id && typeof document !== "undefined"
     ? createPortal(<TicketPopup popup={popup} />, document.body)
     : null;
-}
-
-/** Declares the ticket's header to the pop-up's frame (inside the frame's context). */
-function TicketPopupHeader({ taskId, panel }: { taskId: string; panel: React.RefObject<HTMLElement | null> }) {
-  const [items] = usePersistentActionItems();
-  const task = items.find((item) => item.id === taskId) ?? null;
-  useTicketFrameHeader({ task, panel });
-  return null;
 }
 
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
@@ -74,8 +65,9 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
           className="lens-ticket-popup-frame"
           data-frame-owns-identity="true"
         >
-          <TicketPopupHeader taskId={popup.taskId} panel={dialog} />
-          <ActionBoardTicketDetail taskId={popup.taskId} showBack={false} onClose={close} />
+          <TicketFrameControls.Provider value={{ taskId: popup.taskId }}>
+            <ActionBoardTicketDetail taskId={popup.taskId} showBack={false} onClose={close} />
+          </TicketFrameControls.Provider>
         </SurfaceFrame>
       </div>
     </div>

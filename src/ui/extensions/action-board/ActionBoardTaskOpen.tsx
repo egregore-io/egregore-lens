@@ -6,7 +6,7 @@
 // acceptance criteria and subtasks when present. The discussion follows it
 // in `ActionDetail`. A subtask is a ticket like any other: it opens in place
 // as the same card, and its own subtasks open in turn.
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   ArrowUpRight, Bug, ChevronDown, ChevronRight, Clock, CornerLeftUp, Pencil, Plus, Sparkles, Tag, TrendingUp, Wrench,
   type LucideIcon,
@@ -23,6 +23,8 @@ import {
 import { boardIntentCurrent, captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoardShared";
 import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { TicketFrameControls, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
 import { authoredLineBreaks } from "./taskDescriptionText";
 
 /** Subtasks shown before "Show more". */
@@ -102,6 +104,52 @@ export function TaskMetaLine({
     </>
   );
   const ownerTitle = ownerId ? `Owner: ${ownerId}` : "No owner";
+  const ownerChoices = owner && !owner.busy && !busy && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
+    <>
+      {owner.candidates.map((name) => (
+        <DropdownMenuItem key={name} onSelect={() => owner.assign(name)}>
+          <Identicon seed={name} className="lens-task-owner-mark" />
+          {name}
+        </DropdownMenuItem>
+      ))}
+      {ownerId ? <DropdownMenuItem onSelect={() => owner.assign("")}>No owner</DropdownMenuItem> : null}
+    </>
+  ) : undefined;
+  const ownerPicker = owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
+    <DropdownMenu>
+      {/* The owner menu keeps its click; hovering it peeks at the owner (Earl: every chip peeks). */}
+      <PeekFor anchor="inline" {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
+            title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>
+            {ownerFace}
+            <ChevronDown aria-hidden="true" className="lens-project-action-glyph lens-task-quiet" />
+          </button>
+        </DropdownMenuTrigger>
+      </PeekFor>
+      <DropdownMenuContent align="start">
+        <div className="lens-task-menu-head" role="presentation">Assign to</div>
+        {ownerChoices}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : (
+    <PeekFor {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+      <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
+    </PeekFor>
+  );
+  const frame = useContext(TicketFrameControls);
+  const age = formatRelativeTime(item.updatedAt);
+  const ageTitle = `Updated ${age} · created ${formatRelativeTime(item.createdAt)}`;
+  const framed = useSurfaceHeader(frame?.taskId === item.id ? ticketHeaderDeclaration({
+    task: item,
+    popOut: frame.popOut,
+    keepOpen: frame.keepOpen,
+    onEdit,
+    editDisabled: editBusy || editActions ? "Editing unavailable" : undefined,
+    ownerPicker,
+    ownerChoices,
+    age: { label: age, title: ageTitle },
+  }) : null);
   return (
     <div className="lens-task-meta" role="group" aria-label="Task details">
       {showStatus ? (
@@ -114,54 +162,27 @@ export function TaskMetaLine({
           <span className="lens-task-chip-word">{type.label}</span>
         </span>
       ) : null}
-      <span className="lens-task-chip" title={`${PRIORITY_LABEL[item.priority]} priority`}>
+      {!framed && <span className="lens-task-chip" title={`${PRIORITY_LABEL[item.priority]} priority`}>
         <PriorityGlyph priority={item.priority} />
         <span className="lens-task-chip-word">{PRIORITY_LABEL[item.priority]}</span>
-      </span>
-      {owner && (owner.candidates.length > 0 || Boolean(ownerId)) ? (
-        <DropdownMenu>
-          {/* The owner menu keeps its click; hovering it peeks at the owner (Earl: every chip peeks). */}
-          <PeekFor anchor="inline" {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
-            <DropdownMenuTrigger asChild>
-              <button type="button" className="lens-task-chip lens-task-chip-action" disabled={owner.busy || busy}
-                title={ownerTitle} aria-label={`Change owner: ${ownerId || "none"}`}>
-                {ownerFace}
-                <ChevronDown aria-hidden="true" className="lens-project-action-glyph lens-task-quiet" />
-              </button>
-            </DropdownMenuTrigger>
-          </PeekFor>
-          <DropdownMenuContent align="start">
-            <div className="lens-task-menu-head" role="presentation">Assign to</div>
-            {owner.candidates.map((name) => (
-              <DropdownMenuItem key={name} onSelect={() => owner.assign(name)}>
-                <Identicon seed={name} className="lens-task-owner-mark" />
-                {name}
-              </DropdownMenuItem>
-            ))}
-            {ownerId ? <DropdownMenuItem onSelect={() => owner.assign("")}>No owner</DropdownMenuItem> : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : (
-        <PeekFor {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
-          <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
-        </PeekFor>
-      )}
+      </span>}
+      {!framed && ownerPicker}
       <span className="lens-task-meta-tail">
-        <span className="lens-task-chip" title={`Updated ${formatRelativeTime(item.updatedAt)} · created ${formatRelativeTime(item.createdAt)}`}>
+        {!framed && <span className="lens-task-chip" title={ageTitle}>
           <Clock aria-hidden="true" className="lens-project-action-glyph" />
-          {formatRelativeTime(item.updatedAt)}
-        </span>
+          {age}
+        </span>}
         {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
         {onOpenOwn ? (
           <IconButton className="lens-task-icon" title="Open in its own tab" aria-label="Open in its own tab" size="icon-xs" variant="ghost" onClick={onOpenOwn}>
             <ArrowUpRight className="lens-board-rail-heading-glyph" />
           </IconButton>
         ) : null}
-        {editActions ?? (
+        {!framed && (editActions ?? (
           <IconButton className="lens-task-icon lens-board-detail-edit" title="Edit" aria-label="Edit" size="icon-xs" variant="ghost" disabled={editBusy} onClick={onEdit}>
             <Pencil className="lens-board-rail-heading-glyph" />
           </IconButton>
-        )}
+        ))}
       </span>
     </div>
   );

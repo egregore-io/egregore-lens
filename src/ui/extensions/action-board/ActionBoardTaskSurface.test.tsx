@@ -9,6 +9,7 @@ import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { CommentThreads, registerBundledExtension } from "@/ui/extensions/host";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { EMPTY_DRAFT } from "./actionBoardModel";
 import { readSelectedActionId, writeSelectedActionId } from "./actionBoardStore";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
@@ -43,7 +44,7 @@ async function createThread(body: string) {
   return thread;
 }
 
-function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef) {
+function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, framed = false) {
   const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
   const close = vi.fn();
   const updateParams = vi.fn();
@@ -55,7 +56,13 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef) {
     contract: { params, title: task.ref, actions: { close, updateParams } },
   } as unknown as ExtensionSurfaceRenderProps;
   const Render = surface.Render;
-  render(<Render {...props} />);
+  const body = <Render {...props} />;
+  render(framed ? (
+    <SurfaceFrame frameKey="ticket-test" placement="rail" title={task.ref}
+      policy={() => ({ placement: "rail", title: task.ref, handlers: {} })}>
+      {body}
+    </SurfaceFrame>
+  ) : body);
   return { close, updateParams };
 }
 
@@ -140,4 +147,24 @@ it("a tab that shows another ticket than its title names is re-titled to that ti
     expect(updateParams.mock.calls.every((call) => !String(call[1]?.title ?? "").startsWith("T-31"))).toBe(true);
     view.unmount();
   }
+});
+
+it("keeps the owner picker, priority, age and Edit in the frame and status and type on the ticket", async () => {
+  backend.table.set(task.id, { ...task, priority: "urgent", assignee: { type: "user", id: "neon" }, labels: ["type:bug"] });
+  taskTab(undefined, undefined, true);
+  await screen.findByRole("heading", { name: task.title });
+  const row = within(document.querySelector<HTMLElement>("[data-surface-frame-row]")!);
+  const body = within(screen.getByRole("group", { name: "Task details" }));
+  expect(body.queryByText("neon")).toBeNull();
+  expect(body.queryByText("Urgent")).toBeNull();
+  expect(body.queryByTitle(/Updated/)).toBeNull();
+  expect(body.getByText("Bug")).toBeTruthy();
+  expect(body.getByRole("button", { name: /Change status/ })).toBeTruthy();
+  expect(row.getByText("urgent")).toBeTruthy();
+  expect(row.getByTitle(/Updated/)).toBeTruthy();
+  fireEvent.keyDown(row.getByRole("button", { name: "Change owner: neon" }), { key: "ArrowDown" });
+  expect(await screen.findByRole("menuitem", { name: "No owner" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.click(row.getByRole("button", { name: "Edit ticket" }));
+  expect(screen.getByRole("button", { name: "More fields" })).toBeTruthy();
 });

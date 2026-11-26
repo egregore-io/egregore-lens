@@ -110,7 +110,8 @@ import { ActionBoardList, listGrouping, type ListGrouping } from "./ActionBoardL
 export { listGrouping };
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
 import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
-import { useTicketFrameHeader } from "./actionBoardTicketHeader";
+import { TicketFrameControls } from "./actionBoardTicketHeader";
+import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
 
 // Read at call time, so importing this module touches no store export.
@@ -1001,20 +1002,22 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
     kept: kept && isTicketTabKept(surfaceId),
     onToggle: () => { keepTicketTabOpen(surfaceId); setKept(true); },
   } : undefined), [kept, surfaceId]);
-  const framed = useTicketFrameHeader({ task: task ?? null, panel, popOut, keepOpen });
+  const framed = useSurfaceFramePlacement() !== null;
 
   if (!task) {
     return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
   }
   return (
     <div ref={panel} className="lens-board-task-tab u-stack u-min-h-0" data-frame-owns-identity={framed ? "true" : undefined}>
-      <ActionBoardItemDetail
-        selected={task}
-        selectedId={task.id}
-        selection={selection}
-        initialThreadRef={threadRef}
-        onClose={close}
-      />
+      <TicketFrameControls.Provider value={framed ? { taskId: task.id, popOut, keepOpen } : null}>
+        <ActionBoardItemDetail
+          selected={task}
+          selectedId={task.id}
+          selection={selection}
+          initialThreadRef={threadRef}
+          onClose={close}
+        />
+      </TicketFrameControls.Provider>
     </div>
   );
 }

@@ -765,5 +765,137 @@ def test_complete_sign_in_returns_sanitized_step_diagnostics_with_zero_secret_le
     assert expected_step in caplog.text
 
 
+def test_agy_string_cloudaicompanion_project_and_lazy_backfill_on_fresh_credential(monkeypatch):
+    # 1. Existing saved agy credential with missing project_id lazily backfills via loadCodeAssist.
+    stamp = vault.replace_oauth("agy", 1, "saved-agy-access", "saved-agy-refresh", int(time.time()) + 3600, None)
+    calls = []
+
+    def fake_request(url, fields, *, json_body=False, token=None):
+        calls.append((url, dict(fields), json_body, token))
+        if url.endswith(":loadCodeAssist"):
+            return {"cloudaicompanionProject": "string-proj-7"}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_request)
+    refreshed = oauth.fresh_credential("agy", 1)
+    assert refreshed is not None
+    assert refreshed.generation == stamp
+    assert refreshed.project_id == "string-proj-7"
+    assert vault.load_credential("agy", 1).project_id == "string-proj-7"
+    assert len(calls) == 1 and calls[0][0].endswith(":loadCodeAssist")
+
+    # 2. Second call does NOT re-query loadCodeAssist once project_id is persisted.
+    again = oauth.fresh_credential("agy", 1)
+    assert again.project_id == "string-proj-7"
+    assert len(calls) == 1
+
+
+def test_project_failure_must_not_lose_rotated_refresh(monkeypatch):
+    generation = vault.replace_oauth("agy", 1, "fake-old-a", "fake-old-r", 1, None)
+
+    def fake(url, *args, **kwargs):
+        if url == oauth._TOKEN["agy"]:
+            return dict(access_token="fake-new-a", refresh_token="fake-new-r", expires_in=3600)
+        assert url == oauth._PROJECT
+        raise oauth.LoginError("Synthetic discovery failure.")
+
+    monkeypatch.setattr(oauth, "_request", fake)
+    with pytest.raises(oauth.LoginError):
+        oauth.fresh_credential("agy", 1)
+    saved = vault.load_credential("agy", 1)
+    assert saved is not None
+    assert saved.generation == generation
+    assert saved.access_token == "fake-new-a"
+    assert saved.refresh_token == "fake-new-r"
+
+
+@pytest.mark.parametrize("intervening", ["logout", "relink"])
+def test_project_backfill_does_not_hold_vault_writer_and_refuses_stale_write(monkeypatch, intervening):
+    old_gen = vault.replace_oauth("agy", 1, "old-access", "old-refresh", int(time.time()) + 3600, None)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def fake(url, *args, **kwargs):
+        assert url == oauth._PROJECT
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"cloudaicompanionProject": "stale-proj"}
+
+    monkeypatch.setattr(oauth, "_request", fake)
+    errors = []
+
+    def run_backfill():
+        try:
+            oauth.fresh_credential("agy", 1)
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_backfill, daemon=True)
+    worker.start()
+    assert entered.wait(timeout=5)
+
+    # Vault writer MUST NOT be held during project discovery: logout/relink completes immediately!
+    new_gen = None
+    if intervening == "logout":
+        vault.disconnect("agy", 1)
+    else:
+        new_gen = vault.replace_oauth("agy", 1, "new-access", "new-refresh", int(time.time()) + 3600, "new-proj")
+    release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert errors and isinstance(errors[0], oauth.LoginError)
+
+    current = vault.load_credential("agy", 1)
+    if intervening == "logout":
+        assert current is None
+    else:
+        assert current is not None and current.generation == new_gen and current.project_id == "new-proj"
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["disconnect", "replace"])
+@pytest.mark.parametrize("boundary", ["lookup", "poll"])
+def test_project_backfill_fences_each_outbound_onboard_request_against_retirement(monkeypatch, replace, boundary):
+    vault.replace_oauth("agy", 1, "old-access", "old-refresh", int(time.time()) + 3600, None)
+    calls = []
+    retired_at = None
+
+    def retire():
+        if replace:
+            vault.replace_oauth("agy", 1, "new-access", "new-refresh", int(time.time()) + 3600, "new-proj")
+        else:
+            vault.disconnect("agy", 1)
+
+    def fake(url, *args, **kwargs):
+        nonlocal retired_at
+        calls.append(url)
+        if url == oauth._PROJECT:
+            if boundary == "lookup":
+                retire()
+                retired_at = len(calls)
+            return {"allowedTiers": [{"id": "free-tier", "isDefault": True}]}
+        if url == oauth._ONBOARD:
+            if boundary == "poll" and retired_at is None:
+                retire()
+                retired_at = len(calls)
+            return {"done": False}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake)
+    with pytest.raises(oauth.LoginError):
+        oauth.fresh_credential("agy", 1)
+
+    assert retired_at is not None
+    # Zero additional outbound requests after the account was disconnected or replaced.
+    assert len(calls) == retired_at
+    saved = vault.load_credential("agy", 1)
+    if replace:
+        assert saved is not None and saved.project_id == "new-proj"
+    else:
+        assert saved is None
+
+
+
+
+
 
 

@@ -563,41 +563,101 @@ async def _refresh_codex_account(folder):
         await proc.wait()
 
 
+def discover_project(access, *, ensure_active=None):
+    """Discover an Antigravity project_id for an already-authorized access token."""
+    if ensure_active is not None:
+        ensure_active()
+    reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
+    project = _extract_project(reply)
+    if project is not None:
+        return project
+    body = {
+        "tier_id": _default_tier(reply),
+        "metadata": {"ide_type": "ANTIGRAVITY", "ide_version": _AGY_VERSION, "ide_name": "antigravity"},
+    }
+    for attempt in range(1, _ONBOARD_MAX_ATTEMPTS + 1):
+        if ensure_active is not None:
+            ensure_active()
+        onboard = _request(_ONBOARD, body, json_body=True, token=access)
+        if onboard.get("done") is True:
+            if onboard.get("error"):
+                raise LoginError("Google could not complete Antigravity onboarding.",
+                                 step="project_onboard", detail="onboard_error")
+            project = _extract_project(onboard.get("response"))
+            if project is not None:
+                return project
+            break
+        if attempt < _ONBOARD_MAX_ATTEMPTS and _ONBOARD_POLL_DELAY > 0:
+            if ensure_active is not None:
+                ensure_active()
+            time.sleep(_ONBOARD_POLL_DELAY)
+    raise LoginError("Google did not return an authorized Antigravity project.",
+                     step="project_onboard", detail="missing_project")
+
+
 def fresh_credential(provider, slot):
     vault.check_slot(provider, slot)
-    # A write lock spans the vendor refresh so two bridge processes cannot
-    # rotate the same single-use refresh token, or publish it over a new login.
+    # Phase 1: A write lock spans ONLY token rotation so two bridge processes
+    # cannot rotate the same single-use refresh token, or publish over a new
+    # login. Commit rotated tokens before any optional project backfill so a
+    # later discovery failure can never roll back a committed refresh rotation.
     with vault.transaction() as db:
         old = vault._load(db, provider, slot)
-        if old is None or provider in vault.KEYS or old.expires_at is None or old.expires_at > time.time() + 60:
+        if old is None or provider in vault.KEYS:
             return old
-        native = None
-        if provider == "codex":
-            if not old.native:
-                raise LoginError("Sign in to Codex again.")
-            try:
-                with _private_folder() as temp:
-                    folder = Path(temp)
-                    with (folder / "auth.json").open("w", opener=lambda path, flags: os.open(path, flags, 0o600)) as fp:
-                        fp.write(old.native)
-                    asyncio.run(_refresh_codex_account(folder))
-                    access, refresh, expires, document = _codex_document(folder)
-                    if document["tokens"]["account_id"] != old.account_id:
-                        raise LoginError("Codex account changed. Sign in again.")
-                    native = json.dumps(document)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-                raise LoginError("Codex could not refresh this account.") from None
-        else:
-            client, secret = _registration(provider)
-            if provider == "claude":
-                fields = {"client_id": client, "grant_type": "refresh_token", "refresh_token": old.refresh_token,
-                          "scope": _REFRESH_SCOPE["claude"]}
+        needs_refresh = old.expires_at is not None and old.expires_at <= time.time() + 60
+        if needs_refresh:
+            native = None
+            if provider == "codex":
+                if not old.native:
+                    raise LoginError("Sign in to Codex again.")
+                try:
+                    with _private_folder() as temp:
+                        folder = Path(temp)
+                        with (folder / "auth.json").open("w", opener=lambda path, flags: os.open(path, flags, 0o600)) as fp:
+                            fp.write(old.native)
+                        asyncio.run(_refresh_codex_account(folder))
+                        access, refresh, expires, document = _codex_document(folder)
+                        if document["tokens"]["account_id"] != old.account_id:
+                            raise LoginError("Codex account changed. Sign in again.")
+                        native = json.dumps(document)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    raise LoginError("Codex could not refresh this account.") from None
             else:
-                fields = {"grant_type": "refresh_token", "client_id": client, "refresh_token": old.refresh_token}
-            if secret:
-                fields["client_secret"] = secret
-            access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"),
-                                                old.refresh_token)
-        db.execute("""UPDATE credentials SET access_token=?,refresh_token=?,expires_at=?,native=?
-            WHERE provider=? AND slot=?""", (access,refresh,expires,native,provider,slot))
-        return vault._load(db, provider, slot)
+                client, secret = _registration(provider)
+                if provider == "claude":
+                    fields = {"client_id": client, "grant_type": "refresh_token", "refresh_token": old.refresh_token,
+                              "scope": _REFRESH_SCOPE["claude"]}
+                else:
+                    fields = {"grant_type": "refresh_token", "client_id": client, "refresh_token": old.refresh_token}
+                if secret:
+                    fields["client_secret"] = secret
+                access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"),
+                                                    old.refresh_token)
+            db.execute("""UPDATE credentials SET access_token=?,refresh_token=?,expires_at=?,native=?
+                WHERE provider=? AND slot=? AND generation=?""",
+                       (access, refresh, expires, native, provider, slot, old.generation))
+            current = vault._load(db, provider, slot)
+        else:
+            current = old
+
+    # Phase 2: Optional Antigravity project_id backfill runs OUTSIDE the vault
+    # writer lock so discovery/onboarding retries never block other slots,
+    # fences every outbound discovery/onboarding request to the original
+    # generation, and writes back ONLY if that exact generation is still installed.
+    if provider == "agy" and current is not None and not current.project_id:
+        def ensure_active():
+            if vault.generation(provider, slot) != current.generation:
+                raise LoginError("Account changed during project discovery.")
+
+        project_id = discover_project(current.access_token, ensure_active=ensure_active)
+        with vault.transaction() as db:
+            updated = db.execute(
+                """UPDATE credentials SET project_id=?
+                   WHERE provider=? AND slot=? AND generation=? AND access_token IS NOT NULL""",
+                (project_id, provider, slot, current.generation),
+            )
+            if updated.rowcount != 1:
+                raise LoginError("Account changed during project discovery.")
+            return vault._load(db, provider, slot)
+    return current

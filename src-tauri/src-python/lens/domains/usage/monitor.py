@@ -223,6 +223,8 @@ class UsageMonitor:
             delay = min(exc.retry_after or 0, 2**45)
         except Exception:
             pass
+        if reading is not None and reading.retry_after:
+            delay = max(delay, min(reading.retry_after, 2**45))
         finished = time.time() if fixed_time is None else fixed_time
         with self.transaction(outbound=outbound) as db:
             if outbound:

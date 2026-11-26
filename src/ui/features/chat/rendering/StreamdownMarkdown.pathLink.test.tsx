@@ -48,6 +48,11 @@ describe("StreamdownMarkdown local file links", () => {
     expect(links[1].className).toContain("lens-markdown-link-local");
   });
 
+  it("preserves authored dot segments for the host file-preview check", () => {
+    expect(parseLocalFileLink({ href: "file://localhost/home/u/repo/symlink/%2e%2e/example.ts#L4" })?.path)
+      .toBe("/home/u/repo/symlink/../example.ts");
+  });
+
   it("parses full path and file URL targets with line metadata", () => {
     expect(
       parseLocalFileLink({

@@ -77,15 +77,15 @@ describe("file-version canonical wires", () => {
       }),
     );
   });
-  it("binds peek reads and thumbnails to the inspected canonical target", async () => {
-    await readWorkspaceFile("/repo/ref.txt", null, 8192, null, "/repo/notes.txt");
-    await readWorkspaceImageThumbnail("/repo/ref.png", "/repo/image.png");
+  it("binds automatic reads and thumbnails to their captured project and canonical target", async () => {
+    await readWorkspaceFile("/repo/ref.txt", null, 8192, null, "/repo/notes.txt", "p1");
+    await readWorkspaceImageThumbnail("/repo/ref.png", "/repo/image.png", "p1");
     expect(invokeBackendWithDevFallback).toHaveBeenCalledWith(expect.objectContaining({
       command: "workspace.read_workspace_file",
-      args: { path: "/repo/ref.txt", cwd: null, max_bytes: 8192, expected_path: "/repo/notes.txt" },
+      args: { path: "/repo/ref.txt", cwd: null, max_bytes: 8192, expected_path: "/repo/notes.txt", preview_project_id: "p1" },
     }));
     expect(invokeBackend).toHaveBeenCalledWith("workspace.read_image_thumbnail", {
-      path: "/repo/ref.png", expected_path: "/repo/image.png",
+      path: "/repo/ref.png", expected_path: "/repo/image.png", preview_project_id: "p1",
     });
   });
 });

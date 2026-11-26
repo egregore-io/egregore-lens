@@ -17,6 +17,7 @@ class ReadWorkspaceFileArgs(BaseModel):
     visit_id: str | None = None
     # A hover read must still reach the canonical target from its metadata probe.
     expected_path: str | None = None
+    preview_project_id: str | None = None
 
 
 class WorkspaceFileReadResult(BaseModel):
@@ -27,11 +28,13 @@ class WorkspaceFileReadResult(BaseModel):
     size_bytes: int
     truncated: bool = False
     binary: bool = False
+    automatic_preview: bool = False
 
 
 class WorkspaceImageThumbnailArgs(BaseModel):
     path: str
     expected_path: str | None = None
+    preview_project_id: str | None = None
     max_bytes: int = 25_000_000
 
 

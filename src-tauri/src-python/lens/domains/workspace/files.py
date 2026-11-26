@@ -69,6 +69,32 @@ def _open_regular_file(resolved: Path, metadata: os.stat_result, expected_path: 
         yield stream
 
 
+def _automatic_preview_allowed(path: str, canonical: Path, project_id: str) -> bool:
+    from lens.domains.workspace.file_edit import workspace_folder_links
+    from lens.domains.workspace.project_documents import PolicyUnavailable
+
+    if not project_id or not os.path.isabs(path):
+        return False
+    if any(part.startswith(".") for spelling in (path, str(canonical)) for part in spelling.split(os.sep)):
+        return False
+    try:
+        links = workspace_folder_links(project_id)
+    except PolicyUnavailable:
+        return False
+    selected = Path(path)
+    for linked, _trust in links:
+        folder = Path(linked)
+        try:
+            root = folder.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not folder.is_absolute() or not root.is_dir():
+            continue
+        if (selected.is_relative_to(folder) or selected.is_relative_to(root)) and canonical.is_relative_to(root):
+            return True
+    return False
+
+
 def read_workspace_file(
     path: str,
     *,
@@ -76,13 +102,15 @@ def read_workspace_file(
     default_cwd: str | None = None,
     max_bytes: int | None = None,
     expected_path: str | None = None,
+    preview_project_id: str | None = None,
 ) -> WorkspaceFileReadResult:
     resolved, metadata = _workspace_file_metadata(path, cwd or default_cwd, expected_path)
     size_bytes = metadata.st_size
-    if max_bytes == 0:
+    automatic = preview_project_id is not None and _automatic_preview_allowed(path, resolved, preview_project_id)
+    if max_bytes == 0 or (preview_project_id is not None and not automatic):
         return WorkspaceFileReadResult(
             path=str(resolved), contents="", lines=0, tokens=0,
-            size_bytes=size_bytes, truncated=size_bytes > 0,
+            size_bytes=size_bytes, truncated=size_bytes > 0, automatic_preview=automatic,
         )
     limit = max_bytes or _WORKSPACE_FILE_PREVIEW_MAX_BYTES
     limit = max(1, min(int(limit), 10 * 1024 * 1024))
@@ -105,11 +133,12 @@ def read_workspace_file(
         size_bytes=size_bytes,
         truncated=truncated,
         binary=binary,
+        automatic_preview=automatic,
     )
 
 
 def workspace_image_thumbnail(
-    path: str, *, expected_path: str | None = None, max_bytes: int = 25_000_000
+    path: str, *, expected_path: str | None = None, max_bytes: int = 25_000_000, preview_project_id: str | None = None
 ) -> str:
     """Decode one bounded frame locally and transmit only the resized pixels."""
     from PIL import Image
@@ -118,6 +147,8 @@ def workspace_image_thumbnail(
         raise ValueError("Unsupported image format")
     limit = min(max_bytes, 25_000_000)
     resolved, metadata = _workspace_file_metadata(path, None, expected_path)
+    if preview_project_id is not None and not _automatic_preview_allowed(path, resolved, preview_project_id):
+        raise PermissionError("Automatic preview is unavailable for this file")
     if metadata.st_size > limit:
         raise ValueError("Image is too large to preview")
     with _open_regular_file(resolved, metadata, expected_path) as stream:

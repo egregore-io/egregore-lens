@@ -8,6 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -19,11 +20,10 @@ import {
   type ReferencePeekData,
   type ReferencePeekMessage,
 } from "../references";
-import { useReferenceData } from "./referenceData";
+import { useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
   aliasKey,
   aliasLoader,
-  filePeekKey,
   filePeekLoader,
   scopedPeekKey,
   scopedPeekLoader,
@@ -45,7 +45,7 @@ export default function PeekCard(props: CardProps) {
   const { target } = props;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
-  if (target.kind === "file") return <FilePeekCard {...props} path={target.path} line={target.line} />;
+  if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
   if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} />;
   return <ScopedPeek {...props} />;
 }
@@ -281,8 +281,19 @@ function sizeText(bytes: number | null | undefined): string | null {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line?: number }) {
-  const state = useReferenceData<FilePeek>(filePeekKey(path, line), filePeekLoader(path, line), { abortOnRelease: true });
+function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: string; line?: number; projectId: string | null }) {
+  // A permission or a user gesture belongs to this visit, even for a small text preview.
+  const [reply, setReply] = useState<{ expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
+  const { expanded } = props;
+  const target = useRef<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void filePeekLoader(path, line, projectId, expanded, target)(controller.signal).then(result => {
+      if (!controller.signal.aborted) setReply({ expanded, state: result });
+    });
+    return () => controller.abort();
+  }, [path, line, projectId, expanded]);
+  const state = reply?.state;
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
@@ -306,7 +317,9 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
-      {data ? <FileBody data={data} path={path} line={line} /> : <div className="lens-peek-note">Preview unavailable.</div>}
+      {reply?.expanded !== expanded ? <Loading /> : data
+        ? <FileBody data={data} path={path} line={line} />
+        : <div className="lens-peek-note">Preview unavailable.</div>}
       <Foot {...props} />
     </>
   );

@@ -22,7 +22,7 @@ import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../referen
 export type PeekTarget =
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
-  | { kind: "file"; path: string; line?: number }
+  | { kind: "file"; path: string; line?: number; projectId?: string | null }
   | {
       kind: "scoped";
       style: "agent" | "channel" | "link";

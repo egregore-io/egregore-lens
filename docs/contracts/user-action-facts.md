@@ -76,9 +76,13 @@ path, and `workspace.read_workspace_file` follows links and decodes with
 `errors="replace"`, so its preview is neither a write grant nor an edit
 baseline. File chips request `max_bytes=0` to display file metadata across
 project boundaries. A zero-byte request never opens the file or records an
-edit visit. Hover and focus check both the displayed and canonical paths for
-credential locations and names. Protected paths still open in Files. Content
-and thumbnail reads must reach the same canonical target as the probe. The
+edit visit. On hover or focus the host permits a content preview only for a
+regular file inside a C44 folder linked to the reference’s captured project.
+Both the written and resolved paths must lie within the linked folder and
+contain no dot-prefixed segment. A missing project or link policy yields
+metadata only. Expand requests the bounded preview for this visit, including
+outside and hidden files. Open takes the file to Files. Text and thumbnail
+reads must reach the same canonical target as the probe. The
 `workspace.read_image_thumbnail` command bounds raster input and returns only
 the first frame, scaled to fit 256 × 256 pixels. The host admits a
 file for a workspace edit only when both hold:

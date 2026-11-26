@@ -107,6 +107,7 @@ export function inspectorPlugin(): Plugin {
               url.searchParams.get("cwd"),
               url.searchParams.get("max_bytes"),
               url.searchParams.get("expected_path"),
+              url.searchParams.get("preview_project_id"),
             ),
           );
         } catch (error) {
@@ -320,7 +321,35 @@ function readDevSessionUiMap() {
 
 const DEV_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
-function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, rawMax: string | null, expectedPath: string | null) {
+/** C44 folders of the captured project, with both the selected and real target inside. */
+function devAutomaticPreview(projectId: string, selected: string, resolved: string): boolean {
+  if (!projectId || !path.isAbsolute(selected) || [selected, resolved].some(p => p.split(path.sep).some(part => part.startsWith(".")))) return false;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path.join(lensDataHome(), "cache", "ui-cache.sqlite3"), { readOnly: true });
+    const rows = db.prepare(
+      `SELECT path FROM project_resources WHERE project_id = ? AND kind IN ('repo','folder')
+       AND role NOT IN ('internal','session_internal') AND path IS NOT NULL
+       AND COALESCE(json_extract(metadata_json, '$.lens_internal'), 0) != 1`,
+    ).all(projectId);
+    const inside = (file: string, folder: string) => file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
+    return rows.some(({ path: linked }) => {
+      if (typeof linked !== "string" || !path.isAbsolute(linked)) return false;
+      try {
+        const root = fs.realpathSync.native(linked);
+        return fs.statSync(root).isDirectory() && (inside(selected, linked) || inside(selected, root)) && inside(resolved, root);
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, rawMax: string | null, expectedPath: string | null, projectId: string | null) {
   if (!rawPath) {
     throw new Error("missing path");
   }
@@ -332,7 +361,8 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
   if (!stat.isFile()) throw new Error(`${resolved} is not a regular file`);
   const max = rawMax === null ? DEV_FILE_MAX_BYTES : Number(rawMax);
   if (!Number.isSafeInteger(max) || max < 0) throw new Error("Invalid file preview size");
-  const limit = Math.min(max, DEV_FILE_MAX_BYTES);
+  const automatic = projectId !== null && devAutomaticPreview(projectId, rawPath, resolved);
+  const limit = projectId !== null && !automatic ? 0 : Math.min(max, DEV_FILE_MAX_BYTES);
   let slice: Buffer = Buffer.alloc(0);
   if (limit > 0) {
     const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
@@ -356,6 +386,7 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
   const contents = binary ? "" : slice.toString("utf8");
   return {
     path: resolved,
+    automatic_preview: automatic,
     contents,
     lines: contents.length === 0 ? 0 : contents.split(/\r\n|\r|\n/).length,
     tokens: contents.trim() ? contents.trim().split(/\s+/).length : 0,

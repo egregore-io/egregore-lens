@@ -72,7 +72,7 @@ const makeRead = () => vi.fn(async (path: string, _cwd?: string | null, maxBytes
   if (!reply) throw new Error(`No file at ${path}`);
   if (reply instanceof Error) throw reply;
   const text = maxBytes != null ? reply.contents.slice(0, maxBytes) : reply.contents;
-  return { path, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
+  return { path, automatic_preview: true, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
 });
 let lookupRef = makeLookup();
 let readFile = makeRead();
@@ -292,9 +292,9 @@ describe("injection safety", () => {
 });
 
 describe("the peek: lazy, cached, cancelled", () => {
-  it("nothing shows or is read before the delay; after it the peek shows; a second hover reads nothing more", async () => {
+  it("reads nothing before the delay and checks the file again on the next visit", async () => {
     files["/home/u/x/tmux.rs"] = { contents: Array.from({ length: 120 }, (_, i) => `line ${i + 1}`).join("\n"), size_bytes: 1200 };
-    render(<StreamdownMarkdown content="see /home/u/x/tmux.rs:104" />);
+    render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content="see /home/u/x/tmux.rs:104" /></ReferenceScope>);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
     const peekReads = () => readFile.mock.calls.filter((call) => call[2] !== 0).length;
     hover(chip("file"));
@@ -308,7 +308,7 @@ describe("the peek: lazy, cached, cancelled", () => {
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
     hover(chip("file"));
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    expect(peekReads()).toBe(1);
+    await waitFor(() => expect(peekReads()).toBe(2));
   });
 
   it("left before its read answers: the read is aborted and its late answer is not kept", async () => {

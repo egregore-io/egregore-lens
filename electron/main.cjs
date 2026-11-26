@@ -301,9 +301,9 @@ ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) =>
   return readWorkspaceImageDataUrl(filePath, { maxBytes: maxImageDataUrlBytes });
 });
 
-ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath, expectedPath) => {
+ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath, expectedPath, projectId) => {
   const result = await bridge.invoke("workspace.read_image_thumbnail", {
-    path: filePath, expected_path: expectedPath ?? null, max_bytes: maxImageDataUrlBytes,
+    path: filePath, expected_path: expectedPath ?? null, max_bytes: maxImageDataUrlBytes, preview_project_id: projectId ?? null,
   });
   return result.data_url;
 });

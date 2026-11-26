@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // T-312: only a missing file is unavailable. Existing files open and preview across projects.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
@@ -68,7 +68,9 @@ it("a read error keeps the file openable", async () => {
 it.each(outside)("previews %s and opens it in Files", async (path) => {
   render(<StreamdownMarkdown content={path} />);
   const peek = await peekOf(chip(path));
-  expect(peek.textContent).toContain("preview text");
+  expect(peek.textContent).not.toContain("preview text");
+  fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+  await waitFor(() => expect(peek.textContent).toContain("preview text"));
   fireEvent.click(chip(path));
   expect(opened.files).toEqual([path]);
 });

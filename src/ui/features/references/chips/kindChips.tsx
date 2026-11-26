@@ -197,13 +197,15 @@ export function FileChip({
   className?: string;
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
+  const projectId = useReferenceScope()?.projectId ?? null;
   const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path));
   const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
   const open = missing ? () => undefined : () => openFileInApp(path);
   return (
     <ReferencePeek
-      target={{ kind: "file", path, ...(line ? { line } : {}) }}
+      key={JSON.stringify([path, line, projectId])}
+      target={{ kind: "file", path, projectId, ...(line ? { line } : {}) }}
       actions={missing ? {} : { open }}
       label={`${path} preview`}
       anchor="text"
@@ -364,6 +366,7 @@ export function PeekFor({
   children: ReactElement;
 }) {
   const context = useOpenContext();
+  const ambientScope = useReferenceScope();
   if (ticket) {
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
@@ -383,8 +386,9 @@ export function PeekFor({
     );
   }
   if (file) {
+    const projectId = (scope ?? ambientScope)?.projectId ?? null;
     return (
-      <ReferencePeek anchor={anchor} target={{ kind: "file", ...file }} actions={{ open: () => openFileInApp(file.path) }} label={`${file.path} preview`}>
+      <ReferencePeek key={JSON.stringify([file.path, file.line, projectId])} anchor={anchor} target={{ kind: "file", ...file, projectId }} actions={{ open: () => openFileInApp(file.path) }} label={`${file.path} preview`}>
         {children}
       </ReferencePeek>
     );

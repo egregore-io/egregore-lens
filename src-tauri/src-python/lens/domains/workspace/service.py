@@ -87,8 +87,9 @@ class WorkspaceService(CommandService):
             default_cwd=DEFAULT_STARTING_CWD,
             max_bytes=body.max_bytes,
             expected_path=body.expected_path,
+            preview_project_id=body.preview_project_id,
         )
-        if body.visit_id and body.max_bytes != 0 and body.expected_path is None:
+        if body.visit_id and body.max_bytes != 0 and body.expected_path is None and body.preview_project_id is None:
             file_edit.record_visit_read(
                 body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
             )
@@ -101,6 +102,7 @@ class WorkspaceService(CommandService):
         """Return bounded display pixels. wire: workspace.read_image_thumbnail"""
         data = await asyncio.to_thread(
             workspace_image_thumbnail, body.path, expected_path=body.expected_path, max_bytes=body.max_bytes,
+            preview_project_id=body.preview_project_id,
         )
         return WorkspaceImageThumbnailResult(data_url=data)
 

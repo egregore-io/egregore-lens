@@ -159,7 +159,10 @@ function parseFileUrl(source: string): LocalFileLinkTarget | null {
   try {
     const url = new URL(source);
     if (url.protocol !== "file:") return null;
-    const fromPath = parseAbsolutePath(decodeURIComponent(url.pathname), source);
+    // URL.pathname collapses dot steps before the filesystem sees them.
+    const spelled = /^file:\/\/[^/?#]*(\/[^?#]*)/i.exec(source)?.[1];
+    if (!spelled || (url.host && url.host !== "localhost")) return null;
+    const fromPath = parseAbsolutePath(decodeURIComponent(spelled), source);
     if (!fromPath) return null;
     const location = FILE_HASH_LOCATION_RE.exec(url.hash);
     if (!location) return fromPath;

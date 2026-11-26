@@ -51,8 +51,8 @@ contextBridge.exposeInMainWorld("lensElectron", {
   readWorkspaceImageDataUrl(filePath) {
     return ipcRenderer.invoke("lens:read-workspace-image-data-url", filePath);
   },
-  readToolImageThumbnail(filePath, expectedPath) {
-    return ipcRenderer.invoke("lens:read-tool-image-thumbnail", filePath, expectedPath);
+  readToolImageThumbnail(filePath, expectedPath, projectId) {
+    return ipcRenderer.invoke("lens:read-tool-image-thumbnail", filePath, expectedPath, projectId);
   },
   registerArtifactRoot(scope, rootPath, options) {
     return ipcRenderer.invoke("lens:artifact-server-register-root", scope, rootPath, options);

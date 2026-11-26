@@ -53,29 +53,25 @@ def test_profile_lifecycle_and_settings(tmp_path):
     assert store.add_profile("claude") > slot  # old capture commands must stay retired
 
 
-def test_reset_requires_available_credit_and_reuses_uncertain_operation(tmp_path):
-    import uuid
-    store = UsageMonitor(tmp_path / "usage.db")
-    row = {**observation(), "reset_credits": {"available_count": 2, "expires_at": []}}
-    store.poll("codex", 1, lambda *_: row, 1000)
-    ids = []
-    first, retry = str(uuid.uuid4()), str(uuid.uuid4())
-    def spend(key, *, confirmed):
-        assert confirmed
-        ids.append(key)
-        if len(ids) == 1:
-            raise RuntimeError("response lost")
-        return "alreadyRedeemed"
-    with pytest.raises(ValueError):
-        store.reset(first, False, spend, 1000)
-    with pytest.raises(RuntimeError):
-        store.reset(first, True, spend, 1000)
-    assert store.reset(retry, True, spend, 1100) == "alreadyRedeemed"
-    assert ids == [first, first]
-    assert store.reset(first, True, spend, 1101) == "alreadyRedeemed"
-    with pytest.raises(ValueError):
-        store.reset(str(uuid.uuid4()), True, spend, 1102)
-    assert not store.poll("codex", 1, lambda *_: pytest.fail("immediate re-poll"), 1103)
+def test_legacy_pending_spend_stays_inert_and_old_reset_wire_is_unavailable(tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    from uuid import uuid4
+    from lens.domains.usage import codex, service
+    from lens.runtime.command import dispatch
+
+    request_id = str(uuid4())
+    path = tmp_path / "usage.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE redemption (id TEXT PRIMARY KEY, outcome TEXT, busy_until INTEGER)")
+        db.execute("INSERT INTO redemption VALUES (?,NULL,0)", (request_id,))
+    store = UsageMonitor(path)
+    monkeypatch.setattr(service, "_monitor", lambda: store)
+    monkeypatch.setattr(codex, "_rpc", lambda *args: pytest.fail("A legacy operation invoked the native CLI"))
+    service.UsageService()
+    assert len(asyncio.run(dispatch("usage.dashboard", {}, None)).accounts) == 5
+    with pytest.raises(KeyError, match="unknown command"):
+        asyncio.run(dispatch("usage.redeem_reset", {"request_id": request_id, "confirmed": True}, None))
 
 
 def test_weekly_alerts_strict_boundaries_and_durable_retry(tmp_path):
@@ -156,3 +152,84 @@ def test_real_refresh_command_notifies_only_once_across_instances(tmp_path, monk
         snapshot = asyncio.run(dispatch("usage.refresh_dashboard", {}, None))
         assert snapshot.accounts[0].windows[0].percent_left == 13
     assert len(delivered) == 1 and delivered[0]["message"] == "Claude: 13% weekly left, 1 hour to reset"
+
+
+@pytest.mark.parametrize("provider", ["codex", "opencode-go", "glm"])
+def test_same_login_across_lens_homes_shares_admission_and_quota(tmp_path, provider):
+    first = UsageMonitor(tmp_path / "lens-a" / "subscriptions.sqlite3")
+    path_b = tmp_path / "lens-b" / "subscriptions.sqlite3"
+    calls = []
+
+    def read(provider, slot):
+        calls.append(provider)
+        return observation()
+
+    assert first.poll(provider, 1, read, 1000)
+    assert not UsageMonitor(path_b).poll(provider, 1, read, 1000)
+    second = UsageMonitor(path_b)
+    row = next(account for account in second.snapshot().accounts if account.provider == provider)
+    assert row.windows[0].percent_left == 38 and row.next_check_at == 1300
+    assert not second.poll(provider, 1, read, 1299)
+    assert second.poll(provider, 1, read, 1300)
+    assert not first.poll(provider, 1, read, 1300)
+    assert len(calls) == 2
+
+
+def test_backoff_starts_at_receipt_and_survives_monitor_toggle_and_restart(tmp_path, monkeypatch):
+    from lens.domains.usage import monitor
+
+    wall_time = [1000]
+    monkeypatch.setattr(monitor.time, "time", lambda: wall_time[0])
+    path = tmp_path / "lens-a" / "subscriptions.sqlite3"
+    store = UsageMonitor(path)
+
+    def limited(provider, slot):
+        store.set_enabled(provider, slot, False)
+        store.set_enabled(provider, slot, True)
+        wall_time[0] += 37
+        raise UsageUnavailable(3600)
+
+    assert not store.poll("glm", 1, limited)
+    row = next(account for account in UsageMonitor(path).snapshot().accounts if account.provider == "glm")
+    assert row.next_check_at == 4637
+    peer = UsageMonitor(tmp_path / "lens-b" / "subscriptions.sqlite3")
+    for when in (1300, 4600, 4636):
+        assert not peer.poll("glm", 1, lambda *_: pytest.fail("Vendor backoff bypassed"), when)
+    assert peer.poll("glm", 1, lambda *_: observation(4637), 4637)
+
+
+def _poll_from_separate_process(args):
+    path, now = args
+    return UsageMonitor(path).poll("glm", 1, lambda *_: observation(now), now)
+
+
+def test_processes_with_separate_lens_homes_share_vendor_reservation(tmp_path):
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+
+    homes = [tmp_path / str(i) / "usage.db" for i in range(8)]
+    with ProcessPoolExecutor(4, mp_context=get_context("spawn")) as pool:
+        assert sum(pool.map(_poll_from_separate_process, [(path, 1000) for path in homes])) == 1
+    with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as restarted:
+        assert not restarted.submit(_poll_from_separate_process, (homes[0], 1299)).result()
+        assert restarted.submit(_poll_from_separate_process, (homes[0], 1300)).result()
+
+
+def test_different_native_home_cannot_inherit_another_logins_observation(tmp_path, monkeypatch):
+    first = UsageMonitor(tmp_path / "lens-a" / "subscriptions.sqlite3")
+    assert first.poll("codex", 1, lambda *_: observation(), 1000)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "different-cli-home"))
+    second = UsageMonitor(tmp_path / "lens-b" / "subscriptions.sqlite3")
+    assert not second.poll("codex", 1, lambda *_: pytest.fail("duplicate read"), 1000)
+    row = next(account for account in second.snapshot().accounts if account.provider == "codex")
+    assert row.next_check_at == 1300 and not row.windows and row.auth_state == "not_seen"
+
+
+def test_subsecond_checks_do_not_shorten_five_minute_interval(tmp_path, monkeypatch):
+    from lens.domains.usage import monitor
+
+    wall_time = [1000.9]
+    monkeypatch.setattr(monitor.time, "time", lambda: wall_time[0])
+    assert UsageMonitor(tmp_path / "a.db").poll("glm", 1, lambda *_: observation())
+    wall_time[0] = 1300.1
+    assert not UsageMonitor(tmp_path / "b.db").poll("glm", 1, lambda *_: pytest.fail("early read"))

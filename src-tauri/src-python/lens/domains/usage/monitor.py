@@ -1,9 +1,11 @@
-"""Durable quota observations, reader admission and confirmed credit redemption."""
+"""Durable subscription quota observations and reader admission."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import sqlite3
 import time
 import uuid
@@ -12,12 +14,23 @@ from pathlib import Path
 
 from lens.schemas.usage import QuotaReading, UsageAccount, UsageDashboard, UsageThresholds
 
-from .codex import consume_codex_reset, read_codex
+from .codex import read_codex
 from .readers import UsageUnavailable, capture_command, read_subscription
 
 PROVIDERS = ("claude", "codex", "agy", "opencode-go", "glm")
 MIN_INTERVAL = 300
 WEEK = 7 * 86400
+
+
+def _native_scope(provider):
+    """Identify a native source for sharing observations without reading its login."""
+    if provider == "codex":
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    elif provider in ("glm", "opencode-go"):
+        root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode"
+    else:
+        return None  # Claude and agy only read passive captures in this Lens home.
+    return hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
 
 
 def read_profile(provider, slot):
@@ -45,23 +58,28 @@ class UsageMonitor:
             db.execute("INSERT OR IGNORE INTO settings VALUES (1,40,15)")
             db.executemany("INSERT OR IGNORE INTO profiles(provider,slot) VALUES (?,1)",
                            [(p,) for p in PROVIDERS])
-            db.execute("""CREATE TABLE IF NOT EXISTS redemption (
-                id TEXT PRIMARY KEY, outcome TEXT, busy_until INTEGER)""")
 
             db.execute("""CREATE TABLE IF NOT EXISTS marks (
                 provider TEXT, slot INTEGER, reset_at INTEGER, level INTEGER,
                 event_id TEXT, message TEXT, retry_at INTEGER,
                 PRIMARY KEY(provider,slot))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS redemption_alias (
-                alias TEXT PRIMARY KEY, canonical TEXT NOT NULL)""")
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, outbound=False):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
+            if outbound:
+                # Independent Lens homes must take the same gate even for copied logins.
+                root = Path.home() / ".local/state/egregore-lens/subscription-quota"
+                root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                db.execute("ATTACH DATABASE ? AS shared", (str(root / "admission.sqlite3"),))
             with db:
                 db.execute("BEGIN IMMEDIATE")
+                if outbound:
+                    db.execute("""CREATE TABLE IF NOT EXISTS shared.admission (
+                        provider TEXT PRIMARY KEY, next_at INTEGER NOT NULL, attempt INTEGER NOT NULL,
+                        scope TEXT, reading TEXT, stale INTEGER NOT NULL DEFAULT 0)""")
                 yield db
         finally:
             db.close()
@@ -72,40 +90,78 @@ class UsageMonitor:
                 "SELECT provider,slot FROM profiles WHERE enabled AND NOT retired AND next_at<=?", (now,))]
 
     def poll(self, provider, slot, reader=read_profile, now=None):
-        now = int(time.time()) if now is None else now
-        with self.transaction() as db:
-            reserved = db.execute("""UPDATE profiles SET next_at=?,revision=revision+1
-                WHERE provider=? AND slot=? AND enabled AND NOT retired AND next_at<=?
-                RETURNING revision""", (now + MIN_INTERVAL, provider, slot, now)).fetchone()
-        if reserved is None:
-            return False
-        identity = (provider, slot, reserved[0])
+        live_clock = now is None
+        scope = _native_scope(provider)
+        outbound = scope is not None
+        profile = (provider, slot)
+        with self.transaction(outbound=outbound) as db:
+            now = time.time() if live_clock else now
+            current = db.execute("""SELECT * FROM profiles WHERE provider=? AND slot=?
+                AND enabled AND NOT retired AND next_at<=?""", (*profile, now)).fetchone()
+            if not current:
+                return False
+            next_at = math.ceil(now + MIN_INTERVAL)
+            if outbound:
+                gate = db.execute("SELECT * FROM shared.admission WHERE provider=?", (provider,)).fetchone()
+                if gate and gate["next_at"] > now:
+                    db.execute("UPDATE profiles SET next_at=? WHERE provider=? AND slot=?",
+                               (gate["next_at"], *profile))
+                    if gate["scope"] == scope and gate["reading"]:
+                        self._record(db, current, QuotaReading.model_validate_json(gate["reading"]),
+                                     now, gate["stale"])
+                    elif gate["stale"]:
+                        db.execute("UPDATE profiles SET stale=1 WHERE provider=? AND slot=?", profile)
+                    return False
+                attempt = db.execute("""INSERT INTO shared.admission(provider,next_at,attempt)
+                    VALUES (?,?,1) ON CONFLICT(provider) DO UPDATE SET next_at=excluded.next_at,
+                    attempt=attempt+1 RETURNING attempt""", (provider, next_at)).fetchone()[0]
+            db.execute("UPDATE profiles SET next_at=?,revision=revision+1 WHERE provider=? AND slot=?",
+                       (next_at, *profile))
+            revision = current["revision"] + 1
         try:
             reading = QuotaReading.model_validate(reader(provider, slot))
         except Exception as exc:
             delay = exc.retry_after if isinstance(exc, UsageUnavailable) else None
-            with self.transaction() as db:
-                db.execute("""UPDATE profiles SET stale=1,next_at=? WHERE provider=? AND slot=? AND revision=?""",
-                           (now + max(MIN_INTERVAL, min(delay or 0, 2**45)), *identity))
+            if delay:
+                received = time.time() if live_clock else now
+                next_at = max(next_at, math.ceil(received + min(delay, 2**45)))
+            with self.transaction(outbound=outbound) as db:
+                # Backoff is a vendor fact even if the local profile changed mid-read.
+                if outbound:
+                    db.execute("""UPDATE shared.admission SET next_at=max(next_at,?),
+                        stale=CASE WHEN attempt=? THEN 1 ELSE stale END WHERE provider=?""",
+                               (next_at, attempt, provider))
+                db.execute("""UPDATE profiles SET next_at=max(next_at,?),
+                    stale=CASE WHEN revision=? THEN 1 ELSE stale END WHERE provider=? AND slot=?""",
+                           (next_at, revision, *profile))
             return False
-        with self.transaction() as db:
-            current = db.execute("SELECT history, reading FROM profiles WHERE provider=? AND slot=? AND revision=?",
-                                 identity).fetchone()
+        with self.transaction(outbound=outbound) as db:
+            if outbound:
+                saved = db.execute("""UPDATE shared.admission SET scope=?,reading=?,stale=0
+                    WHERE provider=? AND attempt=?""", (scope, reading.model_dump_json(), provider, attempt))
+                if not saved.rowcount:
+                    return False
+            current = db.execute("SELECT * FROM profiles WHERE provider=? AND slot=? AND revision=?",
+                                 (*profile, revision)).fetchone()
             if not current:
                 return False
-            if reading.auth_state != "ok":
-                reading.observed_at = QuotaReading.model_validate_json(current["reading"]).observed_at
-            hist = [p for p in json.loads(current["history"]) if p["at"] >= now - WEEK]
-            weekly = weekly_window(reading, now)
-            if reading.auth_state == "ok" and weekly and reading.observed_at and reading.observed_at >= now-WEEK:
-                if not hist or reading.observed_at > hist[-1]["at"]:
-                    if hist and hist[-1]["at"] // 3600 == reading.observed_at // 3600:
-                        hist.pop()
-                    hist.append({"at": reading.observed_at, "percent_left": weekly.percent_left})
-            db.execute("""UPDATE profiles SET stale=0,reading=?,history=?
-                          WHERE provider=? AND slot=? AND revision=?""",
-                       (reading.model_dump_json(), json.dumps(hist[-(7 * 24 + 1):]), *identity))
+            self._record(db, current, reading, now, stale=False)
         return True
+
+    @staticmethod
+    def _record(db, current, reading, now, stale):
+        if reading.auth_state != "ok":
+            reading.observed_at = QuotaReading.model_validate_json(current["reading"]).observed_at
+        hist = [p for p in json.loads(current["history"]) if p["at"] >= now - WEEK]
+        weekly = weekly_window(reading, now)
+        if reading.auth_state == "ok" and weekly and reading.observed_at and reading.observed_at >= now-WEEK:
+            if not hist or reading.observed_at > hist[-1]["at"]:
+                if hist and hist[-1]["at"] // 3600 == reading.observed_at // 3600:
+                    hist.pop()
+                hist.append({"at": reading.observed_at, "percent_left": weekly.percent_left})
+        db.execute("""UPDATE profiles SET stale=?,reading=?,history=? WHERE provider=? AND slot=?""",
+                   (stale, reading.model_dump_json(), json.dumps(hist[-(7 * 24 + 1):]),
+                    current["provider"], current["slot"]))
 
     def snapshot(self):
         with self.transaction() as db:
@@ -143,51 +199,6 @@ class UsageMonitor:
         with self.transaction() as db:
             db.execute("""UPDATE profiles SET retired=1,enabled=0,reading='{}',history='[]',revision=revision+1
                        WHERE provider=? AND slot=?""", (provider, slot))
-
-    def reset(self, request_id, confirmed, consume=consume_codex_reset, now=None):
-        if confirmed is not True:
-            raise ValueError("Confirm spending a Codex reset credit.")
-        now = int(time.time()) if now is None else now
-        with self.transaction() as db:
-            alias = db.execute("SELECT canonical FROM redemption_alias WHERE alias=?", (request_id,)).fetchone()
-            if alias:
-                request_id = alias[0]
-            known = db.execute("SELECT outcome FROM redemption WHERE id=?", (request_id,)).fetchone()
-            if known and known["outcome"]:
-                return known["outcome"]
-            pending = db.execute("SELECT * FROM redemption WHERE outcome IS NULL").fetchone()
-            if pending:
-                if pending["busy_until"] > now:
-                    raise ValueError("A reset is in progress.")
-                if request_id != pending["id"]:
-                    db.execute("INSERT OR IGNORE INTO redemption_alias VALUES (?,?)", (request_id, pending["id"]))
-                request_id = pending["id"]  # a timeout must never spend a second credit
-            else:
-                row = db.execute("SELECT * FROM profiles WHERE provider='codex' AND slot=1").fetchone()
-                reading = QuotaReading.model_validate_json(row["reading"])
-                credits = reading.reset_credits
-                if (not row["enabled"] or row["stale"] or reading.auth_state != "ok" or not credits
-                    or (credits.applicable_count if credits.applicable_count is not None else credits.available_count) < 1):
-                    raise ValueError("No confirmed available reset credit.")
-                db.execute("INSERT INTO redemption(id) VALUES (?)", (request_id,))
-            db.execute("UPDATE redemption SET busy_until=? WHERE id=?", (now + 60, request_id))
-        try:
-            outcome = consume(request_id, confirmed=True)
-        except Exception:
-            with self.transaction() as db:
-                db.execute("UPDATE redemption SET busy_until=0 WHERE id=?", (request_id,))
-            raise RuntimeError("Reset unconfirmed. Retry to check the same request.") from None
-        with self.transaction() as db:
-            db.execute("UPDATE redemption SET outcome=?,busy_until=0 WHERE id=?", (outcome, request_id))
-            # An acknowledged spend invalidates the old bars and count. Only the
-            # next admitted native read can confirm the new allowance.
-            current = db.execute("SELECT reading FROM profiles WHERE provider='codex' AND slot=1").fetchone()
-            reading = QuotaReading.model_validate_json(current[0])
-            reading.reset_credits = None
-            reading.windows = []
-            db.execute("""UPDATE profiles SET reading=?,stale=1,revision=revision+1
-                       WHERE provider='codex' AND slot=1""", (reading.model_dump_json(),))
-        return outcome
 
     def claim_alerts(self, now):
         """One durable Nexus event per weekly threshold and reset period."""

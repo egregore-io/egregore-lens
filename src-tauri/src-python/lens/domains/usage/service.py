@@ -13,7 +13,7 @@ from lens.appspace import resolve_lens_data_home
 from lens.runtime.command import CommandService, dispatch, register_command
 from lens.domains.usage.monitor import MIN_INTERVAL, UsageMonitor
 from lens.schemas.usage import (UsageAddProfile, UsageDashboard, UsageEnabled, UsageRemoveProfile,
-                                UsageReset, UsageThresholds)
+                                UsageThresholds)
 from lens.schemas import UsageArgs, UsageBucket, UsageResult
 
 if TYPE_CHECKING:
@@ -171,11 +171,6 @@ class UsageService(CommandService):
     @register_command
     async def remove_capture_profile(self, body: UsageRemoveProfile, app_handle: "AppHandle") -> UsageDashboard:
         return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot)
-
-    @register_command
-    async def redeem_reset(self, body: UsageReset, app_handle: "AppHandle") -> str:
-        store = await asyncio.to_thread(_monitor)
-        return await asyncio.to_thread(store.reset, str(body.request_id), body.confirmed)
 
 
 @lru_cache(maxsize=4)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import Literal
-from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictBool, model_validator
 
@@ -113,8 +112,3 @@ class UsageAddProfile(BaseModel):
 
 class UsageRemoveProfile(UsageAddProfile):
     slot: int = Field(ge=2, le=2**31 - 1)
-
-
-class UsageReset(BaseModel):
-    confirmed: StrictBool
-    request_id: UUID

@@ -260,6 +260,11 @@ def _backoff(value, now):
             return None
 
 
+def _vendor_percent_left(value):
+    used = _number(value)
+    return 100 - used if used is not None and 0 <= used <= 100 else None
+
+
 def _go_windows(payload):
     usage = payload.get("usage")
     if not isinstance(usage, dict):
@@ -268,7 +273,7 @@ def _go_windows(payload):
     for field, key in (("rolling", "five_hour"), ("weekly", "seven_day"), ("monthly", "monthly")):
         item = usage.get(field)
         if isinstance(item, dict):
-            left = _used_left(item.get("percent"))
+            left = _vendor_percent_left(item.get("percent"))
             if left is not None:
                 windows.append(_window(key, _PERIODS[key], left, _reset(item.get("resetsAt")),
                                        weekly=key == "seven_day"))
@@ -291,7 +296,7 @@ def _glm_windows(data):
             key = "monthly_tools"
         else:
             continue
-        left = _used_left(item.get("percentage"))
+        left = _vendor_percent_left(item.get("percentage"))
         reset_ms = _number(item.get("nextResetTime"))
         if left is not None:
             reset = _reset(reset_ms / 1000) if reset_ms is not None else None
@@ -301,7 +306,6 @@ def _glm_windows(data):
 
 def read_subscription(provider, *, slot: int = 1, capture_dir=None, auth_path=None, now=None):
     """Called behind the store's shared poll limiter. No caller-supplied URL or credential."""
-    now = int(time.time()) if now is None else now
     filename = _capture_filename(provider, slot) if provider in _NATIVE else None
     try:
         if filename:
@@ -311,14 +315,14 @@ def read_subscription(provider, *, slot: int = 1, capture_dir=None, auth_path=No
         if auth_path is None:
             data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
             auth_path = data_home / "opencode" / "auth.json"
-        auth = _local_json(auth_path)
-        credential = auth.get(source) if isinstance(auth, dict) else None
-        if not isinstance(credential, dict) or credential.get("type") != "api":
-            return _row()
-        key = credential.get("key")
-        if not isinstance(key, str) or not key:
+        # The standalone native capture command never imports the vendor reader.
+        from .provider_key import read_provider_key
+
+        key = read_provider_key(auth_path, source, _MAX_BYTES)
+        if key is None:
             return _row()
         status, headers, body = _vendor_get(url, f"Bearer {key}" if provider == "opencode-go" else key)
+        now = int(time.time()) if now is None else now
         if status in (401, 403):
             return _row("expired" if status == 401 else "no_access", observed_at=now)
         if status != 200:
@@ -333,6 +337,8 @@ def read_subscription(provider, *, slot: int = 1, capture_dir=None, auth_path=No
                 raise UsageUnavailable()
             data = payload.get("data")
             windows, plan = _glm_windows(data), _plan(data.get("level"))
+        if not windows:
+            raise UsageUnavailable()
         return _row("ok", windows=windows, observed_at=now, plan=plan)
     except FileNotFoundError:
         return _row()

@@ -2,7 +2,6 @@
 
 import json
 import sys
-from uuid import uuid4
 
 import pytest
 
@@ -10,8 +9,7 @@ from lens.domains.usage import codex
 
 
 def test_read_selects_codex_bucket_and_returns_only_usage_fields(monkeypatch):
-    def rpc(method, params):
-        assert (method, params) == ("account/rateLimits/read", {})
+    def rpc():
         return {
             "accountId": "DO-NOT-PERSIST",
             "rateLimits": {"primary": {"usedPercent": 11}},
@@ -50,25 +48,6 @@ def test_unknown_fields_amount_only_and_missing_window(monkeypatch):
     assert row["plan"] is None
     assert row["windows"] == []
     assert row["reset_credits"] == {"available_count": 2, "expires_at": []}
-
-
-@pytest.mark.parametrize("outcome", ["reset", "alreadyRedeemed", "nothingToReset", "noCredit"])
-def test_redeem_only_after_confirmation_and_reuse_operation_uuid(monkeypatch, outcome):
-    calls = []
-    attempt = str(uuid4())
-
-    def rpc(method, params):
-        calls.append((method, params))
-        return {"outcome": outcome}
-
-    monkeypatch.setattr(codex, "_rpc", rpc)
-    with pytest.raises(ValueError):
-        codex.consume_codex_reset(attempt, confirmed=False)
-    with pytest.raises(ValueError):
-        codex.consume_codex_reset("sensitive opaque string", confirmed=True)
-    assert calls == []
-    assert codex.consume_codex_reset(attempt, confirmed=True) == outcome
-    assert calls == [("account/rateLimitResetCredit/consume", {"idempotencyKey": attempt})]
 
 
 def fake_server(tmp_path, monkeypatch, lines):

@@ -177,3 +177,128 @@ def test_model_weekly_limit_is_distinct_from_account_weekly_alert(tmp_path):
     assert buckets["seven_day"]["weekly"]
     assert buckets["seven_day_fable_5"]["percent_left"] == 4
     assert not buckets["seven_day_fable_5"]["weekly"]
+
+
+def test_vendor_auth_reader_skips_unrelated_values_without_decoding_or_bulk_read(tmp_path, monkeypatch):
+    # Structurally similar unrelated values occur both before and after the selected entry.
+    path = tmp_path / "auth.json"
+    sentinel = "unrelated-synthetic-value"
+    path.write_text(json.dumps({
+        "opencode": {"key": sentinel, "nested": [{"opencode-go": {"key": sentinel}}]},
+        "opencode-go": {"type": "api", "metadata": [sentinel, {"key": sentinel}], "key": "synthetic-selected"},
+        "zai-coding-plan": {"type": "api", "key": sentinel},
+    }).replace('"opencode-go"', '"opencode-\\u0067o"'))
+    original_open = type(path).open
+    original_loads = json.loads
+
+    class GuardedStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def read(self, n=-1):
+            # The scalar selector can only inspect individual bytes or its selected strings.
+            assert n > 0 and n < 100, "bulk credential read"
+            chunk = self.stream.read(n)
+            if sentinel.encode() in chunk:
+                pytest.fail("unrelated credential was copied")
+            return chunk
+
+    def checked_loads(data, *args, **kwargs):
+        if sentinel in (data if isinstance(data, str) else data.decode()):
+            pytest.fail("unrelated credential reached a value decoder")
+        return original_loads(data, *args, **kwargs)
+
+    def open_guard(p, *args, **kwargs):
+        stream = original_open(p, *args, **kwargs)
+        return GuardedStream(stream) if p == path else stream
+
+    monkeypatch.setattr(type(path), "open", open_guard)
+    monkeypatch.setattr(json, "loads", checked_loads)
+    def vendor(url, auth):
+        assert url == readers.VENDOR_SOURCES["opencode-go"][1]
+        if auth != "Bearer synthetic-selected":
+            pytest.fail("wrong provider credential")
+        return 200, {}, b'{"usage":{"weekly":{"percent":88}}}'
+    monkeypatch.setattr(readers, "_vendor_get", vendor)
+    result = readers.read_subscription("opencode-go", auth_path=path)
+    assert result["windows"][0]["percent_left"] == 12
+
+
+@pytest.mark.parametrize(("provider", "unusable"), [
+    ("opencode-go", {"usage": {}}),
+    ("opencode-go", {"usage": {"unknown": {"percent": 99}, "weekly": {"percent": False}}}),
+    ("opencode-go", {"usage": {"weekly": {"percent": -1}}}),
+    ("glm", {"data": {"limits": [{"type": "TOKENS_LIMIT", "unit": 6, "percentage": 101}]}}),
+    ("glm", {"data": {"limits": []}}),
+    ("glm", {"data": {"limits": [{"type": "UNKNOWN", "percentage": 99}]}}),
+])
+def test_vendor_200_without_usable_quota_preserves_the_last_observation(provider, unusable, auth_path, monkeypatch, tmp_path):
+    from lens.domains.usage.monitor import UsageMonitor
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "native-data"))
+    successful = ({"usage": {"weekly": {"percent": 88}}} if provider == "opencode-go" else
+                  {"data": {"limits": [{"type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 88}]}})
+    response = unusable
+    monkeypatch.setattr(readers, "_vendor_get", lambda *_: (200, {}, json.dumps(response).encode()))
+    monitor = UsageMonitor(tmp_path / "usage.sqlite3")
+    def read(p, _slot):
+        return readers.read_subscription(p, auth_path=auth_path, now=1000)
+    def account():
+        return next(a for a in monitor.snapshot().accounts if a.provider == provider)
+
+    assert not monitor.poll(provider, 1, read, now=400)
+    assert account().stale and not account().windows and account().observed_at is None
+    response = successful
+    assert monitor.poll(provider, 1, read, now=1000)
+    response = unusable
+    assert not monitor.poll(provider, 1, read, now=1600)
+    row = account()
+    assert row.stale and row.observed_at == 1000 and row.windows[0].percent_left == 12
+
+
+def test_dated_retry_after_is_relative_to_response_receipt(auth_path, monkeypatch):
+    from email.utils import formatdate
+
+    clock = [1000]
+    monkeypatch.setattr(readers.time, "time", lambda: clock[0])
+    def delayed_response(*_):
+        clock[0] = 1030
+        return 429, {"Retry-After": formatdate(1600, usegmt=True)}, b""
+    monkeypatch.setattr(readers, "_vendor_get", delayed_response)
+    with pytest.raises(readers.UsageUnavailable) as error:
+        readers.read_subscription("glm", auth_path=auth_path)
+    assert error.value.retry_after == 570
+
+
+def test_wrong_auth_type_does_not_decode_even_its_key_or_contact_the_vendor(tmp_path, monkeypatch):
+    from lens.domains.usage.provider_key import _Selector
+
+    path = tmp_path / "auth.json"
+    path.write_text('{"opencode-go":{"key":"synthetic","type":"oauth"}}')
+    monkeypatch.setattr(_Selector, "decode", lambda *_: pytest.fail("decoded a non-API credential"))
+    monkeypatch.setattr(readers, "_vendor_get", lambda *_: pytest.fail("attempted a vendor request"))
+    assert readers.read_subscription("opencode-go", auth_path=path)["auth_state"] == "not_seen"
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"opencode-go":{"type":"api","key":"a"},"opencode-go":{"type":"api","key":"b"}}',
+    b'{"opencode-go":{"type":"api","key":"a","key":"b"}}',
+    b'{"opencode-go":{"type":"api","key":"a"},"other":{"unexpected":tru}}',
+    b'{"opencode-go":{"type":"api","key":"a"}} trailing',
+])
+def test_ambiguous_or_malformed_auth_file_fails_closed(tmp_path, monkeypatch, raw):
+    path = tmp_path / "auth.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr(readers, "_vendor_get", lambda *_: pytest.fail("attempted a vendor request"))
+    with pytest.raises(readers.UsageUnavailable) as error:
+        readers.read_subscription("opencode-go", auth_path=path)
+    assert str(error.value) == "Usage check unavailable" and error.value.__context__ is None

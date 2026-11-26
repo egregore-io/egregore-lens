@@ -1,4 +1,4 @@
-"""Read the current Codex CLI login's allowance and redeem a confirmed credit via stdio."""
+"""Read the current Codex CLI login’s allowance and banked credits via stdio."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import math
 import os
 import re
 import time
-from uuid import UUID
 
 # Keep the native login in the native process. A user-configured proxy base or
 # exporter must not receive an authenticated request from a Lens quota read.
@@ -44,7 +43,7 @@ def _check_rpc_error(error: object) -> None:
     raise RuntimeError(_UNAVAILABLE)
 
 
-async def _exchange(method: str, params: dict) -> dict:
+async def _exchange() -> dict:
     # Pass just the user's native CLI location and credential-store environment.
     # In particular do not forward OAuth endpoint overrides or tracing/proxy env.
     forwarded = (
@@ -82,7 +81,7 @@ async def _exchange(method: str, params: dict) -> dict:
         }})
         await response(1)
         await send({"method": "initialized"})
-        await send({"id": 2, "method": method, "params": params})
+        await send({"id": 2, "method": "account/rateLimits/read", "params": {}})
         return await response(2)
     finally:
         proc.stdin.close()
@@ -97,9 +96,9 @@ async def _exchange(method: str, params: dict) -> dict:
             await proc.wait()
 
 
-def _rpc(method: str, params: dict) -> dict:
+def _rpc() -> dict:
     async def run() -> dict:
-        return await asyncio.wait_for(_exchange(method, params), 20)
+        return await asyncio.wait_for(_exchange(), 20)
 
     try:
         return asyncio.run(run())
@@ -160,7 +159,7 @@ def read_codex() -> dict:
     row = {"auth_state": "ok", "windows": [], "plan": None,
            "observed_at": int(time.time()), "reset_credits": None}
     try:
-        result = _rpc("account/rateLimits/read", {})
+        result = _rpc()
     except _AuthError as exc:
         row["auth_state"] = str(exc)
         return row
@@ -178,18 +177,3 @@ def read_codex() -> dict:
     ]
     row["reset_credits"] = _credits(result.get("rateLimitResetCredits"))
     return row
-
-
-def consume_codex_reset(idempotency_key: str, *, confirmed: bool) -> str:
-    """One explicit spend. The caller reuses the logical operation UUID on retry."""
-    if confirmed is not True:
-        raise ValueError("Confirm spending a Codex reset credit.")
-    try:
-        attempt = str(UUID(idempotency_key))
-    except (AttributeError, ValueError, TypeError):
-        raise ValueError("A reset request UUID is required.") from None
-    result = _rpc("account/rateLimitResetCredit/consume", {"idempotencyKey": attempt})
-    outcome = result.get("outcome")
-    if outcome in ("reset", "alreadyRedeemed", "nothingToReset", "noCredit"):
-        return outcome
-    raise RuntimeError(_UNAVAILABLE)

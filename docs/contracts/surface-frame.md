@@ -152,7 +152,9 @@ A linked channel shows Members only when the Gateway and channel in its binding
 agree with its pane and the connected source. Roster reads and Add/Remove name
 that Gateway. Changing the connection retires an open dialog, including after
 a round trip to the same Gateway. An unlinked channel captures its current
-Gateway for the same reads and writes. Add and Remove move keyboard focus
+Gateway for the same reads and writes. Each opening of Add waits for its own
+roster before offering candidates or accepting submission. Closing a dialog
+retires any remaining writes in its batch. Add and Remove move keyboard focus
 into the dialog and keep Tab and Shift+Tab inside it. Closing the dialog
 returns focus to the Members button or, in a narrow pane, to More.
 

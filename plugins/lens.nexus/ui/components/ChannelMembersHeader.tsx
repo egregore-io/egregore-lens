@@ -110,18 +110,21 @@ function ChannelHeaderContents({ ui, target, framed, thread, source }: {
   ui: NexusUi; target: string; framed: boolean; thread?: NexusThread; source?: ChannelMembershipSource;
 }) {
   const [dialog, setDialog] = useState<MemberDialog | null>(null);
-  const [registered, setRegistered] = useState<NexusMember[]>([]);
+  const [roster, setRoster] = useState<{ dialog: MemberDialog; members: NexusMember[] } | null>(null);
+  // A new opening needs its own read even when the Gateway and channel match.
+  const registered = roster?.dialog === dialog ? roster.members : undefined;
   useEffect(() => {
     if (!dialog || !source) return;
     let active = true;
     void ui.channelRoster(source.gatewayUrl).then(rows => {
-      if (active) setRegistered(visibleMembers(rows.map(member => ({
+      if (!active) return;
+      const members = visibleMembers(rows.map(member => ({
         ...member, agent: member.agent ?? (member.kind === "human" ? "human" : "other"),
-      }))));
+      })));
+      setRoster({ dialog, members });
     }, error => {
       if (active) {
         ui.ctx.fail("nexus.channel_roster", error);
-        setRegistered([]);
         setDialog(null);
       }
     });
@@ -137,17 +140,18 @@ function ChannelHeaderContents({ ui, target, framed, thread, source }: {
 
   const removing = dialog?.mode === "remove-members";
   const members = removing && thread ? thread.members.map<NexusMember>((name) =>
-    registered.find((candidate) => candidate.name === name) ?? {
+    registered?.find((candidate) => candidate.name === name) ?? {
       agentId: `thread-member:${name}`, name, sessionId: "", agent: "human",
       role: null, presence: "offline", currentWork: null,
     },
-  ) : registered;
+  ) : registered ?? [];
   return (
     <>
       {framed ? null : item?.content}
       {thread && dialog ? (
         <NewChannelModal ui={ui} open onClose={() => setDialog(null)}
-          members={members} mode={dialog.mode} threadName={target} membershipSource={source} existingMembers={thread.members}
+          members={members} rosterPending={!removing && !registered} mode={dialog.mode}
+          threadName={target} membershipSource={source} existingMembers={thread.members}
           returnFocusTo={dialog.returnFocusTo} initialSelected={removing ? dialog.name : null} />
       ) : null}
     </>

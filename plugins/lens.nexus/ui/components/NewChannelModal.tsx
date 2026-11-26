@@ -3,7 +3,7 @@
 // Obsidian Void, monochrome chrome, hairline borders not shadows, white
 // primary CTA with black text, member pills as restrained monochrome chips
 // with mono harness marks + status dots. No cardy SaaS styling, no brand hue.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
@@ -19,6 +19,7 @@ export function NewChannelModal({
   mode = "create",
   threadName,
   membershipSource,
+  rosterPending = false,
   existingMembers = [],
   initialSelected = null,
   returnFocusTo,
@@ -30,6 +31,7 @@ export function NewChannelModal({
   mode?: "create" | "add-members" | "remove-members";
   threadName?: string;
   membershipSource?: ChannelMembershipSource;
+  rosterPending?: boolean;
   existingMembers?: readonly string[];
   /** Opened from one member's Remove: that member starts selected. */
   initialSelected?: string | null;
@@ -44,6 +46,12 @@ export function NewChannelModal({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Captured form callbacks and pending batch writes belong to this opening.
+  const opening = useMemo(() => ({ active: open, submitting: false }), [open]);
+  useLayoutEffect(() => {
+    opening.active = open;
+    return () => { opening.active = false; };
+  }, [opening, open]);
   const clean = name.trim().replace(/^#+\s*/, "");
 
   useEffect(() => {
@@ -68,6 +76,8 @@ export function NewChannelModal({
     setCreating(false);
   };
   const close = () => {
+    if (!opening.active) return;
+    opening.active = false;
     reset();
     onClose();
   };
@@ -81,28 +91,29 @@ export function NewChannelModal({
     });
 
   const doSubmit = async () => {
-    if (creating) return;
+    if (!opening.active || opening.submitting || rosterPending) return;
     const selectedMembers = [...selected];
     if (threadMemberMode && (!threadName || selectedMembers.length === 0)) {
       return;
     }
     if (!threadMemberMode && !clean) return;
+    opening.submitting = true;
     setCreating(true);
     setError(null);
     try {
-      if (addMembersMode) {
+      if (threadMemberMode) {
         for (const member of selectedMembers) {
-          await ui.addThreadMember(threadName!, member, membershipSource);
-        }
-      } else if (removeMembersMode) {
-        for (const member of selectedMembers) {
-          await ui.removeThreadMember(threadName!, member, membershipSource);
+          if (!opening.active) return;
+          if (addMembersMode) await ui.addThreadMember(threadName!, member, membershipSource);
+          else await ui.removeThreadMember(threadName!, member, membershipSource);
         }
       } else {
         await ui.createThread(clean, selectedMembers);
       }
       close();
     } catch (err) {
+      if (!opening.active) return;
+      opening.submitting = false;
       setError(err instanceof Error ? err.message : String(err));
       setCreating(false);
     }
@@ -149,7 +160,7 @@ export function NewChannelModal({
             className="nx-btn nx-btn-primary"
             disabled={
               threadMemberMode
-                ? selected.size === 0 || creating
+                ? rosterPending || selected.size === 0 || creating
                 : !clean || creating
             }
             onClick={() => void doSubmit()}
@@ -188,6 +199,7 @@ export function NewChannelModal({
         </>
       ) : null}
 
+      {rosterPending ? <div role="status">Loading members…</div> : null}
       {members.length > 0 ? (
         <>
           <div className="nx-members-head">

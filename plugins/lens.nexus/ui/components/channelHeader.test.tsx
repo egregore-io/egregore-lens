@@ -7,13 +7,16 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import * as frames from "@/ui/design/patterns/frames";
 import { makeConversationHeaderRightControls } from "./ChannelMembersHeader";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { makeFramedConversation } from "../laneHeader";
 import type { NexusUi } from "../runtime";
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Radix schedules return focus after its scope unmounts.
+  await new Promise(resolve => setTimeout(resolve, 0));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -225,4 +228,70 @@ it.each(["Remove hugo", "Add member"])("retires the linked channel %s dialog on 
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(ui.addThreadMember).not.toHaveBeenCalled();
   expect(ui.removeThreadMember).not.toHaveBeenCalled();
+});
+
+async function openAdd(count: number) {
+  fireEvent.click(within(openMembers(count)).getByRole("menuitem", { name: "Add member" }));
+  return screen.findByRole("dialog", { name: "Add members" });
+}
+
+it("waits for this opening's roster before selecting or submitting Add on the same channel", async () => {
+  const ui = fakeUi(["hugo"]);
+  let finishRead!: (rows: typeof MEMBERS) => void;
+  const secondRead = new Promise<typeof MEMBERS>(resolve => { finishRead = resolve; });
+  ui.channelRoster.mockResolvedValueOnce(MEMBERS).mockReturnValueOnce(secondRead);
+  renderLinkedChannel(ui, "http://g");
+  const first = await openAdd(1);
+  fireEvent.click(await within(first).findByRole("option", { name: "liv" }));
+  fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+
+  const second = await openAdd(1);
+  const stale = within(second).queryByRole("option", { name: "liv" });
+  if (stale) fireEvent.click(stale);
+  fireEvent.submit(second);
+  expect(ui.addThreadMember).not.toHaveBeenCalled();
+  expect(stale).toBeNull();
+  expect(within(second).getByRole("button", { name: "Add members" }).hasAttribute("disabled")).toBe(true);
+
+  await act(async () => { finishRead([{ ...MEMBERS[1], name: "mei" }]); });
+  expect(within(second).queryByRole("option", { name: "liv" })).toBeNull();
+  fireEvent.click(within(second).getByRole("option", { name: "mei" }));
+  fireEvent.click(within(second).getByRole("button", { name: "Add members" }));
+  expect(ui.addThreadMember).toHaveBeenCalledExactlyOnceWith("core-leads", "mei", {
+    gatewayUrl: "http://g", sourceEpoch: 1,
+  });
+});
+
+it("retiring an Add dialog stops the rest of its batch and preserves the reopened dialog", async () => {
+  const ui = fakeUi([]);
+  let finishWrite!: () => void;
+  ui.addThreadMember.mockReturnValueOnce(new Promise<void>(resolve => { finishWrite = resolve; }));
+  renderLinkedChannel(ui, "http://g");
+  const first = await openAdd(0);
+  fireEvent.click(await within(first).findByRole("option", { name: "hugo" }));
+  fireEvent.click(within(first).getByRole("option", { name: "liv" }));
+  fireEvent.click(within(first).getByRole("button", { name: "Add members" }));
+  expect(ui.addThreadMember).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+
+  const second = await openAdd(0);
+  await act(async () => { finishWrite(); });
+  expect(ui.addThreadMember).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("dialog", { name: "Add members" })).toBe(second);
+});
+
+it("rejects a submit callback captured from the cancelled Add dialog", async () => {
+  const modal = vi.spyOn(frames, "ModalDialog");
+  const ui = fakeUi(["hugo"]);
+  renderLinkedChannel(ui, "http://g");
+  const first = await openAdd(1);
+  fireEvent.click(await within(first).findByRole("option", { name: "liv" }));
+  const submit = modal.mock.lastCall![0].formProps!.onSubmit!;
+  fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+  const second = await openAdd(1);
+
+  fireEvent.submit(first);
+  act(() => submit({ preventDefault() {} } as React.FormEvent<HTMLFormElement>));
+  expect(ui.addThreadMember).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Add members" })).toBe(second);
 });

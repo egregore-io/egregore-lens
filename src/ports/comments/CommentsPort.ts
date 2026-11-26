@@ -23,6 +23,7 @@ export type CommentFileBlockKind =
   | "paragraph"
   | "heading"
   | "list"
+  | "list_item"
   | "table"
   | "code"
   | "image"
@@ -42,6 +43,8 @@ export type CommentFilePlacement = {
   endLine: number;
   block: CommentFileBlockKind;
   anchor: string;
+  /** The saved file bytes from which this explicit list item was captured. */
+  contentHash?: string;
   quote?: string;
 };
 

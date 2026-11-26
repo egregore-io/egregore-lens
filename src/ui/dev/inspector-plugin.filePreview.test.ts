@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -40,8 +41,8 @@ it("serves bounded previews only from this project's linked visible files", () =
     if (typeof configure !== "function") throw Error("Missing dev middleware");
     configure({ middlewares: { use } } as unknown as ViteDevServer);
     const handler = use.mock.calls.find(([route]) => route === "/__lens/workspace-file")![1];
-    function read(file: string, projectId?: string, expected?: string) {
-      const params = new URLSearchParams({ path: file, max_bytes: "8192" });
+    function read(file: string, projectId?: string, expected?: string, max = "8192") {
+      const params = new URLSearchParams({ path: file, max_bytes: max });
       if (projectId) params.set("preview_project_id", projectId);
       if (expected) params.set("expected_path", expected);
       const end = vi.fn();
@@ -56,6 +57,12 @@ it("serves bounded previews only from this project's linked visible files", () =
     expect(read(source, "other")).toMatchObject({ automatic_preview: false, contents: "" });
     expect(read(link, "p1", source).error).toMatch(/changed/);
     expect(read(hidden)).toMatchObject({ contents: "fixture" });
+    const bytes = Buffer.from([0x2d, 0x20, 0xff, 0x0d, 0x0a]);
+    fs.writeFileSync(source, bytes);
+    expect(read(source).content_hash).toBe("sha256:" + createHash("sha256").update(bytes).digest("hex"));
+    expect(read(source, "p1").content_hash).toBeNull();
+    expect(read(source, undefined, undefined, "0").content_hash).toBeNull();
+    expect(read(source, undefined, undefined, "2").content_hash).toBeNull();
   } finally {
     vi.unstubAllEnvs();
     fs.rmSync(home, { recursive: true, force: true });

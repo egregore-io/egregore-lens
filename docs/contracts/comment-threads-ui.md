@@ -995,7 +995,16 @@ expansion and scrolling the last table column into view inside the comment.
   reader's right gutter (absolutely placed, never moving the document), a
   counted mark beside each block with comments (avatar of an agent's last
   word, warning tone when drifted or edited) and an add mark on the block
-  under the pointer. A Markdown table row is one source line, so each
+  under the pointer. Each Markdown list item also has its own margin control.
+  It saves the item's source lines, including continuations and nested items,
+  as `list_item`. The whole-list control saves `list`. On the captured
+  revision, each discussion opens on its own target, including when both
+  cover the same lines. Existing whole-list discussions stay on the list
+  as it grows. A drifted item discussion is available by its thread and
+  change history, with the original excerpt and line range. It has no
+  badge or highlight on a current item. Highlighted words retain their
+  quote and exact source range.
+  A Markdown table row is one source line, so each
   rendered row (the header row and body rows, never the delimiter; in a list
   or quote too; not an HTML table's) also carries `data-source-row` (its line,
   from the renderer's position of the row in its block) and is a section of

@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommentFileChangeView, CommentsChange, CommentsPort } from "@/ports/comments/CommentsPort";
+import type { FileCommentMark } from "./useFileComments";
 import { FileChangeLog } from "./FileChangeLog";
 
 const PATH = "/repo/docs/plan.md";
@@ -57,6 +58,25 @@ describe("file change log", () => {
     fireEvent.click(within(entry).getByRole("button", { name: "Open TH-2, drifted L3 → L3" }));
     expect(onOpenThread).toHaveBeenCalledWith("TH-2");
     expect(within(entry).getByRole("button", { name: "Open TH-1, moved L5–7 → L6–8" })).toBeTruthy();
+  });
+
+  it("opens the original list item from its recorded change without a second link or a destination", async () => {
+    const { port } = fakePort([CHANGE]);
+    const onOpenThread = vi.fn();
+    const mark: FileCommentMark = {
+      latest: null,
+      thread: {
+        id: "t2", alias: "TH-2", state: "open", title: null, subjectAlias: null, entryCount: 1, createdAt: 1, closedAt: null,
+        location: {
+          path: PATH, block: "list_item", anchor: "- Original", startLine: 3, endLine: 3,
+          placedStartLine: 1, placedEndLine: 2, state: "drifted", changeAlias: "FC-2",
+        },
+      },
+    };
+    render(<FileChangeLog path={PATH} port={port} marks={[mark]} onClose={() => undefined} onOpenThread={onOpenThread} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open TH-2, drifted from L1–2" }));
+    expect(onOpenThread).toHaveBeenCalledWith("TH-2");
+    expect(screen.getAllByRole("button", { name: /Open TH-2/ })).toHaveLength(1);
   });
 
   it("reads again when the file changes, and says when nothing changed yet", async () => {

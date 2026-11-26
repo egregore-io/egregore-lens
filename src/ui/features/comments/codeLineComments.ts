@@ -14,6 +14,7 @@ import type { CommentFileBlockKind, CommentFilePlacement } from "@/ports/comment
 import {
   ANCHOR_MAX_CHARS,
   QUOTE_MAX_CHARS,
+  detachedListItem,
   lineLabel,
   sourceLines,
   type FileCommentFocus,
@@ -96,11 +97,11 @@ export function codeLineRefusal(
     ?? (text === placement.anchor ? null : CODE_LINE_REFUSALS.changed);
 }
 
-export function codeLineThreads(marks: readonly FileCommentMark[]): CodeLineThread[] {
+export function codeLineThreads(marks: readonly FileCommentMark[], contentHash?: string | null): CodeLineThread[] {
   const threads: CodeLineThread[] = [];
   for (const { thread, latest } of marks) {
     const location = thread.location;
-    if (!location) continue;
+    if (!location || detachedListItem(location, contentHash)) continue;
     const drift = location.state === "placed" ? undefined : location.state;
     const label = [`${thread.alias} on ${lineLabel(location.startLine, location.endLine)}`];
     if (thread.state !== "open") label.push("resolved");
@@ -119,8 +120,9 @@ export function codeLineThreads(marks: readonly FileCommentMark[]): CodeLineThre
   return threads;
 }
 
-function locationOf(marks: readonly FileCommentMark[], alias: string) {
-  return marks.find((mark) => mark.thread.alias === alias)?.thread.location ?? null;
+function locationOf(marks: readonly FileCommentMark[], alias: string, contentHash?: string | null) {
+  const location = marks.find((mark) => mark.thread.alias === alias)?.thread.location;
+  return detachedListItem(location, contentHash) ? null : location ?? null;
 }
 
 /**
@@ -134,6 +136,7 @@ function locationOf(marks: readonly FileCommentMark[], alias: string) {
 export function codeLineFocus({
   path,
   contents,
+  contentHash,
   range,
   marks,
   kind = "code",
@@ -145,6 +148,7 @@ export function codeLineFocus({
   path: string;
   /** The saved file. */
   contents: string;
+  contentHash?: string | null;
   range: { start: number; end: number };
   marks: readonly FileCommentMark[];
   kind?: CommentFileBlockKind;
@@ -157,7 +161,7 @@ export function codeLineFocus({
   quote?: string;
 }): Extract<FileCommentFocus, { kind: "place" }> {
   const opened = threadAliases?.length ? threadAliases : threadAlias ? [threadAlias] : [];
-  const located = opened.flatMap((alias) => locationOf(marks, alias) ?? []);
+  const located = opened.flatMap((alias) => locationOf(marks, alias, contentHash) ?? []);
   const wanted = located.length
     ? { start: Math.min(...located.map((at) => at.startLine)), end: Math.max(...located.map((at) => at.endLine)) }
     : range;
@@ -166,7 +170,7 @@ export function codeLineFocus({
   const start = Math.min(Math.max(wanted.start, 1), end);
   const block: SourceBlock = { start, end, kind };
   const others: SourceBlock[] = [];
-  for (const thread of codeLineThreads(marks)) {
+  for (const thread of codeLineThreads(marks, contentHash)) {
     if (thread.start >= start && thread.start <= end) continue;
     if (!others.some((other) => other.start === thread.start && other.end === thread.end)) {
       others.push({ start: thread.start, end: thread.end, kind });
@@ -199,6 +203,7 @@ export function syncedCodeLineFocus({
   focus,
   path,
   contents,
+  contentHash,
   marks,
   kind,
   truncated = false,
@@ -206,20 +211,21 @@ export function syncedCodeLineFocus({
   focus: FileCommentFocus | null;
   path: string;
   contents: string;
+  contentHash?: string | null;
   marks: readonly FileCommentMark[];
   kind: CommentFileBlockKind;
   truncated?: boolean;
 }): FileCommentFocus | null {
   if (!focus || focus.path !== path) return null;
   if (focus.kind === "thread") {
-    if (!locationOf(marks, focus.threadAlias)) return null;
-    return codeLineFocus({ path, contents, range: { start: 1, end: 1 }, marks, kind, threadAlias: focus.threadAlias, truncated });
+    if (!locationOf(marks, focus.threadAlias, contentHash)) return null;
+    return codeLineFocus({ path, contents, contentHash, range: { start: 1, end: 1 }, marks, kind, threadAlias: focus.threadAlias, truncated });
   }
   // A set of threads is shown by identity: its panel is never narrowed to one of them.
   if (focus.kind !== "place" || !focus.exact || !focus.threadAlias || (focus.threadAliases?.length ?? 0) > 1) return null;
-  const location = locationOf(marks, focus.threadAlias);
+  const location = locationOf(marks, focus.threadAlias, contentHash);
   if (!location) return null;
-  const next = codeLineFocus({ path, contents, range: focus.block, marks, kind, threadAlias: focus.threadAlias, truncated });
+  const next = codeLineFocus({ path, contents, contentHash, range: focus.block, marks, kind, threadAlias: focus.threadAlias, truncated });
   const same = next.block.start === focus.block.start && next.block.end === focus.block.end
     && next.placement.anchor === focus.placement.anchor
     && next.blocks.length === focus.blocks.length

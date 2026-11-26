@@ -681,6 +681,8 @@ export interface InvokeScaffoldResult {
 }
 
 export interface WorkspaceFileReadResult {
+  /** SHA-256 of the raw bytes when the selected file was read in full. */
+  content_hash?: string | null;
   automatic_preview?: boolean;
   path: string;
   contents: string;

@@ -1,0 +1,24 @@
+import { expect, it, vi } from "vitest";
+import { invokeBackend } from "@/runtime/transports/nativeBackend";
+import { usageTransport } from "./usage";
+
+vi.mock("@/runtime/transports/nativeBackend", () => ({ invokeBackend: vi.fn(async () => ({})) }));
+
+it("keeps vendor sign-in, cancellation, key connection and confirmed reset on their own scoped wires", async () => {
+  await usageTransport.addAccount("codex");
+  await usageTransport.beginSignIn("claude", 2);
+  await usageTransport.completeSignIn("claude", 2, "flow");
+  await usageTransport.cancelSignIn("claude", 2, "flow");
+  await usageTransport.connectKey("glm", 3, "fixture-key");
+  await usageTransport.redeemReset(4, "revision", "fixture-request");
+  await usageTransport.removeAccount("codex", 4);
+  expect(vi.mocked(invokeBackend).mock.calls).toEqual([
+    ["usage.add_account", {provider: "codex"}],
+    ["usage.begin_sign_in", {provider: "claude", slot: 2}],
+    ["usage.complete_sign_in", {provider: "claude", slot: 2, login_id: "flow"}],
+    ["usage.cancel_sign_in", {provider: "claude", slot: 2, login_id: "flow"}],
+    ["usage.connect_key", {provider: "glm", slot: 3, api_key: "fixture-key"}],
+    ["usage.redeem_reset", {slot: 4, account_version: "revision", request_id: "fixture-request", confirmed: true}],
+    ["usage.remove_account", {provider: "codex", slot: 4}],
+  ]);
+});

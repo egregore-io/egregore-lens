@@ -2,67 +2,51 @@ import { useState } from "react";
 import { Gauge, KeyRound, List, Plus, Route, Server, Trash2, Users } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
-import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
+import { useUsage, type UsageProvider } from "@/ports/usage/UsagePort";
+import { useAccountLogin } from "./AccountLogin";
 import { AccountSwitch, Seen, UsageDetails } from "./UsageDetails";
 import { localLabel, profiles, proxyView, readingStatus, useUsageClock, type ProxySection, type UsageData } from "./usagePresentation";
 import "./usage.css";
 
-function CaptureSetup({ account }: { account: UsageAccount }) {
-  const [copied, setCopied] = useState("");
-  const command = account.capture_command;
-  if (!command) return null;
-  const file = account.provider === "agy" ? "~/.gemini/antigravity-cli/settings.json" : "~/.claude/settings.json";
-  return <details className="usage-setup"><summary>Status-line setup</summary>
-    <p>In this profile’s <code>{file}</code>, set <code>statusLine.type</code> to <code>command</code> and
-      use this value for <code>statusLine.command</code>.</p>
-    <code className="usage-command">{command}</code>
-    <p>To keep an existing status line, append <code> -- </code> and its executable with arguments.
-      For a shell pipeline, pass the existing command to <code>sh -c</code> as one quoted argument.
-      {account.provider === "agy" && <> To keep the built-in display, set <code>stack_with_default</code> to <code>true</code>.</>}
-      {" "}Usage appears after the next native status-line update.</p>
-    <Button size="xs" variant="outline" onClick={async () => {
-      try { await navigator.clipboard.writeText(command); setCopied("Copied"); }
-      catch { setCopied("Copy failed. Select the command above."); }
-    }}>Copy capture command</Button>{copied && <span role="status">{copied}</span>}
-  </details>;
-}
-
-function Accounts({ usage, now }: { usage: UsageData; now: number }) {
-  const [confirm, setConfirm] = useState("");
+function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usage: UsageData; now: number}) {
+  const { name, mark, source } = profiles[provider];
+  const accounts = usage.accounts.filter(a => a.provider === provider);
+  const login = useAccountLogin(provider, usage);
+  const [remove, setRemove] = useState<{slot: number; version: string | null} | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function change(action: () => Promise<void>) {
-    setBusy(true); setError("");
-    try { await action(); setConfirm(""); } catch { setError("Could not save local profiles."); }
-    finally { setBusy(false); }
-  }
-  return <>
-    {usage.error && <p role="alert">{usage.error}</p>}{error && <p role="alert">{error}</p>}
-    {usage.loading && !usage.accounts.length && <p role="status">Checking local profiles…</p>}
-    {Object.entries(profiles).map(([provider, { name, mark, source }]) => {
-      const accounts = usage.accounts.filter(a => a.provider === provider);
-      if (!accounts.length) return null;
-      const native = provider === "claude" || provider === "agy" ? provider : null;
-      return <section key={provider} className="usage-group" aria-label={name}>
-        <h3><span className="usage-mark">{mark}</span>{name}<small>{accounts.length}</small>
-          {native && <Button className="usage-trailing" size="xs" variant="outline" disabled={busy}
-            onClick={() => void change(() => usage.addProfile(native))}><Plus />Add local profile</Button>}</h3>
-        {accounts.map(a => <div key={a.slot} className="usage-account">
-          <div className="usage-account-row">
-            <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
-            <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a)}</span>
-            <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
-            {native && a.slot > 1 && <button type="button" className="usage-icon" aria-label={"Remove " + name + " profile " + a.slot}
-              onClick={() => setConfirm(provider + a.slot)}><Trash2 /></button>}
-          </div>
-          {native && confirm === provider + a.slot && <div className="usage-flex usage-removal">
-            Remove this local profile and its usage history?
-            <Button size="xs" disabled={busy} variant="outline" onClick={() => void change(() => usage.removeProfile(native, a.slot))}>Remove profile</Button>
-            <Button size="xs" disabled={busy} variant="ghost" onClick={() => setConfirm("")}>Cancel</Button></div>}
-          <CaptureSetup account={a} />
-        </div>)}
-      </section>;
-    })}
+  return <section className="usage-group" aria-label={name}>
+    <h3><span className="usage-mark">{mark}</span>{name}<small>{accounts.filter(a => a.connected).length}</small>
+      <Button className="usage-trailing" size="xs" variant="outline" disabled={login.busy || busy}
+        onClick={e => void login.start(e.currentTarget)}><Plus />Add account</Button></h3>
+    {login.editor}
+    {accounts.map(a => <div key={a.slot} className="usage-account">
+      <div className="usage-account-row">
+        <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
+        <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a)}</span>
+        <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
+        {(a.connected || a.slot > 1) && <button type="button" className="usage-icon" aria-label={`Remove ${name} account ${a.slot}`}
+          disabled={login.busy || busy} onClick={() => setRemove({slot:a.slot, version:a.account_version})}><Trash2 /></button>}
+      </div>
+      {(a.auth_state === "expired" || a.auth_state === "no_access" || (a.connected && a.auth_state === "not_seen")) && <Button size="xs" variant="outline" disabled={login.busy || busy}
+        onClick={e => void login.start(e.currentTarget, a)}><KeyRound />Log in again</Button>}
+      {remove?.slot === a.slot && remove.version === a.account_version && <div className="usage-flex usage-removal">Remove this login from Lens?
+        <Button size="xs" disabled={busy} variant="outline" onClick={async () => {
+          setBusy(true); setError("");
+          try { await usage.removeAccount(provider, a.slot); setRemove(null); }
+          catch { setError("Could not remove account."); }
+          finally { setBusy(false); }
+        }}>Remove</Button><Button size="xs" disabled={busy} variant="ghost" onClick={() => setRemove(null)}>Cancel</Button></div>}
+    </div>)}
+    {error && <p role="alert">{error}</p>}
+  </section>;
+}
+
+function Accounts({usage, now}: {usage: UsageData; now: number}) {
+  return <>{usage.error && <p role="alert">{usage.error}</p>}
+    {usage.loading && !usage.accounts.length && <p role="status">Loading accounts…</p>}
+    {(Object.keys(profiles) as UsageProvider[]).map(provider =>
+      <VendorAccounts key={provider} provider={provider} usage={usage} now={now} />)}
   </>;
 }
 
@@ -74,7 +58,7 @@ export function CliProxyPage({ section, onSection }: { section: ProxySection; on
     <div className="usage-page-columns">
       <nav className="usage-nav" aria-label="CLI Proxy sections">
         <button type="button" aria-current={section === "accounts" ? "page" : undefined} onClick={() => onSection("accounts")}>
-          <Users />Accounts <small>{usage.accounts.length}</small></button>
+          <Users />Accounts <small>{usage.accounts.filter(a => a.connected).length}</small></button>
         <button type="button" aria-current={section === "usage" ? "page" : undefined} onClick={() => onSection("usage")}><Gauge />Usage and quotas</button>
         {([{ name: "Routing", Icon: Route }, { name: "Proxy", Icon: Server }, { name: "Logs", Icon: List }]).map(({ name, Icon }) =>
           <button type="button" key={name} disabled><Icon />{name} <small>later</small></button>)}

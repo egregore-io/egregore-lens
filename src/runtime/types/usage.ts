@@ -1,5 +1,13 @@
 export type UsageProvider = "claude" | "codex" | "agy" | "opencode-go" | "glm";
-export type NativeUsageProvider = "claude" | "agy";
+export type OAuthProvider = "claude" | "codex" | "agy";
+export type KeyProvider = "opencode-go" | "glm";
+export interface SignInAttempt {
+  status: "pending" | "complete" | "unconfigured";
+  login_id: string | null;
+  authorization_url: null;
+  callback_required: false;
+}
+export type ResetOutcome = "reset" | "already_redeemed" | "uncertain" | "refused";
 
 export interface UsageWindow {
   key: string;
@@ -15,6 +23,8 @@ export interface UsageAccount {
   provider: UsageProvider;
   slot: number;
   enabled: boolean;
+  connected: boolean;
+  account_version: string | null;
   stale: boolean;
   auth_state: "ok" | "expired" | "no_access" | "not_seen";
   windows: UsageWindow[];
@@ -23,7 +33,6 @@ export interface UsageAccount {
   plan: string | null;
   reset_credits: { available_count: number; applicable_count?: number | null; expires_at: number[] } | null;
   history: { at: number; percent_left: number }[];
-  capture_command?: string | null;
 }
 
 export interface UsageDashboard {
@@ -37,6 +46,11 @@ export interface UsageTransport {
   refresh(): Promise<UsageDashboard>;
   setEnabled(provider: UsageProvider, enabled: boolean, slot?: number): Promise<UsageDashboard>;
   setThresholds(warn: number, alert: number): Promise<UsageDashboard>;
-  addProfile(provider: NativeUsageProvider): Promise<UsageDashboard>;
-  removeProfile(provider: NativeUsageProvider, slot: number): Promise<UsageDashboard>;
+  addAccount(provider: UsageProvider): Promise<{slot: number; dashboard: UsageDashboard}>;
+  removeAccount(provider: UsageProvider, slot: number): Promise<UsageDashboard>;
+  beginSignIn(provider: OAuthProvider, slot: number): Promise<SignInAttempt>;
+  completeSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "pending" | "complete"}>;
+  cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"}>;
+  connectKey(provider: KeyProvider, slot: number, apiKey: string): Promise<UsageDashboard>;
+  redeemReset(slot: number, accountVersion: string, requestId: string): Promise<{outcome: ResetOutcome; dashboard: UsageDashboard}>;
 }

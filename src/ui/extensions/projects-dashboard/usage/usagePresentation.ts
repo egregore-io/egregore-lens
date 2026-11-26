@@ -5,9 +5,9 @@ import type { ViewRef } from "@/ui/extensions/host";
 export type UsageData = ReturnType<typeof useUsage>;
 export type ProxySection = "accounts" | "usage";
 export const profiles: Record<UsageProvider, { name: string; mark: string; source: string }> = {
-  claude: { name: "Claude", mark: "C", source: "Claude Code status line" },
-  codex: { name: "Codex", mark: "cx", source: "Codex app-server" },
-  agy: { name: "agy", mark: "ag", source: "Antigravity status line" },
+  claude: { name: "Claude", mark: "C", source: "Claude subscription" },
+  codex: { name: "Codex", mark: "cx", source: "Codex subscription" },
+  agy: { name: "agy", mark: "ag", source: "Antigravity subscription" },
   "opencode-go": { name: "OpenCode Go", mark: "O", source: "OpenCode Go usage" },
   glm: { name: "GLM", mark: "G", source: "Z.ai Coding Plan usage" },
 };
@@ -68,11 +68,11 @@ export function weeklyWarning(a: UsageAccount, usage: UsageData, now: number) {
 
 export function localLabel(a: UsageAccount, usage: UsageData) {
   return usage.accounts.some(other => other.provider === a.provider && other.slot !== a.slot)
-    ? "Local profile " + a.slot : "Local profile";
+    ? "Account " + a.slot : "Account";
 }
 export function profileName(a: UsageAccount, usage: UsageData) {
   const label = localLabel(a, usage);
-  return profiles[a.provider].name + (label === "Local profile" ? "" : " · " + label);
+  return profiles[a.provider].name + (label === "Account" ? "" : " · " + label);
 }
 
 export function compactLabel(w: UsageWindow) {

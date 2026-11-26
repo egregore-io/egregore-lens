@@ -24,7 +24,7 @@ describe("usage dashboard", () => {
 
   it("preserves a newer disable when a mounted dashboard read finishes late", async () => {
     const enabled: UsageAccount = {
-      provider: "codex", slot: 1, enabled: true, stale: false, auth_state: "ok", windows: [],
+      provider: "codex", slot: 1, enabled: true, connected: true, account_version: "v1", stale: false, auth_state: "ok", windows: [],
       observed_at: 100, next_check_at: 400, plan: "plus", reset_credits: null, history: [],
     };
     const disabled = { ...data, accounts: [{ ...enabled, enabled: false }] };
@@ -41,6 +41,58 @@ describe("usage dashboard", () => {
     finish({ ...data, accounts: [enabled] });
     await Promise.resolve();
     expect(store.snapshot().accounts[0].enabled).toBe(false);
-    expect(store).not.toHaveProperty("resetCodex");
   });
+});
+
+it("drops a late reset snapshot after a newer disable without dispatching a second spend", async () => {
+  const row: UsageAccount = { provider: "codex", slot: 1, enabled: true, connected: true, account_version: "v1",
+    auth_state: "ok", stale: false, windows: [], history: [], plan: null, observed_at: 100, next_check_at: 400,
+    reset_credits: {available_count: 2, expires_at: []} };
+  const view = {...data, accounts: [row]};
+  let finish!: (v: {outcome:"reset";dashboard:UsageDashboard}) => void;
+  const api = {refresh: vi.fn(async () => view),
+    setEnabled: vi.fn(async () => ({...view, accounts: [{...row, enabled:false}]})),
+    redeemReset: vi.fn(() => new Promise<typeof view>(resolve => { finish = resolve as unknown as typeof finish; })),
+  } as unknown as UsageTransport;
+  const store = new UsageStore(api);
+  await store.refresh();
+  const spending = store.redeemReset(1, "v1", "request-a");
+  await store.setEnabled("codex", false, 1);
+  finish({outcome:"reset", dashboard:view});
+  await spending;
+  expect(store.snapshot().accounts[0].enabled).toBe(false);
+  expect(api.redeemReset).toHaveBeenCalledTimes(1);
+});
+
+it.each(["key", "browser-start", "browser-complete"])(
+  "requests the first gated quota reading after a successful %s connection", async method => {
+    const account: UsageAccount = { provider: method === "key" ? "glm" : "codex", slot: 1, enabled: true, connected: true,
+      account_version: "new-login", auth_state: "not_seen", stale: false, windows: [], history: [],
+      plan: null, observed_at: null, next_check_at: null, reset_credits: null };
+    const connected = {...data, accounts: [account]};
+    const measured = {...connected, accounts: [{...account, observed_at: 1500, next_check_at: 1800}]};
+    const api = {
+      dashboard: vi.fn(async () => connected), refresh: vi.fn(async () => measured),
+      connectKey: vi.fn(async () => connected), beginSignIn: vi.fn(async () => ({status:"complete"})),
+      completeSignIn: vi.fn(async () => ({status:"complete"})),
+    } as unknown as UsageTransport;
+    const store = new UsageStore(api);
+    if (method === "key") await store.connectKey("glm", 1, "fixture");
+    else if (method === "browser-start") await store.beginSignIn("codex", 1);
+    else await store.completeSignIn("codex", 1, "fixture-attempt");
+    await vi.waitFor(() => expect(store.snapshot().accounts[0]?.observed_at).toBe(1500), {timeout: 500});
+    expect(api.refresh).toHaveBeenCalledTimes(1);
+  }
+);
+
+it("requests a post-login reading even if a previous login's refresh is in flight", async () => {
+  let finish!: (value: UsageDashboard) => void;
+  const refresh = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(data);
+  const store = new UsageStore({refresh, connectKey: vi.fn(async () => data)} as unknown as UsageTransport);
+  const previous = store.refresh();
+  await store.connectKey("glm", 1, "fixture");
+  finish(data);
+  await previous;
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), {timeout: 500});
 });

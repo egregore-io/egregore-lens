@@ -53,7 +53,7 @@ def test_profile_lifecycle_and_settings(tmp_path):
     assert store.add_profile("claude") > slot  # old capture commands must stay retired
 
 
-def test_legacy_pending_spend_stays_inert_and_old_reset_wire_is_unavailable(tmp_path, monkeypatch):
+def test_legacy_pending_spend_stays_inert_without_confirmed_login(tmp_path, monkeypatch):
     import asyncio
     import sqlite3
     from uuid import uuid4
@@ -70,7 +70,8 @@ def test_legacy_pending_spend_stays_inert_and_old_reset_wire_is_unavailable(tmp_
     monkeypatch.setattr(codex, "_rpc", lambda *args: pytest.fail("A legacy operation invoked the native CLI"))
     service.UsageService()
     assert len(asyncio.run(dispatch("usage.dashboard", {}, None)).accounts) == 5
-    with pytest.raises(KeyError, match="unknown command"):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="account_version"):
         asyncio.run(dispatch("usage.redeem_reset", {"request_id": request_id, "confirmed": True}, None))
 
 

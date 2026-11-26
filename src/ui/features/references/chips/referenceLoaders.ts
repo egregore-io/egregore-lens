@@ -4,6 +4,7 @@
 // (`workspace.read_workspace_file`, metadata for the chip, the first lines
 // for the peek), the desktop bridge's image thumbnail, and a plugin kind's
 // own peek for agents, channels and messages.
+import { isCredentialPreviewPath } from "@/lib/filePreviewName";
 import { getLensRuntime } from "@/runtime/LensRuntimeProvider";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import {
@@ -117,7 +118,7 @@ export function filePeekLoader(
       canonical = facts.path;
       target.current = canonical;
       size = typeof facts.size_bytes === "number" ? facts.size_bytes : null;
-      if (!expanded && (!projectId || !facts.automatic_preview)) {
+      if (!expanded && (!projectId || !facts.automatic_preview || isCredentialPreviewPath(path) || isCredentialPreviewPath(canonical))) {
         return { status: "ready", data: { type: "metadata", size } };
       }
     } catch (error) {

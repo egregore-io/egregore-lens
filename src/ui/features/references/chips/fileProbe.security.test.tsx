@@ -141,7 +141,7 @@ describe("file chip reads", () => {
 });
 
 it("a new project's hover and an unscoped hover cannot inherit an earlier preview", async () => {
-  const path = ROOT + "/src/ui/design/tokens/designTokenRegistry.ts";
+  const path = ROOT + "/src/ui/design/tokens/palette.ts";
   const renderScope = (projectId?: string) => <ReferenceScope value={projectId ? { projectId } : null}><StreamdownMarkdown content={path} /></ReferenceScope>;
   const view = render(renderScope("p1"));
   hover(chips()[0]);
@@ -187,4 +187,33 @@ it("Expand stays bound to the target inspected during this visit", async () => {
   fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
   await within(peek).findByText("Preview unavailable.");
   expect(readFile.mock.calls.some(call => call[2] !== 0)).toBe(false);
+});
+
+it.each([
+  ["deployment.key", "deployment.key"],
+  ["client.PEM", "notes.md"],
+  ["readme.md", "access-token.txt"],
+  ["preview.png", "seCREt.png"],
+  ["src/ui/design/tokens/designTokenRegistry.ts", "src/ui/design/tokens/designTokenRegistry.ts"],
+])("keeps %s metadata-only until explicit Expand or Open", async (name, targetName) => {
+  const path = ROOT + "/" + name;
+  const canonical = ROOT + "/" + targetName;
+  // An older host may only report project membership. The chip still withholds the read.
+  readFile.mockImplementation(async () => ({ path: canonical, size_bytes: 20, automatic_preview: true, contents: "fixture bytes" }));
+  render(<ReferenceScope value={{ projectId: "p1" }}><StreamdownMarkdown content={path} /></ReferenceScope>);
+  fireEvent.focus(chips()[0]);
+  const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+  await within(peek).findByText("20 B");
+  expect(readFile.mock.calls.filter(call => call[2] !== 0)).toEqual([]);
+  expect(thumbnail).not.toHaveBeenCalled();
+  fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+  if (name.endsWith(".png")) {
+    await waitFor(() => expect(peek.querySelector("img")).toBeTruthy());
+    expect(thumbnail).toHaveBeenCalledWith(path, canonical, undefined);
+  } else {
+    await within(peek).findByText("fixture bytes");
+    expect(readFile).toHaveBeenCalledWith(path, null, 8192, null, canonical, undefined);
+  }
+  fireEvent.click(within(peek).getByRole("button", { name: "Open" }));
+  expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
 });

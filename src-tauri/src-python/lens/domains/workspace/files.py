@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -20,6 +21,7 @@ from lens.schemas import (
 )
 
 _WORKSPACE_FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+_CREDENTIAL_NAME = re.compile(r"\.(key|pem|p12)\Z|token|secret|credential|^(\.env|id_rsa|id_ed25519)", re.IGNORECASE)
 
 
 def resolve_workspace_file_target(path: str, cwd: str | None, default_cwd: str) -> Path:
@@ -75,8 +77,9 @@ def _automatic_preview_allowed(path: str, canonical: Path, project_id: str) -> b
 
     if not project_id or not os.path.isabs(path):
         return False
-    if any(part.startswith(".") for spelling in (path, str(canonical)) for part in spelling.split(os.sep)):
-        return False
+    for spelling in (path, str(canonical)):
+        if any(part.startswith(".") for part in spelling.split(os.sep)) or _CREDENTIAL_NAME.search(os.path.basename(spelling)):
+            return False
     try:
         links = workspace_folder_links(project_id)
     except PolicyUnavailable:

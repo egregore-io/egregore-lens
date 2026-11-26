@@ -235,7 +235,7 @@ def test_automatic_peek_uses_only_this_projects_visible_files(tmp_path):
     outside = tmp_path / "other"
     outside.mkdir()
     other_project = _link(outside)
-    source = folder / "src/ui/design/tokens/designTokenRegistry.ts"
+    source = folder / "src/ui/design/tokens/palette.ts"
     source.parent.mkdir(parents=True)
     source.write_text("design token registry")
     private = folder / ".secrets/production.json"
@@ -271,3 +271,42 @@ def test_automatic_peek_uses_only_this_projects_visible_files(tmp_path):
             "path": str(hidden_image), "preview_project_id": project,
         }, object()))
     assert _run(dispatch("workspace.read_workspace_file", {"path": str(private), "max_bytes": 8192}, object())).contents == "fixture"
+
+
+def test_credential_names_require_explicit_reads_even_in_a_linked_folder(tmp_path, monkeypatch):
+    from lens.domains.workspace import files
+
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    project = _link(folder)
+    names = [
+        "deployment.key", "client.PEM", "cert.P12", "access-token.txt", "userSECRET.bin",
+        "storedCredentials.json", ".ENVproduction", "Id_RSA.backup", "ID_ED25519.pub", "designTokenRegistry.ts",
+    ]
+    protected = [folder / name for name in names]
+    plain = folder / "notes.md"
+    for path in [plain, *protected]:
+        path.write_text("deliberate preview")
+    named_link = folder / "other.keY"
+    named_link.symlink_to(plain)
+    plain_link = folder / "readme.txt"
+    plain_link.symlink_to(protected[0])
+    image = folder / "preview.png"
+    image.symlink_to(protected[4])
+    for path in [*protected, named_link, plain_link, image]:
+        with monkeypatch.context() as denied:
+            denied.setattr(files, "_open_regular_file", lambda *a: pytest.fail("automatic content read"))
+            assert not files.read_workspace_file(str(path), max_bytes=0, preview_project_id=project).automatic_preview
+            assert files.read_workspace_file(str(path), max_bytes=8192, preview_project_id=project).contents == ""
+            if path == image:
+                with pytest.raises(PermissionError, match="Automatic preview"):
+                    files.workspace_image_thumbnail(str(path), preview_project_id=project)
+        assert files.read_workspace_file(str(path), expected_path=str(path.resolve()), max_bytes=8192).contents == "deliberate preview"
+
+    from PIL import Image
+
+    raster = folder / "accessTOKEN.png"
+    Image.new("RGB", (12, 8)).save(raster)
+    with pytest.raises(PermissionError, match="Automatic preview"):
+        files.workspace_image_thumbnail(str(raster), preview_project_id=project)
+    assert files.workspace_image_thumbnail(str(raster), expected_path=str(raster)).startswith("data:image/png;base64,")

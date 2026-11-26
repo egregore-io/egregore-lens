@@ -4,6 +4,7 @@ import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import type { Plugin, ViteDevServer } from "vite";
+import { isCredentialPreviewPath } from "../../lib/filePreviewName.ts";
 
 // Dev-only HTTP endpoint the in-app <DevInspector> POSTs snapshots to.
 // External clients (curl, Claude Code) GET /__inspect/state to read the
@@ -323,7 +324,10 @@ const DEV_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
 /** C44 folders of the captured project, with both the selected and real target inside. */
 function devAutomaticPreview(projectId: string, selected: string, resolved: string): boolean {
-  if (!projectId || !path.isAbsolute(selected) || [selected, resolved].some(p => p.split(path.sep).some(part => part.startsWith(".")))) return false;
+  if (!projectId || !path.isAbsolute(selected)) return false;
+  if ([selected, resolved].some(p =>
+    p.split(path.sep).some(part => part.startsWith(".")) || isCredentialPreviewPath(path.basename(p))
+  )) return false;
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path.join(lensDataHome(), "cache", "ui-cache.sqlite3"), { readOnly: true });

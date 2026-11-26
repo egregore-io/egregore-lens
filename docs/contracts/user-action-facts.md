@@ -79,8 +79,12 @@ project boundaries. A zero-byte request never opens the file or records an
 edit visit. On hover or focus the host permits a content preview only for a
 regular file inside a C44 folder linked to the reference’s captured project.
 Both the written and resolved paths must lie within the linked folder and
-contain no dot-prefixed segment. A missing project or link policy yields
-metadata only. Expand requests the bounded preview for this visit, including
+contain no dot-prefixed segment. Their filenames are checked case-insensitively.
+Names ending in `.key`, `.pem` or `.p12`, containing `token`, `secret` or
+`credential`, or starting with `.env`, `id_rsa` or `id_ed25519` require an
+explicit preview. This filename check also applies to source files such as
+`designTokenRegistry.ts`. A file such as `tokens/palette.ts` stays eligible.
+A missing project or link policy yields metadata only. Expand requests the bounded preview for this visit, including
 outside and hidden files. Open takes the file to Files. Text and thumbnail
 reads must reach the same canonical target as the probe. The
 `workspace.read_image_thumbnail` command bounds raster input and returns only

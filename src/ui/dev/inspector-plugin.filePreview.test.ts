@@ -11,15 +11,23 @@ it("serves bounded previews only from this project's linked visible files", () =
   vi.stubEnv("LENS_DATA_HOME", home);
   try {
     const linked = path.join(home, "repo");
-    const source = path.join(linked, "src/ui/design/tokens/designTokenRegistry.ts");
+    const source = path.join(linked, "src/ui/design/tokens/palette.ts");
     const hidden = path.join(linked, ".secrets", "production.json");
     const pgpass = path.join(linked, ".pgpass");
     const link = path.join(linked, "alias.ts");
-    for (const file of [source, hidden, pgpass]) {
+    const credentials = [
+      "deployment.key", "client.PEM", "cert.P12", "access-token.txt", "userSECRET.bin",
+      "storedCredentials.json", ".ENVproduction", "Id_RSA.backup", "ID_ED25519.pub", "designTokenRegistry.ts",
+    ].map(name => path.join(linked, name));
+    for (const file of [source, hidden, pgpass, ...credentials]) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, "fixture");
     }
     fs.symlinkSync(hidden, link);
+    const plainLink = path.join(linked, "readme.txt");
+    const namedLink = path.join(linked, "linked.keY");
+    fs.symlinkSync(credentials[0], plainLink);
+    fs.symlinkSync(source, namedLink);
     fs.mkdirSync(path.join(home, "cache"));
     const db = new DatabaseSync(path.join(home, "cache/ui-cache.sqlite3"));
     try {
@@ -41,8 +49,9 @@ it("serves bounded previews only from this project's linked visible files", () =
       return JSON.parse(end.mock.calls[0][0]);
     }
     expect(read(source, "p1")).toMatchObject({ automatic_preview: true, contents: "fixture" });
-    for (const file of [hidden, pgpass, link, linked + "/src/../.pgpass"]) {
-      expect(read(file, "p1")).toMatchObject({ automatic_preview: false, contents: "" });
+    for (const file of [hidden, pgpass, link, linked + "/src/../.pgpass", ...credentials, plainLink, namedLink]) {
+      expect(read(file, "p1"), file).toMatchObject({ automatic_preview: false, contents: "" });
+      expect(read(file).contents).toBe("fixture");
     }
     expect(read(source, "other")).toMatchObject({ automatic_preview: false, contents: "" });
     expect(read(link, "p1", source).error).toMatch(/changed/);

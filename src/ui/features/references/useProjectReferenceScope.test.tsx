@@ -42,3 +42,12 @@ it("never shows another project's links, and is nothing without a project", asyn
   const none = renderHook(() => useScope(null));
   expect(none.result.current).toBeNull();
 });
+
+it("shares one project link read between simultaneously visible agent chips", async () => {
+  const get = vi.fn(async () => ({ project: { id: "p1" }, runtime_links: [] }));
+  installLensRuntime(createTestRuntime({ projects: { get } } as never));
+  renderHook(() => useScope("p1"));
+  renderHook(() => useScope("p1"));
+  await act(async () => undefined);
+  expect(get).toHaveBeenCalledTimes(1);
+});

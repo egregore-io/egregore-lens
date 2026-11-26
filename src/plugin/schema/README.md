@@ -65,8 +65,8 @@ resolves in text it does not own (chats, documents):
   hex digits; `prefix` is 1 to 8 lowercase letters and `_`, and only this
   grammar takes one). One id and one grammar per kind; a grammar another
   plugin already holds leaves the kind unbound.
-- `surface` is a surface this plugin declares: the only thing a reference
-  opens, with plain params (strings, finite numbers, booleans, null).
+- `surface` is the only declared surface a reference can open. An ordinary
+  open takes flat params (strings, finite numbers, booleans, null).
 - The plugin binds an owner per declared id at activation:
   `ctx.references.bind(id, { index(scope), confirm(token, entry, scope), subscribe? })`.
   Binding an undeclared id, or leaving a declared one unbound, fails activation.
@@ -75,8 +75,10 @@ resolves in text it does not own (chats, documents):
   something, with the owner's ids and labels. No answer, an unknown token or an
   ambiguous one is plain text.
 - On click the host asks the owner to `confirm` the same identity in the same
-  scope and opens the declared surface with the params it returns; anything
-  else opens nothing.
+  scope. It accepts flat params or a single `{ sideChat: target }` field for
+  a bound right-panel chat. The latter uses the C35 side-open target shape
+  and checks the reference's declared surface, its restorable params and
+  the activation's resolver before opening or refocusing the bound tab.
 - A kind lives as long as its activation: deactivation, a replacing
   activation or a disabled plugin draws it as plain text again.
 

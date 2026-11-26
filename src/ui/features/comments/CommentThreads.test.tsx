@@ -18,6 +18,9 @@ import type { CommentsPort, CommentSubjectInput } from "@/ports/comments/Comment
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
+import { registerScopedReferenceKind } from "@/ui/features/references/references";
+import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { CommentRecipientSelection } from "./CommentThreadParts";
 import { TaskDiscussionSummaries } from "./TaskDiscussionMark";
 import { hasSeenTaskEntry } from "./taskDiscussionSeen";
 import { identiconMark } from "@/ui/design/primitives";
@@ -551,6 +554,69 @@ describe("CommentThreads: writing", () => {
 });
 
 describe("CommentThreads: provenance, recipients and receipts", () => {
+  it.each(["full", "card"] as const)("opens the project agent from the author name and avatar in %s discussion", async (presentation) => {
+    const get = vi.fn(async () => ({
+      project: { id: "p1" },
+      runtime_links: [{ project_id: "p1", provider_id: "test", kind: "agent", source: "g", target_id: "a_paul" }],
+    }));
+    installLensRuntime(createTestRuntime({
+      actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime(), projects: { get },
+    } as never));
+    const open = vi.fn((_params: Readonly<Record<string, unknown>>) => true);
+    const dispose = registerScopedReferenceKind({
+      id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) => scope.projectId === "p1" && scope.links?.some((link) => link.targetId === "a_paul")
+          ? new Map([["paul", { id: "a_paul", label: "paul" }]]) : null,
+        confirm: (_name, entry) => ({ agentId: entry.id }),
+      },
+      open,
+    });
+    try {
+      const thread = await openThreadWith("a1", []);
+      backend.comments.relayEntry(thread.id, { body: "Done", author: { type: "agent", id: "a_paul", label: "paul" } });
+      render(<CommentThreads subject={subjectA} presentation={presentation} />);
+      const row = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
+      await act(async () => undefined);
+      fireEvent.click(within(row).getByText("paul"));
+      fireEvent.click(row.querySelector(".lens-comments-avatar")!);
+      expect(open.mock.calls.map(([params]) => params)).toEqual([{ agentId: "a_paul" }, { agentId: "a_paul" }]);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("a selected recipient opens only while the exact saved link matches", () => {
+    const open = vi.fn((_params: Readonly<Record<string, unknown>>) => true);
+    const dispose = registerScopedReferenceKind({
+      id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) => scope.links?.some((link) => link.targetId === "a_new")
+          ? new Map([["paul", { id: "a_new", label: "paul" }]]) : null,
+        confirm: (_name, entry) => ({ agentId: entry.id }),
+      },
+      open,
+    });
+    try {
+      const identity = { kind: "agent", source: "g", projectId: "p1" };
+      const recipient = { ...identity, id: "r1", label: "paul", removed: false };
+      render(
+        <ReferenceScope value={{ projectId: "p1", links: [{ ...identity, targetId: "a_new", provider: "test" }] }}>
+          <CommentRecipientSelection recipients={[
+            { ...recipient, targetId: "a_old" },
+            { ...recipient, id: "r2", targetId: "a_new" },
+          ]} error={null} />
+        </ReferenceScope>,
+      );
+      fireEvent.click(screen.getByTitle("a_old"));
+      expect(open).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTitle("a_new"));
+      expect(open.mock.calls.map(([params]) => params)).toEqual([{ agentId: "a_new" }]);
+    } finally {
+      dispose();
+    }
+  });
+
   it("shows a script reply with its chosen name and local provenance", async () => {
     const thread = await openThreadWith("a1", ["Please review"]);
     backend.comments.storeEntry(thread.id, {

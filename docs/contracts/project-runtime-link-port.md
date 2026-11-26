@@ -369,6 +369,11 @@ it in the right panel itself and acknowledges; nothing else is admitted.
 - **Callers.** The dashboard Bento's Go-to button and the Fleet click treat
   an acknowledgement as done and navigate nothing; a main target still
   navigates exactly as before; `null` still opens and reports nothing more.
+- A declared reference kind can confirm a bound chat as
+  `{ sideChat: target }`. Its manifest must name that same right-slot
+  surface. The host applies the same target admission and tab lookup as
+  this open seat. A Nexus agent chip and its Fleet row therefore focus
+  the same tab for the same Gateway, agent and session.
 - **Not covered.** Moving a side tab to the centre and back is a separate,
   not yet designed host seam.
 

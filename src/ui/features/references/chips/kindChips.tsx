@@ -2,7 +2,9 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import type { MouseEvent, ReactElement } from "react";
+import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { AgentLaneOpened, useReferenceScope } from "../ReferenceScope";
+import { useProjectReferenceScope } from "../useProjectReferenceScope";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { openExternalEditor } from "@/runtime/implementations/tauriCommands";
@@ -17,6 +19,8 @@ import {
   openScopedReference,
   resolveScopedName,
   scopedReferenceStyle,
+  subscribeScopedReferences,
+  scopedReferencesRevision,
   type Reference,
   type ReferenceScope,
   type ScopedReferenceEntry,
@@ -257,6 +261,7 @@ export function ScopedChip({
   entry: ScopedReferenceEntry;
   scope: ReferenceScope | null;
 }) {
+  const laneOpened = useContext(AgentLaneOpened);
   const style = scopedReferenceStyle(reference.kind) ?? "link";
   const context = useOpenContext();
   const overlay: OverlayTarget | undefined = style === "link" ? { kind: "message", reference, entry, scope } : undefined;
@@ -265,7 +270,7 @@ export function ScopedChip({
   // window with the messages around it (else where it was said).
   const open = () => {
     if (overlay && openReferenceOverlay(overlay)) return;
-    openScopedReference(reference, entry, scope);
+    if (openScopedReference(reference, entry, scope) && style === "agent") laneOpened?.();
   };
   const name = reference.value;
   const label = style === "link" ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}` : name;
@@ -296,16 +301,49 @@ export function ScopedChip({
  * (its peek, its lane on click); otherwise an avatar chip whose peek says
  * who it is here.
  */
-export function PersonChip({ name, scope = null, role }: { name: string; scope?: ReferenceScope | null; role?: string }) {
-  const inside = useInsidePeek();
-  const known = inside ? null : resolveScopedName("agent", name, scope);
-  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
-  const chip = (
-    <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />
-  );
+function usePersonReference(name: string, projectId?: string | null, supplied?: ReferenceScope | null) {
+  const ambient = useReferenceScope();
+  const inherited = supplied ?? (projectId && ambient?.projectId !== projectId ? null : ambient);
+  const project = useProjectReferenceScope(inherited ? null : projectId ?? null);
+  const scope = inherited ?? project;
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  return { known: resolveScopedName("agent", name, scope), scope };
+}
+
+export function PersonChip({ name, scope: supplied, role, projectId, agent = true }: {
+  name: string; scope?: ReferenceScope | null; role?: string; projectId?: string | null; agent?: boolean;
+}) {
+  const { known, scope } = usePersonReference(name, agent ? projectId : null, supplied);
+  if (agent && known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
   return (
-    <ReferencePeek target={{ kind: "person", name, ...(role ? { role } : {}) }} actions={{ place: role ?? name, copy: name }} label={`${name} preview`}>
-      {chip}
+    <ReferencePeek target={{ kind: "person", name, role }} actions={{ place: role ?? name, copy: name }} label={`${name} preview`}>
+      <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />
+    </ReferencePeek>
+  );
+}
+
+type NamedPerson = { name: string; role?: string; projectId?: string | null };
+
+function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, children }: {
+  person: NamedPerson; scope?: ReferenceScope | null; openOnClick: boolean; anchor?: "inline" | "row"; children: ReactElement;
+}) {
+  const { name, role, projectId } = person;
+  const { known, scope } = usePersonReference(name, projectId, supplied);
+  const laneOpened = useContext(AgentLaneOpened);
+  if (!known) return (
+    <ReferencePeek anchor={anchor} target={{ kind: "person", name, role }} actions={{ place: role ?? name, copy: name }} label={`${name} preview`}>
+      {children}
+    </ReferencePeek>
+  );
+  const open = () => {
+    if (openScopedReference(known.reference, known.entry, scope)) laneOpened?.();
+  };
+  return (
+    <ReferencePeek anchor={anchor} target={{ kind: "scoped", style: "agent", ...known, scope }}
+      actions={{ place: `${name}’s lane`, open, copy: `@${name}`, source: open }} label={`${name} preview`}>
+      {openOnClick
+        ? <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`} onClick={clickOnly(open)}>{children}</button>
+        : children}
     </ReferencePeek>
   );
 }
@@ -322,6 +360,7 @@ export function PeekFor({
   person,
   channel,
   scope = null,
+  openOnClick = false,
   anchor,
   children,
 }: {
@@ -329,7 +368,9 @@ export function PeekFor({
   decision?: string;
   file?: { path: string; line?: number };
   /** `projectId`: the project whose Nexus agents may know this name (read when the peek opens). */
-  person?: { name: string; role?: string; projectId?: string | null };
+  person?: NamedPerson;
+  /** Make a passive agent face a lane button. Controls with their own click keep it. */
+  openOnClick?: boolean;
   /** A channel by name, read as a plugin's channel in `scope` (its latest messages). */
   channel?: string;
   scope?: ReferenceScope | null;
@@ -379,30 +420,6 @@ export function PeekFor({
       </ReferencePeek>
     );
   }
-  if (person) {
-    const known = resolveScopedName("agent", person.name, scope);
-    if (known) {
-      return (
-        <ReferencePeek
-          anchor={anchor}
-          target={{ kind: "scoped", style: "agent", reference: known.reference, entry: known.entry, scope }}
-          actions={{ place: `${person.name}’s lane`, open: () => void openScopedReference(known.reference, known.entry, scope), copy: `@${person.name}` }}
-          label={`${person.name} preview`}
-        >
-          {children}
-        </ReferencePeek>
-      );
-    }
-    return (
-      <ReferencePeek
-          anchor={anchor}
-        target={{ kind: "person", name: person.name, ...(person.role ? { role: person.role } : {}), projectId: person.projectId ?? null, scope }}
-        actions={{ place: person.role ?? person.name, copy: person.name }}
-        label={`${person.name} preview`}
-      >
-        {children}
-      </ReferencePeek>
-    );
-  }
+  if (person) return <PersonReferencePeek person={person} scope={scope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
   return children;
 }

@@ -10,6 +10,7 @@
 //   conversation".
 // Decisions and messages share one shell (the pop-up's shape). One overlay
 // at a time; Esc or a click outside closes it.
+import { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Copy, X } from "lucide-react";
@@ -175,7 +176,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
             <X className="lens-refoverlay-glyph" />
           </IconButton>
         </header>
-        <div className="lens-refoverlay-body">{children}</div>
+        <div className="lens-refoverlay-body"><AgentLaneOpened.Provider value={closeReferenceOverlay}>{children}</AgentLaneOpened.Provider></div>
       </div>
     </div>
   );

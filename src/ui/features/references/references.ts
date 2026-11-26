@@ -85,7 +85,7 @@ export type ScopedReferenceEntry = Readonly<{ id: string; label: string }>;
 export type ScopedReferenceProvider = {
   /** Token (without its sigil or prefix) -> entry, for this scope; null: nothing resolves here. */
   index(scope: ReferenceScope): ReadonlyMap<string, ScopedReferenceEntry> | null;
-  /** On click: the same identity, still valid in this scope -> the typed params to open; null refuses. */
+  /** Reconfirm the identity for this scope. Return flat params, a C35 `{ sideChat: target }`, or null to refuse. */
   confirm(token: string, entry: ScopedReferenceEntry, scope: ReferenceScope): Readonly<Record<string, unknown>> | null;
   /** Called when what `index` answers may have changed (members loaded, a message arrived). */
   subscribe?(listener: () => void): () => void;

@@ -15,6 +15,7 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
+import { PeekFor } from "./kindChips";
 import { resetReferenceDataForTests } from "./referenceData";
 import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
 
@@ -188,6 +189,21 @@ describe("a click never opens a split", () => {
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.layout).toEqual([]);
+  });
+
+  it("opens a named agent from its face and from its hover footer in the enclosing scope", async () => {
+    render(<View text=""><PeekFor openOnClick person={{ name: "neon", role: "Wrote this comment" }}>
+      <span>author face</span>
+    </PeekFor></View>);
+    fireEvent.click(screen.getByText("author face"));
+    expect(scopedOpened).toEqual([{ target: "neon" }]);
+    const trigger = screen.getByRole("button", { name: "Open neon’s lane" });
+    act(() => trigger.focus());
+    const preview = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const destination = await screen.findByRole("button", { name: "neon’s lane" });
+    expect(preview.contains(destination)).toBe(true);
+    fireEvent.click(destination);
+    expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);
   });
 
   it("where no overlay is mounted a ticket opens as a tab of the RIGHT RAIL, even clicked in a pane in the rail (never below it)", async () => {

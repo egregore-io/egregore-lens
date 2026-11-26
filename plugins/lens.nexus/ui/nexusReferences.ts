@@ -16,6 +16,7 @@ import type {
 import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIntegrationPort";
 import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
+import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import type { NexusSnapshot } from "./store";
 
@@ -341,7 +342,7 @@ export function createNexusReferenceOwners(deps: {
       if (!built || !now || now.id !== entry.id) return null;
       const [, agentId, sessionId] = now.id.split("\n");
       if (!agentId || !sessionId) return null;
-      return { mode: "session", target: token, agentId, sessionId, gatewayUrl: built.gateway };
+      return { sideChat: exactAgentSideChatTarget({ gatewayUrl: built.gateway, agentId, sessionId }, token, scope.projectId) };
     },
     subscribe: subscribeAll,
     // The hover peek: the member as the roster has it (harness, presence, current work).

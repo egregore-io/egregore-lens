@@ -8,10 +8,20 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
-vi.mock("@/ui/extensions/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
-  useOpenTaskTabReplacing: () => openInRail,
-}));
+const openedPerson = vi.fn();
+vi.mock("@/ui/extensions/host", async (importOriginal) => {
+  const host = await importOriginal<typeof import("@/ui/extensions/host")>();
+  return {
+    ...host,
+    useOpenTaskTabReplacing: () => openInRail,
+    PeekFor: (props: React.ComponentProps<typeof host.PeekFor>) =>
+      props.person && props.openOnClick ? (
+        <button type="button" onClick={(event) => { event.stopPropagation(); openedPerson(props.person); }}>
+          {props.children}
+        </button>
+      ) : <host.PeekFor {...props} />,
+  };
+});
 
 import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
@@ -44,6 +54,7 @@ beforeEach(() => {
   __actionColumnsTest.publish(builtInColumns("p1"));
   resetTicketOpenForTest();
   openInRail.mockClear();
+  openedPerson.mockClear();
   window.localStorage.clear();
 });
 afterEach(async () => {
@@ -52,6 +63,13 @@ afterEach(async () => {
 });
 
 describe("a click on a row", () => {
+  it("routes owner clicks through the project's person peek without opening the ticket", () => {
+    render(<Tab items={[ticket("todo", { assignee: { type: "profile", id: "neon" } })]} />);
+    fireEvent.click(screen.getByTitle("Owner: neon"));
+    expect(openedPerson).toHaveBeenCalledWith({ name: "neon", role: "Owner of this task", projectId: "p1" });
+    expect(openInRail).not.toHaveBeenCalled();
+  });
+
   it("opens the ticket in the rail, swaps it for the next, and never expands the row in place", () => {
     const items = [ticket("todo", { title: "First" }), ticket("todo", { title: "Second" })];
     render(<Tab items={items} />);

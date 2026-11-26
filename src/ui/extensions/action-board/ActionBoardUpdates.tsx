@@ -16,7 +16,7 @@ import {
   Identicon,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { CommentThreads, type CommentThreadsProps } from "@/ui/extensions/host";
+import { CommentThreads, PeekFor, type CommentThreadsProps } from "@/ui/extensions/host";
 import type { ActionItemManualUpdateKind, ActionItemUpdate } from "@/runtime/types/projects";
 import type { ActionItem } from "./actionBoardModel";
 import { useActionItemUpdates } from "./actionBoardStore";
@@ -58,10 +58,12 @@ function parseFindingsInput(raw: string): string[] {
 
 function UpdateEntryRow({
   entry,
+  projectId,
   findingsOpen,
   onToggleFindings,
 }: {
   entry: ActionItemUpdate;
+  projectId: string | null;
   findingsOpen: boolean;
   onToggleFindings: () => void;
 }) {
@@ -114,9 +116,11 @@ function UpdateEntryRow({
           <Cog aria-hidden="true" className="lens-upd-icon-xs" />
         </span>
       ) : (
-        <span className="lens-upd-avatar" title={entry.author}>
-          <Identicon seed={entry.author} className="lens-upd-avatar-mark" />
-        </span>
+        <PeekFor openOnClick person={{ name: entry.author, role: "Update author", projectId }}>
+          <span className="lens-upd-avatar" title={entry.author}>
+            <Identicon seed={entry.author} className="lens-upd-avatar-mark" />
+          </span>
+        </PeekFor>
       )}
       <span className="lens-upd-age" title={exact || age}>
         {age}
@@ -125,7 +129,7 @@ function UpdateEntryRow({
   );
 }
 
-export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "ref"> }) {
+export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "ref" | "egregoreProjectId"> }) {
   const { updates, loading, error, addUpdate } = useActionItemUpdates(item.id);
   const [showAll, setShowAll] = useState(false);
   const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>({});
@@ -320,6 +324,7 @@ export function ActionBoardUpdates({ item }: { item: Pick<ActionItem, "id" | "re
             <UpdateEntryRow
               key={entry.id}
               entry={entry}
+              projectId={item.egregoreProjectId || null}
               findingsOpen={Boolean(expandedFindings[entry.id])}
               onToggleFindings={() =>
                 setExpandedFindings((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))

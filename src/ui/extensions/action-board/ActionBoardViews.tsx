@@ -30,7 +30,7 @@ import {
   type ActionItem,
   type ActionStatus,
 } from "./actionBoardModel";
-import { flushExtensionStorage, TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
+import { ProjectReferenceScope, flushExtensionStorage, TaskDiscussionMark, useOpenTaskTabOptional, type ProjectMeta } from "@/ui/extensions/host";
 import {
   CopyAlias,
   StatusRing,
@@ -517,7 +517,7 @@ export function KanbanBoard({
     .filter((entry) => foldable(entry) && fold.isFolded(entry.status) && !entry.items.some((row) => row.id === inline?.openId))
     .map((entry) => entry.status));
   return (
-    <>
+    <ProjectReferenceScope projectId={scope}>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
@@ -619,7 +619,7 @@ export function KanbanBoard({
         );
       }}
     </BoardColumnsViewport>
-    </>
+    </ProjectReferenceScope>
   );
 }
 

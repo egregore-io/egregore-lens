@@ -32,6 +32,7 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { openScopedReference, referenceFor, resolveScopedReference } from "@/ui/features/references/references";
 import {
   useProjectLinkedFleet,
   type ProjectLinkedFleet,
@@ -250,6 +251,32 @@ afterEach(async () => {
 });
 
 describe("Fleet pick with the real Nexus provider and the real host adapter", () => {
+  it("an agent chip opens the Fleet's exact chat tab and refocuses it from either entry point", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, spies, dashboardId } = await mountOnDashboard();
+    const scope = { gateway: A, projectId: PROJECT };
+    const ref = referenceFor("@ada")!;
+    await waitFor(() => expect(resolveScopedReference(ref, scope)).not.toBeNull());
+    const entry = resolveScopedReference(ref, scope)!;
+    const clickChip = () => act(() => { expect(openScopedReference(ref, entry, scope)).toBe(true); });
+    clickChip();
+    expect(rightSideChats(current)).toHaveLength(1);
+    const [tab] = rightSideChats(current);
+    expect(current().layout.state.surfaces[tab!]?.chatBinding?.target).toEqual({
+      mode: "session", gatewayUrl: A, agentId: "a_ada", sessionId: "s_1",
+    });
+    for (const open of [() => pickAda(current), clickChip]) {
+      act(() => current().layout.focusSurface(dashboardId));
+      open();
+      expect(rightSideChats(current)).toEqual([tab]);
+      expect(current().layout.state.activeSurfaceId).toBe(tab);
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    }
+    expect(spies.record).not.toHaveBeenCalled();
+    expect(spies.to).not.toHaveBeenCalled();
+  });
+
   it("opens the exact agent session as a right-panel tab, then refocuses it; the dashboard stays and history does not grow", async () => {
     await registerAndActivateNexus();
     registerDashboard();

@@ -1087,3 +1087,5 @@ this window.", "No agent is linked to this project yet."
 - The copy is the owner's except one new short string, provisional:
   `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
   `commentFormat.ts`.
+
+A recognised agent’s name and avatar open the same chat tab as Fleet when the thread project resolves the agent. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.

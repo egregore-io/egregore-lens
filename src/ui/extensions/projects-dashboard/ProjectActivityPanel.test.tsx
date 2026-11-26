@@ -13,6 +13,7 @@ import type {
 } from "@/ui/extensions/host";
 import type { ProjectFleetLinkMember, ProjectFleetSessionMember } from "./projectFleet";
 import { ProjectActivityPanel } from "./ProjectActivityPanel";
+import { registerScopedReferenceKind } from "@/ui/features/references/references";
 
 const mockOpenTaskTab = vi.fn();
 
@@ -103,6 +104,31 @@ function makeSessionMember(overrides: Partial<ProjectFleetSessionMember> = {}): 
 }
 
 describe("ProjectActivityPanel (T-306)", () => {
+  it("opens the confirmed actor independently of the activity's ticket", async () => {
+    const fetcher = async (): Promise<ProjectActivityListResult> => ({
+      items: [makeEntry()], actors: [], kinds: [], has_more: false, next_cursor: null,
+    });
+    const showAgent = vi.fn(() => true);
+    const unregister = registerScopedReferenceKind({
+      id: "test.nexus/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) => scope.projectId === "proj-1" ? new Map([["quill", { id: "a1", label: "quill" }]]) : null,
+        confirm: (_token, entry) => ({ id: entry.id }),
+      },
+      open: showAgent,
+    });
+    try {
+      render(<ProjectActivityPanel projectId="proj-1" members={[]} actions={[]} onOpenSession={vi.fn()} fetcher={fetcher} />);
+      fireEvent.click(await screen.findByTitle("quill"));
+      await vi.waitFor(() => expect(showAgent).toHaveBeenCalledWith({ id: "a1" }, { id: "a1", label: "quill" }));
+      expect(mockOpenTaskTab).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Started implementing the activity feed"));
+      expect(mockOpenTaskTab).toHaveBeenCalledWith("T-42");
+    } finally {
+      unregister();
+    }
+  });
+
   afterEach(() => {
     cleanup();
   });

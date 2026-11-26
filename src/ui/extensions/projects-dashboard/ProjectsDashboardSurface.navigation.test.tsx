@@ -162,6 +162,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     TaskDiscussionMark,
     TaskDiscussionSummaries,
     PeekFor,
+    ProjectReferenceScope: original.ProjectReferenceScope,
+    AgentLaneOpened: original.AgentLaneOpened,
     useDecisionNoteSender,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({

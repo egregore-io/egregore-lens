@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
   type Ref,
 } from "react";
@@ -83,7 +84,7 @@ import {
   targetStateWord,
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
-import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { ProjectReferenceScope, ReferenceText, useReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 
 /**
@@ -384,6 +385,26 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
   );
 }
 
+/** Stored threads keep their original project even when the selected workspace changes. */
+export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
+  const inherited = useReferenceScope();
+  if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) return <>{children}</>;
+  return <ProjectReferenceScope projectId={thread.projectId}>{children}</ProjectReferenceScope>;
+}
+
+function CommentAuthorPeek({ author, openOnClick, children }: {
+  author: CommentEntryView["author"];
+  openOnClick: boolean;
+  children: ReactElement;
+}) {
+  if (author.kind !== "agent" || !author.label) return children;
+  return (
+    <PeekFor person={{ name: author.label, role: "Wrote this comment" }} openOnClick={openOnClick}>
+      {children}
+    </PeekFor>
+  );
+}
+
 /**
  * The author's avatar, decorative beside the name. An agent row draws the
  * identicon from the stored author id (else the label); a door reply's is
@@ -393,8 +414,11 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
 export function CommentAuthorAvatar({
   author,
   title,
+  openOnClick = false,
 }: {
   author: CommentEntryView["author"];
+  /** Only passive author marks may open a lane. A containing disclosure or picker owns its click. */
+  openOnClick?: boolean;
   /** Hover text, where the avatar stands in for the author's name. */
   title?: string;
 }) {
@@ -410,10 +434,7 @@ export function CommentAuthorAvatar({
         <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
       </span>
     );
-    // An agent's avatar peeks at that agent on hover (Earl: every chip peeks).
-    return author.kind === "agent" && author.label
-      ? <PeekFor person={{ name: author.label, role: "Wrote this comment" }}>{avatar}</PeekFor>
-      : avatar;
+    return <CommentAuthorPeek author={author} openOnClick={openOnClick}>{avatar}</CommentAuthorPeek>;
   }
   const user = author.kind === "user";
   const Glyph = user ? UserRound : CircleHelp;
@@ -502,10 +523,12 @@ export function CommentEntryRow({
     <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
         <span className="lens-comments-entry-who">
-          <CommentAuthorAvatar author={author} title={nameFolds ? authorName(author) : undefined} />
-          <span className={nameFolds ? "lens-comments-author lens-comments-sr-only" : "lens-comments-author"}>
-            {authorName(author)}
-          </span>
+          <CommentAuthorAvatar author={author} title={nameFolds ? authorName(author) : undefined} openOnClick />
+          <CommentAuthorPeek author={author} openOnClick>
+            <span className={nameFolds ? "lens-comments-author lens-comments-sr-only" : "lens-comments-author"}>
+              {authorName(author)}
+            </span>
+          </CommentAuthorPeek>
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
         </span>
         <span className="lens-comments-entry-meta">
@@ -1070,23 +1093,30 @@ export function CommentRecipientSelection({
   recipients: readonly CommentRecipientView[];
   error: string | null;
 }) {
+  const scope = useReferenceScope();
   if (error) {
     return <p className="lens-comments-recipients">Could not read this comment thread's recipients.</p>;
   }
   if (!recipients.length) return null;
   return (
     <div className="lens-comments-recipients" role="group" aria-label="Selected recipients">
-      {recipients.map((recipient) => (
-        // A recipient chip peeks at who it reaches (the chip itself has no click).
-        <PeekFor key={recipient.id} person={{ name: recipient.label, role: "Receives this reply" }}>
-          <span className="lens-comments-recipient-peek">
-            <Chip title={recipient.targetId}>
-              <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
-              {recipient.label}
-            </Chip>
-          </span>
-        </PeekFor>
-      ))}
+      {recipients.map((recipient) => {
+        // A saved recipient names one exact link. Another agent may now use its old name.
+        const links = scope?.projectId === recipient.projectId
+          ? scope.links?.filter((link) => link.kind === recipient.kind && link.source === recipient.source && link.targetId === recipient.targetId)
+          : undefined;
+        return (
+          <PeekFor key={recipient.id} person={{ name: recipient.label, role: "Receives this reply" }}
+            scope={{ projectId: recipient.projectId, links: links ?? [] }} openOnClick>
+            <span className="lens-comments-recipient-peek">
+              <Chip title={recipient.targetId}>
+                <Identicon seed={recipient.targetId} className="lens-comments-avatar" />
+                {recipient.label}
+              </Chip>
+            </span>
+          </PeekFor>
+        );
+      })}
     </div>
   );
 }
@@ -1217,10 +1247,12 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
   const name = author.kind === "user" ? "You" : authorName(author);
   return (
     <li className="lens-comments-card-entry" data-author={author.kind} aria-label={`Comment ${entry.alias}`}>
-      <CommentAuthorAvatar author={author} />
+      <CommentAuthorAvatar author={author} openOnClick />
       <div className="lens-comments-card-entry-body">
         <div className="lens-comments-card-entry-head">
-          <span className="lens-comments-author">{name}</span>
+          <CommentAuthorPeek author={author} openOnClick>
+            <span className="lens-comments-author">{name}</span>
+          </CommentAuthorPeek>
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
           <time className="lens-comments-time" dateTime={isoTime(entry.createdAt)} title={`${fullTime(entry.createdAt)} · ${entry.alias}`}>
             {formatRelativeTime(entry.createdAt)}
@@ -1401,11 +1433,11 @@ export function CommentThreadCard({
     </div>
   );
   const body = (
-    <>
+    <CommentThreadScope thread={thread}>
       <CommentRecipientSelection recipients={recipients} error={recipientsError} />
       {earlier}
       <CommentEntryList entries={entries} entryDelivery={entryDelivery} />
-    </>
+    </CommentThreadScope>
   );
   const feedback = error ? <CommentNoticeLine notice={error} /> : null;
   if (preview) {

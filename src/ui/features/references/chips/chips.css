@@ -1024,3 +1024,15 @@ code .lens-refchip .lens-refchip-avatar {
   justify-content: flex-end;
   margin-top: 10px;
 }
+
+.lens-agent-lane-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

@@ -321,3 +321,27 @@ it("shows a truthful notice on explicit Cancel only when a vendor request is alr
   await waitFor(() => expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull());
   expect(agy.queryByText(/previously started/i)).toBeNull();
 });
+
+it("exits waiting state on failed or expired sign-in, shows step diagnostic, and recovers via Try again", async () => {
+  usage.completeSignIn
+    .mockResolvedValueOnce({ status: "failed", step: "project_lookup", detail: "HTTP 403", error: "Vendor authorization was refused." })
+    .mockResolvedValueOnce({ status: "expired", step: "expired", detail: "expired", error: "Sign-in timed out." });
+  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+  const agy = within(screen.getByRole("region", { name: "agy" }));
+
+  fireEvent.click(agy.getByRole("button", { name: "Add account" }));
+  await agy.findByText(/Finish in the agy sign-in window/);
+  await agy.findByText(/Sign-in failed at project_lookup \(HTTP 403\)\./, {}, { timeout: 4000 });
+  expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull();
+  expect(agy.queryByText(/Could not check sign-in/i)).toBeNull();
+
+  // Recover directly via Try again without clicking Cancel.
+  fireEvent.click(agy.getByRole("button", { name: "Try again" }));
+  await agy.findByText(/Finish in the agy sign-in window/);
+  await agy.findByText(/Sign-in timed out\./, {}, { timeout: 4000 });
+  expect(agy.queryByText(/Finish in the agy sign-in window/)).toBeNull();
+
+  // Close dismisses the failure banner cleanly.
+  fireEvent.click(agy.getByRole("button", { name: "Close" }));
+  expect(agy.queryByText(/Sign-in timed out\./)).toBeNull();
+});

@@ -219,11 +219,18 @@ class UsageService(CommandService):
     async def complete_sign_in(self, body: UsageLoginAttempt, app_handle: "AppHandle") -> UsageLoginStatus:
         from .oauth import finish_login
         result = await asyncio.to_thread(finish_login, body.provider, body.slot, body.login_id)
-        if result["status"] in ("connected", "complete"):
+        status = result["status"]
+        if status in ("connected", "complete"):
             return UsageLoginStatus(status="complete")
-        if result["status"] == "pending":
+        if status == "pending":
             return UsageLoginStatus(status="pending")
-        raise ValueError("Sign-in expired or could not be completed.")
+        normalized = "expired" if status == "expired" else "failed"
+        step = result.get("step")
+        detail = result.get("detail")
+        error = result.get("error") or ("Sign-in timed out." if normalized == "expired" else "Sign-in could not be completed.")
+        logger.warning("usage.complete_sign_in[%s:%d] status=%s step=%s detail=%s",
+                       body.provider, body.slot, normalized, step, detail)
+        return UsageLoginStatus(status=normalized, step=step, detail=detail, error=error)
 
     @register_command
     async def cancel_sign_in(self, body: UsageLoginAttempt, app_handle: "AppHandle") -> UsageLoginStatus:

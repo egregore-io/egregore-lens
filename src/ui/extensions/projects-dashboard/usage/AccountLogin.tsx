@@ -12,10 +12,17 @@ type Login = {
 const isOAuth = (provider: UsageProvider): provider is OAuthProvider =>
   provider === "claude" || provider === "codex" || provider === "agy";
 
+type FailedAttempt = {
+  slot: number;
+  message: string;
+  opener: HTMLElement;
+};
+
 export function useAccountLogin(provider: UsageProvider, usage: UsageData) {
   const name = profiles[provider].name;
   const [login, setLogin] = useState<Login | null>(null);
   const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState<FailedAttempt | null>(null);
   const [sending, setSending] = useState(false);
   const current = useRef<Login | null>(null);
   const inFlight = useRef(false);
@@ -25,12 +32,13 @@ export function useAccountLogin(provider: UsageProvider, usage: UsageData) {
   const actions = useRef(usage);
   actions.current = usage;
 
-  function finish(attempt: Login, feedback: string) {
+  function finish(attempt: Login, feedback: string, retryMessage?: string) {
     if (current.current !== attempt) return;
     current.current = null;
     if (panel.current?.contains(document.activeElement)) returnFocus.current = attempt.opener;
     setLogin(null);
-    setMessage(feedback);
+    setMessage(retryMessage ? "" : feedback);
+    setFailed(retryMessage ? { slot: attempt.slot, message: retryMessage, opener: attempt.opener } : null);
     setSending(false);
     inFlight.current = false;
   }
@@ -79,7 +87,7 @@ export function useAccountLogin(provider: UsageProvider, usage: UsageData) {
     const free = account ?? usage.accounts.find(a => a.provider === provider && !a.connected);
     let attempt: Login = {slot: free?.slot ?? 0, phase: "starting", opener};
     current.current = attempt;
-    setMessage(""); setLogin(attempt);
+    setMessage(""); setFailed(null); setLogin(attempt);
     try {
       if (!free) attempt.slot = await actions.current.addAccount(provider);
       if (current.current !== attempt) return;
@@ -118,8 +126,21 @@ export function useAccountLogin(provider: UsageProvider, usage: UsageData) {
           const result = await actions.current.completeSignIn(provider, login.slot, loginId);
           if (stopped || current.current !== login) return;
           if (result.status === "complete") { finish(login, "Account connected."); return; }
+          if (result.status === "expired") {
+            finish(login, "", "Sign-in timed out.");
+            return;
+          }
+          if (result.status === "failed") {
+            const summary = result.step && result.detail
+              ? `Sign-in failed at ${result.step} (${result.detail}).`
+              : (result.error || "Sign-in could not be completed.");
+            finish(login, "", summary);
+            return;
+          }
         } catch {
-          if (!stopped && current.current === login) setMessage("Could not check sign-in. Cancel to start again.");
+          if (!stopped && current.current === login) {
+            finish(login, "", "Could not check sign-in status.");
+          }
           return;
         }
       }
@@ -162,6 +183,11 @@ export function useAccountLogin(provider: UsageProvider, usage: UsageData) {
       ? "Starting sign-in…" : `Finish in the ${name} sign-in window. Waiting…`}</span>
       <Button type="button" size="xs" variant="ghost" onClick={() => void cancel()} disabled={sending}>Cancel</Button></div>}
     {message && <p role="status">{message}</p>}
+  </div> : failed ? <div className="usage-login-result usage-flex" role="status">
+    <span>{failed.message}</span>
+    <Button type="button" size="xs" variant="outline"
+      onClick={() => void start(failed.opener, { slot: failed.slot } as UsageAccount)}>Try again</Button>
+    <Button type="button" size="xs" variant="ghost" onClick={() => setFailed(null)}>Close</Button>
   </div> : message ? <p className="usage-login-result" role="status">{message}</p> : null;
   return {start, editor, busy: !!login};
 }

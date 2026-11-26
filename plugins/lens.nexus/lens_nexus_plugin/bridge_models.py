@@ -848,6 +848,8 @@ class NexusOkResult(_Camel):
 
 
 class NexusObserveArgs(_GatewaySelectorArgs):
+    probe_tool_id: StrictStr | None = Field(default=None, alias="probeToolId", max_length=4096)
+    if_tail_unchanged: StrictStr | None = Field(default=None, alias="ifTailUnchanged", max_length=64)
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")
@@ -919,6 +921,13 @@ class NexusObserveEvent(_Camel):
 
 
 class NexusObserveTailResult(_Camel):
+    tail_agent_seen: bool = Field(default=False, alias="tailAgentSeen")
+    probed_tool_id: str | None = Field(default=None, alias="probedToolId", exclude_if=lambda value: value is None)
+    tail_has_probed_tool: bool | None = Field(default=None, alias="tailHasProbedTool", exclude_if=lambda value: value is None)
+    tail_revision: str | None = Field(default=None, alias="tailRevision", exclude_if=lambda value: value is None)
+    tail_unchanged: bool = Field(default=False, alias="tailUnchanged", exclude_if=lambda value: not value)
+    tail_order: list[str] | None = Field(default=None, alias="tailOrder", exclude_if=lambda value: value is None)
+    tail_delta: bool = Field(default=False, alias="tailDelta", exclude_if=lambda value: not value)
     source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
     events: list[NexusObserveEvent]
     live: bool
@@ -999,6 +1008,7 @@ class NexusSessionArtifactsArgs(_Camel):
 
 
 class NexusSessionTranscriptArgs(_Camel):
+    sync_latest: bool = Field(default=False, alias="syncLatest")
     name: str
     agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1, max_length=256)
     session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1, max_length=256)

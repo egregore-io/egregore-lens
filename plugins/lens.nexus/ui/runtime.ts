@@ -2,7 +2,7 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
-import { NexusStore, membershipThread, type ChannelMembershipSource } from "./store";
+import { NexusStore, membershipThread, viewerAuthorityKey, type ChannelMembershipSource } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
@@ -176,6 +176,11 @@ type HistoryRow = {
 };
 
 type NexusTranscriptPageWire = {
+  viewer?: { gatewayUrl: string; localOperatorName: string; localOperatorProject: string };
+  mode?: "append" | "replace";
+  /** The observe reader’s last display rows; never canonical or queue state. */
+  liveEvents?: NexusStreamRow[];
+  tailRevision?: string;
   events: NexusStreamRow[];
   /** Recording health is independent of this successful saved-history read. */
   recording_warning?: string | null;
@@ -297,6 +302,13 @@ export class NexusUi {
     string,
     { generation: number; promise: Promise<void> }
   >();
+  // Cached panes share one viewer, including before the first status reply.
+  private keptViewer: string | null = null;
+  private keptReadSequence = 0;
+  private lastAcceptedKeptRead = 0;
+  private readonly retiredColdViewers = new Set<string>();
+  private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
+  private readonly observedTailRevisions = new Map<string, string>();
   private readonly callerOwnedHistoryFailures = new WeakSet<Promise<void>>();
   private sessionPactGenerations = new Map<string, number>();
   private sessionHistoryListeners = new Map<
@@ -398,6 +410,7 @@ export class NexusUi {
       if (this.sessionSourceGeneration !== source) {
         if (this.sessionSourceGeneration !== null) {
           this.historySourceEpoch = {};
+          this.clearKeptSessions();
           this.scheduleGatewayHistoryPoll();
           // Another source generation: nothing a lane holds belongs to it.
           // (The first generation learned is not a change.)
@@ -480,9 +493,19 @@ export class NexusUi {
     );
     let recoveryConnected = false;
     let historySource = "";
+    let publishedEpoch: number | undefined;
     const unsubscribeStore = this.store.subscribe(() => {
-      const status = this.store.getSnapshot().status;
+      const { status, sourceEpoch } = this.store.getSnapshot();
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
+      const viewer = this.store.cacheAuthority;
+      if (viewer !== undefined) this.retiredColdViewers.clear();
+      const previewRetired = viewer !== undefined && this.keptViewer !== null && this.keptViewer !== viewer;
+      if (previewRetired || (status && publishedEpoch !== undefined && sourceEpoch !== publishedEpoch)) {
+        this.historySourceEpoch = {};
+        this.pendingSessionMutations = [];
+        this.clearKeptSessions();
+      }
+      if (status) publishedEpoch = sourceEpoch;
       if (nextHistorySource !== historySource) {
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
@@ -517,6 +540,7 @@ export class NexusUi {
     const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
       "session-stream",
       (mutation) => {
+        if (this.store.replacingPublishedAuthority) return;
         const fenced = this.fenceSessionMutation(mutation);
         if (!fenced) return;
         this.pendingSessionMutations.push(fenced);
@@ -548,6 +572,9 @@ export class NexusUi {
     }
     this.pendingSessionMutations = [];
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
+    this.keptViewer = null;
+    this.keptSessionLoads.clear();
+    this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
     this.sessionHistoryListeners.clear();
@@ -1067,6 +1094,7 @@ export class NexusUi {
   ): Promise<string | null> {
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
+    this.clearKeptSessions();
     this.channelLanes.clear();
     const epoch = this.sessionSourceEpoch;
     this.sessionSourceGeneration = null;
@@ -1284,6 +1312,7 @@ export class NexusUi {
       return Promise.reject(new Error("session lane authority is incomplete"));
     }
     if (exact && !this.memberForAgent(target, exact)) {
+      this.restoreKeptSession(target, exact);
       return this.store.refresh().then(() => {
         if (!this.memberForAgent(target, exact)) {
           throw new Error(
@@ -1312,7 +1341,11 @@ export class NexusUi {
       // Explicit entry/retry must discover an activated backend, not keep
       // rejecting history from a cached capability. Timer refreshes do not
       // take this path and continue reading only bounded session data.
-      return this.store.refresh().then(() => {
+      const verified = this.store.refresh();
+      // The cache route checks the captured operator and exact lane locally.
+      // Its first paint need not wait for the network roster or queue.
+      this.restoreKeptSession(target, authority);
+      return verified.then(() => {
         if (
           this.disposed || this.sessionLoginPending ||
           sourceEpoch !== this.sessionSourceEpoch
@@ -1377,7 +1410,78 @@ export class NexusUi {
       });
     }
     this.startSubmissionRecovery(target, authority);
+    this.restoreKeptSession(target, authority);
     return this.refreshSessionDelta(target, authority);
+  }
+
+  private clearKeptSessions(): void {
+    this.keptViewer = null;
+    this.keptSessionLoads.clear();
+    this.observedTailRevisions.clear();
+    this.sessionBootstraps.clear();
+    this.sessionStream.clearTranscriptRows();
+  }
+
+  restoreKeptSession(target: string, authority?: NexusSessionLaneAuthority): Promise<void> {
+    const args = this.sessionHistoryArgs(target, authority);
+    const status = this.store.getSnapshot().status;
+    const sessionId = args.sessionId;
+    if (this.sessionLoginPending || this.store.replacingPublishedAuthority || !args.expectedGatewayUrl || !args.agentId ||
+        typeof sessionId !== "string" || !sessionId ||
+        (status && (!this.laneSourceCurrent(authority) || status.recordingMode !== "gateway")))
+      return Promise.resolve();
+    const key = this.sessionLaneKey(target, authority);
+    const requestedFor = this.store.cacheAuthority;
+    const existing = this.keptSessionLoads.get(key);
+    if (existing && (requestedFor === undefined || existing.viewer === requestedFor)) return existing.promise;
+    const request = ++this.keptReadSequence;
+    const start = this.sessionStream.getSnapshot(key).revision;
+    const pending: Promise<void> = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args)
+      .then(page => {
+        const source = this.store.getSnapshot().status;
+        if (this.disposed || this.keptSessionLoads.get(key) !== load || !Array.isArray(page?.events) ||
+            (source && (source.gatewayUrl !== args.expectedGatewayUrl || !source.connected ||
+              source.recordingMode !== "gateway"))) return;
+        const viewer = page.viewer;
+        if (!viewer || viewer.gatewayUrl !== args.expectedGatewayUrl ||
+            typeof viewer.localOperatorName !== "string" || !viewer.localOperatorName.trim() ||
+            typeof viewer.localOperatorProject !== "string" || !viewer.localOperatorProject.trim()) return;
+        const proof = viewerAuthorityKey(viewer.gatewayUrl, true, viewer.localOperatorName, viewer.localOperatorProject);
+        const known = this.store.cacheAuthority;
+        if (known !== undefined && known !== proof) {
+          // The first lookup began before status identified the viewer. Its
+          // miss cannot consume the one lookup under the confirmed identity.
+          if (known !== null && requestedFor === undefined) return this.restoreKeptSession(target, authority);
+          return;
+        }
+        const resolved = this.sessionHistoryArgs(target, authority);
+        if (resolved.sessionId !== sessionId || resolved.agentId !== args.agentId) return;
+        if (known === undefined && this.retiredColdViewers.has(proof)) return;
+        if (this.keptViewer !== null && this.keptViewer !== proof) {
+          // An earlier request cannot displace the newer viewer's panes.
+          // After a switch, completions already in flight are no longer owned.
+          if (known === undefined && request < this.lastAcceptedKeptRead) {
+            this.retiredColdViewers.add(proof);
+            return;
+          }
+          if (known === undefined) this.retiredColdViewers.add(this.keptViewer);
+          this.clearKeptSessions();
+          this.keptSessionLoads.set(key, load);
+        }
+        this.keptViewer = proof;
+        this.lastAcceptedKeptRead = Math.max(request, this.lastAcceptedKeptRead);
+        load.viewer = proof;
+        this.sessionStream.bindRuntimeSession(key, sessionId);
+        const snapshot = this.sessionStream.getSnapshot(key);
+        if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
+        const live = page.liveEvents ?? [];
+        this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
+          { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity) });
+        if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
+      }).catch(() => { /* A missing or unreadable display cache is rebuilt from the Gateway. */ });
+    const load = { viewer: requestedFor, promise: pending };
+    this.keptSessionLoads.set(key, load);
+    return pending;
   }
 
   private hydrateLatestSessionPage(
@@ -1394,6 +1498,8 @@ export class NexusUi {
     const generation = this.sessionPactGenerations.get(key) ?? 0;
     const existing = this.sessionBootstraps.get(key);
     if (existing?.generation === generation) return existing.promise;
+    if (this.store.replacingPublishedAuthority) return Promise.resolve();
+    if (gatewayHistory) this.restoreKeptSession(target, authority);
     const recordingRequest = ++this.sessionRecordingRequest;
     const startRevision = this.sessionStream.getSnapshot(key).revision;
     const activityReadCurrent = this.sessionStream.captureActivityRead(key);
@@ -1402,19 +1508,40 @@ export class NexusUi {
     // An explicit authority that no longer names an exact roster session
     // observes nothing (never by name); its exact history read below stands.
     const observeArgs = this.sessionReadArgs(target, authority);
+    const tailRevision = this.observedTailRevisions.get(key);
+    const probeToolId = gatewayHistory ? this.newestSavedTool(key) : null;
     const observe = observeArgs
       ? this.readSessionSource<{
           events: NexusStreamRow[];
           turnActive?: boolean;
           queue?: unknown;
           live?: boolean;
-        }>("observe_tail", observeArgs)
+          tailRevision?: string;
+          tailOrder?: string[];
+          tailAgentSeen?: boolean;
+          probedToolId?: string;
+          tailHasProbedTool?: boolean;
+        }>("observe_tail", { ...observeArgs,
+          ...(tailRevision ? { ifTailUnchanged: tailRevision } : {}),
+          ...(probeToolId ? { probeToolId } : {}),
+        })
       : Promise.reject(
           new Error("Live session read requires the exact selected agent and runtime session"),
         );
-    const pact = this.readSessionHistory(
-      target, authority, { direction: "before", limit: 80 },
-    );
+    let anchor: NexusStreamCursor | null = null;
+    const sync = async () => {
+      if (!historyReadCurrent()) throw new Error("Session history source changed");
+      const held = this.sessionStream.getSnapshot(key);
+      anchor = held.hasAfter ? null : held.afterCursor;
+      return this.readSessionHistory(target, authority, {
+        syncLatest: true, limit: 80,
+        ...(anchor && held.pactRevision !== null
+          ? { direction: "after", anchorRowId: anchor.rowId, anchorSeq: held.pactRevision }
+          : { direction: "before" }),
+      });
+    };
+    const local = this.keptSessionLoads.get(key);
+    const pact = local ? local.promise.then(sync) : sync();
     const pending = Promise.allSettled([pact, observe])
       .then(([pactResult, observeResult]) => {
         if (
@@ -1440,34 +1567,48 @@ export class NexusUi {
           observeResult.status === "fulfilled"
             ? observeResult.value.events
             : [];
+        if (observeResult.status === "fulfilled" && observeResult.value.tailRevision)
+          this.observedTailRevisions.set(key, observeResult.value.tailRevision);
         const rows = reconcilePactAndLiveRows(durableRows, tailRows);
         const current = this.sessionStream.getSnapshot(key);
         const meta = pactResult.status === "fulfilled" ? transcriptPageMeta(pactResult.value) : undefined;
         // Gateway cursors pin snapshots. Keep loaded earlier coverage when the
         // new window overlaps; a disjoint newest window needs its own before
         // cursor so the unseen middle remains reachable by bounded backfill.
+        const append = pactResult.status === "fulfilled" && pactResult.value.mode === "append";
+        if (append && (!anchor || current.pactRootId !== meta?.headRootId ||
+            current.afterCursor?.rowId !== anchor.rowId))
+          throw new Error("Gateway history delta does not continue the selected lane");
         if (gatewayHistory && meta && current.pactRootId === meta.headRootId &&
-            durableRows.some(row => current.rows.has(rowIdentity(row))) &&
+            (append || durableRows.some(row => current.rows.has(rowIdentity(row)))) &&
             new Set([...current.rows.keys(), ...rows.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
           meta.beforeCursor = current.beforeCursor;
           meta.hasBefore = current.hasBefore;
         }
-        this.sessionStream.seed(
-          key,
-          rows,
-          this.sessionStream.getSnapshot(key).turnActive,
-          startRevision,
-          meta
-            ? {
-                ...meta,
-                liveRowIds: tailRows.map(rowIdentity),
-              }
-            : undefined,
-          // Replace the previous canonical window, not uncommitted live facts.
-          // A bounded page does not certify that recording caught up; retain
-          // live-only rows even when their native generation already settled.
-          pactResult.status === "fulfilled" && !gatewayHistory,
-        );
+        if (append && meta && !meta.afterCursor) meta.afterCursor = anchor;
+        const observedOrder = observeResult.status === "fulfilled" ? observeResult.value.tailOrder : undefined;
+        const unchanged = append && !rows.length && !observedOrder?.length && meta && current.pactRevision === meta.headRevision &&
+          current.hasAfter === meta.hasAfter && current.afterCursor?.rowId === meta.afterCursor?.rowId;
+        if (!unchanged) {
+          this.sessionStream.seed(
+            key,
+            rows,
+            this.sessionStream.getSnapshot(key).turnActive,
+            startRevision,
+            meta
+              ? {
+                  ...meta,
+                  joinsPrevious: append,
+                  liveRowIds: tailRows.map(rowIdentity),
+                }
+              : undefined,
+            // Replace the previous canonical window, not uncommitted live facts.
+            // A bounded page does not certify that recording caught up; retain
+            // live-only rows even when their native generation already settled.
+            pactResult.status === "fulfilled" && !gatewayHistory,
+            observedOrder,
+          );
+        }
         const observationCurrent = activityReadCurrent();
         if (
           observeResult.status === "fulfilled" &&
@@ -1501,10 +1642,13 @@ export class NexusUi {
           });
         // Stopgap (2026-11-25): a live stream stuck behind the saved history.
         if (gatewayHistory && pactResult.status === "fulfilled") {
-          this.followSavedHistory(
-            key,
-            observeResult.status === "fulfilled" ? observeResult.value.live : false,
-          );
+          const tail = observeResult.status === "fulfilled" ? observeResult.value : null;
+          const newest = this.newestSavedTool(key);
+          const hasNewest = newest !== null && (tail?.probedToolId === newest
+            ? tail.tailHasProbedTool === true
+            : tailRows.some(row => row.tool?.id === newest));
+          this.followSavedHistory(key, tail ? tail.live : false, newest !== null, hasNewest,
+            tail?.tailAgentSeen ?? tailRows.some(row => row.role !== "operator"));
         }
         // Live observation is usable even when durable history is unavailable,
         // but it is not a successful history read. Keep the retained viewport
@@ -1694,6 +1838,20 @@ export class NexusUi {
     this.sessionStream.setFollowingHistory(key, false);
   }
 
+  private newestSavedTool(key: string): string | null {
+    let newest: { id: string; revision: number; ordinal: number } | null = null;
+    for (const row of this.sessionStream.getSnapshot(key).rows.values()) {
+      if (!row.evidence) continue;
+      const document = savedHookDocument(row);
+      const id = document?.kind === "tool_call" ? document.data.id : undefined;
+      if (typeof id !== "string" || !id) continue;
+      const { revision, ordinal } = row.evidence.entry;
+      if (!newest || revision > newest.revision || (revision === newest.revision && ordinal > newest.ordinal))
+        newest = { id, revision, ordinal };
+    }
+    return newest?.id ?? null;
+  }
+
   /**
    * Stopgap (2026-11-25): a lane whose live observe stream is stuck behind its
    * saved Gateway history draws that history itself, and returns to live once
@@ -1706,27 +1864,11 @@ export class NexusUi {
    * the stream shows the newest saved tool call and is not down (without one,
    * only an explicitly live stream counts): never a claim of live unproved.
    */
-  private followSavedHistory(key: string, live: boolean | undefined): void {
+  private followSavedHistory(key: string, live: boolean | undefined, hasSavedTool: boolean,
+    hasNewest: boolean, liveAgent: boolean): void {
     const state = this.sessionStream.getSnapshot(key);
-    let newest: { id: string; revision: number; ordinal: number } | null = null;
-    const liveTools = new Set<string>();
-    let liveAgent = false;
-    for (const row of state.rows.values()) {
-      if (!row.evidence) {
-        if (row.tool?.id) liveTools.add(row.tool.id);
-        if (row.role !== "operator") liveAgent = true;
-        continue;
-      }
-      const document = savedHookDocument(row);
-      const id = document?.kind === "tool_call" ? document.data.id : undefined;
-      if (typeof id !== "string" || !id) continue;
-      const { revision, ordinal } = row.evidence.entry;
-      if (!newest || revision > newest.revision || (revision === newest.revision && ordinal > newest.ordinal))
-        newest = { id, revision, ordinal };
-    }
     const down = live === false;
-    const behind = newest !== null && !liveTools.has(newest.id);
-    const lagging = newest !== null ? behind && (down || !liveAgent) : down;
+    const lagging = hasSavedTool ? !hasNewest && (down || !liveAgent) : down;
     const now = Date.now();
     const recorded = this.historyBehindSince.get(key);
     // Another runtime session's clock never counts for this one.
@@ -1739,7 +1881,7 @@ export class NexusUi {
         this.sessionStream.setFollowingHistory(key, true);
       return;
     }
-    const caughtUp = newest !== null ? !behind && !down : live === true;
+    const caughtUp = hasSavedTool ? hasNewest && !down : live === true;
     if (caughtUp) this.stopFollowingSavedHistory(key);
   }
 
@@ -1761,6 +1903,7 @@ export class NexusUi {
     authority: NexusSessionLaneAuthority | undefined,
     events: readonly NexusStreamRow[],
     breaks: ReadonlySet<string> = new Set(),
+    unresolved?: (row: NexusStreamRow) => HistoryRow,
   ): HistoryRow[] {
     const member = this.memberForAgent(target, authority);
     const sessionId = this.sessionForAgent(target, authority);
@@ -1778,7 +1921,10 @@ export class NexusUi {
       if (!event.evidence) continue;
       if (rows.length > 0 && breaks.has(rowIdentity(event))) gapPending = true;
       const document = savedHookDocument(event);
-      if (!document) continue;
+      if (!document) {
+        if (unresolved) push(unresolved(event));
+        continue;
+      }
       const { kind, data } = document;
       const base = {
         key: observeEventKey(event),
@@ -1795,8 +1941,9 @@ export class NexusUi {
         presence: member?.presence ?? null,
         currentWork: member?.currentWork ?? null,
       };
-      if (kind === "text" && typeof data.text === "string") {
-        push({ ...base, ...agentFields, body: data.text, tool: null });
+      if ((kind === "text" || (unresolved && kind === "thinking")) && typeof data.text === "string") {
+        push({ ...base, ...agentFields, body: data.text, tool: null,
+          ...(kind === "thinking" ? { channel: "reasoning" as const } : {}) });
       } else if (kind === "user_input" && typeof data.text === "string") {
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
@@ -1819,6 +1966,8 @@ export class NexusUi {
         const row: HistoryRow = { ...base, ...agentFields, body: "", tool };
         tools.set(data.id, row);
         push(row);
+      } else if (unresolved) {
+        push(unresolved(event));
       }
     }
     return rows;
@@ -1836,10 +1985,71 @@ export class NexusUi {
     // between the windows, never a seamless run of old and new rows.
     const breaks = this.sessionStream.historyBreaks(key);
     if (state.followingHistory) return this.historyFollowRows(target, me, authority, events, breaks);
+    const saved = events.filter(event => event.evidence);
+    const live = events.filter(event => !event.evidence);
+    if (!saved.some(event => savedHookDocument(event))) {
+      return events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event))));
+    }
+    // The two streams have separate identities. Join at an input/tool present
+    // on both sides, never at equal text (two turns can say the same thing).
+    const positions = new Map<string, number>();
+    saved.forEach((event, index) => {
+      const doc = savedHookDocument(event);
+      const id = doc?.kind === "tool_call" ? doc.data.id : doc?.kind === "user_input" ? doc.data.clientMessageId : null;
+      if (typeof id === "string" && id) {
+        const anchor = JSON.stringify([doc?.kind, id]);
+        if (!positions.has(anchor)) positions.set(anchor, index);
+      }
+    });
+    // Only monotonic matches delimit a shared interval. Native and observed
+    // order are independent, so an out-of-order match cannot move either lane.
+    const anchors: Array<{ saved: number; live: number }> = [];
+    live.forEach((row, index) => {
+      const anchor = row.tool?.id ? ["tool_call", row.tool.id] :
+        row.role === "operator" && row.messageId ? ["user_input", row.messageId] : null;
+      const at = anchor ? positions.get(JSON.stringify(anchor)) : undefined;
+      if (at !== undefined && at > (anchors.at(-1)?.saved ?? -1))
+        anchors.push({ saved: at, live: index });
+    });
+    const raw = (event: NexusStreamRow) =>
+      this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)));
+    const projection = this.historyFollowRows(target, me, authority, saved, breaks, raw);
+    const byKey = new Map(projection.map(row => [row.key, row]));
+    const result: HistoryRow[] = [];
+    let nextSaved = 0;
+    let nextLive = 0;
+    // Between two shared positions either source can have additional turns.
+    // When both have rows with incomparable identities, keep the native JSON
+    // available alongside the observed bubbles instead of equating their text.
+    for (const end of [...anchors, { saved: saved.length, live: live.length }]) {
+      const overlap = anchors.length > 0 && nextLive < end.live && nextSaved < end.saved;
+      const first = result.length;
+      for (const event of saved.slice(nextSaved, end.saved)) {
+        const row = overlap ? raw(event) : byKey.get(observeEventKey(event));
+        if (row) result.push(row);
+      }
+      const observed = live.slice(nextLive, end.live).map(raw);
+      if (!anchors.length && result.length > first && observed.length) observed[0]!.gapBefore = true;
+      result.push(...observed);
+      if (end.live < live.length) {
+        const shared = raw(live[end.live]!);
+        if (breaks.has(rowIdentity(saved[end.saved]!))) shared.gapBefore = true;
+        result.push(shared);
+      }
+      nextSaved = end.saved + 1;
+      nextLive = end.live + 1;
+    }
+    return result;
+  }
+
+  private conversationRow(
+    target: string, me: string, authority: NexusSessionLaneAuthority | undefined,
+    state: ReturnType<NexusSessionStreamStore["getSnapshot"]>, event: NexusStreamRow, gapBefore: boolean,
+  ): HistoryRow {
     const member = this.memberForAgent(target, authority);
-    return events.map((event) => ({
+    return ({
       // A marked row always has a saved row before it (historyBreaks).
-      ...(breaks.has(rowIdentity(event)) ? { gapBefore: true } : {}),
+      ...(gapBefore ? { gapBefore: true } : {}),
       key: observeEventKey(event),
       ...(event.evidence
         ? { evidence: event.evidence }
@@ -1872,7 +2082,7 @@ export class NexusUi {
       // yet, and locally stored picks must never masquerade as it.
       model: null,
       tool: event.evidence ? null : event.tool ?? null,
-    }));
+    });
   }
 
   /** Agent mid-turn (RUN_STARTED..RUN_FINISHED) as of the last session
@@ -3684,7 +3894,7 @@ export class NexusUi {
   private captureHistoryRead(target: string, authority?: NexusSessionLaneAuthority): () => boolean {
     const epoch = this.historySourceEpoch;
     const scope = JSON.stringify(this.sessionHistoryArgs(target, authority));
-    return () => !this.disposed && epoch === this.historySourceEpoch &&
+    return () => !this.disposed && !this.store.replacingPublishedAuthority && epoch === this.historySourceEpoch &&
       this.laneSourceCurrent(authority) &&
       scope === JSON.stringify(this.sessionHistoryArgs(target, authority));
   }
@@ -3822,6 +4032,12 @@ export class NexusUi {
     if (previous) {
       this.discardSessionModelBinding(target, previous);
     }
+    // A name can be reused by a different runtime session. Its retained rows
+    // and cursor belong to the old exact binding even if the name is identical.
+    const oldSession = this.sessionStream.getSnapshot(target).runtimeSessionId;
+    if (oldSession && oldSession !== runtimeSessionId) this.sessionStream.discard(target);
+    this.keptSessionLoads.delete(target);
+    this.observedTailRevisions.delete(target);
     this.sessionBindings.set(target, runtimeSessionId);
     this.reconcileSessionModelBinding(target, runtimeSessionId);
     this.sessionPactGenerations.set(

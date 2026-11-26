@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -72,6 +73,10 @@ class LaneHistoryStore:
         return value
 
     def live_snapshot(self, lane):
+        copy = self.live_copy(lane)
+        return copy[:2] if copy else None
+
+    def live_copy(self, lane):
         if not self.path.exists():
             return None
         with closing(self._open()) as db:
@@ -79,10 +84,21 @@ class LaneHistoryStore:
                 WHERE viewer=? AND agent=? AND session=? AND kind='live'""", lane).fetchone()
         if not row:
             return None
-        revision, events = json.loads(row[0]), json.loads(row[1])
+        revision, value = json.loads(row[0]), json.loads(row[1])
+        events = value["events"] if isinstance(value, dict) else value
         if not isinstance(revision, str) or not isinstance(events, list) or any(not isinstance(e, dict) for e in events):
             raise ValueError("invalid observed lane copy")
-        return revision, events
+        keys = [live_key(event) for event in events]
+        if isinstance(value, dict):
+            edges = []
+            for left, right in value["edges"]:
+                if not (type(left) is int and type(right) is int and 0 <= left < right < len(keys)):
+                    raise ValueError("invalid observed sequence")
+                edges.append((keys[left], keys[right]))
+        else:
+            # Legacy copies held only display order. A replay can correct it.
+            edges = list(zip(keys, keys[1:]))
+        return revision, events, edges
 
     def write(self, lane, kind, previous, header, value, current):
         payload = encoded(value)
@@ -221,58 +237,95 @@ def observed_row(previous, row):
     return row
 
 
+def merge_live_order(ids, witnessed, incoming):
+    """Each reader window proves its own relative order. Disjoint joins stay provisional."""
+    rank = {key: i for i, key in enumerate(ids)}
+    edges = set(witnessed) | set(zip(incoming, incoming[1:]))
+
+    def ordered(links):
+        children = {key: [] for key in ids}
+        parents = dict.fromkeys(ids, 0)
+        for left, right in links:
+            children[left].append(right)
+            parents[right] += 1
+        ready = [rank[key] for key in ids if not parents[key]]
+        heapq.heapify(ready)
+        result = []
+        while ready:
+            key = ids[heapq.heappop(ready)]
+            result.append(key)
+            for child in children[key]:
+                parents[child] -= 1
+                if not parents[child]:
+                    heapq.heappush(ready, rank[child])
+        return result
+
+    order = ordered(edges)
+    if len(order) != len(ids):
+        # A legacy copy can have inferred adjacency contrary to the new read.
+        # Preserve previous constraints compatible with the actual observation.
+        edges = set()
+        descendants = dict.fromkeys(ids, 0)
+        for left, right in [*zip(incoming, incoming[1:]), *witnessed]:
+            left_bit, right_bit = 1 << rank[left], 1 << rank[right]
+            if left == right or descendants[right] & left_bit or descendants[left] & right_bit:
+                continue
+            edges.add((left, right))
+            children = right_bit | descendants[right]
+            for ancestor in ids:
+                if ancestor == left or descendants[ancestor] & left_bit:
+                    descendants[ancestor] |= children
+        order = ordered(edges)
+    return order, edges
+
+
 def keep_live(store, lane, events, held, current):
     """Merge bounded observations by occurrence order, carrying anchors only as IDs."""
     # The token identifies BOTH the observed input and the retained copy. A
     # reader returning to the same narrow input can have a different history.
-    prefix = "v2:" + hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
+    prefix = "v3:" + hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
     header = store.read(lane, "live", header=True)
     if held and held == header and held.startswith(prefix):
         return [], {"tailRevision": held, "tailUnchanged": True}
 
-    previous, old = store.live_snapshot(lane) or (None, [])
+    previous, old, witnessed = store.live_copy(lane) or (None, [], [])
     prior = {live_key(row): row for row in old}
     observed = {}
     for row in events:
         key = live_key(row)
         observed[key] = observed_row(observed.get(key, prior.get(key)), row)
     if previous and previous.startswith(prefix):
-        return list(observed.values()), {"tailRevision": previous}
+        # A concurrent reader may already have corrected the copy. Without a
+        # matching token, this client still needs its retained relative order.
+        return list(observed.values()), {"tailRevision": previous, "tailOrder": list(prior)}
 
-    # A shared occurrence places any preceding new run just before itself.
-    # With no right anchor, the run follows the held window. Never order by
-    # time, native message ID, or numeric sequence across unrelated turns.
-    before = {}
-    pending = []
-    for key in observed:
-        if key not in prior:
-            pending.append(key)
-        elif pending:
-            before[key] = pending
-            pending = []
-    order = []
-    for key in prior:
-        order.extend(before.get(key, ()))
-        order.append(key)
-    order.extend(pending)
-    # Old copies may already contain misplaced rows. A complete replay proves
-    # the placement of every retained occurrence, even when no body changed.
-    corrected = prior.keys() <= observed.keys() and order != list(observed)
-    if corrected:
-        order = list(observed)
-    kept = [observed[key] if key in observed else prior[key] for key in order[-MAX_LIVE:]]
-    revision = prefix + hashlib.sha256(encoded(kept)).hexdigest()
-    if not store.write(lane, "live", previous, revision, kept, current):
+    ids = list(dict.fromkeys([*prior, *observed]))
+    order, edges = merge_live_order(ids, witnessed, list(observed))
+    kept_keys = order[-MAX_LIVE:]
+    kept = [observed[key] if key in observed else prior[key] for key in kept_keys]
+    indexes = {key: i for i, key in enumerate(kept_keys)}
+    # Store witnessed edges as indexes into the bounded copy; names and bodies
+    # need not be duplicated. Trimming a topological prefix keeps all links
+    # between remaining occurrences.
+    copy = {"events": kept, "edges": sorted((indexes[a], indexes[b]) for a, b in edges if a in indexes and b in indexes)}
+    revision = prefix + hashlib.sha256(encoded(copy)).hexdigest()
+    if not store.write(lane, "live", previous, revision, copy, current):
         return list(observed.values()), {}
+    metadata = {"tailRevision": revision}
+    corrected = [key for key in order if key in prior] != list(prior)
+    if corrected:
+        # Moving a held occurrence can move unseen neighbours with it.
+        metadata["tailOrder"] = order
     if held and held == previous:
         changed = {key for key, row in observed.items() if prior.get(key) != row}
-        metadata = {"tailRevision": revision, "tailDelta": True}
-        if corrected:
-            metadata["tailOrder"] = order
-        elif before:
-            metadata["tailOrder"] = [key for key in order if key in changed or key in before]
-        return [row for key, row in observed.items() if key in changed], metadata
-    return list(observed.values()), {"tailRevision": revision}
+        if not corrected:
+            anchors = {right for left, right in zip(order, order[1:]) if left not in prior and right in prior}
+            if anchors:
+                metadata["tailOrder"] = [key for key in order if key in changed or key in anchors]
+        return [row for key, row in observed.items() if key in changed], {**metadata, "tailDelta": True}
+    if prior:
+        metadata["tailOrder"] = order
+    return list(observed.values()), metadata
 
 
 async def latest_window(read, old, limit):

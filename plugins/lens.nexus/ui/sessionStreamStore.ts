@@ -1666,6 +1666,17 @@ export class NexusSessionStreamStore {
       });
       return;
     }
+    // A restored row already includes its witnessed source sequence, even
+    // though this process has never seen the individual START/CONTENT IDs.
+    const rowId = mutation.op === "upsert" && mutation.row ? rowIdentity(mutation.row) : mutation.rowId;
+    const retained = rowId ? current.rows.get(rowId) : undefined;
+    const sourceSeq = mutation.sourceSeq ?? mutation.row?.sourceSeq;
+    if (retained && retained.sourceSeq != null) {
+      if (isSourceNewer(retained.sourceSeq, sourceSeq)) return;
+      const alreadyFinal = retained.settled && !isSourceNewer(sourceSeq, retained.sourceSeq);
+      if (alreadyFinal && (mutation.op === "append_text" || mutation.op === "append_tool_args" ||
+          (mutation.op === "upsert" && !mutation.row?.settled))) return;
+    }
     if (mutation.op === "settle") {
       // Unstamped terminal / settle markers only close openRowIds; Markdown
       // static settlement requires an accepted final redraw carrying its own
@@ -1706,46 +1717,44 @@ export class NexusSessionStreamStore {
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
-      const previous = rows.get(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
-      if (!previous || !isSourceNewer(previous.sourceSeq, incomingSourceSeq)) {
-        // Upsert is an authoritative row snapshot, not a delta. Reconnect and
-        // settled replays redraw incomplete rows by stable message/tool id.
-        const nextRev = current.revision + 1;
-        rows.set(id, {
-          ...mutation.row,
-          sourceSeq: incomingSourceSeq,
-        });
-        rowRevisions.set(id, nextRev);
-        const canAttestSettled =
-          mutation.row.settled === true &&
-          mutation.row.tool?.status !== "running" &&
-          incomingSourceSeq != null &&
-          !(Boolean(mutation.row.messageId) && mutation.row.text === "");
-        if (canAttestSettled) {
+      // Upsert is an authoritative row snapshot, not a delta. Reconnect and
+      // settled replays redraw incomplete rows by stable message/tool id.
+      const nextRev = current.revision + 1;
+      rows.set(id, {
+        ...mutation.row,
+        sourceSeq: incomingSourceSeq,
+      });
+      rowRevisions.set(id, nextRev);
+      const canAttestSettled =
+        mutation.row.settled === true &&
+        mutation.row.tool?.status !== "running" &&
+        incomingSourceSeq != null &&
+        !(Boolean(mutation.row.messageId) && mutation.row.text === "");
+      if (canAttestSettled) {
+        openRowIds.delete(id);
+        const nextSettled = this.writableMap(settledRowRevisions);
+        nextSettled.set(id, nextRev);
+        settledRowRevisions = nextSettled;
+      } else {
+        clearSettled(id);
+        if (
+          mutation.row.tool?.status === "running" ||
+          (Boolean(mutation.row.messageId) && mutation.row.text === "")
+        ) {
+          openRowIds.add(id);
+        } else if (mutation.row.tool) {
           openRowIds.delete(id);
-          const nextSettled = this.writableMap(settledRowRevisions);
-          nextSettled.set(id, nextRev);
-          settledRowRevisions = nextSettled;
-        } else {
-          clearSettled(id);
-          if (
-            mutation.row.tool?.status === "running" ||
-            (Boolean(mutation.row.messageId) && mutation.row.text === "")
-          ) {
-            openRowIds.add(id);
-          } else if (mutation.row.tool) {
-            openRowIds.delete(id);
-          }
         }
-        artifactsChanged = Boolean(mutation.row.tool);
       }
+      artifactsChanged = Boolean(mutation.row.tool);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
         rows.set(mutation.rowId, {
           ...existing,
           text: existing.text + mutation.delta,
+          ...(existing.settled ? { settled: false } : {}),
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
         });
         rowRevisions.set(mutation.rowId, current.revision + 1);
@@ -1755,6 +1764,7 @@ export class NexusSessionStreamStore {
         rows.set(mutation.rowId, {
           ...existing,
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
+          ...(existing.settled ? { settled: false } : {}),
           tool: { ...existing.tool, args: existing.tool.args + mutation.delta },
         });
         rowRevisions.set(mutation.rowId, current.revision + 1);
@@ -2327,12 +2337,12 @@ export function isSourceNewer(
   baseline: string | number | null | undefined,
 ): boolean {
   if (candidate == null || baseline == null) return false;
-  const candidateNumber = Number(candidate);
-  const baselineNumber = Number(baseline);
-  if (Number.isFinite(candidateNumber) && Number.isFinite(baselineNumber)) {
-    return candidateNumber > baselineNumber;
-  }
-  return String(candidate) > String(baseline);
+  const version = /^(?:(.+):)?(\d+)$/;
+  const next = version.exec(String(candidate));
+  const previous = version.exec(String(baseline));
+  if (next && previous) return next[1] === previous[1] && BigInt(next[2]) > BigInt(previous[2]);
+  // Opaque values identify a particular event but do not prove an order.
+  return false;
 }
 
 function fallbackRow(id: string): NexusStreamRow {

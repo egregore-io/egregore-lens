@@ -302,8 +302,12 @@ export class NexusUi {
     string,
     { generation: number; promise: Promise<void> }
   >();
-  private readonly keptViewerAuthorities = new Map<string, string>();
-  private readonly keptSessionLoads = new Map<string, Promise<void>>();
+  // Cached panes share one viewer, including before the first status reply.
+  private keptViewer: string | null = null;
+  private keptReadSequence = 0;
+  private lastAcceptedKeptRead = 0;
+  private readonly retiredColdViewers = new Set<string>();
+  private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
   private readonly observedTailRevisions = new Map<string, string>();
   private readonly callerOwnedHistoryFailures = new WeakSet<Promise<void>>();
   private sessionPactGenerations = new Map<string, number>();
@@ -540,8 +544,8 @@ export class NexusUi {
       const { status, sourceEpoch, gatewayOffline } = this.store.getSnapshot();
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
       const viewer = this.store.cacheAuthority;
-      const previewRetired = viewer !== undefined &&
-        [...this.keptViewerAuthorities.values()].some(held => held !== viewer);
+      if (viewer !== undefined) this.retiredColdViewers.clear();
+      const previewRetired = viewer !== undefined && this.keptViewer !== null && this.keptViewer !== viewer;
       const epochChanged = publishedEpoch !== undefined && sourceEpoch !== publishedEpoch;
       if (previewRetired || epochChanged) {
         this.historySourceEpoch = {};
@@ -629,7 +633,7 @@ export class NexusUi {
     }
     this.pendingSessionMutations = [];
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
-    this.keptViewerAuthorities.clear();
+    this.keptViewer = null;
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
@@ -1473,7 +1477,7 @@ export class NexusUi {
   }
 
   private clearKeptSessions(): void {
-    this.keptViewerAuthorities.clear();
+    this.keptViewer = null;
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
@@ -1489,13 +1493,15 @@ export class NexusUi {
         (status && (!this.laneSourceCurrent(authority) || status.recordingMode !== "gateway")))
       return Promise.resolve();
     const key = this.sessionLaneKey(target, authority);
+    const requestedFor = this.store.cacheAuthority;
     const existing = this.keptSessionLoads.get(key);
-    if (existing) return existing;
+    if (existing && (requestedFor === undefined || existing.viewer === requestedFor)) return existing.promise;
+    const request = ++this.keptReadSequence;
     const start = this.sessionStream.getSnapshot(key).revision;
-    const pending = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args)
+    const pending: Promise<void> = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args)
       .then(page => {
         const source = this.store.getSnapshot().status;
-        if (this.disposed || this.keptSessionLoads.get(key) !== pending || !Array.isArray(page?.events) ||
+        if (this.disposed || this.keptSessionLoads.get(key) !== load || !Array.isArray(page?.events) ||
             (source && (source.gatewayUrl !== args.expectedGatewayUrl || !source.connected ||
               source.recordingMode !== "gateway"))) return;
         const viewer = page.viewer;
@@ -1504,19 +1510,39 @@ export class NexusUi {
             typeof viewer.localOperatorProject !== "string" || !viewer.localOperatorProject.trim()) return;
         const proof = viewerAuthorityKey(viewer.gatewayUrl, true, viewer.localOperatorName, viewer.localOperatorProject);
         const known = this.store.cacheAuthority;
-        if (known !== undefined && known !== proof) return;
+        if (known !== undefined && known !== proof) {
+          // The first lookup began before status identified the viewer. Its
+          // miss cannot consume the one lookup under the confirmed identity.
+          if (known !== null && requestedFor === undefined) return this.restoreKeptSession(target, authority);
+          return;
+        }
         const resolved = this.sessionHistoryArgs(target, authority);
         if (resolved.sessionId !== sessionId || resolved.agentId !== args.agentId) return;
+        if (known === undefined && this.retiredColdViewers.has(proof)) return;
+        if (this.keptViewer !== null && this.keptViewer !== proof) {
+          // An earlier request cannot displace the newer viewer's panes.
+          // After a switch, completions already in flight are no longer owned.
+          if (known === undefined && request < this.lastAcceptedKeptRead) {
+            this.retiredColdViewers.add(proof);
+            return;
+          }
+          if (known === undefined) this.retiredColdViewers.add(this.keptViewer);
+          this.clearKeptSessions();
+          this.keptSessionLoads.set(key, load);
+        }
+        this.keptViewer = proof;
+        this.lastAcceptedKeptRead = Math.max(request, this.lastAcceptedKeptRead);
+        load.viewer = proof;
         this.sessionStream.bindRuntimeSession(key, sessionId);
         const snapshot = this.sessionStream.getSnapshot(key);
         if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
-        this.keptViewerAuthorities.set(key, proof);
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
           { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity) });
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
       }).catch(() => { /* A missing or unreadable display cache is rebuilt from the Gateway. */ });
-    this.keptSessionLoads.set(key, pending);
+    const load = { viewer: requestedFor, promise: pending };
+    this.keptSessionLoads.set(key, load);
     return pending;
   }
 
@@ -1577,7 +1603,7 @@ export class NexusUi {
       });
     };
     const local = this.keptSessionLoads.get(key);
-    const pact = local ? local.then(sync) : sync();
+    const pact = local ? local.promise.then(sync) : sync();
     const pending = Promise.allSettled([pact, observe])
       .then(([pactResult, observeResult]) => {
         if (
@@ -4087,7 +4113,6 @@ export class NexusUi {
     // and cursor belong to the old exact binding even if the name is identical.
     const oldSession = this.sessionStream.getSnapshot(target).runtimeSessionId;
     if (oldSession && oldSession !== runtimeSessionId) this.sessionStream.discard(target);
-    this.keptViewerAuthorities.delete(target);
     this.keptSessionLoads.delete(target);
     this.observedTailRevisions.delete(target);
     this.sessionBindings.set(target, runtimeSessionId);

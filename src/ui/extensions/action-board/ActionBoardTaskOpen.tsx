@@ -15,7 +15,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon, Input,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { AssistantMarkdown, PeekFor, type AssistantMarkdownComponents } from "@/ui/extensions/host";
+import { AuthoredMarkdown, PeekFor } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
@@ -192,13 +192,6 @@ export function TaskMetaLine({
   );
 }
 
-// An image in a description is never loaded: its alt text stands in.
-const DESCRIPTION_COMPONENTS: AssistantMarkdownComponents = {
-  img({ alt }) {
-    return alt ? <span className="lens-task-text-image">{alt}</span> : null;
-  },
-};
-
 /**
  * The description as written, in the chat's Markdown renderer: labels in
  * bold, lists, paragraphs, code, short headings, quotes and links, with its
@@ -210,14 +203,7 @@ export function TaskDescription({ text }: { text: string }) {
   if (!text.trim()) return null;
   return (
     <div className="lens-board-detail-description lens-task-text">
-      <AssistantMarkdown
-        content={authoredLineBreaks(text)}
-        components={DESCRIPTION_COMPONENTS}
-        htmlAsText
-        relativeLinksAsText
-        mode="static"
-        parseIncompleteMarkdown={false}
-      />
+      <AuthoredMarkdown content={authoredLineBreaks(text)} relativeLinksAsText />
     </div>
   );
 }

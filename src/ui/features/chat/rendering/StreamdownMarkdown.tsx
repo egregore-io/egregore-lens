@@ -17,6 +17,7 @@ import {
   subscribeReferenceKinds,
   subscribeScopedReferences,
 } from "@/ui/features/references/references";
+import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
@@ -89,8 +90,8 @@ export type StreamdownMarkdownProps = {
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
   /** Kept for callers; a code span that is exactly a path links everywhere now. */
   referencePathsInCode?: boolean;
-  /** Raw HTML in the source is shown as its text, never parsed (task descriptions). */
-  htmlAsText?: boolean;
+  /** Display raw HTML literally. Discussions can also admit a plain <br> as a line break. */
+  htmlAsText?: boolean | "allow-br";
   /** Relative destinations have no document base on this surface. */
   relativeLinksAsText?: boolean;
 };
@@ -121,6 +122,8 @@ const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REH
 // A stable list, so Streamdown's per-block memo holds. The cap is not here:
 // it is the row's budget, at the output (ReferenceBudget).
 const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
+
+const DISCUSSION_PLUGINS: RemarkPlugins = [remarkDiscussionBreaks, ...REMARK_PLUGINS];
 
 // While a message streams, the repair step closes an open inline code span,
 // so a half-written `T-242 r4` is drawn as the code span `T-24`. Around its
@@ -201,7 +204,7 @@ export default function StreamdownMarkdown({
         components={merged}
         controls={false}
         plugins={plugins}
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={htmlAsText === "allow-br" ? DISCUSSION_PLUGINS : REMARK_PLUGINS}
         remend={REMEND_OPTIONS}
         {...(rehypePlugins ? { rehypePlugins } : {})}
         {...(mode === undefined ? {} : { mode })}

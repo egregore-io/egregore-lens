@@ -152,8 +152,13 @@ It must behave as follows; each line is tested.
 2. Threads for the subject, newest first: an open thread is expanded, a
    closed thread is folded and read-only. Each thread shows its `TH-<n>`
    alias (copyable) and its comments in order with author, time and the
-   comment alias `TH-<n>#<m>`. Comment bodies render as plain text, never as
-   HTML or markdown.
+   comment alias `TH-<n>#<m>`. Comment bodies in the Threads tab, ticket Discussion and card discussion
+   use the ticket description's static Markdown renderer with scoped reference
+   chips. Headings, emphasis, lists, code and GFM tables retain their structure.
+   Saved prose keeps its authored line breaks. A plain HTML break tag also
+   works before another Markdown block. Links can use a reference definition
+   anywhere in the same comment. Other HTML displays literally, and images
+   display their alt text. Wide tables scroll inside the comment.
 3. One composer action, Send (Ctrl or Cmd+Enter), with no note/ask split.
    Close comment thread, Reopen and New comment thread. A closed thread has no composer; if
    the backend refuses an append because the thread was closed elsewhere, the
@@ -651,6 +656,12 @@ this window.", "No agent is linked to this project yet."
 
 ## Tests
 
+The Threads tab, ticket Discussion and open card tests render the saved body
+of T-245/TH-128#3. They check the six-column table, emphasis, line breaks,
+links, code and reference navigation. At a 360px viewport,
+`tests/browser/task-open.mjs` checks the four-line card excerpt, keyboard
+expansion and scrolling the last table column into view inside the comment.
+
 - `src/ui/features/comments/DecisionDiscussion.test.tsx`: the decision
   Discuss over the real port, bindings, decoder and bridge with the fake
   backend: the open-thread count, nothing while reading, unknown on a
@@ -668,7 +679,7 @@ this window.", "No agent is linked to this project yet."
   drafts surviving refresh and never crossing threads, subjects or panels;
   Ctrl+Enter, saved-not-sent wording and zero send/admit/relay calls; closed
   thread refusal shown with the text kept; reopen sends nothing; New thread
-  after close and focus; plain-text bodies; script and relay agent rows; selection
+  after close and focus; Markdown bodies and literal raw HTML; script and relay agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
   ports; the read-only list. Visual rows: avatar and name for every kind (the

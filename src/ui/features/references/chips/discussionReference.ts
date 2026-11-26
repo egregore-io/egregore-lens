@@ -1,0 +1,94 @@
+import { getLensRuntime, lensRuntimeVisit } from "@/runtime/LensRuntimeProvider";
+import type { CommentEntry, RefLookupResult } from "@/runtime/implementations/tauriDomains";
+import { referenceKind } from "../references";
+
+export type DiscussionReference = Readonly<{
+  ownerKind: "task" | "decision";
+  ownerId: string;
+  ownerRef: string;
+  ownerTitle: string;
+  projectId: string | null;
+  threadId: string;
+  threadRef: string;
+  threadTitle: string | null;
+  entryCount: number;
+}>;
+
+// Opaque ids and aliases both belong to the runtime installation that supplied them.
+const visits = new WeakMap<DiscussionReference, number>();
+
+export function isCurrentDiscussion(target: DiscussionReference): boolean {
+  return visits.get(target) === lensRuntimeVisit();
+}
+
+function current(visit: number, signal?: AbortSignal): boolean {
+  return !signal?.aborted && visit === lensRuntimeVisit();
+}
+
+function onlyRecord(found: RefLookupResult, key: "thread" | "task" | "decision"): boolean {
+  const fields = ["thread", "task", "decision", "track", "comment"] as const;
+  return fields.every((field) => field === key || found[field] == null);
+}
+
+/** Resolve the written thread first, then independently check its subject against the current owner. */
+export async function loadDiscussionReference(written: string, signal?: AbortSignal): Promise<DiscussionReference | null> {
+  const grammar = referenceKind("discussion");
+  if (signal?.aborted || grammar?.exact(written)?.text !== written) return null;
+  const slash = written.indexOf("/");
+  const threadRef = written.slice(slash + 1);
+  const visit = lensRuntimeVisit();
+  try {
+    const { projects } = getLensRuntime();
+    const found = await projects.lookupRef(threadRef);
+    if (!current(visit, signal) || found?.ref !== threadRef || found.kind !== "comment_thread" || !onlyRecord(found, "thread")) return null;
+
+    const thread = found.thread;
+    if (!thread || thread.ref !== threadRef || !thread.id || !thread.subject_key || !thread.subject_ref) return null;
+    const { subject_kind: kind, subject_key: ownerId, subject_ref: ownerRef, subject } = thread;
+    if ((kind !== "task" && kind !== "decision") || subject?.kind !== kind || subject.v !== 1) return null;
+    const subjectId = subject.kind === "task" ? subject.taskId : subject.kind === "decision" ? subject.decisionId : null;
+    if (subjectId !== ownerId || !ownerRef.startsWith(kind === "task" ? "T-" : "D-")) return null;
+    const compound = `${ownerRef}/${threadRef}`;
+    if (grammar.exact(compound)?.text !== compound) return null;
+    if (slash >= 0 && written.slice(0, slash) !== ownerRef) return null;
+
+    const owner = await projects.lookupRef(ownerRef);
+    if (!current(visit, signal) || owner?.ref !== ownerRef || owner.kind !== kind || !onlyRecord(owner, kind)) return null;
+    const record = owner[kind];
+    if (!record || record.id !== ownerId || record.ref !== ownerRef) return null;
+    const projectId = kind === "task" ? owner.task?.egregoreProjectId : owner.decision?.project_id;
+    const target = Object.freeze({
+      ownerKind: kind, ownerId, ownerRef, ownerTitle: record.title, projectId: projectId || null,
+      threadId: thread.id, threadRef, threadTitle: thread.title, entryCount: thread.entry_count,
+    });
+    visits.set(target, visit);
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+/** The scoped entries reader returns the newest page oldest first. Receipts are
+ * attached to entries; lifecycle/system rows do not displace the last comment. */
+export async function loadDiscussionLatest(target: DiscussionReference, signal?: AbortSignal): Promise<CommentEntry | null> {
+  const visit = visits.get(target);
+  if (visit === undefined || !current(visit, signal)) return null;
+  try {
+    const { comments } = getLensRuntime();
+    let before: number | undefined;
+    for (;;) {
+      const page = await comments.listEntries(target.threadId, { limit: 8, ...(before === undefined ? {} : { before }) });
+      if (!current(visit, signal) || page?.thread_id !== target.threadId) return null;
+      for (let i = page.entries.length - 1; i >= 0; i--) {
+        const row = page.entries[i];
+        if (row.thread_id !== target.threadId || row.ref !== `${target.threadRef}#${row.number}`) return null;
+        if (row.kind === "note" || row.kind === "ask" || row.kind === "reply") return row;
+      }
+      const cursor = page.before;
+      if (!Number.isSafeInteger(cursor) || cursor === null || cursor < 1 || (before !== undefined && cursor >= before)) return null;
+      before = cursor;
+    }
+  } catch {
+    return null;
+  }
+}

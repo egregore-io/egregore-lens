@@ -14,7 +14,7 @@ import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
-import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import type { ActionDecision, CommentEntry, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   scopedPeekKey,
@@ -33,6 +33,7 @@ import {
 } from "./referenceLoaders";
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
 import { PersonChip } from "./kindChips";
+import { loadDiscussionLatest, type DiscussionReference } from "./discussionReference";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
@@ -45,6 +46,7 @@ type CardProps = {
 
 export default function PeekCard(props: CardProps) {
   const { target } = props;
+  if (target.kind === "discussion") return <DiscussionPeek {...props} discussion={target.discussion} />;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
   if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
@@ -57,6 +59,7 @@ export default function PeekCard(props: CardProps) {
 const actionIcons = {
   "Go to board": Columns3,
   "Open chat": MessageSquare,
+  "Open discussion": MessageSquare,
   "Open channel": Hash,
   "Go to conversation": ArrowUpRight,
   Open: SquareArrowOutUpRight,
@@ -88,6 +91,41 @@ function UnavailableFoot({ text }: { text: string }) {
     <div className="lens-peek-foot" data-unavailable="true">
       <span className="lens-peek-go"><span>{text}</span></span>
     </div>
+  );
+}
+
+function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
+  const [read, setRead] = useState<{ target: DiscussionReference; entry: CommentEntry | null }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const settle = (entry: CommentEntry | null) => {
+      if (!controller.signal.aborted) setRead({ target: discussion, entry });
+    };
+    loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle(null));
+    return () => controller.abort();
+  }, [discussion]);
+  const current = read?.target === discussion ? read : null;
+  const comment = current?.entry;
+  return (
+    <>
+      <div className="lens-peek-row">
+        <span className="lens-peek-lead"><MessageMark /></span>
+        <div className="lens-peek-main">
+          <div className="lens-peek-l1">
+            <span className="lens-peek-scope">{discussion.ownerRef}/{discussion.threadRef}</span>
+            {comment && <span className="lens-peek-when">{formatRelativeTime(comment.created_at)}</span>}
+          </div>
+          <div className="lens-peek-who">{discussion.threadTitle || discussion.ownerTitle}</div>
+          {comment ? (
+            <>
+              {comment.author?.label && <div className="lens-peek-meta">{comment.author.label}</div>}
+              <div className="lens-peek-text">{props.expanded ? comment.body : firstLines(comment.body)}</div>
+            </>
+          ) : current && <div className="lens-peek-note">{discussion.entryCount === 0 ? "No comments yet." : "Latest comment unavailable."}</div>}
+        </div>
+      </div>
+      <Foot {...props} />
+    </>
   );
 }
 

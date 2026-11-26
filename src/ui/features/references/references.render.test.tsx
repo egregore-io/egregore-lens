@@ -55,6 +55,19 @@ describe("ordinary mentions link", () => {
 });
 
 describe.each([["streamed blocks", {}], ["settled (static)", { mode: "static" as const }]])("URLs, links and code keep their source bytes: %s", (_label, modeProps) => {
+  it("recognises whole discussion addresses in prose and backticks while leaving authored links and fences alone", async () => {
+    const root = await rendered([
+      "See T-355/TH-194, `D-8/TH-21` and `revisit TH-33 tomorrow`.",
+      "[T-2/TH-10](https://example.test/TH-40) and [`D-9/TH-50`][doc].",
+      "[doc]: https://example.test/ref",
+      "```\nT-3/TH-77\n```",
+    ].join("\n\n"), modeProps);
+    await waitFor(() => expect([...root.querySelectorAll(".lens-ref-slot")].map(el => el.textContent))
+      .toEqual(["T-355/TH-194", "D-8/TH-21", "TH-33"]));
+    expect(root.querySelector('a[href="https://example.test/TH-40"]')?.textContent).toBe("T-2/TH-10");
+    expect(root.querySelector("pre")?.textContent).toContain("T-3/TH-77");
+  });
+
   it("a bare URL or an angle-bracket autolink containing a ticket token is unchanged", async () => {
     const root = await rendered([
       "See https://example.org/issues/T-23 for details.",

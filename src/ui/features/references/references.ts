@@ -136,6 +136,16 @@ export const REFERENCE_SCHEME = "#lens-ref:";
 
 const KIND_ID = /^[a-z][a-z0-9._/-]{0,63}$/i;
 
+function aliasSpans(text: string, pattern: RegExp, limit: number, reference: (value: string) => Reference): ReferenceSpan[] {
+  const spans: ReferenceSpan[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (spans.length >= limit) break;
+    const start = match.index ?? 0;
+    spans.push({ start, end: start + match[0].length, ref: reference(match[0]) });
+  }
+  return spans;
+}
+
 /**
  * A store-wide alias (`T-24`, `D-8`): the alias is the identity the store
  * looks up on click. Written with or without the `!` prefix (Earl
@@ -145,7 +155,7 @@ const KIND_ID = /^[a-z][a-z0-9._/-]{0,63}$/i;
 function aliasKind(id: string, letter: string): ReferenceKind {
   const exact = new RegExp(`^!?${letter}-[1-9]\\d*$`);
   // The `!` only when it starts a word (`wow!T-2` is the bare `T-2`).
-  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])${letter}-[1-9]\\d*(?![\\w-])`, "g");
+  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])${letter}-[1-9]\\d*(?![\\w/-])`, "g");
   const ref = (text: string): Reference => {
     const alias = text.startsWith("!") ? text.slice(1) : text;
     return { kind: id, text, value: alias, alias };
@@ -156,21 +166,29 @@ function aliasKind(id: string, letter: string): ReferenceKind {
       const text = token.trim();
       return exact.test(text) ? ref(text) : null;
     },
-    scan(text, limit) {
-      const spans: ReferenceSpan[] = [];
-      for (const match of text.matchAll(inText)) {
-        if (spans.length >= limit) break;
-        const start = match.index ?? 0;
-        spans.push({ start, end: start + match[0].length, ref: ref(match[0]) });
-      }
-      return spans;
-    },
+    scan: (text, limit) => aliasSpans(text, inText, limit, ref),
   };
 }
 
 const ticketKind = aliasKind("ticket", "T");
 /** A decision (`D-24`): opens that decision in its project's Decisions tab. */
 const decisionKind = aliasKind("decision", "D");
+
+// projects.ref_lookup accepts positive aliases of up to 16 digits. A thread
+// entry (TH-3#2) is a different address and cannot be shortened to its thread.
+const DISCUSSION_NUMBER = "[1-9]\\d{0,15}";
+const DISCUSSION = `(?:[TD]-${DISCUSSION_NUMBER}/)?TH-${DISCUSSION_NUMBER}`;
+const DISCUSSION_EXACT = new RegExp(`^${DISCUSSION}$`);
+const DISCUSSION_IN_TEXT = new RegExp(`(?<![\\w@#!/-])${DISCUSSION}(?![\\w#/-])`, "g");
+const discussionRef = (text: string): Reference => ({ kind: "discussion", text, value: text });
+const discussionKind: ReferenceKind = {
+  id: "discussion",
+  exact(token) {
+    const text = token.trim();
+    return DISCUSSION_EXACT.test(text) ? discussionRef(text) : null;
+  },
+  scan: (text, limit) => aliasSpans(text, DISCUSSION_IN_TEXT, limit, discussionRef),
+};
 
 // A `~/` path, with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
 const HOME_PATH = /^~\/[^\s`<>"'[\]{}()]+$/;
@@ -255,6 +273,7 @@ const addressKind: ReferenceKind = {
 const kinds = new Map<string, ReferenceKind>([
   [ticketKind.id, ticketKind],
   [decisionKind.id, decisionKind],
+  [discussionKind.id, discussionKind],
   [pathKind.id, pathKind],
   [addressKind.id, addressKind],
 ]);
@@ -700,7 +719,7 @@ const WORD_REACH = 2048;
 const WORD_EDGE = /[\s()[\]{}<>"'`]/;
 
 /** True when the span sits inside a URL, a file path, an e-mail or a file name. */
-function insideWord(text: string, start: number, end: number): boolean {
+function insideWord(text: string, { start, end, ref }: ReferenceSpan): boolean {
   // Link-shaped source the renderer did not resolve here (`[T-1][spec]`, `[T-1](`): left as written.
   if (text[start - 1] === "[" && /^\]\s?[[(]/.test(text.slice(end, end + 3))) return true;
   let from = start;
@@ -708,8 +727,10 @@ function insideWord(text: string, start: number, end: number): boolean {
   let to = end;
   while (to < text.length && to - end < WORD_REACH && !WORD_EDGE.test(text[to])) to += 1;
   const word = text.slice(from, to);
-  // A slash (URL, path), an address's `x@`; a leading `@` (a mention) is fine.
-  if (/[/\\]|\w@/.test(word) || /^www\./i.test(word)) return true;
+  // The one slash inside a parsed discussion is its subject separator.
+  // Any slash outside that address still makes it part of a path or URL.
+  const pathText = ref.kind === "discussion" ? text.slice(from, start) + text.slice(end, to) : word;
+  if (/[/\\]/.test(pathText) || /\w@/.test(word) || /^www\./i.test(word)) return true;
   // A file name or a host (`T-1.md`, `T-1.example.test`), not a sentence's full stop.
   return /^\.\w/.test(text.slice(end, end + 2)) || /\w\.$/.test(text.slice(Math.max(0, start - 2), start));
 }
@@ -737,7 +758,7 @@ export function scanReferences(text: string, limit = REFERENCE_LINK_LIMIT): Refe
   for (const span of spans) {
     if (kept.length >= limit || span.end > horizon) break;
     if (span.start < at) continue;
-    if (!kinds.get(span.ref.kind)?.ownsWord && insideWord(text, span.start, span.end)) continue;
+    if (!kinds.get(span.ref.kind)?.ownsWord && insideWord(text, span)) continue;
     kept.push(span);
     at = span.end;
   }

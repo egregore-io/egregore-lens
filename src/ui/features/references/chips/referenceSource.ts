@@ -11,10 +11,13 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
+import type { DiscussionReference } from "./discussionReference";
+import { openDiscussionReference } from "../openDiscussionReference";
 import { readReferenceData } from "./referenceData";
 import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
 
 export type SourceTarget =
+  | { kind: "discussion"; written: string; expected?: DiscussionReference }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
   | { kind: "scoped"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null }
@@ -32,6 +35,7 @@ export function openFileInApp(path: string): void {
 }
 
 export function sourceLabel(target: SourceTarget): string {
+  if (target.kind === "discussion") return "Open discussion";
   if (target.kind === "file") return "Open file";
   if (target.kind !== "scoped") return "Go to board";
   const style = scopedReferenceStyle(target.reference.kind);
@@ -47,6 +51,7 @@ async function boardRecord(alias: string, kind: "task" | "decision"): Promise<Al
 }
 
 export async function goToSource(target: SourceTarget, context: SourceContext): Promise<boolean> {
+  if (target.kind === "discussion") return context.layout ? openDiscussionReference(target.written, context.layout, target.expected) : false;
   if (target.kind === "file") {
     openFileInApp(target.path);
     return true;

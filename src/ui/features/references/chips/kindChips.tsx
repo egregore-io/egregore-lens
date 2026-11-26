@@ -62,7 +62,7 @@ function clickOnly(open: () => void) {
  * The menu key and Shift+F10 open it from the keyboard (the platform's
  * context-menu event on the focused chip).
  */
-function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
+export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
   source: SourceTarget | null;
   openChat?: () => void;
   overlay?: OverlayTarget;

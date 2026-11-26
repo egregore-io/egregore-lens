@@ -21,6 +21,7 @@ import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import { DiscussionChip } from "./chips/DiscussionChip";
 import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
 import { useReferenceScope } from "./ReferenceScope";
 import { markdownCodeRanges } from "./markdownCodeRanges";
@@ -108,6 +109,7 @@ if (decision) {
 
 /** A reference to click; plain text when its kind cannot open it here. */
 export function ReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
+  if (reference.kind === "discussion") return <DiscussionChip written={reference.text}>{children}</DiscussionChip>;
   if (isScopedReferenceKind(reference.kind)) return <ScopedReferenceLink reference={reference}>{children}</ScopedReferenceLink>;
   return <KindReferenceLink reference={reference}>{children}</KindReferenceLink>;
 }

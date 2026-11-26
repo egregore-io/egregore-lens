@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   describeReference,
+  codeSpanReferences,
+  hrefForReference,
   openReference,
   REFERENCE_LINK_LIMIT,
   referenceFor,
@@ -20,15 +22,40 @@ describe("references", () => {
     });
     // A decision (`D-2`) is its own kind since Earl's 2026-11-25 story.
     expect(referenceFor("D-2")).toEqual({ kind: "decision", text: "D-2", value: "D-2", alias: "D-2" });
-    for (const other of ["T-0", "TR-3", "TH-1", "D-0", "t-24", "src/app.ts", "/api/v1/users", "/home/a b.md", "T-24x"]) {
+    for (const other of ["T-0", "TR-3", "TH-0", "D-0", "t-24", "src/app.ts", "/api/v1/users", "/home/a b.md", "T-24x"]) {
       expect(referenceFor(other)).toBeNull();
     }
   });
 
   it("finds tickets in prose, not in other kinds, word parts, URLs, paths, addresses or file names", () => {
     expect(texts("See T-24, (T-7) and T-11. Blocked by T-12: waiting.")).toEqual(["T-24", "T-7", "T-11", "T-12"]);
-    expect(texts("TR-5 TH-6 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/earl/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
+    expect(texts("TR-5 TH-06 AT-T-8 T-9a https://example.org/issues/T-23 example.test/T-1 /home/earl/T-2/x.md ops@T-3.example T-4.md")).toEqual([]);
     expect(scanReferences("TR-5 D-7 xD-8 D-9.md").map((span) => span.ref.kind)).toEqual(["decision"]);
+  });
+
+  it("recognises a discussion as one reference in prose and inline code, including at the link limit", () => {
+    for (const address of ["T-355/TH-194", "D-8/TH-210", "TH-194"]) {
+      const ref = { kind: "discussion", text: address, value: address };
+      expect(referenceFor(address)).toEqual(ref);
+      expect(referenceFromHref(hrefForReference(ref))).toEqual(ref);
+      const prose = `See (${address}), then T-274.`;
+      expect(scanReferences(prose, 1).map(span => span.ref)).toEqual([ref]);
+      expect(texts(prose)).toEqual([address, "T-274"]);
+      expect(codeSpanReferences(prose).map(link => link.ref?.value)).toEqual([address, "T-274"]);
+      expect(codeSpanReferences(address).map(link => link.ref)).toEqual([ref]);
+    }
+  });
+
+  it("keeps malformed discussions, entry aliases, paths, URLs and file names whole", () => {
+    for (const value of [
+      "T-0/TH-1", "T-2/TH-00", "T-2/TH-", "TH-012", "TH-12345678901234567",
+      "D-12345678901234567/TH-4", "T-2/TH-3#1", "TH-3#1", "TH-4-old", "T-2/TH-4suffix",
+      "https://host/T-2/TH-4", "relative/T-2/TH-4", "/home/earl/T-2/TH-4",
+      "T-2/TH-4.md", "T-2/TH-4/more", "ops@TH-4.example", "badT-2/TH-4", "file.TH-4",
+    ]) {
+      expect(scanReferences(value), value).toEqual([]);
+      expect(codeSpanReferences(value).filter(link => link.ref?.kind === "discussion"), value).toEqual([]);
+    }
   });
 
   it("stops at its limit, whatever the kinds return, without spreading them into one call", () => {

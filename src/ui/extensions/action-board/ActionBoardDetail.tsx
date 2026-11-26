@@ -31,6 +31,8 @@ import {
 
   statusLabel,
   assigneeLabel,
+  linkedTicketOwnerNames,
+  normalizeAssignee,
   normalizeStringArray,
   projectTracks,
   waitingOnLabel,
@@ -259,7 +261,7 @@ export function ActionDetail({
     return null;
   }
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
-  const ownerNames = [...new Set((commentDelivery?.targets ?? []).map((target) => target.label).filter(Boolean))];
+  const ownerNames = linkedTicketOwnerNames(commentDelivery?.targets ?? []);
   // An owned task can always be given to nobody, also with no other name to offer.
   const ownerControl: TaskOwnerControl | null = onAssign && (ownerNames.length > 0 || Boolean(stored.assignee.id))
     ? { candidates: ownerNames.filter((name) => name !== stored.assignee.id), busy: changingOwner, assign: onAssign }
@@ -511,7 +513,7 @@ export function ActionDetail({
                         placeholder="Unassigned"
                         value={assigneeLabel(draft.assignee)}
                         onChange={(event) =>
-                          onChange({ assignee: { type: "user", id: event.target.value } })
+                          onChange({ assignee: normalizeAssignee(event.target.value) })
                         }
                       />
                     </Field>

@@ -697,7 +697,10 @@ an instance differs only in where its UI state lives.
   maintain their own selections.
 - **Creation.** New opens the registered `action-board-new` right-rail surface
   with the project and selected track. Create writes the form through the
-  Action Board store and opens the saved ticket in the rail. Cancel discards
+  Action Board store and opens the saved ticket in the rail. New and the
+  detail owner picker both store a linked agent as a user with its displayed
+  name as the ticket owner ID. New also offers existing project owners,
+  retaining their stored user, profile or squad type. Cancel discards
   the form. A status group's or Kanban column's quick add writes directly to
   that column through the same store. The centre keeps showing the board
   during creation and ticket navigation.

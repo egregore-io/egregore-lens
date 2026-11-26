@@ -41,6 +41,7 @@ import {
   filterTitle,
   getActionBoardRouteState,
   normalizeActionItem,
+  normalizeAssignee,
   taskChildren,
   storyProgress,
   taskPath,
@@ -1324,7 +1325,7 @@ function ActionBoardItemDetail({
     const inVisit = () => visitRef.current === visit && selection.read() === itemId;
     setSaveError(null);
     setChangingOwner(true);
-    dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, { assignee: { type: "user", id } }, gestureVisit(opened)), {
+    dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, { assignee: normalizeAssignee(id) }, gestureVisit(opened)), {
       currentScope: () => cachedItemScope(itemId),
     }).then(
       (result) => {

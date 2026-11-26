@@ -8,9 +8,11 @@ import { createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsR
 import { listProjects } from "@/runtime/implementations/tauriDomains";
 import { ProjectIntegrationBento } from "../projects-dashboard/ProjectIntegrationBento";
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
-import { ActionBoardProjectView } from "./ActionBoardSurface";
-import { EMPTY_DRAFT } from "./actionBoardModel";
-import { resetProjectTabBoardScopesForTest } from "./actionBoardStore";
+import { ActionBoardNewSurface } from "./ActionBoardCreation";
+import { ActionBoardDetailSurface, ActionBoardProjectView } from "./ActionBoardSurface";
+import { EMPTY_DRAFT, normalizeActionItem } from "./actionBoardModel";
+import { assigneeGroups, EMPTY_LIST_FILTER, filterListItems, filterOptions } from "./actionBoardListModel";
+import { globalActionBoardSelection, resetProjectTabBoardScopesForTest } from "./actionBoardStore";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import { getExtensionSurface } from "@/stores/extensions/extensionStore";
@@ -45,7 +47,7 @@ beforeEach(() => {
   backend.tracks.set("tr1", { id: "tr1", ref: "TR-1", project_id: "p1", name: "Launch", summary: "",
     position: 0, state: "active", created_at: 1, updated_at: 1 });
   backend.table.set("parent", { ...EMPTY_DRAFT, id: "parent", ref: "T-4", title: "Parent",
-    project: "One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, labels: ["board"] });
+    project: "One", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, labels: ["board"], assignee: { type: "user", id: "Mara" } });
 });
 afterEach(async () => { cleanup(); await act(async () => undefined); delete window.lensElectron; });
 
@@ -89,13 +91,49 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     expect(openRail.mock.calls.at(-1)?.[0]).toBe("T-27");
     expect(create).toHaveBeenCalledTimes(1);
     expect([...backend.table.values()].find(item => item.title === "Real ticket")).toMatchObject({
-      description: "Evidence", project: "One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "profile", id: "a-42" },
+      description: "Evidence", project: "One", egregoreProjectId: "p1", parent_id: "parent", assignee: { type: "user", id: "Mara" },
       status: "in_progress", priority: "high", trackId: "tr1", labels: ["type:bug", "board"],
     });
+    const rows = [...backend.table.values()].map(item => normalizeActionItem(item)!);
+    expect(filterOptions(rows).assignees).toEqual(["Mara"]);
+    expect(assigneeGroups(rows).map(group => [group.label, group.rows.length])).toEqual([["Mara", 2]]);
+    expect(filterListItems(rows, { ...EMPTY_LIST_FILTER, assignees: new Set(["Mara"]) },
+      { now: Date.now(), scope: "p1", discussions: new Map() })).toHaveLength(2);
   } finally {
     cleanup();
     await extension.dispose();
   }
+});
+
+it("detail assigns the same linked owner as New", async () => {
+  const ticket = backend.table.get("parent")!;
+  backend.table.set("parent", { ...ticket, assignee: EMPTY_DRAFT.assignee });
+  globalActionBoardSelection.write(ticket.id);
+  const props = { contract: { actions: { close: vi.fn() } } };
+  render(<WorkbenchEngineProvider><LayoutStoreProvider ephemeral>
+    <ActionBoardDetailSurface {...props as unknown as ExtensionSurfaceRenderProps} />
+  </LayoutStoreProvider></WorkbenchEngineProvider>);
+  fireEvent.keyDown(await screen.findByRole("button", { name: "Change owner: none" }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Mara" }));
+  await waitFor(() => expect(backend.table.get("parent")?.assignee).toEqual({ type: "user", id: "Mara" }));
+});
+
+it.each([
+  ["Mara", { type: "user", id: "Mara" }],
+  ["Mara (profile)", { type: "profile", id: "Mara" }],
+  ["QA", { type: "squad", id: "QA" }],
+] as const)("persists the selected owner %s when a linked agent and a stored profile share a name", async (label, expected) => {
+  const parent = backend.table.get("parent")!;
+  backend.table.set("parent", { ...parent, assignee: { type: "profile", id: "Mara" } });
+  backend.table.set("squad", { ...parent, id: "squad", title: "Squad task", assignee: { type: "squad", id: "QA" } });
+  const props = { contract: { params: { projectId: "p1", project: "One" }, actions: { close: vi.fn() } } };
+  render(<ActionBoardNewSurface {...props as unknown as ExtensionSurfaceRenderProps} />);
+  await screen.findByRole("option", { name: "QA" });
+  fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Assigned" } });
+  const option = screen.getByRole("option", { name: label }) as HTMLOptionElement;
+  fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: option.value } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect([...backend.table.values()].find(item => item.title === "Assigned")?.assignee).toEqual(expected));
 });
 
 it.each(["List", "Board"])("quick-add in %s uses the group's status and Escape cancels the next entry", async (view) => {

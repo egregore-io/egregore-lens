@@ -94,7 +94,8 @@ selected discussion when present. A successful rail open also dismisses the sour
 ticket popup, including links opened without a mounted board. The centre continues showing the board.
 Project List and Kanban share their filters. Subtasks appear under their own
 status with a parent crumb. New on the tab and Overview opens the project ticket form in the right rail,
-and quick add creates directly in the selected status column.
+and quick add creates directly in the selected status column. New and detail
+share the same ticket owner IDs for linked agents.
 
 ## The pipeline — every contract, owner, stage (interlinked)
 

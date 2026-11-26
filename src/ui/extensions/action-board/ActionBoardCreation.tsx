@@ -4,7 +4,7 @@ import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { Button, Input } from "@/ui/design/primitives";
 import { useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
 import { boardIntentCurrent, captureBoardIntent, dispatchBoardGesture, isOpen, useActionColumns, type BoardIntent } from "./actionBoardColumns";
-import { EMPTY_DRAFT, PRIORITY_LABEL, projectTracks, type DraftAction } from "./actionBoardModel";
+import { EMPTY_DRAFT, PRIORITY_LABEL, linkedTicketOwnerNames, normalizeAssignee, projectTracks, type DraftAction } from "./actionBoardModel";
 import { backendRefusalText, createActionBoardItem, gestureVisit, projectTabBoardScope, useActionBoardTracks, usePersistentActionItems } from "./actionBoardStore";
 import { PriorityGlyph } from "./ActionBoardShared";
 import { openTicket } from "./actionBoardTicketOpen";
@@ -57,13 +57,20 @@ function TicketForm({ scope, project, initialTrack, close }: {
   const projectItems = items.filter(item => (item.egregoreProjectId || "") === scope);
   const parents = projectItems.filter(item => !item.parent_id && isOpen(item));
   const tags = [...new Set(projectItems.flatMap(item => item.labels).filter(tag => !tag.startsWith("type:")))].sort();
-  const assignees = new Map<string, { value: DraftAction["assignee"]; label: string }>();
-  function offer(value: DraftAction["assignee"], label: string) {
-    if (value.id) assignees.set(JSON.stringify([value.type, value.id]), { value, label });
+  const assignees = new Map<string, DraftAction["assignee"]>();
+  const ownerCounts = new Map<string, number>();
+  function offer(owner: DraftAction["assignee"]) {
+    const key = JSON.stringify([owner.type, owner.id]);
+    if (!owner.id || assignees.has(key)) return;
+    assignees.set(key, owner);
+    ownerCounts.set(owner.id, (ownerCounts.get(owner.id) ?? 0) + 1);
   }
-  for (const item of projectItems) offer(item.assignee, item.assignee.id);
-  for (const target of delivery?.targets ?? []) offer({ type: "profile", id: target.recipient.targetId }, target.label);
-  const choices = Array.from(assignees).sort(([, a], [, b]) => a.label.localeCompare(b.label));
+  for (const item of projectItems) offer(item.assignee);
+  for (const name of linkedTicketOwnerNames(delivery?.targets ?? [])) offer(normalizeAssignee(name));
+  const choices = [...assignees].map(([key, owner]) => ({
+    key,
+    label: owner.type !== "user" && ownerCounts.get(owner.id)! > 1 ? `${owner.id} (${owner.type})` : owner.id,
+  })).sort((a, b) => a.label.localeCompare(b.label));
   const [intent] = useState(() => captureBoardIntent(scope, ""));
   const [type, setType] = useState("task");
   const [priority, setPriority] = useState<DraftAction["priority"]>("medium");
@@ -90,7 +97,7 @@ function TicketForm({ scope, project, initialTrack, close }: {
     try {
       const ticket = await createBoardTicket(intent, project, {
         title: value("title"), description: String(data.get("description") || ""), priority, status,
-        labels: [`type:${type}`, ...chosenTags], assignee: assignees.get(value("assignee"))?.value ?? EMPTY_DRAFT.assignee,
+        labels: [`type:${type}`, ...chosenTags], assignee: assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee,
         parent_id: value("parent") || null, trackId: value("track") || null,
       });
       if (mounted.current && boardIntentCurrent(intent)) {
@@ -119,7 +126,7 @@ function TicketForm({ scope, project, initialTrack, close }: {
         {columns.columns.map(column => <option key={column.id} value={column.id}>{column.name}</option>)}
       </select></label>
       <label>Assignee<select name="assignee"><option value="">Unassigned</option>
-        {choices.map(([key, choice]) => <option key={key} value={key}>{choice.label}</option>)}
+        {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
       </select></label>
     </div>
     <div className="lens-board-new-pair">

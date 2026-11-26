@@ -12,8 +12,11 @@ from typing import TYPE_CHECKING
 from lens.appspace import resolve_lens_data_home
 from lens.runtime.command import CommandService, dispatch, register_command
 from lens.domains.usage.monitor import MIN_INTERVAL, UsageMonitor
-from lens.schemas.usage import (UsageAddProfile, UsageDashboard, UsageEnabled, UsageRemoveProfile,
-                                UsageThresholds)
+from lens.schemas.usage import (
+    UsageAddProfile, UsageConnectKey, UsageDashboard, UsageEnabled, UsageLoginAttempt, UsageLoginStart,
+    UsageLoginStatus, UsageNewAccount, UsageOAuthSlot, UsageRedeem, UsageRedemption, UsageRemoveProfile,
+    UsageRemoveAccount, UsageThresholds, UsageVendor,
+)
 from lens.schemas import UsageArgs, UsageBucket, UsageResult
 
 if TYPE_CHECKING:
@@ -144,7 +147,12 @@ class UsageService(CommandService):
     async def refresh_dashboard(self, app_handle: "AppHandle") -> UsageDashboard:
         store = await asyncio.to_thread(_monitor)
         due = await asyncio.to_thread(store.due, int(time.time()))
-        await asyncio.gather(*(asyncio.to_thread(store.poll, provider, slot) for provider, slot in due))
+        # Keep the oldest due slot first within each shared vendor cooldown.
+        def poll_vendor(provider):
+            for vendor, slot in due:
+                if vendor == provider:
+                    store.poll(provider, slot)
+        await asyncio.gather(*(asyncio.to_thread(poll_vendor, provider) for provider in dict.fromkeys(p for p, _ in due)))
         for event in await asyncio.to_thread(store.claim_alerts, int(time.time())):
             try:
                 receipt = await dispatch("nexus.notify_quota", event, app_handle)
@@ -170,7 +178,66 @@ class UsageService(CommandService):
 
     @register_command
     async def remove_capture_profile(self, body: UsageRemoveProfile, app_handle: "AppHandle") -> UsageDashboard:
-        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot)
+        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot, legacy=True)
+
+
+    @register_command
+    async def add_account(self, body: UsageVendor, app_handle: "AppHandle") -> UsageNewAccount:
+        def add():
+            store = _monitor()
+            slot = store.add_profile(body.provider)
+            return UsageNewAccount(slot=slot, dashboard=store.snapshot())
+        return await asyncio.to_thread(add)
+
+    @register_command
+    async def remove_account(self, body: UsageRemoveAccount, app_handle: "AppHandle") -> UsageDashboard:
+        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot,
+                                       body.account_version, legacy="account_version" not in body.model_fields_set)
+
+    @register_command
+    async def connect_key(self, body: UsageConnectKey, app_handle: "AppHandle") -> UsageDashboard:
+        from .credential_store import save_api_key
+        def connect():
+            store = _monitor()
+            with store.active_account(body.provider, body.slot):
+                save_api_key(body.provider, body.slot, body.api_key.get_secret_value())
+            return store.snapshot()
+        return await asyncio.to_thread(connect)
+
+    @register_command
+    async def begin_sign_in(self, body: UsageOAuthSlot, app_handle: "AppHandle") -> UsageLoginStart:
+        from .oauth import MissingRegistration, start_login
+        def begin():
+            with _monitor().active_account(body.provider, body.slot):
+                try:
+                    return UsageLoginStart.model_validate(start_login(body.provider, body.slot))
+                except MissingRegistration:
+                    return UsageLoginStart(status="unconfigured")
+        return await asyncio.to_thread(begin)
+
+    @register_command
+    async def complete_sign_in(self, body: UsageLoginAttempt, app_handle: "AppHandle") -> UsageLoginStatus:
+        from .oauth import finish_login
+        result = await asyncio.to_thread(finish_login, body.provider, body.slot, body.login_id)
+        if result["status"] in ("connected", "complete"):
+            return UsageLoginStatus(status="complete")
+        if result["status"] == "pending":
+            return UsageLoginStatus(status="pending")
+        raise ValueError("Sign-in expired or could not be completed.")
+
+    @register_command
+    async def cancel_sign_in(self, body: UsageLoginAttempt, app_handle: "AppHandle") -> UsageLoginStatus:
+        from .oauth import cancel_login
+        result = await asyncio.to_thread(cancel_login, body.provider, body.slot, body.login_id)
+        return UsageLoginStatus(status="cancelled", in_flight=bool(result.get("in_flight", False)))
+
+    @register_command
+    async def redeem_reset(self, body: UsageRedeem, app_handle: "AppHandle") -> UsageRedemption:
+        def redeem():
+            store = _monitor()
+            outcome = store.redeem(body.slot, body.account_version, str(body.request_id)) if body.confirmed else "refused"
+            return UsageRedemption(outcome=outcome, dashboard=store.snapshot())
+        return await asyncio.to_thread(redeem)
 
 
 @lru_cache(maxsize=4)
@@ -182,7 +249,7 @@ def _monitor():
     return _open_monitor(resolve_lens_data_home() / "usage" / "subscriptions.sqlite3")
 
 
-def _change_dashboard(method, *args):
+def _change_dashboard(method, *args, **kwargs):
     store = _monitor()
-    method(store, *args)
+    method(store, *args, **kwargs)
     return store.snapshot()

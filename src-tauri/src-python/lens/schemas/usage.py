@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import UUID4, BaseModel, ConfigDict, Field, SecretStr, StrictBool, model_validator
 
 
 class UsageBucket(BaseModel):
@@ -74,6 +74,8 @@ class UsageSample(BaseModel):
 
 
 class UsageAccount(QuotaReading):
+    account_version: str | None = None
+    connected: bool = False
     provider: UsageProvider
     slot: int
     enabled: bool
@@ -112,3 +114,59 @@ class UsageAddProfile(BaseModel):
 
 class UsageRemoveProfile(UsageAddProfile):
     slot: int = Field(ge=2, le=2**31 - 1)
+
+
+class UsageVendor(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True, extra="forbid")
+    provider: UsageProvider
+
+
+class UsageSlot(UsageVendor):
+    slot: int = Field(ge=1, le=2**31 - 1)
+
+
+class UsageRemoveAccount(UsageSlot):
+    account_version: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class UsageOAuthSlot(UsageSlot):
+    provider: Literal["claude", "codex", "agy"]
+
+
+class UsageLoginAttempt(UsageOAuthSlot):
+    login_id: str = Field(min_length=1, max_length=128)
+
+
+class UsageConnectKey(UsageSlot):
+    provider: Literal["glm", "opencode-go"]
+    api_key: SecretStr
+
+
+class UsageLoginStatus(BaseModel):
+    status: Literal["pending", "complete", "cancelled"]
+    in_flight: bool = False
+
+
+class UsageLoginStart(BaseModel):
+    status: Literal["pending", "complete", "unconfigured"]
+    login_id: str | None = None
+    authorization_url: None = None
+    callback_required: Literal[False] = False
+
+
+class UsageNewAccount(BaseModel):
+    slot: int
+    dashboard: UsageDashboard
+
+
+class UsageRedeem(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    slot: int = Field(ge=1, le=2**31 - 1)
+    account_version: str = Field(min_length=1, max_length=128)
+    request_id: UUID4
+    confirmed: StrictBool
+
+
+class UsageRedemption(BaseModel):
+    outcome: Literal["reset", "already_redeemed", "uncertain", "refused"]
+    dashboard: UsageDashboard

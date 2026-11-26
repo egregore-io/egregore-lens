@@ -8,8 +8,14 @@ export const usageTransport: UsageTransport = {
     invokeBackend<UsageDashboard>("usage.configure_monitor", { provider, enabled, slot }),
   setThresholds: (warn, alert) =>
     invokeBackend<UsageDashboard>("usage.configure_thresholds", { warn, alert }),
-  addProfile: provider =>
-    invokeBackend<UsageDashboard>("usage.add_capture_profile", { provider }),
-  removeProfile: (provider, slot) =>
-    invokeBackend<UsageDashboard>("usage.remove_capture_profile", { provider, slot }),
+  addAccount: provider => invokeBackend("usage.add_account", {provider}),
+  removeAccount: (provider, slot, accountVersion) =>
+    invokeBackend("usage.remove_account", {provider, slot, account_version: accountVersion}),
+  beginSignIn: (provider, slot) => invokeBackend("usage.begin_sign_in", {provider, slot}),
+  completeSignIn: (provider, slot, loginId) =>
+    invokeBackend("usage.complete_sign_in", {provider, slot, login_id: loginId}),
+  cancelSignIn: (provider, slot, loginId) => invokeBackend("usage.cancel_sign_in", {provider, slot, login_id: loginId}),
+  connectKey: (provider, slot, apiKey) => invokeBackend("usage.connect_key", {provider, slot, api_key: apiKey}),
+  redeemReset: (slot, accountVersion, requestId) =>
+    invokeBackend("usage.redeem_reset", {slot, account_version: accountVersion, request_id: requestId, confirmed: true}),
 };

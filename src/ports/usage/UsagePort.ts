@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import { UsageStore } from "@/stores/usage/usageStore";
 import type { UsageTransport } from "@/runtime/types/usage";
-export type { UsageWindow, UsageAccount, UsageProvider } from "@/runtime/types/usage";
+export type { UsageWindow, UsageAccount, UsageProvider, OAuthProvider, KeyProvider, SignInAttempt, ResetOutcome } from "@/runtime/types/usage";
 
 const stores = new WeakMap<UsageTransport, UsageStore>();
 const unavailable = new UsageStore(null);
@@ -31,5 +31,7 @@ export function useUsage() {
   const view = useSyncExternalStore(store.subscribe, store.snapshot);
   return { ...view, refresh: store.refresh, setEnabled: store.setEnabled,
     setThresholds: store.setThresholds,
-    addProfile: store.addProfile, removeProfile: store.removeProfile };
+    addAccount: store.addAccount, removeAccount: store.removeAccount,
+    beginSignIn: store.beginSignIn, completeSignIn: store.completeSignIn, cancelSignIn: store.cancelSignIn,
+    connectKey: store.connectKey, redeemReset: store.redeemReset };
 }

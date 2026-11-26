@@ -43,6 +43,7 @@ import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   useProjectLinkedFleet,
   useProjectLinkedFleetForProject,
+  useProjectRuntimeLinkState,
 } from "./useProjectLinkedFleet";
 
 function link(id: string, overrides: Partial<ProjectRuntimeLink> = {}): ProjectRuntimeLink {
@@ -448,4 +449,17 @@ describe("useProjectLinkedFleetForProject", () => {
     await act(async () => releaseP1());
     expect(result.current.members.map((member) => member.linkId)).toEqual(["l2"]);
   });
+});
+
+it("marks retained project links stale after a failed refresh, until a read succeeds again", async () => {
+  const row = link("l1");
+  const record = { project: { id: "p1" }, runtime_links: [row] };
+  runtimeStub.get.mockResolvedValueOnce(record).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(record);
+  const { result } = renderHook(() => useProjectRuntimeLinkState("p1"));
+  await waitFor(() => expect(result.current.loaded).toBe(true));
+  act(() => projectsChanged({ id: "p1" }));
+  await waitFor(() => expect(result.current.loaded).toBe(false));
+  expect(result.current.links).toEqual([row]);
+  act(() => projectsChanged({ id: "p1" }));
+  await waitFor(() => expect(result.current.loaded).toBe(true));
 });

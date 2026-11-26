@@ -1643,24 +1643,33 @@
   }
 
   .lens-projects-home-rail-index {
-    display: grid;
-    gap: 3px;
-    padding: 4px;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
   }
 
+  .lens-home-rail-search-head {
+    display: grid;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-default);
+  }
+
+  .lens-home-rail-search-head > strong { padding-left: var(--lens-space-1); font-size: var(--lens-text-sm); }
   .lens-projects-home-rail-search {
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
     height: 32px;
-    margin-bottom: var(--lens-space-2);
-    border: 1px solid var(--lens-border-subtle);
+    border: 1px solid var(--lens-border-default);
     border-radius: var(--lens-radius-md);
-    background: var(--lens-surface-inset);
+    background: var(--lens-bg-primary);
     padding: 0 var(--lens-space-2);
-    color: var(--lens-text-faint);
+    color: var(--lens-text-muted);
   }
-
+  .lens-projects-home-rail-search:focus-within { border-color: var(--lens-text-muted); }
   .lens-projects-home-rail-search input {
     min-width: 0;
     flex: 1;
@@ -1668,57 +1677,117 @@
     outline: 0;
     background: transparent;
     color: var(--lens-text-primary);
-    font: 400 var(--lens-text-xs)/1 var(--lens-font-ui);
+    font: inherit;
   }
 
-  .lens-projects-home-rail-row {
-    display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto auto;
-    min-height: 42px;
+  .lens-home-rail-scroll { padding: var(--lens-space-2); overflow-y: auto; min-height: 0; }
+  .lens-home-rail-caption {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: var(--lens-space-2) var(--lens-space-2) var(--lens-space-1);
+    color: var(--lens-text-muted);
+    font: 600 var(--lens-text-xs)/1 var(--lens-font-mono);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+  }
+
+  .lens-home-rail-project, .lens-projects-home-rail-row {
+    display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    border: 0;
+    min-width: 0;
+    min-height: 36px;
     border-radius: var(--lens-radius-md);
+  }
+  .lens-home-rail-project {
+    gap: var(--lens-space-1);
+    padding-right: var(--lens-space-1);
+  }
+  .lens-home-rail-project .lens-projects-home-rail-row {
+    gap: var(--lens-space-1);
+    padding: 0;
+  }
+  .lens-projects-home-rail-row > svg { flex: none; }
+
+  .lens-home-rail-project:hover, .lens-home-rail-project:focus-within { background: var(--lens-bg-hover); }
+  .lens-projects-home-rail-row {
+    flex: 1;
+    border: 0;
     background: transparent;
-    padding: 0 var(--lens-space-2);
+    padding: 0 var(--lens-space-1);
     color: var(--lens-text-muted);
     text-align: left;
     cursor: pointer;
   }
-
-  .lens-projects-home-rail-row:hover,
-  .lens-projects-home-rail-row:focus-visible,
   .lens-projects-home-rail-row[data-kind="home"] {
-    background: var(--lens-bg-hover);
+    width: 100%;
+    border: 1px solid var(--lens-border-strong);
+    background: var(--lens-bg-tertiary);
+    gap: var(--lens-space-1);
+    padding: 0 var(--lens-space-1);
   }
-
   .lens-projects-home-rail-row strong {
     overflow: hidden;
     color: var(--lens-text-secondary);
-    font-size: var(--lens-text-xs);
-    font-weight: 600;
+    font-size: var(--lens-text-sm);
+    font-weight: 560;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .lens-projects-home-rail-row small {
-    color: var(--lens-text-faint);
-    font-family: var(--lens-font-mono);
-    font-size: var(--lens-text-xs);
+  .lens-home-rail-project[data-working="false"] strong { color: var(--lens-text-muted); }
+  .lens-home-rail-count {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--lens-warning);
+    font: 600 var(--lens-text-xs)/1 var(--lens-font-mono);
   }
-
   .lens-projects-home-rail-monogram {
-    display: grid;
-    width: 28px;
-    height: 28px;
+    display: inline-grid;
+    position: relative;
+    flex: none;
+    width: 26px;
+    height: 26px;
     place-items: center;
-    border: 1px solid var(--lens-border-subtle);
+    border: 1px solid var(--lens-border-strong);
     border-radius: var(--lens-radius-md);
+    background: var(--lens-bg-tertiary);
     color: var(--lens-text-secondary);
-    font-family: var(--lens-font-mono);
-    font-size: var(--lens-text-xs);
-    font-weight: 700;
+    font: 650 var(--lens-text-xs)/1 var(--lens-font-mono);
   }
+  .lens-home-rail-live {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    bottom: -2px;
+    right: -2px;
+    border: 2px solid var(--lens-bg-secondary);
+    border-radius: 100%;
+    background: var(--lens-good);
+  }
+  .lens-home-rail-fleet {
+    margin: 2px 0 var(--lens-space-2) var(--lens-space-3);
+    padding-left: var(--lens-space-2);
+    border-left: 1px solid var(--lens-border-default);
+  }
+  .lens-home-rail-fleet-member, .lens-home-rail-inactive {
+    display: flex;
+    width: 100%;
+    min-height: 28px;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 0 var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-muted);
+    text-align: left;
+    cursor: pointer;
+  }
+  .lens-home-rail-fleet-member svg { width: 18px; height: 18px; }
+  .lens-home-rail-fleet-member:hover, .lens-home-rail-inactive:hover { background: var(--lens-bg-hover); }
 
   /* Wire rail surface: the rail IS .lens-rail-root (same element) — it
      reads as a floating rounded card: inset margin, subtle border, its own
@@ -1831,4 +1900,13 @@
     padding-left: 0; /* lens-style-allow: wire-spec column alignment — session dots share the project-dot column */
   }
 
+}
+
+/* The home index has a mark, name, PM and count beside the activity bar.
+   Reserve the mock's narrow and wide rail widths while this index is visible. */
+@media (min-width: 860px) {
+  .lens-tiled-rail:has(.lens-projects-home-rail-index) { min-inline-size: 282px; }
+}
+@media (min-width: 1280px) {
+  .lens-tiled-rail:has(.lens-projects-home-rail-index) { min-inline-size: 310px; }
 }

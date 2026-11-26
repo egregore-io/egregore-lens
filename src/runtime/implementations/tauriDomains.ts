@@ -1672,12 +1672,14 @@ export async function createActionItem(
 export async function updateActionItem(
   id: string,
   patch: Partial<PersistedActionItem>,
-  options: { expectedProjectId?: string } = {},
+  options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string } = {},
 ): Promise<PersistedActionItem> {
   return invokeBackend<PersistedActionItem>("projects.action_item_update", {
     id,
     patch,
     ...(options.expectedProjectId !== undefined ? { expected_project_id: options.expectedProjectId } : {}),
+    ...(options.expectedUpdatedAt !== undefined ? { expected_updated_at: options.expectedUpdatedAt } : {}),
+    ...(options.updateNote !== undefined ? { update_note: options.updateNote } : {}),
   });
 }
 

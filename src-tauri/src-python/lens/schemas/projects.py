@@ -612,6 +612,8 @@ class ActionItemUpdateArgs(BaseModel):
     id: str
     patch: dict[str, Any] = {}
     expected_project_id: str | None = None
+    expected_updated_at: int | None = None
+    update_note: str | None = None
 
 
 class ActionItemDeleteArgs(BaseModel):

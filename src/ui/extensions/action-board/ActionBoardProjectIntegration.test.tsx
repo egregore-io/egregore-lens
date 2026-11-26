@@ -2,6 +2,9 @@
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime, lensRuntimeVisit } from "@/runtime";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { readActionBoardItems } from "./actionBoardStore";
 import {
   ActionBoardProjectIntegrationView,
   createActionBoardProjectIntegration,
@@ -30,6 +33,22 @@ describe("Action Board project integration", () => {
       surfaceId: "action-board",
       params: { projectId: "project-7", detail: "action-9" },
     });
+  });
+
+  it("sends a project review through the store and refuses a retired runtime visit", async () => {
+    const item = action({id:"review", egregoreProjectId:"p", title:"Refine layout", status:"in_progress"});
+    const update = vi.fn().mockResolvedValue(item);
+    const runtime = createTestRuntime({actionItems:{update} as never});
+    installLensRuntime(runtime);
+    const visit = lensRuntimeVisit();
+    const review = createActionBoardProjectIntegration().ticketReview!;
+    const options = {expectedProjectId:"p", expectedUpdatedAt:22000, updateNote:"Adjust the gap"};
+    await review.save(item.id, {status:"in_progress"}, options, visit);
+    expect(update).toHaveBeenCalledExactlyOnceWith(item.id, {status:"in_progress"}, options);
+    expect(readActionBoardItems().find(ticket => ticket.id === item.id)?.status).toBe("in_progress");
+    installLensRuntime(runtime);
+    await expect(review.save(item.id, {status:"done"}, options, visit)).rejects.toThrow(/runtime/);
+    expect(update).toHaveBeenCalledTimes(1);
   });
 
   it("projects only non-cancelled actions from the selected project", () => {

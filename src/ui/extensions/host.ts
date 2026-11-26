@@ -342,3 +342,5 @@ export function createExtensionStorage(namespace: string) {
     },
   };
 }
+
+export { projectIconForValue } from "@/ui/features/projects/projectRailData";

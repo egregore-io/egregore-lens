@@ -1,5 +1,6 @@
+import { PROJECTS_CENTER_TITLE } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { Bot, FolderPlus, Home, MessageSquarePlus, Repeat2, Search, SquarePlus } from "lucide-react";
+import { Bot, FolderPlus, Home, MessageSquarePlus, Repeat2, SquarePlus } from "lucide-react";
 import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import {
@@ -11,8 +12,9 @@ import type {
   SessionGroup as ProviderSessionGroup,
   SessionTreeNode,
 } from "../projectRailUtils";
-import { buildSessionTree, formatRelative } from "../projectRailUtils";
+import { buildSessionTree } from "../projectRailUtils";
 import type { ActiveProjectRailScope } from "./projectRailScope";
+import { ProjectHomeIndex } from "./ProjectHomeIndex";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
 import {
   RunningCount,
@@ -49,6 +51,7 @@ type ProjectsRailSectionsProps = {
   activeAncestorIds: Set<string>;
   /** The project whose dashboard the centre shows right now, if any. */
   activeDashboardProjectId?: string | null;
+  homePaneId?: string | null;
   bands?: readonly ProjectsRailSectionBandKind[];
   deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
@@ -100,6 +103,7 @@ type ProjectsRailSectionsProps = {
 export function ProjectsRailSections({
   activeAncestorIds,
   activeDashboardProjectId = null,
+  homePaneId = null,
   bands = PROJECTS_RAIL_SECTION_BANDS,
   deletingSessionIds,
   generatingNameIds,
@@ -144,9 +148,7 @@ export function ProjectsRailSections({
   shouldHighlightSession,
   view,
 }: ProjectsRailSectionsProps) {
-  const bandSet = new Set(
-    projectsHomeActive ? (["projects", "sessions"] as const) : bands,
-  );
+  const bandSet = new Set(bands);
   const rowFocus = useProjectRowFocusHandoff(
     projectRailScope?.project.id ?? null,
     onOpenProjectDashboard,
@@ -181,6 +183,11 @@ export function ProjectsRailSections({
         sessionSourceById={sessionSourceById}
       />
     );
+  }
+
+  if (projectsHomeActive) {
+    return <ProjectHomeIndex homePaneId={homePaneId} groups={projectGroups} error={projectsError} onCreateProject={onCreateProject}
+      onOpenProjectDashboard={rowFocus.openFromRow} />;
   }
 
   return (
@@ -340,12 +347,7 @@ export function ProjectsRailSections({
                       {projectsError}
                     </div>
                   )}
-                  {projectsHomeActive ? (
-                    <ProjectHomeIndex
-                      groups={projectGroups}
-                      onOpenProjectDashboard={rowFocus.openFromRow}
-                    />
-                  ) : projectGroups.length === 0 ? (
+                  {projectGroups.length === 0 ? (
                     <div className="lens-rail-meta lens-rail-note lens-rail-muted">
                       No projects yet.
                     </div>
@@ -473,7 +475,7 @@ export function ProjectsRailSections({
 }
 
 /**
- * A rail row that opens a project (a default-rail project row, a Projects home
+ * A rail row that opens a project (a default-rail project row, a Projects Center
  * row, a Switch project row) is gone once the rail swaps to that project's
  * scoped view, which would drop the row's focus to <body>. When the row held
  * focus in an active window (keyboard activation, or a click that focused
@@ -517,76 +519,6 @@ function useProjectRowFocusHandoff(
   };
 
   return { openFromRow, projectButtonRef };
-}
-
-function ProjectHomeIndex({
-  groups,
-  onOpenProjectDashboard,
-}: {
-  groups: ProjectSessionGroup[];
-  onOpenProjectDashboard(projectId: string | null, row?: HTMLElement): void;
-}) {
-  const [query, setQuery] = useState("");
-  const normalized = query.trim().toLocaleLowerCase();
-  const visible = groups.filter(({ project }) =>
-    project.name.toLocaleLowerCase().includes(normalized),
-  );
-  return (
-    <div className="lens-projects-home-rail-index">
-      <label className="lens-projects-home-rail-search">
-        <Search className="lens-rail-icon-sm" />
-        <input
-          aria-label="Search projects"
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search projects…"
-          type="search"
-          value={query}
-        />
-      </label>
-      <button
-        className="lens-projects-home-rail-row"
-        data-kind="home"
-        onClick={() => onOpenProjectDashboard(null)}
-        type="button"
-      >
-        <span className="lens-projects-home-rail-monogram">⊞</span>
-        <strong>Projects</strong>
-        <small>{groups.length}</small>
-      </button>
-      {visible.map(({ project, sessions }) => {
-        const running = sessions.filter((session) => session.is_running).length;
-        const lastActivity = sessions.reduce(
-          (latest, session) => Math.max(latest, session.updated_at),
-          0,
-        );
-        return (
-          <button
-            key={project.id}
-            className="lens-projects-home-rail-row"
-            onClick={(event) => onOpenProjectDashboard(project.id, event.currentTarget)}
-            type="button"
-          >
-            <span
-              className="lens-projects-home-rail-monogram"
-              style={projectAccentStyle(project)}
-            >
-              {project.name.slice(0, 2).toLocaleUpperCase()}
-            </span>
-            <strong>{project.name}</strong>
-            <small title={`${running} running`}>{running > 0 ? `${running}›` : "—"}</small>
-            <small title={`Last activity ${formatRelative(lastActivity)}`}>
-              {formatRelative(lastActivity)}
-            </small>
-          </button>
-        );
-      })}
-      {visible.length === 0 ? (
-        <span className="lens-rail-meta lens-rail-note lens-rail-muted">
-          No projects match.
-        </span>
-      ) : null}
-    </div>
-  );
 }
 
 function ProjectScopedRail({
@@ -676,7 +608,7 @@ function ProjectScopedRail({
           onClick={() => onOpenProjectDashboard(null)}
         >
           <Home className="lens-rail-icon" />
-          <span className="u-min-w-0 u-truncate">Projects home</span>
+          <span className="u-min-w-0 u-truncate">{PROJECTS_CENTER_TITLE}</span>
         </Button>
         <div className="lens-rail-project-scope-card">
           {/* The project itself is the way back to its dashboard from any

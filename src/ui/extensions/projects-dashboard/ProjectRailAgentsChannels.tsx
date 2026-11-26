@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
-import { ProjectWidgetHeaderContext } from "@/ui/design/primitives/projectWidgetSlots";
+import { ProjectWidgetHeaderContext, ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import {
   listRegisteredProjectIntegrations,
@@ -32,10 +32,13 @@ export function useProjectRailAgentsChannels({
   projectId,
   links,
   refreshLinks,
+  home,
 }: {
   projectId: string;
   links: readonly ProjectRuntimeLink[];
   refreshLinks(): void;
+  /** Restrict a read-only home projection while preserving full open identity. */
+  home?: { visibleLinkIds: readonly string[]; managerLinkId: string | null };
 }): { ready: boolean; header: ReactNode; body: ReactNode } {
   const registryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
@@ -66,6 +69,8 @@ export function useProjectRailAgentsChannels({
 
   if (state.status !== "ready") return { ready: false, header: null, body: null };
   const contract = state.contract;
+  const byId = new Map(projectLinks.map(link => [link.id, link]));
+  const visibleLinks = home ? home.visibleLinkIds.flatMap(id => byId.get(id) ?? []) : projectLinks;
   const open = (id: string | null) => {
     if (id !== null && !projectLinks.some((link) => link.id === id)) return;
     const result = contract.open({ projectId, selectedId: id, runtimeLinks: projectLinks });
@@ -87,25 +92,33 @@ export function useProjectRailAgentsChannels({
       </IconButton>
     </>
   );
+  const view = (
+    <RegionErrorBoundary label={`${contract.title} in the Projects bar`} resetKey={projectId}>
+      <ProjectWidgetHeaderContext.Provider value={headerSlot}>
+        <contract.Render
+          mode="summary"
+          projectId={projectId}
+          runtimeLinks={visibleLinks}
+          selectedId={selectedId}
+          onSelect={id => {
+            if (!visibleLinks.some(link => link.id === id)) return;
+            setSelectedId(id);
+            open(id);
+          }}
+          {...(!home && contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
+        />
+      </ProjectWidgetHeaderContext.Provider>
+    </RegionErrorBoundary>
+  );
   const body = (
     <div className="lens-rail-agents-channels" data-testid="project-rail-agents-channels">
-      <ProjectManagerControl projectId={projectId} links={links} provider={state}>
-        <RegionErrorBoundary label={`${contract.title} in the Projects bar`} resetKey={projectId}>
-          <ProjectWidgetHeaderContext.Provider value={headerSlot}>
-            <contract.Render
-              mode="summary"
-              projectId={projectId}
-              runtimeLinks={projectLinks}
-              selectedId={selectedId}
-              onSelect={(id) => {
-                setSelectedId(id);
-                open(id);
-              }}
-              {...(contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
-            />
-          </ProjectWidgetHeaderContext.Provider>
-        </RegionErrorBoundary>
-      </ProjectManagerControl>
+      {home ? (
+        <ProjectWidgetManagerContext.Provider value={{ linkId: home.managerLinkId, menuItems: new Map(), status: null }}>
+          {view}
+        </ProjectWidgetManagerContext.Provider>
+      ) : (
+        <ProjectManagerControl projectId={projectId} links={links} provider={state}>{view}</ProjectManagerControl>
+      )}
     </div>
   );
   return { ready: true, header, body };

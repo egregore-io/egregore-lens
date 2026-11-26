@@ -23,6 +23,7 @@ import {
 } from "@/ui/extensions/host";
 import type { ActionItem, ActionStatus } from "./actionBoardModel";
 import {
+  gestureVisit,
   readActionBoardItems,
   readActionBoardReadStatus,
   readDashboardDecisions,
@@ -32,6 +33,7 @@ import {
   subscribeDashboardDecisions,
   updateActionBoardItem,
 } from "./actionBoardStore";
+import { TaskDescription } from "./ActionBoardTaskOpen";
 import { ActionBoardProjectView } from "./ActionBoardSurface";
 import { ActionBoardList } from "./ActionBoardList";
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
@@ -63,6 +65,10 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       subscribe: subscribeActionBoardItems,
       refresh: refreshActionBoardItems,
       readStatus: readActionBoardReadStatus,
+    },
+    ticketReview: {
+      Description: TaskDescription,
+      save: (id, patch, options, visit) => updateActionBoardItem(id, patch, gestureVisit({visit}), options),
     },
     // Host-only (C35): open decisions for the Projects dashboard, read
     // through each host-made owner under the store's one listener (C38).

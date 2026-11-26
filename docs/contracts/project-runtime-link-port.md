@@ -899,7 +899,8 @@ listens to the change event itself.
   runtime the hook resolved, like `useProjectsListReader`: it never
   re-resolves the installed runtime, its identity is stable per binding, it
   is `null` with no runtime or no `actionItems.listDecisions`, and it sends
-  `{project_id?, state: "open", limit}` only (never a cursor). The host puts
+  `{project_id?, state: "open", limit}` for the first page. A Projects Center
+  owner also supplies `readNextPage(cursor)` for the same scope and state. The host puts
   it in the owner; the Action Board never calls `getLensRuntime()`.
 - **Provider side** ([C38](./action-board-cache-events.md)). The store keeps
   one in-memory state per owner object; reads are single-flight per owner
@@ -911,8 +912,8 @@ listens to the change event itself.
   Metrics | Decisions` (`projectDashboardTabs.ts`; same roles, roving
   tabindex, arrow, Home and End keys; selection is view state, not
   persisted or restored, so a project switch or remount starts at
-  Overview). The all-projects view has no tab strip and shows no
-  decisions in this slice. `useProjectOpenDecisions` runs once per project
+  Overview). Projects Center has no tab strip. Its queue and project cards share a
+  project-scoped reader for each active project. `useProjectOpenDecisions` runs once per project
   visit at the surface, so the tab's count chip is read while the tab is
   not selected through the SAME owner the panel uses, which also feeds the
   Overview's Needs you rail widget (no second read path): a number only for a confirmed count above zero, nothing for a
@@ -924,7 +925,9 @@ listens to the change event itself.
   `lens.action-board`; no other contribution's `decisions` is read) per
   registry revision, reading `decisions` and `activation` once each; it
   gets the reader from the host door and builds the frozen owner (page
-  size `NEEDS_YOU_PAGE_SIZE`, 5). No source, no reader, no scope or an
+  size `NEEDS_YOU_PAGE_SIZE`, 5 on the project tab). Projects Center reads
+  100 at a time and follows the store-issued cursor to the end before
+  publishing its rows. Retiring the owner stops continuation reads. No source, no reader, no scope or an
   activation that is present but not `ready` is `unavailable` without a
   subscription. Currency (the registry still holds the captured
   contribution and it is ready, host state only) is checked before
@@ -1332,3 +1335,14 @@ and Projects still imports no Action Board or Nexus code.
   `nexus.dm_agent` (`lens_nexus_plugin/tests/test_comment_dm.py`, through
   the real `_IntegrationTransport` and `_post_json` with only the HTTP client
   faked) and SDK `messages.dm_agent` (`tests/test_resources.py`).
+
+### Projects Center ticket review
+
+The official bundled Action Board contribution can expose `ticketReview`
+to the Projects host. Its `Description` component renders the same Markdown
+as an open ticket. Its `save` operation accepts review changes to status,
+assignment or scheduled start, the displayed project's id and ticket's
+`updatedAt`, an optional Updates note, and the displayed runtime visit.
+The host checks that the captured contribution still owns the door before
+dispatch. The Action Board store sends the write and applies its result to
+its existing cache. The field is excluded from manifest plugin bindings.

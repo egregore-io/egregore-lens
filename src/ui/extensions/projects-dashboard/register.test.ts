@@ -16,12 +16,16 @@ describe("Projects extension registration", () => {
     const dashboard = extension?.surfaces.find(
       (item) => item.id === "projects-dashboard",
     );
-    expect(dashboard).toBeTruthy();
+    expect(dashboard?.label).toBe("Projects Center");
     expect(dashboard?.preferredSlot).toBe("main");
     expect(dashboard?.preferredChrome).toBe("main");
     expect(dashboard?.headerInset).toBe("offset");
     // Durable nav params: Back/Forward must restore which project page.
     expect(dashboard?.restorableParams).toEqual(["projectId"]);
+
+    expect(extension?.surfaces.find(item => item.id === "projects-home-item")).toMatchObject({
+      preferredSlot: "right", listed: false, restorableParams: ["homePaneId", "itemKey"],
+    });
 
     const wiki = extension?.surfaces.find((item) => item.id === "project-wiki");
     expect(wiki).toBeTruthy();

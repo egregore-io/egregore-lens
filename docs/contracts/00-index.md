@@ -171,6 +171,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-26 — Projects Center (T-337) projects the shared Actionables rule across active projects. C35 project owners follow bounded pages of open decisions. C37/C38 ticket review carries the displayed project and update timestamp through the board writer. L6 uses the same project counts and Fleet designation in the home rail. Inspector item controls share the originating home’s action and Undo state.
+
 - 2026-11-25 — C10 amended (0.b, card T-248): in an agent's session lane a
   turn Nexus delivered leaves the conversation for the floating lane inbox
   (messages and notifications apart, per-viewer read state kept beside the

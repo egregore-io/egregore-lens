@@ -85,3 +85,25 @@ Rail REGION chrome/nesting/placement (already enforced —
 `buildRailContract`/`buildRailNestingContract`/`buildRailPlacementContract`);
 band-internal row anatomy (owned per feature/plugin); the right rail (header
 sideStrip contract).
+
+## Projects Center
+
+With the all-projects dashboard in the main pane, the Projects index occupies
+the sessions-domain panel beside the spine. It retains project search and
+creation. Archived projects are omitted. The rail reads project changes
+through the global AG-UI project refresh event.
+
+A project row toggles its Fleet in place. The row's context menu offers
+**Go to project** through the existing dashboard navigation. Its PM avatar
+is a separate button, available while the row is collapsed. Both the avatar
+and the expanded Fleet use the project's current runtime-link identities.
+The PM comes from its [designation](./project-manager-designation.md).
+An available agent or channel opens in the provider's conversation side tab.
+The expanded group folds positively offline members under **inactive**.
+An online presence alone does not count as work. The home and project counts
+come from the mounted dashboard's Needs you projection.
+
+The scoped rail has a **Projects Center** entry that returns to this page.
+The scoped project and default session rail keep their own navigation and
+Fleet controls. Behaviour is exercised by `ProjectsRail.composition.test.tsx`,
+`rail/projectDashboardReturn.test.tsx` and `rail/useProjectRailData.test.tsx`.

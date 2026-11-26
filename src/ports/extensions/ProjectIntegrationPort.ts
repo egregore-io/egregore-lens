@@ -58,6 +58,8 @@ export type ProjectDecisionsOwner = Readonly<{
   /** Host constant; C43 allows 1..100. */
   limit: number;
   readFirstPage(): Promise<ActionDecisionsListResult>;
+  /** Projects Center follows the store-issued cursors in this same scope. */
+  readNextPage?(cursor: string): Promise<ActionDecisionsListResult>;
 }>;
 
 export type ProjectDecisionsSnapshot =
@@ -400,6 +402,15 @@ export type ProjectIntegrationContribution = {
   goToShortLabel?: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
+  /** Bundled host-only review of an already displayed project ticket. */
+  ticketReview?: {
+    Description: ComponentType<{ text: string }>;
+    save(
+      id: string, patch: Partial<Pick<PersistedActionItem, "status" | "assignee" | "scheduledStart">>,
+      options: { expectedProjectId: string; expectedUpdatedAt: number; updateNote?: string },
+      visit: number,
+    ): Promise<PersistedActionItem>;
+  };
   /** Host-only. A shared right-panel surface for one local task discussion. */
   taskDiscussionSurfaceId?: string;
   /** Host-only; only the bundled Action Board supplies it. */
@@ -467,6 +478,7 @@ export type ProjectIntegrationBinding = Omit<
   | "projectManagerDeclaration"
   | "decisions"
   | "taskDiscussionSurfaceId"
+  | "ticketReview"
   | "ProjectView"
   | "HeaderControls"
   | "projectTab"

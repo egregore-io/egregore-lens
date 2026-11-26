@@ -66,7 +66,7 @@ describe("ProjectsRail collapsible-spine contract", () => {
     expect(container.textContent).toContain("Recent 5 · 12 total");
   });
 
-  it("switches the official Projects console to its project/session rail", () => {
+  it("switches Projects Center to its searchable project index", () => {
     setRailDomain("extensions");
     railModel.current = makeRailModel({
       projectsHomeActive: true,
@@ -98,16 +98,20 @@ describe("ProjectsRail collapsible-spine contract", () => {
       title: "Projects",
     });
 
-    const { container, getByRole, getByText, getByTitle, queryByText } = render(
+    const { container, getByRole, getByText, queryByText } = render(
       <ProjectsRail />,
     );
 
     expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
+    fireEvent.click(getByRole("button", { name: "Projects Center" }));
+    expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+      "lens.projects", "projects-dashboard", {}, { chrome: "main", slot: "main", title: "Projects Center" },
+    );
     const projectSearch = getByRole("searchbox", { name: "Search projects" });
     expect(projectSearch).toBeTruthy();
     expect(getByText("Egregore")).toBeTruthy();
-    expect(getByTitle("1 running")).toBeTruthy();
-    expect(getByTitle(/Last activity/)).toBeTruthy();
+    expect(getByRole("button", { name: "Egregore" }).getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-rail-band="sessions"]')).toBeNull();
     fireEvent.change(projectSearch, { target: { value: "missing" } });
     expect(queryByText("Egregore")).toBeNull();
     expect(getByText("No projects match.")).toBeTruthy();

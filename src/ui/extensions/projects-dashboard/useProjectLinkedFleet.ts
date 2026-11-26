@@ -63,12 +63,14 @@ export function useProjectRuntimeLinks(
 export function useProjectRuntimeLinkState(projectId: string | null): {
   links: readonly ProjectRuntimeLink[];
   refresh(): void;
+  loaded: boolean;
 } {
   const runtime = useLensRuntime();
   const [state, setState] = useState<{
     projectId: string | null;
     links: readonly ProjectRuntimeLink[];
-  }>({ projectId: null, links: NO_LINKS });
+    current: boolean;
+  }>({ projectId: null, links: NO_LINKS, current: false });
   const request = useRef(0);
 
   const refresh = useCallback(() => {
@@ -77,9 +79,11 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
     runtime.projects.get(projectId).then(
       (detail) => {
         if (sequence !== request.current || detail?.project?.id !== projectId) return;
-        setState({ projectId, links: detail.runtime_links ?? NO_LINKS });
+        setState({ projectId, links: detail.runtime_links ?? NO_LINKS, current: true });
       },
-      () => undefined,
+      () => {
+        if (sequence === request.current) setState(previous => ({ ...previous, current: false }));
+      },
     );
   }, [projectId, runtime]);
 
@@ -100,7 +104,8 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onProjectsChanged);
   }, [projectId, refresh]);
 
-  return { links: state.projectId === projectId && projectId ? state.links : NO_LINKS, refresh };
+  const matches = projectId !== null && state.projectId === projectId;
+  return { links: matches ? state.links : NO_LINKS, refresh, loaded: matches && state.current };
 }
 
 type FleetCapture = {
@@ -114,6 +119,7 @@ type FleetEntry = FleetCapture & {
 };
 
 export type ProjectLinkedFleet = {
+  hasFleetProvider: boolean;
   members: ProjectFleetLinkMember[];
   /** Opens a member through its integration's `open` seat with its link id. */
   open(member: ProjectFleetLinkMember): void;
@@ -272,7 +278,7 @@ export function useProjectLinkedFleet({
     [entries, links, navigation, projectId],
   );
 
-  return { members, open };
+  return { members, open, hasFleetProvider: capture.length > 0 };
 }
 
 function readRows(entry: FleetEntry): readonly ProjectFleetLinkRow[] | null {
@@ -296,7 +302,8 @@ export function useProjectLinkedFleetForProject(projectId: string | null): Proje
 export function useProjectLinkedFleetAndLinks(projectId: string | null): ProjectLinkedFleet & {
   links: readonly ProjectRuntimeLink[];
   refreshLinks(): void;
+  loaded: boolean;
 } {
-  const { links, refresh } = useProjectRuntimeLinkState(projectId);
-  return { ...useProjectLinkedFleet({ projectId, links }), links, refreshLinks: refresh };
+  const { links, refresh, loaded } = useProjectRuntimeLinkState(projectId);
+  return { ...useProjectLinkedFleet({ projectId, links }), links, refreshLinks: refresh, loaded };
 }

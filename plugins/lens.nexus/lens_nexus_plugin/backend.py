@@ -31,8 +31,9 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
-from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookScope, HookSnapshot, HookUnwatch, HookWatch
+from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookRuleRequest, HookScope, HookSnapshot, HookUnwatch, HookWatch
 from lens_nexus.transport.hook_requests import read_hook_response
+from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
@@ -2024,6 +2025,30 @@ class NexusBackend:
     async def hook_request_reply(self, body: HookReply, app_handle: "AppHandle") -> HookReceipt:
         return await self._hook_http(body, reply=body)
 
+    async def hook_request_try_rule(self, body: HookRuleRequest, app_handle: "AppHandle") -> RuleResult:
+        return await apply_offer(self, body, always=False)
+
+    async def hook_request_always_allow(self, body: HookRuleRequest, app_handle: "AppHandle") -> RuleResult:
+        return await apply_offer(self, body, always=True)
+
+    async def approval_rules_list(self, body: RuleGateway, app_handle: "AppHandle") -> RuleList:
+        store, viewer = await management_scope(self, body)
+        if store is None:
+            return RuleList(available=False, rules=[], receipts=[])
+        return RuleList(available=True, rules=store.list_rules(viewer), receipts=store.list_receipts(viewer))
+
+    async def approval_rule_set_enabled(self, body: RuleToggle, app_handle: "AppHandle") -> NexusOkResult:
+        store, viewer = await management_scope(self, body)
+        if store is None or not store.set_enabled(viewer, body.rule_id, body.enabled):
+            raise PluginCommandError("Approval rule unavailable for this operator", kind="user")
+        return NexusOkResult()
+
+    async def approval_rule_delete(self, body: RuleId, app_handle: "AppHandle") -> NexusOkResult:
+        store, viewer = await management_scope(self, body)
+        if store is None or not store.delete(viewer, body.rule_id):
+            raise PluginCommandError("Approval rule unavailable for this operator", kind="user")
+        return NexusOkResult()
+
     async def runtime_watch(self, body: RuntimeWatchArgs, app_handle: "AppHandle") -> NexusOkResult:
         self._host.require_capability("events:runtime-snapshot")
         client = await self._nexus()
@@ -3785,6 +3810,11 @@ def register(host: BackendHost) -> None:
     host.command(backend.hook_requests_unwatch)
     host.command(backend.hook_requests_snapshot)
     host.command(backend.hook_request_reply)
+    host.command(backend.hook_request_try_rule)
+    host.command(backend.hook_request_always_allow)
+    host.command(backend.approval_rules_list)
+    host.command(backend.approval_rule_set_enabled)
+    host.command(backend.approval_rule_delete)
     host.command(backend.runtime_watch)
     host.command(backend.runtime_unwatch)
     host.command(backend.runtimes)

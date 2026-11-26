@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass
 from urllib.parse import quote
 
 import aiohttp
@@ -14,7 +15,17 @@ from ..models.hook_requests import HOOK_FRAMES, SNAPSHOT, HookReceipt, HookSnaps
 from .websocket import SessionTarget
 
 
-async def read_hook_response(client, scope, reply=None):
+class HookResponseRefused(NexusProtocolError):
+    """Explicit Gateway refusal before a response was applied."""
+
+
+@dataclass(frozen=True)
+class HookReplyEvidence:
+    receipt: HookReceipt
+    first_winner: bool
+
+
+async def _read_hook_response(client, scope, reply):
     path = f"/api/v1/sessions/{quote(scope.session_id, safe='')}/acp-requests"
     method, options = "GET", {}
     if reply is not None:
@@ -23,6 +34,8 @@ async def read_hook_response(client, scope, reply=None):
     try:
         async with client.stream(method, path, follow_redirects=False, **options) as response:
             status = response.status_code
+            if status in (400, 401, 403, 404, 422):
+                raise HookResponseRefused(f"Gateway refused the hook request ({status})")
             if status != 200 and not (reply is not None and status == 409):
                 raise NexusProtocolError(f"Gateway refused the hook request ({status})")
             raw = bytearray()
@@ -38,9 +51,19 @@ async def read_hook_response(client, scope, reply=None):
                     or (status == 409 and value.get("error") != "already_settled")
                     or (status == 200 and receipt.resolved_by != "lens")):
                 raise ValueError("unrecognized hook receipt")
-            return receipt
+            return HookReplyEvidence(receipt, first_winner=status == 200)
     except (httpx.HTTPError, ValueError, TypeError, RecursionError):
         raise NexusProtocolError("Could not confirm the Gateway hook response") from None
+
+
+async def send_hook_reply(client, reply) -> HookReplyEvidence:
+    return await _read_hook_response(client, reply, reply)
+
+
+async def read_hook_response(client, scope, reply=None):
+    if reply is not None:
+        return (await send_hook_reply(client, reply)).receipt
+    return await _read_hook_response(client, scope, None)
 
 
 async def _reject_redirect(_session, _context, _params):

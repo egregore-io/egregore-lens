@@ -1,13 +1,40 @@
 """Lens hook watch lifetime and volatile reply routing, scoped to an authenticated lane."""
 import asyncio
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable
 
-from lens_nexus.models.hook_requests import HookReceipt, OPEN, PERMISSION, SETTLED, SNAPSHOT
+from lens_nexus.models.hook_requests import Digest, HookArgs, HookReceipt, Identity, Text, OPEN, PERMISSION, SETTLED, SNAPSHOT
 from lens_nexus.transport.hook_requests import HookStream
 from lens_nexus.transport.websocket import SessionTarget
+from .approval_rules import RuleSelector, RuleUse
+
+
+class LensRuleContext(HookArgs):
+    """Internal projection from a trusted adapter. Never decode this off the ACP wire."""
+    project_id: Identity
+    tool_id: Identity
+    action_digest: Digest
+    command_label: Text | None = None
+
+
+@dataclass(frozen=True)
+class RuleOffer:
+    selector: RuleSelector
+    use: RuleUse
+    option_id: str
+    incarnation: str
+    sequence: int
+
+
+@dataclass(frozen=True)
+class _Offer:
+    method: str
+    options: frozenset
+    rule: RuleOffer | None
+
 
 
 @dataclass
@@ -30,9 +57,9 @@ class _Watch:
                 self.receipts.clear()
                 self.runtime = frame["runtimeId"]
                 for item in frame["items"]:
-                    self.add_offer(item)
+                    self.add_offer(item, frame)
             elif frame["t"] == OPEN:
-                self.add_offer(frame)
+                self.add_offer(frame, frame)
             elif frame["t"] == SETTLED:
                 request_id = frame["requestId"]
                 offer = self.offers.pop(request_id, None)
@@ -46,18 +73,31 @@ class _Watch:
             self.runtime = None
         self.emit({**self.binding, **event})
 
-    def add_offer(self, item):
+    def add_offer(self, item, frame):
         if len(self.offers) >= 512 and item["requestId"] not in self.offers:
             raise ValueError("hook watch exceeds pending capacity")
-        options = frozenset(option["optionId"] for option in item["params"].get("options", ()))
+        options = item["params"].get("options", ())
+        try:
+            ctx = LensRuleContext.model_validate(item["lensRuleContext"]) if "lensRuleContext" in item else None
+        except ValueError:
+            ctx = None
+        once = [option["optionId"] for option in options if option["kind"] == "allow_once"]
+        rule = None
+        if ctx and item["method"] == PERMISSION and len(once) == 1:
+            rule = RuleOffer(
+                RuleSelector(item["agentId"], item["harness"], ctx.project_id, ctx.tool_id, ctx.action_digest),
+                RuleUse(item["sessionId"], item["runtimeId"], item["requestId"], item["deadlineAtMs"]),
+                once[0], frame["streamIncarnation"], frame["seq"],
+            )
         self.receipts.pop(item["requestId"], None)
-        self.offers[item["requestId"]] = (item["method"], options)
+        self.offers[item["requestId"]] = _Offer(item["method"], frozenset(o["optionId"] for o in options), rule)
 
 
 class HookWatchRegistry:
     def __init__(self):
         self._lock = threading.RLock()
         self._watches = {}
+        self._rule_attempts = {}
 
     def start(self, body, gateway, auth, emit):
         target = SessionTarget(gateway, body.agent_id, body.session_id)
@@ -89,18 +129,49 @@ class HookWatchRegistry:
                 del self._watches[body.watch_id]
                 raise
 
+    def _offer(self, body, gateway, auth):
+        watch = self._watches.get(body.watch_id)
+        if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
+                or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
+            raise ValueError("hook watch binding is no longer current")
+        return watch.receipts.get(body.request_id, (watch.offers.get(body.request_id), None))
+
     def require_offer(self, body, gateway, auth):
         with self._lock:
-            watch = self._watches.get(body.watch_id)
-            if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
-                    or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
-                raise ValueError("hook watch binding is no longer current")
-            offer, receipt = watch.receipts.get(body.request_id, (watch.offers.get(body.request_id), None))
-            if offer is None or offer[0] != body.method:
+            offer, receipt = self._offer(body, gateway, auth)
+            if offer is None or offer.method != body.method:
                 raise ValueError("hook request is no longer open")
-            if body.method == PERMISSION and body.outcome.outcome == "selected" and body.outcome.option_id not in offer[1]:
+            if body.method == PERMISSION and body.outcome.outcome == "selected" and body.outcome.option_id not in offer.options:
                 raise ValueError("option was not offered")
             return receipt
+
+    def rule_offer(self, body, gateway, auth):
+        with self._lock:
+            try:
+                offer, receipt = self._offer(body, gateway, auth)
+            except ValueError:
+                return None, None
+            rule = offer.rule if offer else None
+            if (not rule or rule.selector.action_digest != body.action_digest or rule.incarnation != body.stream_incarnation
+                    or rule.sequence != body.offer_seq or rule.use.deadline_at_ms <= time.time_ns() // 1_000_000):
+                return None, None
+            return rule, receipt
+
+    def claim_rule_attempt(self, viewer, rule):
+        # Multiple open windows may independently report the same offer. Expired
+        # requests cannot dispatch, so only those claims are safe to evict.
+        key = viewer, rule.use.key(rule.selector.agent_id)
+        now = time.time_ns() // 1_000_000
+        with self._lock:
+            self._rule_attempts = {k: end for k, end in self._rule_attempts.items() if end > now}
+            if key in self._rule_attempts or len(self._rule_attempts) >= 4096:
+                return None
+            self._rule_attempts[key] = rule.use.deadline_at_ms
+            return key
+
+    def release_rule_attempt(self, key):
+        with self._lock:
+            self._rule_attempts.pop(key, None)
 
     def stop(self, watch_id):
         with self._lock:

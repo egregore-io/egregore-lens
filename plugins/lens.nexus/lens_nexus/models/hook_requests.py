@@ -121,6 +121,17 @@ class _Lane(HookWire):
     runtime_id: Identity
 
 
+Digest = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]
+
+
+class HookRuleRequest(HookWatch):
+    runtime_id: Identity
+    request_id: Segment
+    action_digest: Digest
+    stream_incarnation: Identity
+    offer_seq: Counter
+
+
 class _Open(_Lane):
     request_id: Segment
     harness: Identity
@@ -129,6 +140,8 @@ class _Open(_Lane):
     deadline_at_ms: Counter
     deadline_ms: Counter
     params: _Permission | _Elicitation
+    # The Gateway hook envelope has no ratified rule-authority fields. Its
+    # unknown extras (including purported Lens rule context) are discarded.
 
     @model_validator(mode="after")
     def check_params(self):

@@ -36,6 +36,8 @@ from lens_nexus_plugin.submission_recovery import SubmissionConflict, Submission
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
 )
+from lens_nexus_plugin.loop_commands import LoopCommands
+from lens_nexus_plugin import lane_history
 from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
@@ -1517,10 +1519,8 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
 
-    def _channel_history_viewer(self, gateway: str) -> str | None:
-        """Opaque viewer key for Lens's kept channel copy: this Gateway and
-        the PROVED local operator, as the rail's read marks (`_read_viewer`).
-        Explicit credentials or an unproved operator keep no copy."""
+    def _channel_history_identity(self, gateway: str) -> tuple[str, str] | None:
+        """The proved local operator name/project used for private display copies."""
         scope = getattr(self, "_control_scope", None)
         if (
             self._has_explicit_credentials()
@@ -1529,10 +1529,11 @@ class NexusBackend:
             or scope.generation != self._session_source_generation
         ):
             return None
-        identity = self._control_auth.identity(scope)
-        if identity is None:
-            return None
-        return channel_viewer(gateway, identity[0], identity[1])
+        return self._control_auth.identity(scope)
+
+    def _channel_history_viewer(self, gateway: str) -> str | None:
+        identity = self._channel_history_identity(gateway)
+        return channel_viewer(gateway, *identity) if identity is not None else None
 
     def _channel_history_current(
         self, gateway: str, auth: NexusAuth, generation: str, viewer: str
@@ -2388,7 +2389,117 @@ class NexusBackend:
         self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
     ) -> dict:
         """Read exact-bound Gateway history through the generic SDK."""
-        return await self._gateway_session_transcript(body)
+        if not body.sync_latest:
+            if not body.anchor_row_id or body.direction != "before":
+                return await self._gateway_session_transcript(body)
+            viewer = self._channel_history_viewer(body.expected_gateway_url)
+            generation = self._session_source_generation
+            page = await self._gateway_session_transcript(body)
+            if viewer and body.agent_id and body.session_id:
+                def current():
+                    return generation == self._session_source_generation and viewer == self._channel_history_viewer(body.expected_gateway_url)
+                try:
+                    await asyncio.to_thread(lane_history.keep_earlier,
+                        lane_history.LaneHistoryStore(self._host.storage_dir, body.expected_gateway_url),
+                        (viewer, body.agent_id, body.session_id), page, body.anchor_row_id, current)
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    logger.exception("earlier lane page copy unavailable")
+                gateway, _source = await self._resolve_gateway()
+                if gateway != body.expected_gateway_url or not current():
+                    raise PluginCommandError("Gateway or operator changed; discard stale earlier page", kind="user")
+            return page
+        source = await self._transcript_copy_source(body)
+        async def read(cursor, limit):
+            return await self._gateway_session_transcript(body.model_copy(update={
+                "direction": "before", "anchor_row_id": cursor, "limit": limit}))
+        if source is None:
+            return {**await read(None, body.limit), "mode": "replace"}
+        store, lane, current, check_source = source
+        try:
+            header = await asyncio.to_thread(store.read, lane, "saved", header=True)
+        except (OSError, sqlite3.Error, ValueError):
+            logger.exception("lane copy unavailable")
+            header = None
+        page, append = await lane_history.latest_window(read, header, body.limit)
+        await check_source()
+        if not current():
+            raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
+        held = header is not None and body.direction == "after" and body.anchor_row_id and (
+            body.anchor_row_id == header["after"] and body.anchor_seq == (header["head"] or {}).get("revision"))
+        if (append and not page["events"] and held and page["head"] == header["head"]
+                and lane_history.token(page, "after") == header["after"]):
+            return {**page, "mode": "append"}
+        try:
+            old = await asyncio.to_thread(store.read, lane, "saved") if append else None
+            # Another read or window may have replaced the copy during I/O.
+            # Never splice across snapshots or publish another viewer's rows.
+            if append and (old is None or lane_history.page_header(old) != header):
+                page, append = await read(None, body.limit), False
+            if append and not page["events"]:
+                kept = {**old, "head": page["head"],
+                        "cursors": {**old["cursors"], "after": page["cursors"]["after"]}}
+            else:
+                kept = await asyncio.to_thread(lane_history.join_pages, old, page, append)
+            if not append or page["events"] or lane_history.page_header(kept) != header:
+                await asyncio.to_thread(store.write, lane, "saved", header,
+                                        lane_history.page_header(kept), kept, current)
+            if append and held:
+                result = {**page, "events": [row for row in page["events"]
+                                             if lane_history.position(row)[0] > header["head"]["revision"]],
+                          "mode": "append"}
+            else:
+                result = {**page, **{k: v for k, v in kept.items() if k != "_cuts"}, "mode": "replace"}
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+            logger.exception("lane copy update failed")
+            if append:
+                page = await read(None, body.limit)
+            result = {**page, "mode": "replace"}
+        await check_source()
+        if not current():
+            raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
+        return result
+
+    async def _transcript_copy_source(self, body: NexusSessionTranscriptArgs):
+        if not body.agent_id or not body.session_id or not body.expected_gateway_url:
+            return None
+        _client, gateway, auth = await self._captured_source(body.expected_gateway_url)
+        viewer = self._channel_history_viewer(gateway)
+        if not viewer:
+            return None
+        current = self._channel_history_current(gateway, auth, self._session_source_generation, viewer)
+        return (lane_history.LaneHistoryStore(self._host.storage_dir, gateway),
+                (viewer, body.agent_id, body.session_id), current,
+                lambda: self._check_captured_source(gateway, auth))
+
+    async def session_transcript_cached(
+        self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
+    ) -> dict | None:
+        """Paint the bounded copy for the exact session and currently proved viewer."""
+        source = await self._transcript_copy_source(body)
+        if source is None:
+            return None
+        store, lane, current, check_source = source
+        try:
+            saved, live = await asyncio.gather(asyncio.to_thread(store.read, lane, "saved"),
+                                              asyncio.to_thread(store.live_snapshot, lane))
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+            logger.exception("lane copy read failed")
+            saved, live = None, None
+        await check_source()
+        if not current():
+            return None
+        page = {k: v for k, v in saved.items() if k != "_cuts"} if saved else {
+            "events": [], "head": None, "has_before": False, "has_after": False,
+            "cursors": {"before": None, "after": None}}
+        if live:
+            page.update(tailRevision=live[0], liveEvents=live[1])
+        gateway = store.gateway
+        identity = self._channel_history_identity(gateway)
+        if not gateway or not identity or channel_viewer(gateway, *identity) != lane[0]:
+            return None
+        page["viewer"] = {"gatewayUrl": gateway, "localOperatorName": identity[0],
+                          "localOperatorProject": identity[1]}
+        return page
 
     async def _recording_auth_scope(self) -> RecordingAuthScope:
         gateway, source = await self._resolve_gateway()
@@ -2435,7 +2546,8 @@ class NexusBackend:
                 raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
             try:
                 result = await read_history(binding, credential.access_token, cursor=body.anchor_row_id,
-                                            direction=body.direction, limit=body.limit)
+                                            direction=body.direction, limit=body.limit,
+                                            **({"with_status": False} if body.sync_latest and body.anchor_row_id else {}))
             except Exception as error:
                 if not await is_current():
                     raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config") from None
@@ -2917,6 +3029,7 @@ class NexusBackend:
 
     #: Sources read per inbox_times call (channels plus DM peers), entries per
     #: source read, and items read back one by one when no history held them.
+    _INBOX_DIRECT_BATCH = 4
     _INBOX_TIME_SOURCES = 24
     _INBOX_TIME_PAGE = 200
     _INBOX_TIME_READS = 24
@@ -2928,7 +3041,8 @@ class NexusBackend:
         """The Gateway's creation time of lane inbox items (card T-248). The
         transcript carries none a restart can trust (a replayed live lane is
         stamped when Lens received it), so each id is dated once from the
-        Gateway and kept beside the rail marks: from the agent's own scope
+        Gateway and kept beside the rail marks. Small updates read the missing
+        IDs directly. Larger batches and undated IDs use the agent's scope
         history (GET /history?me=), then the histories its items came from,
         else by reading the message by id in the agent's scope. An id that cannot be dated is left out, never guessed."""
         client, gateway, auth = await self._captured_source(
@@ -2938,7 +3052,23 @@ class NexusBackend:
         times = store.inbox_times(gateway, wanted, now=_rail_now_ms())
         missing = [item for item in body.items if item.id not in times]
         found: dict[str, int] = {}
-        # Cheapest first: the agent's own scope, newest first, a page at a
+        async def read_exact(message_id: str) -> None:
+            try:
+                message = await client.messages.read(message_id, me=body.owner)
+            except Exception:  # Some older messages are visible only in scoped history.
+                return
+            if type(message.created_at) is int and message.created_at > 0:
+                found[message_id] = message.created_at
+
+        # Most arrivals introduce just one unknown timestamp. A point lookup
+        # avoids fetching 200 previously seen messages for each new arrival.
+        tried_exact = set()
+        if len(missing) <= self._INBOX_DIRECT_BATCH:
+            for item in missing:
+                await read_exact(item.id)
+                tried_exact.add(item.id)
+
+        # For a cold bulk import: the agent's own scope, newest first, a page at a
         # time (one request covers its channels, its DMs and the Nexus
         # reports sent to it), until every wanted id is dated.
         before: int | None = None
@@ -2970,13 +3100,9 @@ class NexusBackend:
             for entry in page.entries:
                 if entry.message_id in wanted and type(entry.when) is int and entry.when > 0:
                     found[entry.message_id] = entry.when
-        for item in [item for item in missing if item.id not in found][: self._INBOX_TIME_READS]:
-            try:
-                message = await client.messages.read(item.id, me=body.owner)
-            except Exception:  # noqa: BLE001 - not readable by this operator: undated
-                continue
-            if type(message.created_at) is int and message.created_at > 0:
-                found[item.id] = message.created_at
+        remaining = [item.id for item in missing if item.id not in found and item.id not in tried_exact]
+        for message_id in remaining[: self._INBOX_TIME_READS]:
+            await read_exact(message_id)
         await self._check_captured_source(gateway, auth)
         store.keep_inbox_times(gateway, found, now=_rail_now_ms())
         return NexusInboxTimesResult(gatewayUrl=gateway, times={**times, **found})
@@ -3517,8 +3643,36 @@ class NexusBackend:
             if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name, protocols=protocols)
         )
+        events = [NexusObserveEvent.model_validate(e) for e in reader.tail()]
+        # Liveness refers to this reader's actual rows, including on an empty
+        # delta reply. A restored historical tool cannot prove the reader caught up.
+        live_proof = {"tailAgentSeen": any(event.role != "operator" for event in events)}
+        if body.probe_tool_id:
+            live_proof.update(probedToolId=body.probe_tool_id,
+                              tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
+        meta = {}
+        if body.expected_gateway_url and body.agent_id and body.session_id:
+            viewer = self._channel_history_viewer(url)
+            if viewer:
+                generation = self._session_source_generation
+                def current():
+                    return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
+                try:
+                    # Keep observation-only rows. Queue state, command authority and
+                    # turn activity always come from the current observer.
+                    rows, meta = await asyncio.to_thread(lane_history.keep_live,
+                        lane_history.LaneHistoryStore(self._host.storage_dir, url),
+                        (viewer, body.agent_id, body.session_id),
+                        [event.model_dump(by_alias=True) for event in events], body.if_tail_unchanged, current)
+                    events = [NexusObserveEvent.model_validate(row) for row in rows]
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    logger.exception("observed lane copy unavailable")
+                await self._check_captured_source(url, NexusAuth(
+                    gateway=url, bearer=bearer, human_cookie=cookie, csrf_token=csrf))
+                if not current():
+                    raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
         return NexusObserveTailResult(
-            events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],
+            events=events, **meta, **live_proof,
             live=reader.live,
             turnActive=reader.turn_active,
             queue=reader.queue_snapshot(),
@@ -3718,6 +3872,13 @@ def _gateway_error_words(text: str) -> str:
 
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
+    loops = LoopCommands(lambda: _gateway_discovery().get("url"))
+    host.command(loops.loops_list)
+    host.command(loops.loops_save)
+    host.command(loops.loops_run)
+    host.command(loops.loops_set_enabled)
+    host.command(loops.loops_history)
+    host.command(loops.loops_delete)
     host.command(backend.status)
     host.command(backend.set_gateway_url)
     host.command(backend.threads)
@@ -3765,6 +3926,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)
+    host.command(backend.session_transcript_cached)
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)

@@ -257,8 +257,9 @@ def _times(backend, items, owner="trisha"):
 def test_items_are_dated_from_the_agents_own_scope_first_a_page_at_a_time(monkeypatch, tmp_path):
     scope = [(f"m_{index:04d}", 10_000 + index) for index in range(450)]
     backend, calls = _timed_backend(monkeypatch, tmp_path, scope=scope)
-    times = _times(backend, [{"id": "m_0449", "sender": "paul"}, {"id": "m_0100", "sender": "nexus"}])
-    assert times == {"m_0449": 10_449, "m_0100": 10_100}
+    ids = (449, 448, 447, 446, 100)
+    times = _times(backend, [{"id": f"m_{i:04d}", "sender": "paul"} for i in ids])
+    assert times == {f"m_{i:04d}": 10_000 + i for i in ids}
     pages = [call for call in calls if call[0] == "scope"]
     # Two pages of 200 reach m_0100; the second starts before the first's oldest.
     assert [(call[1], call[2]) for call in pages] == [("trisha", None), ("trisha", 10_250)]
@@ -274,7 +275,7 @@ def test_items_are_dated_from_the_histories_they_came_from(monkeypatch, tmp_path
     assert times == {"m_t": 1_111, "m_p": 2_222, "m_fail": 3_333}
     # A DM is read as the lane's agent sees it.
     assert ("dm", "paul", "trisha") in calls
-    assert not any(call[0] == "read" for call in calls)
+    assert [call[1] for call in calls if call[0] == "read"] == ["m_t", "m_p", "m_fail"]
 
 
 def test_an_item_no_history_holds_is_read_by_id_in_the_agents_scope_and_an_unreadable_one_stays_undated(monkeypatch, tmp_path):
@@ -289,6 +290,14 @@ def test_times_are_read_once_and_kept_across_a_restart(monkeypatch, tmp_path):
     restarted, again = _timed_backend(monkeypatch, tmp_path)
     assert _times(restarted, [{"id": "m_p", "sender": "paul"}]) == {"m_p": 2_222}
     assert again == []
+
+
+def test_new_arrival_reads_only_the_missing_message_after_restart(monkeypatch, tmp_path):
+    backend, _ = _timed_backend(monkeypatch, tmp_path, reads={"m_old": 2_222})
+    assert _times(backend, [{"id": "m_old"}]) == {"m_old": 2_222}
+    restarted, calls = _timed_backend(monkeypatch, tmp_path, reads={"m_new": 2_333})
+    assert _times(restarted, [{"id": "m_old"}, {"id": "m_new"}]) == {"m_old": 2_222, "m_new": 2_333}
+    assert calls == [("read", "m_new", "trisha")]
 
 
 def test_times_on_another_gateway_are_refused(monkeypatch, tmp_path):

@@ -63,6 +63,21 @@ describe("the task description", () => {
     expect(path?.textContent).toBe("/home/user/.local/share/nexus/acp-runtime/20261125-fault2-pathsec-r9");
   });
 
+  it("shows relative evidence paths as plain text in prose, inline code and authored links", async () => {
+    const root = await draw([
+      "Evidence: images/1.png and `images/2.png`",
+      "[images/3.png](./images/3.png) and [images/4.png](images/4.png)",
+      "[details][evidence]",
+      "",
+      "[evidence]: ../notes/details.md",
+    ].join("\n"));
+    expect(root.querySelector("a, .lens-refchip")).toBeNull();
+    expect(Array.from(root.querySelectorAll("p"), (p) => p.textContent)).toEqual([
+      "Evidence: images/1.png and images/2.png", "images/3.png and images/4.png", "details",
+    ]);
+    expect(root.querySelector("code")?.textContent).toBe("images/2.png");
+  });
+
   it("shows raw HTML and a script tag as text, and loads no image", async () => {
     const root = await draw("Plain <b>bold</b> here.\n<script>window.__ran = 1</script>\n![chart](https://example.org/x.png)");
     expect(root.querySelector("b, script, img, iframe")).toBeNull();

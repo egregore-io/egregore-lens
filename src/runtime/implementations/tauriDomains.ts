@@ -970,6 +970,7 @@ export type CommentFileBlock =
   | "paragraph"
   | "heading"
   | "list"
+  | "list_item"
   | "table"
   | "code"
   | "image"
@@ -994,6 +995,7 @@ export interface CommentFileSubject {
   endLine: number;
   block: CommentFileBlock;
   anchor: string;
+  contentHash?: string;
   quote?: string;
   projectId?: string;
 }

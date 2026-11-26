@@ -201,3 +201,22 @@ it("a message id kind links only its prefix and an id its owner knows, never ins
   render(<Scoped value={{ gateway: "http://g" }}><links.ReferenceText text={`see ${id}, not ${id}0 or x${id}`} /></Scoped>);
   expect(buttons()).toEqual([id]);
 });
+
+it("discards a peek that resolves after its provider was unbound", async () => {
+  const entry = { id: "g/design", label: "#design" };
+  const ref = { kind: "test.nexus/channel", value: "design", text: "#design" };
+  const unbind = references.registerScopedReferenceKind({
+    id: ref.kind,
+    grammar: { type: "sigil-name", sigil: "#" },
+    provider: {
+      index: () => new Map([[ref.value, entry]]),
+      confirm: () => null,
+      peek: async () => ({ type: "channel", name: "design", members: 1, messages: [] }),
+    },
+    open: () => false,
+  });
+  disposers.push(unbind);
+  const pending = references.peekScopedReference(ref, entry, { gateway: "g" }, new AbortController().signal);
+  unbind();
+  await expect(pending).resolves.toBeNull();
+});

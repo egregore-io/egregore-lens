@@ -140,6 +140,17 @@ describe("the recipient is shown once (Earl 2026-11-25: \"trisha\" twice on T-14
 });
 
 describe("a task card's discussion", () => {
+  it("opens the addressed ticket thread with its loaded history expanded", async () => {
+    const thread = await savedThread("First entry");
+    for (const body of ["Second entry", "Third entry"]) {
+      await appendComment(thread.id, { kind: "note", body });
+    }
+    render(<Bridge><CommentThreads subject={subject} delivery={delivery()} presentation="card"
+      initialThreadRef="TH-1" /></Bridge>);
+    expect(await screen.findByText("First entry")).toBeTruthy();
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  });
+
   it("shows the latest two comments in full, the earlier ones one click away", async () => {
     const th = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     for (let n = 1; n <= 9; n += 1) await appendComment(th.id, { kind: "note", body: `Comment ${n}` });

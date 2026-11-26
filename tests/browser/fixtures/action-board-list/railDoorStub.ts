@@ -10,6 +10,8 @@ declare global {
 export function useOpenTaskTabReplacing() {
   return (taskRef: string, replacing: string | null) => {
     (window.__rail ??= []).push({ ref: taskRef, replacing });
+    // `?rail=1`: the fixture's right region draws the ticket (the real detail), as the workbench's rail tab would.
+    window.dispatchEvent(new CustomEvent("fixture-rail", { detail: taskRef }));
     return `task:${taskRef}`;
   };
 }

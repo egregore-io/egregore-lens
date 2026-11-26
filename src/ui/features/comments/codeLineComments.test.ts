@@ -180,3 +180,10 @@ describe("keeping the open panel on its thread", () => {
     expect(threads[1]!.label).toContain("its text changed or is gone");
   });
 });
+
+it("leaves a drifted list item off Source lines while its whole-list thread stays on the gutter", () => {
+  const marks = [mark("TH-1", { block: "list_item", state: "drifted" }), mark("TH-2", { block: "list" })];
+  expect(codeLineThreads(marks).map(thread => thread.alias)).toEqual(["TH-2"]);
+  expect(syncedCodeLineFocus({ focus: { kind: "thread", path: PATH, threadAlias: "TH-1" },
+    path: PATH, contents: CONTENTS, marks, kind: "block" })).toBeNull();
+});

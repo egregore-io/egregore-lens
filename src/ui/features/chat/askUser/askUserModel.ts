@@ -304,6 +304,10 @@ export function readAskUserTranscriptSet(args: unknown, setId: string, timestamp
   }
 }
 
+export function askUserExpired(set: AskUserSet, now = Date.now()): boolean {
+  return set.expiresAt !== null && now >= set.expiresAt;
+}
+
 /** A question id may also be an inherited property such as "constructor". */
 export function questionValue<T>(record: Readonly<Record<string, T>> | undefined, id: string): T | undefined {
   return record && Object.prototype.hasOwnProperty.call(record, id) ? record[id] : undefined;

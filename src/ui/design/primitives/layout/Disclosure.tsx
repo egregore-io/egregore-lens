@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 // Base fold: a native <details> disclosure with the standard chevron, label,
@@ -8,6 +8,7 @@ export function Disclosure({
   label,
   meta,
   defaultOpen = true,
+  openRequest,
   className,
   children,
 }: {
@@ -15,11 +16,17 @@ export function Disclosure({
   /** Right-aligned summary meta — typically a count. */
   meta?: ReactNode;
   defaultOpen?: boolean;
+  /** Changing this token reveals the existing disclosure after an explicit navigation. */
+  openRequest?: string;
   className?: string;
   children: ReactNode;
 }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (openRequest && details.current) details.current.open = true;
+  }, [openRequest]);
   return (
-    <details className={cn("lens-disclosure", className)} open={defaultOpen}>
+    <details ref={details} className={cn("lens-disclosure", className)} open={defaultOpen}>
       <summary>
         <span className="lens-disclosure-chev" aria-hidden="true">
           ▶

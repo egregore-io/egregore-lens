@@ -6,7 +6,6 @@
  */
 import {
   useMemo,
-  useSyncExternalStore,
   type CSSProperties,
   type HTMLAttributes,
   type ReactNode,
@@ -19,29 +18,6 @@ import {
 } from "./surfaceHeader";
 import { surfaceFrameActions, surfaceFrameMenuActions, type SurfaceFramePolicyInput } from "./surfaceFrameActions";
 import { SurfaceFrameRow } from "./SurfaceFrameRow";
-
-// --- Pane hover, for a row seated outside its pane (the app header seat) ----
-
-let hoveredSurface: string | null = null;
-const hoverListeners = new Set<() => void>();
-
-function setHoveredSurface(next: string | null) {
-  if (hoveredSurface === next) return;
-  hoveredSurface = next;
-  for (const listener of [...hoverListeners]) listener();
-}
-
-export function useSurfacePaneHovered(surfaceId: string | null | undefined): boolean {
-  const current = useSyncExternalStore(
-    (listener) => {
-      hoverListeners.add(listener);
-      return () => void hoverListeners.delete(listener);
-    },
-    () => hoveredSurface,
-    () => hoveredSurface,
-  );
-  return surfaceId != null && current === surfaceId;
-}
 
 export type SurfaceFrameProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
   /** The store key: the surface id (or a frame-local id for a non-layout surface). */
@@ -89,8 +65,6 @@ export function SurfaceFrame({
         data-surface-frame={placement}
         data-frame-shortcut-owner={frameKey}
         data-frame-seat={seat}
-        onMouseEnter={seat === "header" ? () => setHoveredSurface(frameKey) : undefined}
-        onMouseLeave={seat === "header" ? () => setHoveredSurface(null) : undefined}
         {...sectionProps}
       >
         {seat === "tile" ? (

@@ -286,6 +286,7 @@ function IdentityTitle({
   onDoubleClick?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const openedByHover = useRef(false);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearTimer = () => {
     if (hoverTimer.current) clearTimeout(hoverTimer.current);
@@ -300,7 +301,11 @@ function IdentityTitle({
     );
   }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => {
+      clearTimer();
+      if (next) openedByHover.current = false;
+      setOpen(next);
+    }}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -312,14 +317,20 @@ function IdentityTitle({
           onDoubleClick={onDoubleClick}
           onPointerEnter={() => {
             clearTimer();
-            hoverTimer.current = setTimeout(() => setOpen(true), 450);
+            if (!open) hoverTimer.current = setTimeout(() => {
+              openedByHover.current = true;
+              setOpen(true);
+            }, 450);
           }}
           onPointerLeave={clearTimer}
         >
           {title}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="lens-surface-frame-card" data-frame-card>
+      <PopoverContent align="start" className="lens-surface-frame-card" data-frame-card
+        onOpenAutoFocus={(event) => { if (openedByHover.current) event.preventDefault(); }}
+        onCloseAutoFocus={(event) => { if (openedByHover.current) event.preventDefault(); }}
+      >
         {card}
       </PopoverContent>
     </Popover>

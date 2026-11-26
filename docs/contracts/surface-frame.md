@@ -102,6 +102,7 @@ useSurfaceHeader({
 }): boolean    // true when a frame draws it
 ```
 
+- Hovering a details card preserves keyboard focus in the current field, including when the preview closes.
 - Outside any frame the hook does nothing and returns false, so a surface
   may keep its own bar there (tests, standalone embeds).
 - Declarations live in a keyed store (key = surface id) so the app header

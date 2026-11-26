@@ -5,7 +5,6 @@ type MarkdownNode = ReturnType<typeof fromMarkdown> | ReturnType<typeof fromMark
 
 /** Preserve CommonMark delimiters and opaque blocks when a plain-text surface handles inline code. */
 export function markdownCodeRanges(text: string): SourceRange[] {
-  if (!text.includes("`") && !text.includes("~~~")) return [];
   const ranges: SourceRange[] = [];
   function visit(node: MarkdownNode) {
     const { type, position } = node;

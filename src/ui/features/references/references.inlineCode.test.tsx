@@ -158,6 +158,13 @@ describe("streaming: a code span still open links nothing", () => {
 });
 
 describe("plain text (comments, board cards) does the same", () => {
+  it.each(["", " plus `ordinary`"])("keeps authored links opaque regardless of adjacent code (%s)", (extra) => {
+    const text = "[see T-242 here](https://example.org/) and T-156" + extra;
+    const { container } = render(<ReferenceText text={text} />);
+    expect(buttonTexts(container)).toEqual(["T-156"]);
+    expect(container.textContent).toBe(text);
+  });
+
   it("a backticked span with a reference keeps its code look and links only the reference", () => {
     const { container } = render(
       <p><ReferenceText text="Done: `T-242 r4 Research Scout` (`f483b093`) and `vte 0.11.1`." /></p>,

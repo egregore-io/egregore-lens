@@ -140,6 +140,72 @@ test("right region tab order stays stable when selecting a different tab", () =>
   assert.equal(focused.regions.right.activeSurfaceId, contextId);
 });
 
+test.each(["context", "logs"])("closing a background right tab keeps %s selected and displayed", (selectedKind) => {
+  const { state, ids } = mkStateWithRight();
+  const logs = openSurface(state, { kind: "logs", regionAffinity: "right", placement: "tab" }, ids);
+  const contextId = firstKind(state, "context");
+  const selectedId = selectedKind === "context" ? contextId : logs.surfaceId;
+  const closedId = selectedId === contextId ? logs.surfaceId : contextId;
+  const focused = focusSurface(logs.state, selectedId);
+  const closed = closeSurface(focused, closedId, ids);
+  assert.equal(closed.surfaces[closedId], undefined);
+  assert.deepEqual(surfaceIdsInRegion(closed, "right"), [firstKind(state, "files"), selectedId]);
+  assert.equal(closed.activeSurfaceId, selectedId);
+  assert.equal(closed.regions.right.activeSurfaceId, selectedId);
+  assert.equal(leaves(closed.regions.right.tree)[0].surfaceId, selectedId);
+});
+
+test("closing a background tab preserves each split's displayed tab and the focused split", () => {
+  const { state, ids } = mkStateWithRight();
+  const logs = openSurface(state, { kind: "logs", regionAffinity: "right", placement: "tab" }, ids);
+  const contextId = firstKind(state, "context");
+  const split = splitSurface(logs.state, contextId, "row", { kind: "terminal" }, ids);
+  const closed = closeSurface(split.state, logs.surfaceId, ids);
+  assert.equal(closed.regions.right.activeSurfaceId, split.surfaceId);
+  assert.equal(closed.activeSurfaceId, split.surfaceId);
+  assert.deepEqual(leaves(closed.regions.right.tree).map(leaf => leaf.surfaceId), [contextId, split.surfaceId]);
+});
+
+test.each([false, true])("replacing a chat tab preserves its stack (replaced tab selected: %s)", (selected) => {
+  const { state, ids } = mkStateWithRight();
+  const chat = openSurface(state, {
+    kind: "chat", sessionId: "old-chat", regionAffinity: "right", placement: "tab", closePolicy: "replace-with-empty-chat",
+  }, ids);
+  const contextId = firstKind(state, "context");
+  const focused = focusSurface(chat.state, selected ? chat.surfaceId : contextId);
+  const closed = closeSurface(focused, chat.surfaceId, ids);
+  const tabIds = surfaceIdsInRegion(closed, "right");
+  assert.deepEqual(tabIds.slice(0, 2), [firstKind(state, "files"), contextId]);
+  assert.equal(tabIds.length, 3);
+  const replacementId = tabIds[2];
+  assert.equal(closed.surfaces[replacementId].kind, "chat");
+  assert.equal(closed.surfaces[chat.surfaceId], undefined);
+  const shown = selected ? replacementId : contextId;
+  assert.equal(closed.activeSurfaceId, shown);
+  assert.equal(closed.regions.right.activeSurfaceId, shown);
+  assert.equal(leaves(closed.regions.right.tree)[0].surfaceId, shown);
+});
+
+test("closing the last background tab in another region preserves the focused region", () => {
+  const { state, ids } = mkState();
+  const logs = openSurface(state, { kind: "logs", regionAffinity: "right" }, ids);
+  const terminal = openSurface(logs.state, { kind: "terminal", regionAffinity: "bottom" }, ids);
+  const closed = closeSurface(terminal.state, logs.surfaceId, ids);
+  assert.equal(closed.regions.right.mode, "closed");
+  assert.equal(closed.activeSurfaceId, terminal.surfaceId);
+  assert.equal(closed.activeRegionId, "bottom");
+});
+
+test("closing the last selected rail tab returns focus to the selected main pane", () => {
+  const { state, ids } = mkState();
+  const main = splitSurface(state, state.activeSurfaceId, "row", { kind: "logs" }, ids);
+  const terminal = openSurface(main.state, { kind: "terminal", regionAffinity: "right" }, ids);
+  const closed = closeSurface(terminal.state, terminal.surfaceId, ids);
+  assert.equal(closed.activeRegionId, "main");
+  assert.equal(closed.regions.main.activeSurfaceId, main.surfaceId);
+  assert.equal(closed.activeSurfaceId, main.surfaceId);
+});
+
 test("default layout never persists stream text (only structural fields)", () => {
   const { state } = mkState();
   const json = JSON.stringify(state);

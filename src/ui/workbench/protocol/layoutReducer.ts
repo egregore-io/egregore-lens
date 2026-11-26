@@ -284,6 +284,22 @@ export function replaceLeaf(
   return node;
 }
 
+/** Change one tab in place, retaining the stack order and its displayed tab. */
+function replaceSurfaceInTree(tree: TileNode, surfaceId: string, replacementId: string): TileNode {
+  if (tree.type === "leaf") {
+    if (!leafHasSurface(tree, surfaceId)) return tree;
+    return {
+      ...tree,
+      surfaceId: tree.surfaceId === surfaceId ? replacementId : tree.surfaceId,
+      tabSurfaceIds: tree.tabSurfaceIds?.map(id => id === surfaceId ? replacementId : id),
+    };
+  }
+  const first = replaceSurfaceInTree(tree.children[0], surfaceId, replacementId);
+  const second = replaceSurfaceInTree(tree.children[1], surfaceId, replacementId);
+  if (first === tree.children[0] && second === tree.children[1]) return tree;
+  return { ...tree, children: [first, second] };
+}
+
 /**
  * Remove the leaf for `surfaceId`. Collapsing rule: the parent split is replaced
  * by the surviving sibling. Returns `null` if the whole tree was that one leaf.
@@ -296,11 +312,10 @@ export function closeLeaf(
     if (!leafHasSurface(node, surfaceId)) return node;
     const remaining = leafSurfaceIds(node).filter((id) => id !== surfaceId);
     if (remaining.length === 0) return null;
-    const [active, ...rest] = remaining;
     return {
       ...node,
-      surfaceId: active,
-      ...(rest.length > 0 ? { tabSurfaceIds: remaining } : { tabSurfaceIds: undefined }),
+      surfaceId: node.surfaceId === surfaceId ? remaining[0] : node.surfaceId,
+      tabSurfaceIds: remaining.length > 1 ? remaining : undefined,
     };
   }
   const next0 = closeLeaf(node.children[0], surfaceId);
@@ -635,6 +650,10 @@ function firstSurfaceId(tree: TileNode | null): string | null {
   return list.length > 0 ? list[0].surfaceId : null;
 }
 
+function survivingSelection(tree: TileNode | null, selected: string | null): string | null {
+  return selected && findLeaf(tree, selected) ? selected : firstSurfaceId(tree);
+}
+
 /**
  * Garbage-collect surfaces no longer referenced by any region tree, preserved
  * `previousTree`, floating overlay, or maximize restore snapshot.
@@ -715,11 +734,12 @@ function refocusAfterRemoval(
 ): WorkbenchLayoutState {
   if (state.activeSurfaceId !== removedSurfaceId) return state;
   const activeRegion = state.regions[state.activeRegionId];
-  const fallbackInRegion = firstSurfaceId(activeRegion?.tree ?? null);
+  const fallbackInRegion = activeRegion && survivingSelection(activeRegion.tree, activeRegion.activeSurfaceId);
   if (fallbackInRegion) {
     return { ...state, activeSurfaceId: fallbackInRegion };
   }
-  const mainSurface = firstSurfaceId(state.regions.main.tree);
+  const main = state.regions.main;
+  const mainSurface = survivingSelection(main.tree, main.activeSurfaceId);
   return {
     ...state,
     activeRegionId: "main",
@@ -1201,30 +1221,11 @@ export function convertSurface(
     ids,
     false,
   );
-  const swap = (node: TileNode): TileNode => {
-    if (node.type === "leaf") {
-      if (!leafHasSurface(node, surfaceId)) return node;
-      return {
-        ...node,
-        surfaceId: node.surfaceId === surfaceId ? surface.id : node.surfaceId,
-        tabSurfaceIds: node.tabSurfaceIds?.map((id) =>
-          id === surfaceId ? surface.id : id,
-        ),
-      };
-    }
-    return {
-      ...node,
-      children: [swap(node.children[0]), swap(node.children[1])] as [
-        TileNode,
-        TileNode,
-      ],
-    };
-  };
   const surfaces = { ...state.surfaces, [surface.id]: surface };
   delete surfaces[surfaceId];
   let next = withRegion(state, regionId, {
     ...region,
-    tree: region.tree ? swap(region.tree) : region.tree,
+    tree: region.tree && replaceSurfaceInTree(region.tree, surfaceId, surface.id),
     activeSurfaceId:
       region.activeSurfaceId === surfaceId
         ? surface.id
@@ -1361,16 +1362,12 @@ export function closeSurface(
       ids,
       false,
     );
-    const replacementLeaf: TileLeaf = {
-      id: ids("leaf"),
-      type: "leaf",
-      surfaceId: replacement.id,
-    };
-    const tree = replaceLeaf(region.tree, surfaceId, replacementLeaf);
+    const tree = replaceSurfaceInTree(region.tree, surfaceId, replacement.id);
+    const selected = region.activeSurfaceId === surfaceId ? replacement.id : region.activeSurfaceId;
     let next = withRegion(state, regionId, {
       ...region,
       tree,
-      activeSurfaceId: replacement.id,
+      activeSurfaceId: survivingSelection(tree, selected),
     });
     next = { ...next, surfaces: { ...next.surfaces, [replacement.id]: replacement } };
     next = refocusAfterRemovalReplacing(next, surfaceId, replacement.id, regionId);
@@ -1397,12 +1394,11 @@ export function closeSurface(
       previousTree: prevTree,
       activeSurfaceId: null,
     });
-    next = { ...next, activeRegionId: "main" };
   } else {
     next = withRegion(state, regionId, {
       ...region,
       tree: nextTree,
-      activeSurfaceId: firstSurfaceId(nextTree),
+      activeSurfaceId: survivingSelection(nextTree, region.activeSurfaceId),
     });
   }
 

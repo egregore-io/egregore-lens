@@ -86,7 +86,7 @@ Reference implementation of the pattern: the **header contract**
 | Nexus agent context actions | `docs/contracts/nexus-agent-context-actions.md` (I1-I13) | shared context menu/confirmation + stable-id Rename/Kill/Delete gates |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 
-Frame shortcuts follow keyboard focus across panes, inactive rail tabs, and their menus. Chords keep their originating pane when the palette opens and require Ctrl/Cmd on both strokes. Dialogs keep frame shortcuts from acting on background panes, and a focused terminal receives its control bytes. Hovering a frame details card preserves the focused input (C46). Pop out and return move keyboard focus with the surface.
+Frame shortcuts follow keyboard focus across panes, inactive rail tabs, and their menus. Closing a background tab preserves the selected tab and its displayed body. Chords keep their originating pane when the palette opens and require Ctrl/Cmd on both strokes. Dialogs keep frame shortcuts from acting on background panes, and a focused terminal receives its control bytes. Hovering a frame details card preserves the focused input (C46). Pop out and return move keyboard focus with the surface.
 
 ## The pipeline — every contract, owner, stage (interlinked)
 

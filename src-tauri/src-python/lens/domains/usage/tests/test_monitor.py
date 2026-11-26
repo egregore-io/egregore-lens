@@ -424,3 +424,47 @@ def test_missing_codex_executable_is_not_a_confirmed_logout(tmp_path, monkeypatc
     assert not store.poll("codex", 1, now=1400)
     account = next(row for row in store.snapshot().accounts if row.provider == "codex")
     assert account.stale and account.observed_at == 1000 and account.windows[0].percent_left == 9
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_unusable_go_credential_retains_observation_and_notification(tmp_path, monkeypatch, acknowledged):
+    import json
+    from lens.domains.usage import readers
+
+    auth = tmp_path / "native/opencode/auth.json"
+    auth.parent.mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "native"))
+    clock = [1000]
+    monkeypatch.setattr(readers.time, "time", lambda: clock[0])
+    calls = []
+
+    def vendor(*_):
+        calls.append(clock[0])
+        return 200, {}, b'{"usage":{"weekly":{"percent":91,"resetsAt":188200}}}'
+
+    monkeypatch.setattr(readers, "_vendor_get", vendor)
+    home = tmp_path / "lens" / "quota.db"
+    key = {"type": "api", "key": "synthetic"}
+    auth.write_text(json.dumps({"opencode-go": key}))
+    store = UsageMonitor(home)
+    assert store.poll("opencode-go", 1)
+    original, = store.claim_alerts(clock[0])
+    if acknowledged:
+        store.acknowledge(original["event_id"])
+
+    clock[0] = 1400
+    auth.write_text('{"opencode-go":{"type":"api","key":{}}}')
+    assert not store.poll("opencode-go", 1)
+    reopened = UsageMonitor(home)
+    row = next(r for r in reopened.snapshot().accounts if r.provider == "opencode-go")
+    assert row.stale and row.observed_at == 1000 and row.windows[0].percent_left == 9
+    assert row.next_check_at == 1700 and [p.percent_left for p in row.history] == [9]
+    assert not reopened.claim_alerts(clock[0])
+    auth.write_text(json.dumps({"opencode-go": key}))
+    clock[0] = 1699
+    assert not reopened.poll("opencode-go", 1)
+    clock[0] = 5000
+    assert reopened.poll("opencode-go", 1)
+    row = next(r for r in reopened.snapshot().accounts if r.provider == "opencode-go")
+    assert [p.at for p in row.history] == [1000, 5000] and calls == [1000, 5000]
+    assert reopened.claim_alerts(clock[0]) == ([] if acknowledged else [original])

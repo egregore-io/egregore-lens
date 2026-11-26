@@ -30,6 +30,20 @@ class _Selector:
         while self.byte in (b" ", b"\n", b"\r", b"\t"):
             self.advance()
 
+    def utf8_tail(self, lead):
+        """Validate a raw multibyte character without decoding a skipped JSON string."""
+        if not 0xc2 <= lead <= 0xf4:
+            raise ValueError("Invalid credential file encoding")
+        trailing = 1 if lead < 0xe0 else 2 if lead < 0xf0 else 3
+        # Exclude overlong encodings, UTF-16 surrogates and values above U+10FFFF.
+        low = {0xe0: 0xa0, 0xf0: 0x90}.get(lead, 0x80)
+        high = {0xed: 0x9f, 0xf4: 0x8f}.get(lead, 0xbf)
+        for _ in range(trailing):
+            if not self.byte or not low <= self.byte[0] <= high:
+                raise ValueError("Invalid credential file encoding")
+            self.advance()
+            low, high = 0x80, 0xbf
+
     def string(self, candidates=()):
         """Match only known ASCII field names, including JSON Unicode escapes."""
         self.take(b'"')
@@ -39,7 +53,9 @@ class _Selector:
                 raise ValueError("Invalid credential file")
             code = self.byte[0]
             self.advance()
-            if code == ord("\\"):
+            if code >= 0x80:
+                self.utf8_tail(code)
+            elif code == ord("\\"):
                 escape = self.byte
                 self.advance()
                 if escape == b"u":
@@ -145,16 +161,26 @@ def read_provider_key(path: Path, provider: str, limit: int) -> str | None:
         selector.whitespace()
         if selector.byte or not isinstance(records, dict):
             raise ValueError("Invalid credential file")
-        record = records.get(provider)
-        if not isinstance(record, dict) or not isinstance(record.get("type"), tuple):
+
+        def require_unchanged():
+            after = os.fstat(stream.fileno())
+            if before.st_ctime_ns != after.st_ctime_ns or before.st_size != after.st_size:
+                raise ValueError("Credential file changed")
+
+        # Only a stable, valid object with no selected-provider member establishes logout.
+        if provider not in records:
+            require_unchanged()
             return None
+        record = records[provider]
+        if not isinstance(record, dict) or not isinstance(record.get("type"), tuple):
+            raise ValueError("Invalid provider credential")
         stream.seek(record["type"][0])
         if _Selector(stream, limit).string(("api",)) != "api":
-            return None
-        if before.st_ctime_ns != os.fstat(stream.fileno()).st_ctime_ns:
-            raise ValueError("Credential file changed")
+            raise ValueError("Unsupported provider credential")
+        require_unchanged()
         key = selector.decode(record.get("key"))
-        after = os.fstat(stream.fileno())
-        if before.st_ctime_ns != after.st_ctime_ns or before.st_size != after.st_size:
-            raise ValueError("Credential file changed")
-        return key if isinstance(key, str) and key else None
+        require_unchanged()
+        if (not isinstance(key, str) or not key or key.isspace()
+                or any(ord(char) < 32 or char == "\x7f" for char in key)):
+            raise ValueError("Invalid provider credential")
+        return key

@@ -184,10 +184,10 @@ def test_vendor_auth_reader_skips_unrelated_values_without_decoding_or_bulk_read
     path = tmp_path / "auth.json"
     sentinel = "unrelated-synthetic-value"
     path.write_text(json.dumps({
-        "opencode": {"key": sentinel, "nested": [{"opencode-go": {"key": sentinel}}]},
+        "opencode": {"key": sentinel, "label": "é界🌙", "nested": [{"opencode-go": {"key": sentinel}}]},
         "opencode-go": {"type": "api", "metadata": [sentinel, {"key": sentinel}], "key": "synthetic-selected"},
         "zai-coding-plan": {"type": "api", "key": sentinel},
-    }).replace('"opencode-go"', '"opencode-\\u0067o"'))
+    }, ensure_ascii=False).replace('"opencode-go"', '"opencode-\\u0067o"'))
     original_open = type(path).open
     original_loads = json.loads
 
@@ -286,7 +286,8 @@ def test_wrong_auth_type_does_not_decode_even_its_key_or_contact_the_vendor(tmp_
     path.write_text('{"opencode-go":{"key":"synthetic","type":"oauth"}}')
     monkeypatch.setattr(_Selector, "decode", lambda *_: pytest.fail("decoded a non-API credential"))
     monkeypatch.setattr(readers, "_vendor_get", lambda *_: pytest.fail("attempted a vendor request"))
-    assert readers.read_subscription("opencode-go", auth_path=path)["auth_state"] == "not_seen"
+    with pytest.raises(readers.UsageUnavailable):
+        readers.read_subscription("opencode-go", auth_path=path)
 
 
 @pytest.mark.parametrize("raw", [
@@ -294,6 +295,8 @@ def test_wrong_auth_type_does_not_decode_even_its_key_or_contact_the_vendor(tmp_
     b'{"opencode-go":{"type":"api","key":"a","key":"b"}}',
     b'{"opencode-go":{"type":"api","key":"a"},"other":{"unexpected":tru}}',
     b'{"opencode-go":{"type":"api","key":"a"}} trailing',
+    b'{"opencode-go":{"type":"api","key":"a","extra":"\xc0\xaf"}}',
+    b'{"unrelated":"\xf4\x90\x80\x80"}',
 ])
 def test_ambiguous_or_malformed_auth_file_fails_closed(tmp_path, monkeypatch, raw):
     path = tmp_path / "auth.json"
@@ -314,3 +317,19 @@ def test_missing_transport_dependency_is_not_a_logout(tmp_path, monkeypatch):
     monkeypatch.setattr(readers, "_vendor_get", unavailable_transport)
     with pytest.raises(readers.UsageUnavailable):
         readers.read_subscription("opencode-go", auth_path=auth)
+
+@pytest.mark.parametrize("entry", [
+    None, False, 42, [], "", {}, {"key": "synthetic"}, {"type": None},
+    {"type": 13, "key": "synthetic"}, {"type": "unknown", "key": "synthetic"},
+    {"type": "api"}, {"type": "api", "key": {}}, {"type": "api", "key": []},
+    {"type": "api", "key": None}, {"type": "api", "key": False},
+    {"type": "api", "key": 42}, {"type": "api", "key": ""}, {"type": "api", "key": "   "},
+    {"type": "api", "key": "synthetic\r\nvalue"},
+])
+def test_present_unusable_credential_never_proves_logout(tmp_path, monkeypatch, entry):
+    path = tmp_path / "auth.json"
+    path.write_text(json.dumps({"zai-coding-plan": entry}))
+    monkeypatch.setattr(readers, "_vendor_get", lambda *_: pytest.fail("invalid credential reached transport"))
+    with pytest.raises(readers.UsageUnavailable) as error:
+        readers.read_subscription("glm", auth_path=path)
+    assert str(error.value) == "Usage check unavailable" and error.value.__context__ is None

@@ -8,14 +8,12 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { type RefObject } from "react";
-import { ArrowRight, ArrowUpRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
+import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
-import { toast } from "@/stores/toasts";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
   type ReferencePeekData,
@@ -39,9 +37,8 @@ import type { PeekActions, PeekTarget } from "./ReferencePeek";
 type CardProps = {
   target: PeekTarget;
   actions: PeekActions;
-  pinned: boolean;
-  pinRef: RefObject<HTMLButtonElement>;
-  onPin: () => void;
+  expanded: boolean;
+  onExpand: () => void;
 };
 
 export default function PeekCard(props: CardProps) {
@@ -55,68 +52,30 @@ export default function PeekCard(props: CardProps) {
 
 // ---- foot ------------------------------------------------------------------
 
-function Foot({ actions, pinned, pinRef, onPin }: Omit<CardProps, "target">) {
-  const pin = (
-    <button
-      ref={pinRef}
-      type="button"
-      className="lens-peek-pin"
-      aria-pressed={pinned}
-      aria-label={pinned ? "Close the pinned peek" : "Pin this peek"}
-      title={pinned ? "Pinned: Esc closes" : "Pin (P)"}
-      onClick={onPin}
-    >
-      <Pin aria-hidden="true" strokeWidth={1.75} />
-    </button>
-  );
-  if (pinned) {
-    return (
-      <div className="lens-peek-foot">
-        {actions.open ? (
-          <button type="button" className="lens-peek-btn" onClick={actions.open}>
-            <ArrowRight aria-hidden="true" strokeWidth={1.75} />Open
-          </button>
-        ) : null}
-        {actions.source ? (
-          <button type="button" className="lens-peek-btn" onClick={actions.source}>
-            <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />{actions.sourceLabel}
-          </button>
-        ) : null}
-        {actions.copy ? (
-          <button
-            type="button"
-            className="lens-peek-btn"
-            title={`Copy ${actions.copy}`}
-            onClick={() => {
-              const text = actions.copy ?? "";
-              void navigator.clipboard?.writeText(text).catch((error: unknown) => {
-                toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` });
-              });
-            }}
-          >
-            <Copy aria-hidden="true" strokeWidth={1.75} />Copy
-          </button>
-        ) : null}
-        {actions.extra ? (
-          <button type="button" className="lens-peek-btn" onClick={actions.extra.run}>
-            <ExternalLink aria-hidden="true" strokeWidth={1.75} />{actions.extra.label}
-          </button>
-        ) : null}
-        <span className="lens-peek-hint" />
-        {pin}
-      </div>
-    );
-  }
+const actionIcons = {
+  "Go to board": Columns3,
+  "Open chat": MessageSquare,
+  "Open channel": Hash,
+  "Go to conversation": ArrowUpRight,
+  Open: SquareArrowOutUpRight,
+};
+
+function Foot({ actions, expanded, onExpand }: Omit<CardProps, "target">) {
+  const label = actions.label ?? "Open";
+  const ActionIcon = actionIcons[label];
+  const ExpandIcon = expanded ? Minimize2 : Maximize2;
+  const expandLabel = expanded ? "Collapse" : "Expand";
   return (
     <div className="lens-peek-foot">
-      {actions.open ? <button type="button" className="lens-peek-go lens-agent-lane-trigger" onClick={actions.open}>
-        <ArrowRight aria-hidden="true" strokeWidth={1.75} /><span>{actions.place}</span>
-      </button> : <span className="lens-peek-go">
-        <ArrowRight aria-hidden="true" strokeWidth={1.75} />
-        <span>{actions.place}</span>
-      </span>}
-      {actions.open && <span className="lens-peek-hint" onClick={actions.open}>click to open</span>}
-      {pin}
+      {actions.open && <button type="button" className="lens-peek-action" aria-label={label} title={label} onClick={actions.open}>
+        <ActionIcon aria-hidden="true" />
+      </button>}
+      {actions.conversation && <button type="button" className="lens-peek-action" aria-label="Go to conversation" title="Go to conversation" onClick={actions.conversation}>
+        <ArrowUpRight aria-hidden="true" />
+      </button>}
+      <button type="button" className="lens-peek-action" aria-label={expandLabel} title={expandLabel} aria-expanded={expanded} onClick={onExpand}>
+        <ExpandIcon aria-hidden="true" />
+      </button>
     </div>
   );
 }
@@ -210,7 +169,7 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
           </div>
         </div>
       </div>
-      <div className="lens-peek-desc" data-full={props.pinned ? "true" : "false"}>
+      <div className="lens-peek-desc" data-full={props.expanded ? "true" : "false"}>
         {task.description.trim() ? (
           <ProjectReferenceScope projectId={task.egregoreProjectId || null}>
             <TaskDescription text={task.description} />
@@ -422,7 +381,7 @@ function firstLines(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
-function MessageRow({ message, scope }: { message: ReferencePeekMessage; scope?: string }) {
+function MessageRow({ message, scope, expanded }: { message: ReferencePeekMessage; scope?: string; expanded: boolean }) {
   return (
     <div className="lens-peek-row">
       <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={message.from} /></span>
@@ -432,7 +391,7 @@ function MessageRow({ message, scope }: { message: ReferencePeekMessage; scope?:
           {scope ? <span className="lens-peek-scope">{scope}</span> : null}
           <span className="lens-peek-when">{clock(message.when)}</span>
         </div>
-        <div className="lens-peek-text"><ReferenceText text={firstLines(message.text)} /></div>
+        <div className="lens-peek-text"><ReferenceText text={expanded ? message.text : firstLines(message.text)} /></div>
       </div>
     </div>
   );
@@ -473,7 +432,7 @@ function ScopedPeek(props: CardProps) {
               {presence ? <span className={`lens-peek-state ${presence.tone}`}>{presence.label}</span> : null}
             </div>
             {data.work ? (
-              <div className="lens-peek-meta"><span className="lens-peek-text"><ReferenceText text={firstLines(data.work)} /></span></div>
+              <div className="lens-peek-meta"><span className="lens-peek-text"><ReferenceText text={props.expanded ? data.work : firstLines(data.work)} /></span></div>
             ) : <div className="lens-peek-snip">Not on anything the app knows of</div>}
           </div>
         </div>
@@ -504,7 +463,7 @@ function ScopedPeek(props: CardProps) {
         </div>
         {data.messages.length ? (
           <div className="lens-peek-msgs">
-            {data.messages.map((message, index) => <MessageRow key={index} message={message} />)}
+            {data.messages.map((message, index) => <MessageRow expanded={props.expanded} key={index} message={message} />)}
           </div>
         ) : <div className="lens-peek-note">No messages yet.</div>}
         <Foot {...props} />
@@ -513,7 +472,7 @@ function ScopedPeek(props: CardProps) {
   }
   return (
     <>
-      <MessageRow message={{ from: data.from, when: data.when ?? null, text: data.text }} scope={data.where} />
+      <MessageRow expanded={props.expanded} message={{ from: data.from, when: data.when ?? null, text: data.text }} scope={data.where} />
       <Foot {...props} />
     </>
   );

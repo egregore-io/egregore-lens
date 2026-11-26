@@ -360,7 +360,25 @@ describe("the peek: lazy, cached, cancelled", () => {
 });
 
 describe("keyboard", () => {
-  it("focus shows the peek, Escape closes it; P pins it (focus moves in), and the pin closes it", async () => {
+  it("lets a keyboard user reach the footer and expand without pinning", async () => {
+    render(<ReferenceText text="T-242" />);
+    const trigger = chip("ticket");
+    act(() => trigger.focus());
+    await screen.findByRole("button", { name: "Expand" }, { timeout: 2000 });
+    fireEvent.keyDown(trigger, { key: "Tab" });
+    const board = screen.getByRole("button", { name: "Go to board" });
+    expect(document.activeElement).toBe(board);
+    await wait(250);
+    fireEvent.keyDown(board, { key: "Tab" });
+    const expand = screen.getByRole("button", { name: "Expand" });
+    expect(document.activeElement).toBe(expand);
+    fireEvent.click(expand);
+    fireEvent.keyDown(expand, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+
+  it("focus and Escape control the peek; expanding it reveals content until hover ends", async () => {
     render(<ReferenceText text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     const trigger = chip("ticket");
@@ -374,17 +392,17 @@ describe("keyboard", () => {
     act(() => trigger.blur());
     act(() => trigger.focus());
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    fireEvent.keyDown(trigger, { key: "p" });
-    const pinned = await screen.findByRole("dialog", { name: "T-242 preview" });
-    const pin = screen.getByRole("button", { name: "Close the pinned peek" });
-    await waitFor(() => expect(document.activeElement).toBe(pin));
-    // Pinned, it stays when the pointer and focus go elsewhere, with Open and Copy.
+    const expand = await screen.findByRole("button", { name: "Expand" });
+    const footer = expand.closest(".lens-peek-foot")!;
+    expect(footer.textContent).toBe("");
+    expect([...footer.querySelectorAll("button")].map(button => button.title)).toEqual(["Go to board", "Expand"]);
+    fireEvent.click(expand);
+    expect(expand.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("tooltip").querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("true");
     leave(trigger);
-    await wait(250);
-    expect(screen.getByRole("dialog")).toBe(pinned);
-    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
-    fireEvent.click(pin);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    hover(trigger);
+    const fresh = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(fresh.querySelector(".lens-peek-desc")?.getAttribute("data-full")).toBe("false");
   });
 });

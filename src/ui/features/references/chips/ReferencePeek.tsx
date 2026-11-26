@@ -1,14 +1,4 @@
-// The hover peek for anything that names a ticket, decision, channel,
-// agent, file or Nexus message (Earl 2026-11-25: "hover shows, click goes to
-// where the thing lives"; "hover should work for every chip too"). It rides
-// the app's one hover primitive (HoverCard: open delay, leave grace, focus
-// opens it, Escape closes it, viewport-aware placement) and adds the pin:
-// pinned, it stays while you keep working, the whole card text shows (scrolling)
-// and Open / Copy appear; Escape or the pin closes it.
-//
-// The peek's content is read only once it opens (never before the delay),
-// from the shared cache, and a read still running when it closes is
-// cancelled. Inside a peek, chips draw no peek of their own.
+// A reference preview expands in place for this hover or focus visit.
 import {
   Children,
   cloneElement,
@@ -17,7 +7,6 @@ import {
   lazy,
   Suspense,
   useContext,
-  useEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -53,18 +42,12 @@ export function useInsidePeek(): boolean {
 
 const PeekCard = lazy(() => import("./peekCards"));
 
+export type PeekActionLabel = "Open" | "Go to board" | "Open chat" | "Open channel" | "Go to conversation";
+
 export type PeekActions = {
-  /** Where a click goes, in words ("Action Board · T-242"). */
-  place: string;
-  /** Opens the thing (the chip's own click). Absent: the peek offers no Open. */
+  label?: PeekActionLabel;
   open?: () => void;
-  /** What Copy puts on the clipboard (the reference as written). */
-  copy?: string;
-  /** One more pinned action of this kind (a file's "External": its external editor). */
-  extra?: { label: string; run: () => void };
-  /** Where the thing lives (the same "Go to source" as its right-click menu). */
-  source?: () => void;
-  sourceLabel?: string;
+  conversation?: () => void;
 };
 
 /**
@@ -78,7 +61,6 @@ export function ReferencePeek({
   children,
   label,
   anchor,
-  pinnable = true,
 }: {
   target: PeekTarget;
   actions: PeekActions;
@@ -91,57 +73,51 @@ export function ReferencePeek({
    * button) or as a full-width row, so both popups place correctly.
    */
   anchor?: "inline" | "row" | "text";
-  /** False for something unavailable: its peek offers nothing, so it cannot be pinned either. */
-  pinnable?: boolean;
 }) {
   const inside = useContext(InsidePeek);
   const [open, setOpen] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const pinRef = useRef<HTMLButtonElement | null>(null);
-  const focusPin = useRef(false);
-
-  useEffect(() => {
-    if (pinned && focusPin.current) {
-      focusPin.current = false;
-      pinRef.current?.focus();
-    }
-  }, [pinned]);
-
+  const [expanded, setExpanded] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   if (inside) return children;
   const child = Children.only(children);
   if (!isValidElement(child)) return children;
 
   const close = () => {
-    setPinned(false);
+    setExpanded(false);
     setOpen(false);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const own = anchor ? undefined : (child.props as { onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void }).onKeyDown;
     own?.(event);
     if (event.defaultPrevented) return;
-    if (event.key === "Escape" && (open || pinned)) {
-      close();
-      return;
-    }
-    // P pins the peek while it shows (and moves focus into it).
-    if (pinnable && (event.key === "p" || event.key === "P") && open && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (event.key === "Escape" && open) {
       event.preventDefault();
-      focusPin.current = true;
-      setPinned(true);
+      close();
+    }
+    if (open && (event.key === "ArrowDown" || (event.key === "Tab" && !event.shiftKey))) {
+      const first = content.current?.querySelector<HTMLButtonElement>(".lens-peek-foot button");
+      if (first) {
+        event.preventDefault();
+        returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        first.focus();
+      }
     }
   };
 
   return (
     <HoverCard
-      open={open || pinned}
+      open={open}
       onOpenChange={(next) => {
-        if (!next && pinned) return;
-        setOpen(next);
+        if (next) setOpen(true);
+        else close();
       }}
       openDelay={PEEK_OPEN_DELAY_MS}
       closeDelay={PEEK_CLOSE_DELAY_MS}
     >
-      <HoverCardTrigger asChild>
+      <HoverCardTrigger asChild onBlur={(event) => {
+        if (content.current?.contains(event.relatedTarget as Node | null)) event.preventDefault();
+      }}>
         {anchor ? (
           <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
         ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}
@@ -152,23 +128,42 @@ export function ReferencePeek({
         align="start"
         sideOffset={6}
         collisionPadding={8}
-        role={pinned ? "dialog" : "tooltip"}
+        role="tooltip"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            returnFocus.current?.focus();
+            close();
+          }
+          if (event.key !== "Tab") return;
+          const buttons = [...event.currentTarget.querySelectorAll<HTMLElement>("button,a[href]")];
+          const position = buttons.indexOf(document.activeElement as HTMLElement);
+          const next = buttons[position + (event.shiftKey ? -1 : 1)];
+          if (next) { event.preventDefault(); next.focus(); }
+          else { returnFocus.current?.focus(); close(); }
+        }}
         aria-label={label}
-        data-pinned={pinned ? "true" : "false"}
+        data-expanded={expanded ? "true" : "false"}
         data-peek={target.kind === "scoped" ? target.style : target.kind}
         onEscapeKeyDown={close}
       >
-        <InsidePeek.Provider value>
-          <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
+        <div ref={content}>
+          <InsidePeek.Provider value>
+            <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
             <PeekCard
               target={target}
               actions={actions}
-              pinned={pinned}
-              pinRef={pinRef}
-              onPin={() => (pinned ? close() : setPinned(true))}
+              expanded={expanded}
+              onExpand={() => setExpanded(value => !value)}
             />
-          </Suspense>
-        </InsidePeek.Provider>
+            </Suspense>
+          </InsidePeek.Provider>
+        </div>
       </HoverCardContent>
     </HoverCard>
   );

@@ -200,7 +200,7 @@ describe("a click never opens a split", () => {
     const trigger = screen.getByRole("button", { name: "Open neon’s lane" });
     act(() => trigger.focus());
     const preview = await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    const destination = await screen.findByRole("button", { name: "neon’s lane" });
+    const destination = await screen.findByRole("button", { name: "Open chat" });
     expect(preview.contains(destination)).toBe(true);
     fireEvent.click(destination);
     expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);
@@ -273,12 +273,11 @@ describe("the right-click menu, the same for every kind", () => {
     expect(await screen.findByRole("menuitem", { name: "Go to board" })).toBeTruthy();
   });
 
-  it("the pinned peek offers the same Go to source", async () => {
+  it("the compact peek offers the same board destination", async () => {
     render(<View text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     act(() => chip("ticket").focus());
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    fireEvent.keyDown(chip("ticket"), { key: "p" });
     fireEvent.click(await screen.findByRole("button", { name: "Go to board" }));
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ params: expect.objectContaining({ tab: "action-board" }) })]);

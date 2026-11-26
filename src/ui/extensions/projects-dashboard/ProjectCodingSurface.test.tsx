@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
+import { EditorView } from "@codemirror/view";
+import { Vim, getCM } from "@replit/codemirror-vim";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -15,18 +17,14 @@ const {
   mockSurfaceUserActionError: vi.fn(),
 }));
 
-vi.mock("@/ui/design/primitives", () => ({
+vi.mock("@/ui/design/primitives", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/design/primitives")>()),
   Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
     React.createElement("button", props, children),
 }));
 
-vi.mock("@/ui/extensions/host", () => ({
-  CodeMirrorViewer: ({ value }: { value?: string }) =>
-    React.createElement("textarea", {
-      "aria-label": "Editor",
-      readOnly: true,
-      value: value ?? "",
-    }),
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  CodeMirrorViewer: (await importOriginal<typeof import("@/ui/extensions/host")>()).CodeMirrorViewer,
   createExtensionStorage: () => ({
     readText: () => "repo-1",
     writeText: vi.fn(),
@@ -65,7 +63,7 @@ vi.mock("@/ui/extensions/host", () => ({
 
 import { ProjectCodingSurface } from "./ProjectCodingSurface";
 
-function codingContract() {
+function codingContract(initialContent = "console.log('hi')") {
   return {
     identity: { surfaceId: "coding", kind: "extension" },
     params: { projectId: "p1", sessionId: "s1" },
@@ -92,7 +90,7 @@ function codingContract() {
                   files: {
                     "/repo/src/app.ts": {
                       path: "/repo/src/app.ts",
-                      content: "console.log('hi')",
+                      content: initialContent,
                       attrs: { path: "/repo/src/app.ts" },
                     },
                   },
@@ -123,6 +121,66 @@ describe("ProjectCodingSurface", () => {
         ? Promise.reject(new Error("backend close failed"))
         : Promise.resolve(null),
     );
+  });
+
+  it("keeps a Vim mark through a Coding Mode file save", async () => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    const original = "first\nsecond";
+    let contents = original;
+    let finish!: () => void;
+    const write = new Promise<void>((resolve) => { finish = resolve; });
+    mockInvokeScaffold.mockImplementation(async ({ operation, params }) => {
+      if (operation === "write") { await write; contents = params.content; }
+    });
+    const base = codingContract(original);
+    const contract = {
+      ...base,
+      capabilities: {
+        ...base.capabilities,
+        workspace: {
+          available: true,
+          readFile: async (path: string) => ({ path, contents, binary: false, truncated: false, lines: 2, size_bytes: contents.length, tokens: 2 }),
+        },
+      },
+    };
+    try {
+      const { container } = render(<ProjectCodingSurface chat={null} contract={contract as any}
+        extension={{ id: "lens.projects" } as any} pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+        surface={{ id: "project-coding" } as any} updateParams={vi.fn()} />);
+      fireEvent.click(await screen.findByText("app.ts"));
+      const view = await waitFor(() => {
+        const el = container.querySelector<HTMLElement>(".cm-editor");
+        const view = el && EditorView.findFromDOM(el);
+        expect(view && getCM(view)).toBeTruthy();
+        return view!;
+      });
+      act(() => {
+        view.dispatch({ changes: { from: view.state.doc.length, insert: "!" }, userEvent: "input.type" });
+        const cm = getCM(view)!;
+        cm.setCursor(0, 0);
+        Vim.handleKey(cm as never, "m", "user");
+        Vim.handleKey(cm as never, "a", "user");
+        cm.setCursor(1, 0);
+        Vim.handleEx(cm as never, "w");
+      });
+      await screen.findByText("Saving through file_manager...");
+      const pendingText = view.state.doc.toString();
+      act(() => view.dispatch({ changes: { from: 0, insert: "late" }, userEvent: "input.paste" }));
+      expect(view.state.doc.toString()).toBe(pendingText);
+      await act(async () => { finish(); });
+      await screen.findByText("Saved.");
+      act(() => {
+        getCM(view)!.setCursor(1, 0);
+        Vim.handleKey(getCM(view)! as never, "'", "user");
+        Vim.handleKey(getCM(view)! as never, "a", "user");
+      });
+      expect(getCM(view)!.getCursor().line).toBe(0);
+    } finally {
+      finish();
+      window.localStorage.removeItem("lens.experimental.v1");
+      Vim.resetVimGlobalState_();
+    }
   });
 
   it("surfaces file_manager close failures instead of swallowing them", async () => {

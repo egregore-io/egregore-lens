@@ -85,7 +85,7 @@ export type ScopedReferenceEntry = Readonly<{ id: string; label: string }>;
 export type ScopedReferenceProvider = {
   /** Token (without its sigil or prefix) -> entry, for this scope; null: nothing resolves here. */
   index(scope: ReferenceScope): ReadonlyMap<string, ScopedReferenceEntry> | null;
-  /** On click: the same identity, still valid in this scope -> the typed params to open; null refuses. */
+  /** Reconfirm the identity for this scope. Return flat params, a C35 `{ sideChat: target }`, or null to refuse. */
   confirm(token: string, entry: ScopedReferenceEntry, scope: ReferenceScope): Readonly<Record<string, unknown>> | null;
   /** Called when what `index` answers may have changed (members loaded, a message arrived). */
   subscribe?(listener: () => void): () => void;
@@ -474,10 +474,12 @@ export function resolveScopedName(
   style: "agent" | "channel",
   name: string,
   scope: ReferenceScope | null,
+  provider?: string,
 ): { reference: Reference; entry: ScopedReferenceEntry } | null {
   const token = name.trim();
   if (!token || !scope) return null;
   for (const [kind, behaviour] of scoped) {
+    if (provider && !kind.startsWith(`${provider}/`)) continue;
     if (behaviour.grammar.type !== "sigil-name") continue;
     if ((behaviour.grammar.sigil === "@") !== (style === "agent")) continue;
     const reference: Reference = { kind, text: `${style === "agent" ? "@" : "&"}${token}`, value: token };
@@ -657,6 +659,13 @@ export function hrefForReference(ref: Reference): string {
   const kind = kinds.get(ref.kind);
   if (kind?.href) return kind.href(ref);
   return `${REFERENCE_SCHEME}${ref.kind}:${encodeURIComponent(ref.text)}`;
+}
+
+/** The agent grammar a WHOLE unsigilled code span could name. Its owner's
+ * scoped roster still decides whether the renderer makes a chip. */
+export function bareCodeAgent(value: string): Reference | null {
+  const ref = referenceFor(`@${value.trim()}`);
+  return ref && scopedReferenceStyle(ref.kind) === "agent" ? ref : null;
 }
 
 /** Open a reference through its kind. False when its kind cannot open it here. */
@@ -937,7 +946,10 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       // inside the code. A span still being streamed links nothing yet.
       const value = child.value ?? "";
       const links = child === budget.open ? [] : codeSpanReferences(value, budget.left, options.pathsInCode !== false);
-      if (!links.length) next.push(child);
+      if (!links.length) {
+        const agent = child !== budget.open && bareCodeAgent(value);
+        next.push(agent ? markedLink(hrefForReference(agent), "bare-agent", [child]) : child);
+      }
       else if (links.length === 1 && value.slice(links[0].start, links[0].end) === value.trim()) {
         next.push(markedLink(links[0].url, links[0].kind, [child]));
       } else next.push(codeWithLinks(value, links));

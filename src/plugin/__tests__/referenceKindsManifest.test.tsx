@@ -19,6 +19,7 @@ import {
 } from "@/ui/features/references/references";
 import { loadManifests } from "../loadManifests";
 import { __resetPluginActivations, registerManifestPlugins } from "../registerManifestPlugins";
+import { bindProjectIntegrationSideOpener } from "../projectIntegrationSideOpen";
 import type { LensPlugin } from "../plugin";
 import type { PluginContext } from "../context";
 
@@ -115,6 +116,46 @@ describe("declared reference kinds", () => {
     const scope = { gateway: "http://g" };
     expect(openScopedReference(ref, resolveScopedReference(ref, scope)!, scope)).toBe(false);
     expect(opens).toEqual([]);
+  });
+
+  it("rejects a side chat outside the reference's declared surface or resolver ownership", async () => {
+    const side = { id: "chat", label: "Chat", slot: "right", chrome: "inspector", restorableParams: ["mode"] };
+    const raw = manifest([{ ...AGENT, surface: side.id }]);
+    (raw.contributes as { surfaces: unknown[] }).surfaces.push(side);
+    raw.capabilities = ["kernel:chat-plane"];
+    const target = {
+      extensionId: PLUGIN_ID, surfaceId: side.id, params: { mode: "session" },
+      chatBinding: { resolverId: `${PLUGIN_ID}.chat`, target: { id: "trisha" } },
+    };
+    let sideChat: unknown = target;
+    await activate(raw, plugin(ctx => {
+      ctx.surfaces.bind(side.id, () => null);
+      ctx.chatPlane!.registerResolver({ id: target.chatBinding.resolverId, resolve: () => null });
+      refs(ctx).bind("agent", owner(() => ({ sideChat })));
+    }));
+    const ref = referenceFor("@trisha")!;
+    const scope = { gateway: "http://g" };
+    const entry = resolveScopedReference(ref, scope)!;
+    const open = vi.fn(() => ({ status: "opened" as const, surfaceId: "tab" }));
+    const unbind = bindProjectIntegrationSideOpener(open);
+    try {
+      for (const invalid of [
+        { ...target, chatBinding: { ...target.chatBinding, resolverId: "lens.other.chat" } },
+        { ...target, extensionId: "lens.other" },
+        { ...target, surfaceId: "conversation" },
+        { ...target, params: { undeclared: "no" } },
+      ]) {
+        sideChat = invalid;
+        expect(openScopedReference(ref, entry, scope)).toBe(false);
+      }
+      expect(open).not.toHaveBeenCalled();
+      expect(opens).toEqual([]);
+      sideChat = target;
+      expect(openScopedReference(ref, entry, scope)).toBe(true);
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      unbind();
+    }
   });
 
   // Reviewer hold R1: one owner whose cleanup throws must not keep any kind bound.

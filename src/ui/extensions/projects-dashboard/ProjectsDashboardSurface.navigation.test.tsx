@@ -14,6 +14,7 @@ const {
   mockListProjects,
   mockOpenSurface,
   mockTo,
+  mockOpenExtensionSurface,
   mockUpdateParams,
   storageState,
   projectIntegrations,
@@ -32,6 +33,7 @@ const {
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
+  mockOpenExtensionSurface: vi.fn(),
   mockUpdateParams: vi.fn(),
   storageState: new Map<string, unknown>(),
   projectIntegrations: [] as Array<Record<string, unknown>>,
@@ -162,6 +164,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     TaskDiscussionMark,
     TaskDiscussionSummaries,
     PeekFor,
+    ProjectReferenceScope: original.ProjectReferenceScope,
+    AgentLaneOpened: original.AgentLaneOpened,
     useDecisionNoteSender,
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({
@@ -226,7 +230,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
       canGoForward: false,
       marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
     }),
-    useOpenExtensionSurface: () => vi.fn(),
+    useOpenExtensionSurface: () => mockOpenExtensionSurface,
     useOpenDecisionsReader: () => decisionsReader.current,
     useDecisionWriter: () => null,
     useProjectCommentDelivery: () => null,
@@ -813,7 +817,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       },
     });
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
-    render(
+    const projectView = (params: Record<string, unknown>) => (
       <Surface
         contract={{
           actions: { updateParams: mockUpdateParams },
@@ -823,13 +827,14 @@ describe("ProjectsDashboardSurface navigation", () => {
             project: { available: true, projectId: "project-1" },
             session: { available: false },
           },
-          params: { projectId: "project-1" },
+          params,
         } as any}
         extension={{ id: "lens.projects" } as any}
         pane={{ params: { projectId: "project-1" } } as any}
         updateParams={mockUpdateParams}
-      />,
+      />
     );
+    const { rerender, unmount } = render(projectView({ projectId: "project-1" }));
     const boardTab = await screen.findByRole("tab", { name: "Action Board" });
     expect(screen.queryByTestId("board-view")).toBeNull();
     await screen.findByRole("heading", { level: 1, name: "Egregore" });
@@ -844,6 +849,16 @@ describe("ProjectsDashboardSurface navigation", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
     fireEvent.click(boardTab);
     expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:");
+
+    rerender(projectView({ projectId: "project-1", tab: "action-board", taskId: "a2", landing: 1 }));
+    await waitFor(() => expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a2"));
+    rerender(projectView({ projectId: "project-1", tab: "action-board", decisionRef: "D-8", landing: 2 }));
+    await waitFor(() => expect(mockOpenExtensionSurface).toHaveBeenCalledWith("lens.action-board", "action-board-decision", { decisionRef: "D-8" }));
+    expect(boardTab.getAttribute("aria-selected")).toBe("true");
+
+    unmount();
+    render(<React.StrictMode>{projectView({ projectId: "project-1", tab: "action-board", taskId: "a3", landing: 3 })}</React.StrictMode>);
+    await waitFor(() => expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a3"));
   });
 
   it("shows a tab after Threads for an integration declaring projectTab and mounts Render in expanded mode", async () => {

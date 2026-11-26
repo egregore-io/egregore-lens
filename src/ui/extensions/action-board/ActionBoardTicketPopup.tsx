@@ -5,6 +5,7 @@
 // ticket's alias, which opens it wherever Lens shows text) and Close. Below
 // 760 px it is a sheet from the top edge down. One pop-up at a time, drawn
 // by the latest mounted host (a board instance, the Overview widget).
+import { AgentLaneOpened } from "@/ui/extensions/host";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link2, PanelRight, X } from "lucide-react";
@@ -74,7 +75,9 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
     <div className="lens-ticket-popup-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) closeTicketPopup(); }}>
       <div ref={dialog} className="lens-ticket-popup" role="dialog" aria-modal="true" aria-label={popup.taskRef ?? "Ticket"} tabIndex={-1}
         data-ticket-popup={popup.taskId}>
-        <ActionBoardTicketDetail taskId={popup.taskId} headerActions={actions} showBack={false} onClose={closeTicketPopup} />
+        <AgentLaneOpened.Provider value={closeTicketPopup}>
+          <ActionBoardTicketDetail taskId={popup.taskId} headerActions={actions} showBack={false} onClose={closeTicketPopup} />
+        </AgentLaneOpened.Provider>
       </div>
     </div>
   );

@@ -49,6 +49,30 @@ async function confirm(result: { current: { confirmSave: () => Promise<void> } }
 }
 
 describe("useFileEditing", () => {
+  it("continues with the same native writer and uses the written text for the next exact edit", async () => {
+    const openEdit = openAsSession();
+    const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({ ...file, contents }));
+    const { result } = renderHook(() => useFileEditing({ canEdit: true, file, openEdit, saveFile }));
+    await begin(result);
+    await act(async () => { await result.current.saveAndConfirm("first", true); });
+    expect(result.current.dirty).toBe(false);
+    expect(result.current.editing).toBe(true);
+    await act(async () => { await result.current.saveAndConfirm("second"); });
+    expect(saveFile).toHaveBeenNthCalledWith(2, { ...sessionBinding(file), baseContents: "first" }, "second", expect.any(String));
+    expect(openEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires the published edit when the renewed grant has different bytes", async () => {
+    const saveFile = vi.fn(async (_binding: FileEditBinding, contents: string) => ({ ...file, contents }));
+    const openWorkspaceEdit = vi.fn(async () => workspaceBinding(file, "external text"));
+    const { result } = renderHook(() => useFileEditing({ canEdit: true, file, openEdit: openAsWorkspace(), openWorkspaceEdit, saveFile }));
+    await begin(result);
+    await act(async () => { await result.current.saveAndConfirm("saved", true); });
+    expect(result.current.openError).toContain("Saved.");
+    expect(result.current.editing).toBe(false);
+    expect(saveFile).toHaveBeenCalledTimes(1);
+  });
+
   it("r7 control: a pending save that fails after the owner changed keeps the text, and only then may it be discarded", async () => {
     const facts: UserActionFact[] = [];
     const off = subscribeUserActions((f) => facts.push(f));

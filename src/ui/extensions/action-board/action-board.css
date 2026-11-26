@@ -3504,6 +3504,12 @@
     min-width: 0;
   }
 
+  .lens-task-subtask:not([data-open="true"]) {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
   .lens-task-subtask-row {
     display: flex;
     width: 100%;

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "./store";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
+import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
 import type {
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
@@ -83,6 +84,25 @@ describe("Nexus project integration: threads", () => {
     expect(document.body.textContent).toContain("No channels linked");
     expect(document.body.textContent).not.toMatch(/thread/i);
     expect(screen.queryByLabelText(/thread/i)).toBeNull();
+  });
+
+  it("puts the designated PM first in the rail and keeps the other agents in stored order", () => {
+    const names = ["neon", "ada", "trisha", "quill"];
+    const ui = fakeUi({ members: names.map(name => member({ name, sessionId: name, agentId: name })) });
+    const runtimeLinks = names.map(name => agentLink(name));
+    const summary = (linkId: string | null) => (
+      <ProjectWidgetManagerContext.Provider value={{ linkId, menuItems: new Map(), status: null }}>
+        {view({ ui, runtimeLinks })}
+      </ProjectWidgetManagerContext.Provider>
+    );
+    const { rerender } = render(summary("link-trisha"));
+    const rows = within(screen.getByRole("region", { name: "Linked agents" }));
+    const order = () => rows.getAllByRole("button").map(row => row.getAttribute("aria-label")?.split(",")[0]);
+    expect(order()).toEqual(["trisha", "neon", "ada", "quill"]);
+    rerender(summary("link-quill"));
+    expect(order()).toEqual(["quill", "neon", "ada", "trisha"]);
+    rerender(summary(null));
+    expect(order()).toEqual(names);
   });
 
   it("omits real threads without an authoritative nexus-thread runtime link", () => {

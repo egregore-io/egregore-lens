@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
-// Hand check 2026-11-25: the peek of an UNAVAILABLE file (missing, or
-// outside the project folders) still said "click to open". It must say the
-// file is unavailable and offer nothing: no "click to open", no pin, no
-// Open or Copy, and clicking the chip opens nothing.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+// T-312: only a missing file is unavailable. Existing files open and preview across projects.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { resetProjectFileRootsForTests } from "./localFileGuard";
 import { resetReferenceDataForTests } from "./referenceData";
 
 const opened = vi.hoisted(() => ({ files: [] as string[] }));
@@ -18,10 +14,13 @@ vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => 
 }));
 
 const ROOT = "/home/u/proj";
+const outside = [
+  "/home/u/Projects/egregore-nexus/.git/internal-docs/specs/2026-11-25-hooks-producer-consumer-design.md",
+  "/home/u/.local/share/nexus/core-runtime/20261125-t242-t142-t241-f3-r6b/install.sh",
+];
 
 beforeEach(() => {
   resetReferenceDataForTests();
-  resetProjectFileRootsForTests();
   opened.files.length = 0;
   installLensRuntime(createTestRuntime({
     projects: {
@@ -32,6 +31,8 @@ beforeEach(() => {
     workspace: {
       getUserHomePath: async () => "/home/u",
       readFile: async (path: string) => {
+        if (path.endsWith("restricted.ts")) throw new Error("workspace.read_workspace_file: Permission denied");
+        if (outside.includes(path)) return { path, contents: "preview text", size_bytes: 12 };
         if (path.endsWith("here.ts")) return { path, contents: "x", lines: 1, tokens: 0, size_bytes: 1, binary: false };
         throw new Error(`No file at ${path}`);
       },
@@ -54,10 +55,30 @@ async function peekOf(element: HTMLElement) {
   return peek;
 }
 
+it("a read error keeps the file openable", async () => {
+  const path = "/home/u/Downloads/restricted.ts";
+  render(<StreamdownMarkdown content={path} />);
+  const peek = await peekOf(chip(path));
+  expect(peek.textContent).toContain("Preview unavailable.");
+  expect(peek.textContent).not.toContain("Not found");
+  fireEvent.click(chip(path));
+  expect(opened.files).toEqual([path]);
+});
+
+it.each(outside)("previews %s and opens it in Files", async (path) => {
+  render(<StreamdownMarkdown content={path} />);
+  const peek = await peekOf(chip(path));
+  expect(peek.textContent).not.toContain("preview text");
+  fireEvent.click(within(peek).getByRole("button", { name: "Expand" }));
+  await waitFor(() => expect(peek.textContent).toContain("preview text"));
+  fireEvent.click(chip(path));
+  expect(opened.files).toEqual([path]);
+});
+
 describe("an unavailable file offers nothing", () => {
   for (const [label, path, state] of [
     ["missing", `${ROOT}/gone.rs`, "missing"],
-    ["outside the project folders", "/home/u/Downloads/temp/notes.md", "blocked"],
+    ["missing outside the project folders", "/home/u/Downloads/temp/notes.md", "missing"],
   ] as const) {
     it(`${label}: the peek says it is unavailable, with no open, pin, Open or Copy; a click opens nothing`, async () => {
       render(<StreamdownMarkdown content={`see ${path} and ${ROOT}/here.ts`} />);

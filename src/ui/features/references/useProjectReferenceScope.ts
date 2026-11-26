@@ -3,12 +3,14 @@
 // each link, what it names, on which source). A plugin's reference kind reads
 // only the links its own plugin stamped (the host filters them); nothing here
 // is resolved, so an unconnected Gateway or a missing link stays plain text.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
-import type { ReferenceScope, ReferenceScopeLink } from "./references";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import type { ReferenceScope } from "./references";
 
-const NO_LINKS: readonly ReferenceScopeLink[] = [];
+const NO_LINKS: readonly ProjectRuntimeLink[] = [];
 
 function concerns(event: Event, projectId: string): boolean {
   const detail = (event as CustomEvent<unknown>).detail;
@@ -16,53 +18,68 @@ function concerns(event: Event, projectId: string): boolean {
   return typeof id !== "string" || id === projectId;
 }
 
-/** The scope of a project's documents; null without a project. */
-export function useProjectReferenceScope(projectId: string | null): ReferenceScope | null {
-  const runtime = useLensRuntimeOptional();
-  const [read, setRead] = useState<{ projectId: string; links: readonly ReferenceScopeLink[] } | null>(null);
+type ProjectRead = { links: readonly ProjectRuntimeLink[]; listeners: Set<() => void>; stop: () => void };
+const reads = new WeakMap<LensRuntimeContract, Map<string, ProjectRead>>();
 
-  useEffect(() => {
-    if (!runtime || !projectId) return;
+function subscribe(runtime: LensRuntimeContract, projectId: string, listener: () => void) {
+  let projects = reads.get(runtime);
+  if (!projects) reads.set(runtime, projects = new Map());
+  let entry = projects.get(projectId);
+  if (!entry) {
+    const current: ProjectRead = { links: NO_LINKS, listeners: new Set(), stop: () => undefined };
+    projects.set(projectId, current);
     let sequence = 0;
-    let live = true;
-    const load = () => {
+    const load = async () => {
       const mine = ++sequence;
-      let pending: Promise<unknown>;
+      let links = NO_LINKS;
       try {
-        pending = runtime.projects.get(projectId);
-      } catch {
-        return;
-      }
-      void pending.then(
-        (detail) => {
-          const value = detail as { project?: { id?: string }; runtime_links?: readonly Record<string, unknown>[] } | null;
-          if (!live || mine !== sequence || value?.project?.id !== projectId) return;
-          const links = (value.runtime_links ?? []).flatMap((link): ReferenceScopeLink[] =>
-            link.project_id === projectId && typeof link.kind === "string" && typeof link.target_id === "string"
-              ? [{
-                  kind: link.kind,
-                  source: typeof link.source === "string" ? link.source : null,
-                  targetId: link.target_id,
-                  provider: typeof link.provider_id === "string" ? link.provider_id : null,
-                }]
-              : [],
+        const detail = await runtime.projects.get(projectId);
+        if (detail?.project?.id === projectId) {
+          links = (detail.runtime_links ?? []).filter((link) =>
+            link.project_id === projectId && typeof link.kind === "string" && typeof link.target_id === "string",
           );
-          setRead({ projectId, links });
-        },
-        () => undefined,
-      );
+        }
+      } catch {
+        // A failed refresh cannot confirm the previous links.
+      }
+      if (mine !== sequence) return;
+      current.links = links;
+      current.listeners.forEach((notify) => notify());
     };
-    load();
-    const onChanged = (event: Event) => {
-      if (concerns(event, projectId)) load();
-    };
+    const onChanged = (event: Event) => { if (concerns(event, projectId)) void load(); };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
-    return () => {
-      live = false;
+    current.stop = () => {
+      ++sequence;
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     };
-  }, [projectId, runtime]);
+    void load();
+    entry = current;
+  }
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    if (!entry.listeners.size) {
+      entry.stop();
+      projects.delete(projectId);
+    }
+  };
+}
 
-  const links = read && read.projectId === projectId ? read.links : NO_LINKS;
-  return useMemo(() => (projectId ? { projectId, links } : null), [links, projectId]);
+/** One live project read across all of its visible references, released with the last chip. */
+export function useReferenceProjectLinks(projectId: string | null): readonly ProjectRuntimeLink[] {
+  const runtime = useLensRuntimeOptional();
+  const listen = useCallback((notify: () => void) =>
+    runtime && projectId ? subscribe(runtime, projectId, notify) : () => undefined, [runtime, projectId]);
+  const snapshot = useCallback(() => runtime && projectId ? reads.get(runtime)?.get(projectId)?.links ?? NO_LINKS : NO_LINKS, [runtime, projectId]);
+  return useSyncExternalStore(listen, snapshot, snapshot);
+}
+
+export function useProjectReferenceScope(projectId: string | null): ReferenceScope | null {
+  const links = useReferenceProjectLinks(projectId);
+  return useMemo(() => projectId ? {
+    projectId,
+    links: links.map((link) => ({
+      kind: link.kind, source: link.source ?? null, targetId: link.target_id, provider: link.provider_id ?? null,
+    })),
+  } : null, [projectId, links]);
 }

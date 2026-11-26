@@ -44,6 +44,7 @@ import {
   CommentTargetChecklist,
   CommentTargetPicker,
   CommentThreadCard,
+  CommentThreadScope,
   CommentUnavailableLine,
   commentCountLabel,
   focusWithRing,
@@ -1007,15 +1008,17 @@ function CommentThreadsPanel({
               </button>
             ) : null}
             {latest.length ? (
-              <ol className="lens-comments-card-entries">
-                {latest.map((comment) => (
-                  <CommentCardEntry
-                    key={comment.id}
-                    entry={comment}
-                    delivery={entryDelivery && comment.provenance === "local" ? entryDelivery(comment) : undefined}
-                  />
-                ))}
-              </ol>
+              <CommentThreadScope thread={thread}>
+                <ol className="lens-comments-card-entries">
+                  {latest.map((comment) => (
+                    <CommentCardEntry
+                      key={comment.id}
+                      entry={comment}
+                      delivery={entryDelivery && comment.provenance === "local" ? entryDelivery(comment) : undefined}
+                    />
+                  ))}
+                </ol>
+              </CommentThreadScope>
             ) : null}
             {entry.error ? <CommentNoticeLine notice={entry.error} /> : null}
           {replying ? (

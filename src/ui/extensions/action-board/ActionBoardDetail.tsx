@@ -303,7 +303,7 @@ export function ActionDetail({
     }
   };
 
-  return (
+  const detail = (
     <aside
       ref={detailRef}
       className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
@@ -779,10 +779,7 @@ export function ActionDetail({
                       onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
                   ) : stored.description.trim() ? (
                     <TaskCut cut={placement === "card" || placement === "nested"}>
-                      {/* Its @agents and &channels resolve against the task's project (chips with peeks). */}
-                      <ProjectReferenceScope projectId={stored.egregoreProjectId || null}>
-                        <TaskDescription text={stored.description} />
-                      </ProjectReferenceScope>
+                      <TaskDescription text={stored.description} />
                     </TaskCut>
                   ) : null}
                   {inPlace && stored.acceptance_criteria.trim() ? (
@@ -873,4 +870,5 @@ export function ActionDetail({
       </div>
     </aside>
   );
+  return <ProjectReferenceScope projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
 }

@@ -142,7 +142,7 @@ export function TaskMetaLine({
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
-        <PeekFor {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
+        <PeekFor openOnClick {...(ownerId ? { person: { name: ownerId, role: "Owner of this task", projectId: item.egregoreProjectId || null } } : {})}>
           <span className="lens-task-chip" title={ownerTitle}>{ownerFace}</span>
         </PeekFor>
       )}
@@ -363,14 +363,15 @@ export function TaskSubtasks({
                 {open ? null : (
                   <>
                     <TaskTypeGlyph item={item} />
-                    {item.assignee.id ? (
-                      <PeekFor person={{ name: item.assignee.id, role: "Owner of this subtask", projectId: item.egregoreProjectId || null }}>
-                        <span className="lens-task-owner-peek"><TaskOwnerMark id={item.assignee.id} /></span>
-                      </PeekFor>
-                    ) : <TaskOwnerMark id={item.assignee.id} />}
+                    {!item.assignee.id && <TaskOwnerMark id="" />}
                   </>
                 )}
               </button>
+              {!open && item.assignee.id ? (
+                <PeekFor openOnClick person={{ name: item.assignee.id, role: "Owner of this subtask", projectId: item.egregoreProjectId || null }}>
+                  <span className="lens-task-owner-peek" title={item.assignee.id}><TaskOwnerMark id={item.assignee.id} /></span>
+                </PeekFor>
+              ) : null}
               {open ? renderOpen(item) : null}
             </li>
           );

@@ -15,7 +15,7 @@ import {
 import { Identicon } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import type { ActionTrack } from "@/runtime/types/projects";
-import { ReferenceText, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
+import { PeekFor, ProjectReferenceScope, ReferenceText, useTaskDiscussionSummaryMap, useTaskDiscussionUnread } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL,
   actionDisplayTitle,
@@ -254,7 +254,7 @@ export function ActionBoardList({
     );
   };
 
-  return (
+  const list = (
     <div className="lens-abl" data-variant={variant} data-grouping={grouping}>
       <SummaryAndFilters counts={counts} filter={filter} setFilter={setFilter} items={whole} variant={variant} />
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
@@ -283,6 +283,7 @@ export function ActionBoardList({
       })}
     </div>
   );
+  return <ProjectReferenceScope projectId={scope}>{list}</ProjectReferenceScope>;
 }
 
 function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
@@ -302,6 +303,7 @@ function GroupHeader({ group, folded, scope, onToggle }: { group: ListGroup; fol
       : group.kind === "assignee"
         ? (group.assignee ? <Identicon seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" /> : <span className="lens-abl-av lens-abl-av-none" aria-hidden="true" />)
         : <Layers aria-hidden="true" className="lens-abl-i" />;
+  const label = <span className="lens-abl-gn" title={group.label}>{group.label}</span>;
   const { marks } = group;
   return (
     <header className="lens-abl-gh" onClick={onToggle}>
@@ -310,9 +312,11 @@ function GroupHeader({ group, folded, scope, onToggle }: { group: ListGroup; fol
         onClick={(event) => { event.stopPropagation(); onToggle(); }}>
         <ChevronRight aria-hidden="true" />
       </button>
-      {lead}
-      {group.trackRef ? <span className="lens-abl-trk">{group.trackRef}</span> : null}
-      <span className="lens-abl-gn" title={group.label}>{group.label}</span>
+      {scope && group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee) ? (
+        <PeekFor openOnClick person={{ name: group.assignee, role: "Task owner", projectId: scope }}>
+          <span className="lens-abl-own">{lead}{label}</span>
+        </PeekFor>
+      ) : <>{lead}{group.trackRef ? <span className="lens-abl-trk">{group.trackRef}</span> : null}{label}</>}
       <span className="lens-abl-gc">{group.count}</span>
       <span className="lens-abl-gm">
         {marks.progress ? (
@@ -616,7 +620,7 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
   const name = you ? "you" : id;
   // In review: the owner is the reviewer (the eye), unless it is the person.
   const eye = reviewing && !you;
-  return (
+  const face = (
     <span className="lens-abl-own" title={eye ? `In review with ${name}` : `Owner: ${name}`}>
       <span className="lens-abl-oav">
         <Identicon seed={you ? "You" : id} className="lens-abl-av" />
@@ -624,5 +628,10 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
       </span>
       <span className="lens-abl-nm">{name}</span>
     </span>
+  );
+  return you ? face : (
+    <PeekFor openOnClick person={{ name: id, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
+      {face}
+    </PeekFor>
   );
 }

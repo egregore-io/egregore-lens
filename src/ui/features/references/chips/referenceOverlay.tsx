@@ -10,6 +10,7 @@
 //   conversation".
 // Decisions and messages share one shell (the pop-up's shape). One overlay
 // at a time; Esc or a click outside closes it.
+import { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Copy, X } from "lucide-react";
@@ -30,7 +31,7 @@ import {
 import { DecisionMark, MessageMark } from "./ReferenceChip";
 import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
 import { useReferenceData } from "./referenceData";
-import { goToSource, type SourceTarget } from "./referenceSource";
+import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
   | { kind: "ticket"; alias: string }
@@ -162,7 +163,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
           <span className="lens-refoverlay-mark" aria-hidden="true">{mark}</span>
           <span className="lens-refoverlay-title">{title}</span>
           {source ? (
-            <IconButton type="button" variant="ghost" size="icon" aria-label="Go to source" title="Go to source"
+            <IconButton type="button" variant="ghost" size="icon" aria-label={sourceLabel(source)} title={sourceLabel(source)}
               onClick={() => { closeReferenceOverlay(); void goToSource(source, context); }}>
               <ArrowUpRight className="lens-refoverlay-glyph" />
             </IconButton>
@@ -175,7 +176,7 @@ export function ReferenceOverlayShell({ label, mark, title, source, copy, childr
             <X className="lens-refoverlay-glyph" />
           </IconButton>
         </header>
-        <div className="lens-refoverlay-body">{children}</div>
+        <div className="lens-refoverlay-body"><AgentLaneOpened.Provider value={closeReferenceOverlay}>{children}</AgentLaneOpened.Provider></div>
       </div>
     </div>
   );
@@ -239,7 +240,7 @@ function MessageOverlay({ reference, entry, scope }: { reference: Reference; ent
       label={`Message ${reference.text}`}
       mark={<MessageMark />}
       title={context?.where ?? entry.label}
-      source={source}
+      source={null}
       copy={reference.text}
     >
       {context === undefined ? <div className="lens-peek-loading" aria-hidden="true" /> : null}

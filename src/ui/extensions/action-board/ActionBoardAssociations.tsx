@@ -26,6 +26,7 @@ import {
 import { IconButton } from "@/ui/design/primitives";
 import {
   MarkdownPathLink,
+  PeekFor,
   openFileInApp,
   parseLocalFileLink,
   useOpenTaskTabOptional,
@@ -993,8 +994,12 @@ export function ActionBoardAssociations({
                       <span className="lens-assoc-ticket-title" data-struck={done ? "true" : undefined}>
                         {link.target_title}
                       </span>
-                      <TaskOwnerMark id={link.target_assignee?.id ?? ""} />
                     </button>
+                    {link.target_assignee?.id ? (
+                      <PeekFor openOnClick person={{ name: link.target_assignee.id, role: "Owner of this task", projectId: link.target_project_id }}>
+                        <span className="lens-task-owner-peek" title={link.target_assignee.id}><TaskOwnerMark id={link.target_assignee.id} /></span>
+                      </PeekFor>
+                    ) : <TaskOwnerMark id="" />}
 
                     <button
                       type="button"

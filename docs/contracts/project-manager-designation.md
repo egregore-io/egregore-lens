@@ -288,9 +288,11 @@ existing owner and not-found rules and before it is deleted,
 
 ## Project page and comment defaults
 
-The Overview marks the designated agent’s row with a PM badge. The row
-menu offers “Make PM” for eligible linked agents and “Remove as PM” for
-the current designation, using the runtime-link row id. The source
+The Overview marks the designated agent’s row with a PM badge. The Fleet
+Agents list in the Projects rail puts that row first and preserves the stored
+order of the other agents. The row menu offers “Make PM” for eligible linked
+agents and “Remove as PM” for the current designation, using the runtime-link
+row id. The source
 and target id are captured from that row, including for an offline agent.
 Setting or clearing uses the current revision and full link set. An unlink
 that vacated the designation, or a dangling stored reference, shows a stale

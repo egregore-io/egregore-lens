@@ -73,6 +73,23 @@ function isNativeAuthorityUnknown(error: unknown): error is Error {
   );
 }
 
+/** Bind the next edit to the bytes just written through this same door. */
+async function renewFileEdit(
+  binding: FileEditBinding,
+  contents: string,
+  saved: SavedFileEdit,
+  openWorkspace: OpenFileEdit | undefined,
+): Promise<FileEditBinding> {
+  if (binding.writer === "session") return { ...binding, baseContents: contents };
+  // Workspace grants cover the pre-write bytes, so the next save needs a
+  // fresh, visit-tagged grant for the same file and text.
+  const next = await openWorkspace?.(saved);
+  if (next?.writer !== "workspace" || next.path !== binding.path || next.baseContents !== contents) {
+    throw new Error("Press Edit to review the current file.");
+  }
+  return next;
+}
+
 /** Unsaved text of an edit whose pane visit ended: kept for Copy or Discard only. */
 export type RetiredDraft = {
   id: string;
@@ -103,7 +120,7 @@ export function useFileEditing({
   canEdit: boolean;
   file: WorkspaceFileReadResult | null;
   openEdit?: OpenFileEdit;
-  /** Opens the workspace route only: used solely by an explicit user choice. */
+  /** Opens the workspace route only: used by an explicit choice or to renew an existing disk edit. */
   openWorkspaceEdit?: OpenFileEdit;
   saveFile?: SaveFileEdit;
   /** Changes on every new visit of a file, even of the same path. */
@@ -199,6 +216,21 @@ export function useFileEditing({
     [binding, editingPath],
   );
 
+  const beginAttempt = useCallback((path: string, edit: FileEditBinding, trigger?: "writer-choice" | "retry") => {
+    const actionId = createUserActionId();
+    actionIdRef.current = actionId;
+    emitUserAction({
+      actionId,
+      action: "file.edit",
+      area: "files",
+      phase: "intent",
+      sessionId: factSessionId(edit),
+      target: { kind: "file", id: path },
+      details: { source: "file-viewer", mode: edit.writer, ...(trigger ? { trigger } : {}) },
+    });
+    return actionId;
+  }, []);
+
   const startEdit = useCallback(
     async (opener: OpenFileEdit | undefined, origin: "edit" | "disk-choice") => {
       if (
@@ -275,8 +307,6 @@ export function useFileEditing({
       ) {
         return;
       }
-      const actionId = createUserActionId();
-      actionIdRef.current = actionId;
       setAttemptId(gen);
       setBinding(opened);
       setEditingPath(target.path);
@@ -284,21 +314,9 @@ export function useFileEditing({
       setConfirmingSave(false);
       setSavePending(false);
       setError(null);
-      emitUserAction({
-        actionId,
-        action: "file.edit",
-        area: "files",
-        phase: "intent",
-        sessionId: factSessionId(opened),
-        target: { kind: "file", id: target.path },
-        details: {
-          source: "file-viewer",
-          mode: opened.writer,
-          ...(origin === "disk-choice" ? { trigger: "writer-choice" } : {}),
-        },
-      });
+      beginAttempt(target.path, opened, origin === "disk-choice" ? "writer-choice" : undefined);
     },
-    [baseContents, canEdit, draft, editingPath, emit, file, openWorkspaceEdit, reset, saveFile],
+    [baseContents, beginAttempt, canEdit, draft, editingPath, emit, file, openWorkspaceEdit, reset, saveFile],
   );
 
   const begin = useCallback(() => startEdit(openEdit, "edit"), [openEdit, startEdit]);
@@ -329,26 +347,16 @@ export function useFileEditing({
         return;
       }
       if (!actionIdRef.current) {
-        const actionId = createUserActionId();
-        actionIdRef.current = actionId;
-        emitUserAction({
-          actionId,
-          action: "file.edit",
-          area: "files",
-          phase: "intent",
-          sessionId: factSessionId(binding),
-          target: { kind: "file", id: editingPath ?? "" },
-          details: { source: "file-viewer", trigger: "retry", mode: binding.writer },
-        });
+        beginAttempt(editingPath ?? "", binding, "retry");
       }
       setError(null);
       setConfirmingSave(true);
     },
-    [baseContents, binding, draft, editing, editingPath],
+    [baseContents, beginAttempt, binding, draft, editing, editingPath],
   );
 
   const runSave = useCallback(
-    async (ensureIntent: boolean): Promise<FileSaveOutcome> => {
+    async (ensureIntent: boolean, contents = draft, keepEditing = false): Promise<FileSaveOutcome> => {
       if (
         !editingPath ||
         !binding ||
@@ -356,24 +364,12 @@ export function useFileEditing({
         staleRef.current || // a binding from another pane owner is never dispatched
         savePendingRef.current ||
         openingRef.current || // a writer choice is in flight: one attempt at a time
-        draft === baseContents
+        contents === baseContents
       ) {
         return "skipped";
       }
-      if (!actionIdRef.current) {
-        if (!ensureIntent) return "skipped";
-        const retryId = createUserActionId();
-        actionIdRef.current = retryId;
-        emitUserAction({
-          actionId: retryId,
-          action: "file.edit",
-          area: "files",
-          phase: "intent",
-          sessionId: factSessionId(binding),
-          target: { kind: "file", id: editingPath },
-          details: { source: "file-viewer", trigger: "retry", mode: binding.writer },
-        });
-      }
+      if (!actionIdRef.current && !ensureIntent) return "skipped";
+      const actionId = actionIdRef.current ?? beginAttempt(editingPath, binding, "retry");
       savePendingRef.current = true;
       setSavePending(true);
       setError(null);
@@ -381,14 +377,13 @@ export function useFileEditing({
       const visitAtStart = visitRef.current;
       const ownerAtStart = ownerRef.current;
       const ownsUi = () => editGenRef.current === gen && visitRef.current === visitAtStart;
-      const actionId = actionIdRef.current;
       // The succeeded fact reads these details after the save resolves, so a
       // published-but-unconfirmed outcome is recorded on the fact itself.
       const details: Record<string, unknown> = { source: "file-viewer", mode: binding.writer };
       // Always the binding chosen at begin: a failure keeps it, never switches it.
       const saved = await runTrackedUserAction(
         async () => {
-          const result = await saveFile(binding, draft, actionId);
+          const result = await saveFile(binding, contents, actionId);
           if (result.durability === "unknown") details.status = "durability-unknown";
           return result;
         },
@@ -413,9 +408,34 @@ export function useFileEditing({
       if (editGenRef.current !== gen) return "skipped"; // this save belongs to an edit that is gone
       if (saved) {
         const uncertain = saved.durability === "unknown";
-        const stillOwned = visitRef.current === visitAtStart && ownerRef.current === ownerAtStart;
+        const stillOwned = () => ownsUi() && ownerRef.current === ownerAtStart && filePathRef.current === editingPath;
+        if (keepEditing && !uncertain && stillOwned()) {
+          try {
+            const next = await renewFileEdit(binding, contents, saved, openWorkspaceEdit ?? openEdit);
+            if (!stillOwned()) {
+              if (editGenRef.current === gen) reset();
+              return "skipped";
+            }
+            setBinding(next);
+            setDraftState(contents);
+            setAttemptId(++editGenRef.current);
+            beginAttempt(editingPath, next);
+            savePendingRef.current = false;
+            setSavePending(false);
+            setConfirmingSave(false);
+            return "saved";
+          } catch (cause) {
+            if (editGenRef.current !== gen) return "skipped";
+            if (stillOwned()) setOpenFailure({
+              owner: ownerAtStart,
+              path: editingPath,
+              message: `Saved. ${fileEditOpenFailureMessage(editingPath, cause)}`,
+            });
+          }
+        }
+        const outcome = uncertain ? "uncertain" : stillOwned() ? "saved" : "skipped";
         reset();
-        return uncertain ? "uncertain" : stillOwned ? "saved" : "skipped";
+        return outcome;
       }
       actionIdRef.current = null;
       savePendingRef.current = false;
@@ -423,14 +443,14 @@ export function useFileEditing({
       setConfirmingSave(false);
       return "failed";
     },
-    [baseContents, binding, draft, editingPath, reset, saveFile],
+    [baseContents, beginAttempt, binding, draft, editingPath, openEdit, openWorkspaceEdit, reset, saveFile],
   );
 
   const confirmSave = useCallback(async () => {
     await runSave(false);
   }, [runSave]);
 
-  const saveAndConfirm = useCallback(() => runSave(true), [runSave]);
+  const saveAndConfirm = useCallback((contents?: string, keepEditing = false) => runSave(true, contents, keepEditing), [runSave]);
 
   // A session draft whose save failed may move to the workspace writer only by
   // this explicit user choice: it opens the named file afresh, requires its
@@ -484,21 +504,11 @@ export function useFileEditing({
       );
       return;
     }
-    const actionId = createUserActionId();
-    actionIdRef.current = actionId;
     setBinding(opened);
     if (opened.bom) setDraftState((text) => withoutBom(text));
-    emitUserAction({
-      actionId,
-      action: "file.edit",
-      area: "files",
-      phase: "intent",
-      sessionId: null,
-      target: { kind: "file", id: target.path },
-      details: { source: "file-viewer", trigger: "writer-choice", mode: opened.writer },
-    });
+    beginAttempt(target.path, opened, "writer-choice");
     setConfirmingSave(true);
-  }, [binding, canChooseWorkspaceSave, file, openWorkspaceEdit]);
+  }, [beginAttempt, binding, canChooseWorkspaceSave, file, openWorkspaceEdit]);
 
   // Discard only when the file itself can no longer be edited here. A
   // historical version (canEdit false) suspends the edit instead.

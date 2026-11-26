@@ -52,7 +52,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     file_edit.reset_for_tests()
 
 
-def _link(folder: Path, *, trust: str | None = None) -> None:
+def _link(folder: Path, *, trust: str | None = None) -> str:
     from lens.domains.projects.crud import create_project_impl
     from lens.domains.projects.folders import link_project_folder_impl
     from lens.schemas import CreateProjectArgs
@@ -68,6 +68,7 @@ def _link(folder: Path, *, trust: str | None = None) -> None:
                 "UPDATE project_resources SET trust_level = ? WHERE project_id = ? AND path = ?",
                 (trust, project.id, str(folder)),
             )
+    return project.id
 
 
 def _read(path: Path, visit: str) -> None:
@@ -226,3 +227,86 @@ def test_an_unavailable_link_policy_refuses_a_linked_folder_save(tmp_path, monke
     )
     assert (receipt.status, receipt.refusal) == ("refused", "policy_unavailable")
     assert notes.read_bytes() == b"text\n"
+
+def test_automatic_peek_uses_only_this_projects_visible_files(tmp_path):
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    project = _link(folder)
+    outside = tmp_path / "other"
+    outside.mkdir()
+    other_project = _link(outside)
+    source = folder / "src/ui/design/tokens/palette.ts"
+    source.parent.mkdir(parents=True)
+    source.write_text("design token registry")
+    private = folder / ".secrets/production.json"
+    private.parent.mkdir()
+    private.write_text("fixture")
+    pgpass = folder / ".pgpass"
+    pgpass.write_text("fixture")
+    external = outside / "notes.txt"
+    external.write_text("outside")
+    towards_outside = folder / "linked.txt"
+    towards_outside.symlink_to(external)
+    towards_inside = outside / "incoming.txt"
+    towards_inside.symlink_to(source)
+    hidden_target = folder / "linked.json"
+    hidden_target.symlink_to(private)
+    def probe(path, project_id, limit):
+        return _run(dispatch("workspace.read_workspace_file", {
+            "path": str(path), "max_bytes": limit, "preview_project_id": project_id,
+        }, object()))
+    assert probe(source, project, 0).automatic_preview
+    assert probe(source, project, 8192).contents == "design token registry"
+    assert not probe(source, other_project, 0).automatic_preview
+    (folder / source.name).write_text("fixture")
+    dotted_path = f"{folder}/src/../{source.name}"
+    for path in (pgpass, private, external, towards_outside, towards_inside, hidden_target, dotted_path):
+        assert not probe(path, project, 0).automatic_preview
+        assert probe(path, project, 8192).contents == ""
+    # A scoped thumbnail cannot open these bytes even if its filename names a raster.
+    hidden_image = folder / ".image.png"
+    hidden_image.write_bytes(b"not an image")
+    with pytest.raises((PermissionError, RuntimeError), match="(?i)automatic preview"):
+        _run(dispatch("workspace.read_image_thumbnail", {
+            "path": str(hidden_image), "preview_project_id": project,
+        }, object()))
+    assert _run(dispatch("workspace.read_workspace_file", {"path": str(private), "max_bytes": 8192}, object())).contents == "fixture"
+
+
+def test_credential_names_require_explicit_reads_even_in_a_linked_folder(tmp_path, monkeypatch):
+    from lens.domains.workspace import files
+
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    project = _link(folder)
+    names = [
+        "deployment.key", "client.PEM", "cert.P12", "access-token.txt", "userSECRET.bin",
+        "storedCredentials.json", ".ENVproduction", "Id_RSA.backup", "ID_ED25519.pub", "designTokenRegistry.ts",
+    ]
+    protected = [folder / name for name in names]
+    plain = folder / "notes.md"
+    for path in [plain, *protected]:
+        path.write_text("deliberate preview")
+    named_link = folder / "other.keY"
+    named_link.symlink_to(plain)
+    plain_link = folder / "readme.txt"
+    plain_link.symlink_to(protected[0])
+    image = folder / "preview.png"
+    image.symlink_to(protected[4])
+    for path in [*protected, named_link, plain_link, image]:
+        with monkeypatch.context() as denied:
+            denied.setattr(files, "_open_regular_file", lambda *a: pytest.fail("automatic content read"))
+            assert not files.read_workspace_file(str(path), max_bytes=0, preview_project_id=project).automatic_preview
+            assert files.read_workspace_file(str(path), max_bytes=8192, preview_project_id=project).contents == ""
+            if path == image:
+                with pytest.raises(PermissionError, match="Automatic preview"):
+                    files.workspace_image_thumbnail(str(path), preview_project_id=project)
+        assert files.read_workspace_file(str(path), expected_path=str(path.resolve()), max_bytes=8192).contents == "deliberate preview"
+
+    from PIL import Image
+
+    raster = folder / "accessTOKEN.png"
+    Image.new("RGB", (12, 8)).save(raster)
+    with pytest.raises(PermissionError, match="Automatic preview"):
+        files.workspace_image_thumbnail(str(raster), preview_project_id=project)
+    assert files.workspace_image_thumbnail(str(raster), expected_path=str(raster)).startswith("data:image/png;base64,")

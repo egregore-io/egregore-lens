@@ -369,6 +369,23 @@ it in the right panel itself and acknowledges; nothing else is admitted.
 - **Callers.** The dashboard Bento's Go-to button and the Fleet click treat
   an acknowledgement as done and navigate nothing; a main target still
   navigates exactly as before; `null` still opens and reports nothing more.
+- A declared reference kind can confirm a bound chat as
+  `{ sideChat: target }`. Its manifest must name that same right-slot
+  surface. The host applies the same target admission and tab lookup as
+  this open seat. A Nexus agent chip and its Fleet row therefore focus
+  the same tab for the same Gateway, agent and session.
+- Project-bound Board owners, Activity actors and named agent chips open a
+  unique live Fleet member through the official integration. The host reads
+  trusted Projects links, including unstamped ones, without giving a
+  reference-kind plugin access to them. A stamped member’s owner can provide
+  a rich preview for its exact link. The chip, preview and context menu
+  all open through Fleet. A saved recipient restricts the
+  match to its stored project, link kind, source and target.
+- Stored comment authors resolve through the host's official Fleet integration
+  and its current link ID. This path accepts trusted Projects links with no
+  provider stamp and rejects mismatched ownership stamps. The scoped-reference
+  plugin door still receives only the links stamped by its own provider.
+  [C40](./comment-threads-ui.md) specifies the historical author match.
 - **Not covered.** Moving a side tab to the centre and back is a separate,
   not yet designed host seam.
 

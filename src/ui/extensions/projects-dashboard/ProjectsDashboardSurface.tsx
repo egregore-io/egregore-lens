@@ -226,7 +226,10 @@ export function ProjectsDashboardSurface({
     [projectGeneration],
   );
   // Detail handed to the Action Board by the Overview or a comment-thread row.
-  const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
+  const [selectedBoardTarget, setBoardTarget] = useState<{
+    visit: ProjectVisit; taskId: string; threadId?: string; landing?: string;
+  } | null>(null);
+  const boardTarget = selectedBoardTarget?.visit === projectGeneration ? selectedBoardTarget : null;
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
   const [overviewEditing, setOverviewEditing] = useState(false);
@@ -265,7 +268,7 @@ export function ProjectsDashboardSurface({
     if (tab !== "decisions") dropLanding();
   }, [dropLanding, projectGeneration]);
   const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
-    setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
+    setBoardTarget(selectedId ? { visit: projectGeneration, taskId: selectedId, threadId } : null);
     setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
     setOverviewEditing(false);
     dropLanding();
@@ -291,25 +294,27 @@ export function ProjectsDashboardSurface({
   useEffect(() => {
     setOverviewEditing(false);
     setSelectedActionId(null);
-    setBoardTarget(null);
     // Another project's alias is never searched for here; a landing for THIS
     // visit (not finished yet) is applied again by the landing effect below.
     setLandingRef(null);
   }, [projectGeneration]);
 
-  // "Go to source" on a ticket reference opens this project's Action Board
-  // tab, once per click (the ticket itself is shown in the right rail).
+  // A board landing selects the stored task, or the board’s decision detail.
   const boardLandingKey =
     surfaceParams.tab === "action-board" && surfaceParams.projectId === projectId && surfaceParams.landing !== undefined
-      ? `board#${String(surfaceParams.landing)}`
+      ? `${projectId}#board#${String(surfaceParams.landing)}`
       : null;
+  const boardTaskId = typeof surfaceParams.taskId === "string" ? surfaceParams.taskId : null;
+  const boardDecision = typeof surfaceParams.decisionRef === "string" && /^D-[1-9]\d*$/.test(surfaceParams.decisionRef) ? surfaceParams.decisionRef : null;
   const handledBoardLanding = useRef<string | null>(null);
   useEffect(() => {
     if (!boardLandingKey || handledBoardLanding.current === boardLandingKey) return;
     handledBoardLanding.current = boardLandingKey;
+    setBoardTarget(boardTaskId ? { visit: projectGeneration, taskId: boardTaskId, landing: boardLandingKey } : null);
+    if (boardDecision) openExtensionSurface("lens.action-board", "action-board-decision", { decisionRef: boardDecision });
     setOverviewEditing(false);
     setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
-  }, [boardLandingKey, projectGeneration]);
+  }, [boardLandingKey, boardTaskId, boardDecision, openExtensionSurface, projectGeneration]);
 
   // A decision reference (D-n clicked in a chat or a document) opens this
   // project's Decisions tab and lands on that decision, once per click.
@@ -817,6 +822,7 @@ export function ProjectsDashboardSurface({
               />
             ) : effectiveDashboardTab === "action-board" ? (
               <ProjectActionBoardTab
+                key={boardTarget?.landing ?? scope.projectId}
                 integrations={projectIntegrations}
                 openItemId={boardTarget?.taskId ?? null}
                 commentThreadId={boardTarget?.threadId}

@@ -61,11 +61,11 @@ function owners(initial = snapshotOf()) {
 
 const keys = (map: ReadonlyMap<string, Entry> | null) => (map ? [...map.keys()].sort() : null);
 
-describe("the manifest declares the three kinds on the conversation surface", () => {
-  it("agent (@), channel (#) and message (m_ id), each opening nexus-conversation", () => {
+describe("declared reference destinations", () => {
+  it("opens an agent in the side chat and a channel or message in the conversation", () => {
     const manifest = JSON.parse(readFileSync(new URL("../lens-plugin.json", import.meta.url), "utf8"));
     expect(manifest.contributes.referenceKinds).toEqual([
-      { id: "agent", title: "Agent", grammar: "at-name", surface: "nexus-conversation" },
+      { id: "agent", title: "Agent", grammar: "at-name", surface: "nexus-side-chat" },
       { id: "channel", title: "Channel", grammar: "hash-name", surface: "nexus-conversation" },
       { id: "message", title: "Message", grammar: "prefixed-hex", prefix: "m_", surface: "nexus-conversation" },
     ]);
@@ -101,8 +101,10 @@ describe("@agent", () => {
   it("a click opens that agent's lane on that Gateway, and refuses once the identity changed", () => {
     const state = owners();
     const entry = state.agent.index({ gateway: G })!.get("trisha")!;
-    expect(state.agent.confirm("trisha", entry, { gateway: G })).toEqual({
-      mode: "session", target: "trisha", agentId: "a_trisha", sessionId: "s_trisha", gatewayUrl: G,
+    expect(state.agent.confirm("trisha", entry, { gateway: G })).toMatchObject({
+      sideChat: { surfaceId: "nexus-side-chat", params: {
+        mode: "session", target: "trisha", agentId: "a_trisha", sessionId: "s_trisha", gatewayUrl: G,
+      } },
     });
     state.set(snapshotOf({ members: [member("trisha", "a_other")] }));
     expect(state.agent.confirm("trisha", entry, { gateway: G })).toBeNull();

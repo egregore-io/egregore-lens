@@ -8,29 +8,22 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { useSyncExternalStore, type RefObject } from "react";
-import { ArrowRight, ArrowUpRight, Check, Copy, ExternalLink, Pin } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
-import { toast } from "@/stores/toasts";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
-  resolveScopedName,
-  scopedReferencesRevision,
-  subscribeScopedReferences,
   type ReferencePeekData,
   type ReferencePeekMessage,
-  type ReferenceScope,
 } from "../references";
-import { useProjectReferenceScope } from "../useProjectReferenceScope";
-import { useReferenceData } from "./referenceData";
+import { useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
   aliasKey,
   aliasLoader,
-  filePeekKey,
   filePeekLoader,
   scopedPeekKey,
   scopedPeekLoader,
@@ -44,82 +37,45 @@ import type { PeekActions, PeekTarget } from "./ReferencePeek";
 type CardProps = {
   target: PeekTarget;
   actions: PeekActions;
-  pinned: boolean;
-  pinRef: RefObject<HTMLButtonElement>;
-  onPin: () => void;
+  expanded: boolean;
+  onExpand: () => void;
 };
 
 export default function PeekCard(props: CardProps) {
   const { target } = props;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
-  if (target.kind === "file") return <FilePeekCard {...props} path={target.path} line={target.line} />;
-  if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} projectId={target.projectId ?? null} scope={target.scope ?? null} />;
+  if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
+  if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} />;
   return <ScopedPeek {...props} />;
 }
 
 // ---- foot ------------------------------------------------------------------
 
-function Foot({ actions, pinned, pinRef, onPin }: Omit<CardProps, "target">) {
-  const pin = (
-    <button
-      ref={pinRef}
-      type="button"
-      className="lens-peek-pin"
-      aria-pressed={pinned}
-      aria-label={pinned ? "Close the pinned peek" : "Pin this peek"}
-      title={pinned ? "Pinned: Esc closes" : "Pin (P)"}
-      onClick={onPin}
-    >
-      <Pin aria-hidden="true" strokeWidth={1.75} />
-    </button>
-  );
-  if (pinned) {
-    return (
-      <div className="lens-peek-foot">
-        {actions.open ? (
-          <button type="button" className="lens-peek-btn" onClick={actions.open}>
-            <ArrowRight aria-hidden="true" strokeWidth={1.75} />Open
-          </button>
-        ) : null}
-        {actions.source ? (
-          <button type="button" className="lens-peek-btn" onClick={actions.source}>
-            <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to source
-          </button>
-        ) : null}
-        {actions.copy ? (
-          <button
-            type="button"
-            className="lens-peek-btn"
-            title={`Copy ${actions.copy}`}
-            onClick={() => {
-              const text = actions.copy ?? "";
-              void navigator.clipboard?.writeText(text).catch((error: unknown) => {
-                toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` });
-              });
-            }}
-          >
-            <Copy aria-hidden="true" strokeWidth={1.75} />Copy
-          </button>
-        ) : null}
-        {actions.extra ? (
-          <button type="button" className="lens-peek-btn" onClick={actions.extra.run}>
-            <ExternalLink aria-hidden="true" strokeWidth={1.75} />{actions.extra.label}
-          </button>
-        ) : null}
-        <span className="lens-peek-hint" />
-        {pin}
-      </div>
-    );
-  }
+const actionIcons = {
+  "Go to board": Columns3,
+  "Open chat": MessageSquare,
+  "Open channel": Hash,
+  "Go to conversation": ArrowUpRight,
+  Open: SquareArrowOutUpRight,
+};
+
+function Foot({ actions, expanded, onExpand }: Omit<CardProps, "target">) {
+  const label = actions.label ?? "Open";
+  const ActionIcon = actionIcons[label];
+  const ExpandIcon = expanded ? Minimize2 : Maximize2;
+  const expandLabel = expanded ? "Collapse" : "Expand";
   return (
     <div className="lens-peek-foot">
-      <span className="lens-peek-go">
-        <ArrowRight aria-hidden="true" strokeWidth={1.75} />
-        <span>{actions.place}</span>
-      </span>
-      <span className="lens-peek-hint">click to open</span>
-      {pin}
+      {actions.open && <button type="button" className="lens-peek-action" aria-label={label} title={label} onClick={actions.open}>
+        <ActionIcon aria-hidden="true" />
+      </button>}
+      {actions.conversation && <button type="button" className="lens-peek-action" aria-label="Go to conversation" title="Go to conversation" onClick={actions.conversation}>
+        <ArrowUpRight aria-hidden="true" />
+      </button>}
+      <button type="button" className="lens-peek-action" aria-label={expandLabel} title={expandLabel} aria-expanded={expanded} onClick={onExpand}>
+        <ExpandIcon aria-hidden="true" />
+      </button>
     </div>
   );
 }
@@ -156,13 +112,13 @@ function Missing({ lead, title, note, ...foot }: Omit<CardProps, "target"> & { l
 }
 
 /** Unreadable here: the name only, no error. */
-function Plain({ lead, title, ...foot }: Omit<CardProps, "target"> & { lead: JSX.Element; title: string }) {
+function Plain({ lead, title, open, ...foot }: Omit<CardProps, "target"> & { lead: JSX.Element; title: string; open?: () => void }) {
   return (
     <>
       <div className="lens-peek-row">
-        <span className="lens-peek-lead">{lead}</span>
+        {open ? <button type="button" className="lens-peek-lead lens-agent-lane-trigger" aria-label={`Open ${title}’s lane`} onClick={open}>{lead}</button> : <span className="lens-peek-lead">{lead}</span>}
         <div className="lens-peek-main">
-          <div className="lens-peek-l1"><span className="lens-peek-who">{title}</span></div>
+          <div className="lens-peek-l1">{open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={open}>{title}</button> : <span className="lens-peek-who">{title}</span>}</div>
         </div>
       </div>
       <Foot {...foot} />
@@ -208,12 +164,12 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
           </div>
           <div className="lens-peek-title">{task.title}</div>
           <div className="lens-peek-meta">
-            {owner ? <PersonChip name={owner} /> : <span>no one assigned</span>}
+            {owner ? <PersonChip name={owner} projectId={scope} agent={task.assignee.type === "profile"} /> : <span>no one assigned</span>}
             {task.project ? <span>{task.project}</span> : null}
           </div>
         </div>
       </div>
-      <div className="lens-peek-desc" data-full={props.pinned ? "true" : "false"}>
+      <div className="lens-peek-desc" data-full={props.expanded ? "true" : "false"}>
         {task.description.trim() ? (
           <ProjectReferenceScope projectId={task.egregoreProjectId || null}>
             <TaskDescription text={task.description} />
@@ -266,7 +222,7 @@ function DecisionRows({ decision }: { decision: ActionDecision }) {
         <div className="lens-peek-answer">
           <Check aria-hidden="true" strokeWidth={2} />
           <span>{answer.option_label || answer.text || answer.option_key || "Answered"}</span>
-          {who ? <PersonChip name={who} /> : null}
+          {who ? <PersonChip name={who} projectId={decision.project_id} agent={answer.by?.type === "agent"} /> : null}
         </div>
         {answer.note?.trim() ? <div className="lens-peek-note">“{answer.note.trim()}”</div> : null}
       </>
@@ -289,7 +245,7 @@ function DecisionRows({ decision }: { decision: ActionDecision }) {
         </span>
         {suggested ? (
           <span className="lens-peek-suggest">
-            {asker ? <><PersonChip name={asker} /> suggests </> : "Suggested: "}
+            {asker ? <><PersonChip name={asker} projectId={decision.project_id} agent={decision.asked_by?.type === "agent"} /> suggests </> : "Suggested: "}
             <b>{suggested.label}</b>
           </span>
         ) : <span className="lens-peek-suggest">{decision.options.length} options</span>}
@@ -325,8 +281,19 @@ function sizeText(bytes: number | null | undefined): string | null {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line?: number }) {
-  const state = useReferenceData<FilePeek>(filePeekKey(path, line), filePeekLoader(path, line), { abortOnRelease: true });
+function FilePeekCard({ path, line, projectId, ...props }: CardProps & { path: string; line?: number; projectId: string | null }) {
+  // A permission or a user gesture belongs to this visit, even for a small text preview.
+  const [reply, setReply] = useState<{ expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
+  const { expanded } = props;
+  const target = useRef<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void filePeekLoader(path, line, projectId, expanded, target)(controller.signal).then(result => {
+      if (!controller.signal.aborted) setReply({ expanded, state: result });
+    });
+    return () => controller.abort();
+  }, [path, line, projectId, expanded]);
+  const state = reply?.state;
   const slash = path.lastIndexOf("/");
   const name = path.slice(slash + 1) || path;
   const folder = slash > 0 ? path.slice(0, slash + 1) : "/";
@@ -334,13 +301,9 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
   if (state.status === "missing") {
     return <UnavailableFile name={name} folder={folder} line={line} state="Not found" note="No file at this path now." />;
   }
-  if (state.status === "blocked") {
-    // Outside the project folders (or a dot file, a system folder): nothing was read, nothing to open.
-    return <UnavailableFile name={name} folder={folder} line={line} state="Unavailable" note="Lens previews files only inside this project's folders." />;
-  }
   const data = state.status === "ready" ? state.data : null;
   const type = data?.type === "folder" ? "folder" : fileMarkType(path);
-  const size = data?.type === "text" || data?.type === "image" ? sizeText(data.size) : null;
+  const size = data && data.type !== "folder" ? sizeText(data.size) : null;
   return (
     <>
       <div className="lens-peek-row">
@@ -354,7 +317,9 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
-      {data ? <FileBody data={data} path={path} line={line} /> : null}
+      {reply?.expanded !== expanded ? <Loading /> : data
+        ? <FileBody data={data} path={path} line={line} />
+        : <div className="lens-peek-note">Preview unavailable.</div>}
       <Foot {...props} />
     </>
   );
@@ -382,6 +347,7 @@ function UnavailableFile({ name, folder, line, state, note }: { name: string; fo
 }
 
 function FileBody({ data, path, line }: { data: FilePeek; path: string; line?: number }) {
+  if (data.type === "metadata") return null;
   if (data.type === "folder") return <div className="lens-peek-note">A folder.</div>;
   if (data.type === "image") {
     return data.src ? <img className="lens-peek-thumb" src={data.src} alt="" /> : null;
@@ -429,7 +395,7 @@ function firstLines(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 400);
 }
 
-function MessageRow({ message, scope }: { message: ReferencePeekMessage; scope?: string }) {
+function MessageRow({ message, scope, expanded }: { message: ReferencePeekMessage; scope?: string; expanded: boolean }) {
   return (
     <div className="lens-peek-row">
       <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={message.from} /></span>
@@ -439,7 +405,7 @@ function MessageRow({ message, scope }: { message: ReferencePeekMessage; scope?:
           {scope ? <span className="lens-peek-scope">{scope}</span> : null}
           <span className="lens-peek-when">{clock(message.when)}</span>
         </div>
-        <div className="lens-peek-text"><ReferenceText text={firstLines(message.text)} /></div>
+        <div className="lens-peek-text"><ReferenceText text={expanded ? message.text : firstLines(message.text)} /></div>
       </div>
     </div>
   );
@@ -465,22 +431,22 @@ function ScopedPeek(props: CardProps) {
   const name = target.reference.value;
   const lead = target.style === "agent" ? <AgentMark name={name} /> : target.style === "channel" ? <ChannelMark /> : <MessageMark />;
   if (!state || state.status === "loading") return <Loading />;
-  if (state.status !== "ready") return <Plain {...props} lead={lead} title={target.style === "link" ? target.entry.label : name} />;
+  if (state.status !== "ready") return <Plain {...props} open={target.style === "agent" ? props.actions.open : undefined} lead={lead} title={target.style === "link" ? target.entry.label : name} />;
   const data = state.data;
   if (data.type === "agent") {
     const presence = data.state ? PRESENCE[data.state.toLowerCase()] ?? { label: data.state, tone: "lens-peek-st-todo" } : null;
     return (
       <>
         <div className="lens-peek-row">
-          <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={data.name} /></span>
+          <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" aria-label={`Open ${name}’s lane`} onClick={props.actions.open}><Identicon seed={data.name} /></button>
           <div className="lens-peek-main">
             <div className="lens-peek-l1">
-              <span className="lens-peek-who">{data.name}</span>
+              <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={props.actions.open}>{data.name}</button>
               {data.harness ? <span className="lens-peek-scope">{data.harness}</span> : null}
               {presence ? <span className={`lens-peek-state ${presence.tone}`}>{presence.label}</span> : null}
             </div>
             {data.work ? (
-              <div className="lens-peek-meta"><span className="lens-peek-text"><ReferenceText text={firstLines(data.work)} /></span></div>
+              <div className="lens-peek-meta"><span className="lens-peek-text"><ReferenceText text={props.expanded ? data.work : firstLines(data.work)} /></span></div>
             ) : <div className="lens-peek-snip">Not on anything the app knows of</div>}
           </div>
         </div>
@@ -511,7 +477,7 @@ function ScopedPeek(props: CardProps) {
         </div>
         {data.messages.length ? (
           <div className="lens-peek-msgs">
-            {data.messages.map((message, index) => <MessageRow key={index} message={message} />)}
+            {data.messages.map((message, index) => <MessageRow expanded={props.expanded} key={index} message={message} />)}
           </div>
         ) : <div className="lens-peek-note">No messages yet.</div>}
         <Foot {...props} />
@@ -520,7 +486,7 @@ function ScopedPeek(props: CardProps) {
   }
   return (
     <>
-      <MessageRow message={{ from: data.from, when: data.when ?? null, text: data.text }} scope={data.where} />
+      <MessageRow expanded={props.expanded} message={{ from: data.from, when: data.when ?? null, text: data.text }} scope={data.where} />
       <Foot {...props} />
     </>
   );
@@ -529,23 +495,22 @@ function ScopedPeek(props: CardProps) {
 // ---- a person or agent named without a Nexus identity here -------------------
 
 /**
- * A person or agent named on a card or row: read (only now, the peek being
- * open) as the project's or surface's Nexus agent when an owner knows the
- * name there, so the peek shows its state and work; else who it is here.
+ * Show the stored identity and role when there is no confirmed lane.
  */
-function PersonPeek({ name, role, projectId, scope, ...props }: CardProps & { name: string; role?: string; projectId: string | null; scope: ReferenceScope | null }) {
-  const projectScope = useProjectReferenceScope(scope ? null : projectId);
-  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
-  const known = resolveScopedName("agent", name, scope ?? projectScope);
-  if (known) {
-    return <ScopedPeek {...props} target={{ kind: "scoped", style: "agent", reference: known.reference, entry: known.entry, scope: scope ?? projectScope }} />;
-  }
+function PersonPeek({ name, role, ...props }: CardProps & { name: string; role?: string }) {
+  const open = props.actions.open;
+  const avatar = <Identicon seed={name} />;
   return (
     <>
       <div className="lens-peek-row">
-        <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={name} /></span>
+        {open
+          ? <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" aria-label={`Open ${name}’s lane`} onClick={open}>{avatar}</button>
+          : <span className="lens-peek-lead" data-lead="avatar">{avatar}</span>}
         <div className="lens-peek-main">
-          <div className="lens-peek-l1"><span className="lens-peek-who">{name}</span></div>
+          <div className="lens-peek-l1">
+            {open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={open}>{name}</button>
+              : <span className="lens-peek-who">{name}</span>}
+          </div>
           {role ? <div className="lens-peek-snip">{role}</div> : null}
         </div>
       </div>

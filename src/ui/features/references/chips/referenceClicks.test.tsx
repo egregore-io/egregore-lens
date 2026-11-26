@@ -15,7 +15,7 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
-import { resetProjectFileRootsForTests } from "./localFileGuard";
+import { PeekFor } from "./kindChips";
 import { resetReferenceDataForTests } from "./referenceData";
 import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
 
@@ -82,7 +82,6 @@ const disposers: Array<() => void> = [];
 beforeEach(() => {
   resetReferenceDataForTests();
   resetReferenceOverlayForTests();
-  resetProjectFileRootsForTests();
   calls.popup.length = 0;
   calls.files.length = 0;
   calls.to.length = 0;
@@ -91,6 +90,7 @@ beforeEach(() => {
   installLensRuntime(createTestRuntime({
     projects: {
       lookupRef: async (ref: string) => {
+        if (ref === "T-243") return { ref, kind: "task", task: { ...task, id: "standalone", ref, egregoreProjectId: "" } };
         if (ref === "T-242") return { ref, kind: "task", task };
         if (ref === "D-45") return { ref, kind: "decision", decision: decided };
         if (ref === "D-46") return { ref, kind: "decision", decision: open };
@@ -192,6 +192,21 @@ describe("a click never opens a split", () => {
     expect(calls.layout).toEqual([]);
   });
 
+  it("opens a named agent from its face and from its hover footer in the enclosing scope", async () => {
+    render(<View text=""><PeekFor openOnClick person={{ name: "neon", role: "Wrote this comment" }}>
+      <span>author face</span>
+    </PeekFor></View>);
+    fireEvent.click(screen.getByText("author face"));
+    expect(scopedOpened).toEqual([{ target: "neon" }]);
+    const trigger = screen.getByRole("button", { name: "Open neon’s lane" });
+    act(() => trigger.focus());
+    const preview = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const destination = await screen.findByRole("button", { name: "Open chat" });
+    expect(preview.contains(destination)).toBe(true);
+    fireEvent.click(destination);
+    expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);
+  });
+
   it("where no overlay is mounted a ticket opens as a tab of the RIGHT RAIL, even clicked in a pane in the rail (never below it)", async () => {
     render(<ReferenceScope value={{ gateway: "g" }}><ReferenceText text="see T-242" /></ReferenceScope>);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
@@ -213,16 +228,16 @@ describe("the right-click menu, the same for every kind", () => {
     fireEvent.click(screen.getByRole("menuitem", { name }));
   }
 
-  it("a ticket: Go to source (its project's Action Board, the ticket in the rail), overlay, right rail, copies", async () => {
+  it("a ticket: Go to board (its project's Action Board, the ticket in the rail), overlay, right rail, copies", async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<View text="see !T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    expect(await menuOf(chip("ticket"))).toEqual(["Go to source", "Open in overlay", "Open in right rail", "Copy link", "Copy id"]);
-    pick("Go to source");
+    expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Copy link", "Copy id"]);
+    pick("Go to board");
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ extensionSurfaceId: "projects-dashboard", params: expect.objectContaining({ projectId: "p1", tab: "action-board" }) })]);
-    expect(calls.layout[0]).toEqual(["openSurface", "right"]);
+    expect(calls.layout).toEqual([]);
     expect(noSplit()).toBe(true);
     expect(await menuOf(chip("ticket"))).toContain("Copy link");
     pick("Copy link");
@@ -231,22 +246,34 @@ describe("the right-click menu, the same for every kind", () => {
     expect(writeText.mock.calls.map((call) => call[0])).toEqual(["!T-242", "T-242"]);
   });
 
+  it("opens a projectless ticket on the global Action Board with that ticket selected", async () => {
+    render(<View text="see T-243" />);
+    await waitFor(() => expect(chip("ticket")?.dataset.chipState).toBe("ready"));
+    await menuOf(chip("ticket"));
+    pick("Go to board");
+    await settle();
+    expect(calls.to).toEqual([{
+      kind: "extension-surface", extensionId: "lens.action-board", extensionSurfaceId: "action-board", params: { taskRef: "T-243" },
+    }]);
+    expect(calls.layout).toEqual([]);
+  });
+
   it("a decision, a channel, an agent, a message and a file each offer Go to source and their copies", async () => {
     render(<View text={`D-45 &Nexus @neon ${MESSAGE} /home/u/proj/app.ts`} />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
-    expect(await menuOf(chip("decision"))).toEqual(["Go to source", "Open in overlay", "Copy link", "Copy id"]);
-    pick("Go to source");
+    expect(await menuOf(chip("decision"))).toEqual(["Go to board", "Open in overlay", "Copy link", "Copy id"]);
+    pick("Go to board");
     await settle();
-    expect(calls.to.at(-1)).toEqual(expect.objectContaining({ params: expect.objectContaining({ tab: "decisions" }) }));
-    expect(await menuOf(chip("channel"))).toEqual(["Go to source", "Copy link", "Copy id"]);
-    pick("Go to source");
-    expect(await menuOf(chip("agent"))).toEqual(["Go to source", "Copy link", "Copy id"]);
-    pick("Go to source");
-    expect(await menuOf(chip("link"))).toEqual(["Go to source", "Open in overlay", "Copy link", "Copy id"]);
-    pick("Go to source");
+    expect(calls.to.at(-1)).toEqual(expect.objectContaining({ params: expect.objectContaining({ tab: "action-board", decisionRef: "D-45" }) }));
+    expect(await menuOf(chip("channel"))).toEqual(["Open channel", "Copy link", "Copy id"]);
+    pick("Open channel");
+    expect(await menuOf(chip("agent"))).toEqual(["Open chat", "Copy link", "Copy id"]);
+    pick("Open chat");
+    expect(await menuOf(chip("link"))).toEqual(["Go to conversation", "Open in overlay", "Copy link", "Copy id"]);
+    pick("Go to conversation");
     expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }, { target: "ab".repeat(16) }]);
-    expect(await menuOf(chip("file"))).toEqual(["Go to source", "Copy link", "Copy path"]);
-    pick("Go to source");
+    expect(await menuOf(chip("file"))).toEqual(["Open file", "Copy link", "Copy path"]);
+    pick("Open file");
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(noSplit()).toBe(true);
   });
@@ -256,16 +283,15 @@ describe("the right-click menu, the same for every kind", () => {
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     act(() => chip("ticket").focus());
     fireEvent.contextMenu(document.activeElement!);
-    expect(await screen.findByRole("menuitem", { name: "Go to source" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Go to board" })).toBeTruthy();
   });
 
-  it("the pinned peek offers the same Go to source", async () => {
+  it("the compact peek offers the same board destination", async () => {
     render(<View text="see T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     act(() => chip("ticket").focus());
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    fireEvent.keyDown(chip("ticket"), { key: "p" });
-    fireEvent.click(await screen.findByRole("button", { name: "Go to source" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go to board" }));
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ params: expect.objectContaining({ tab: "action-board" }) })]);
   });

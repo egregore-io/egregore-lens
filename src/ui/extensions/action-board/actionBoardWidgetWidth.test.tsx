@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ActionBoardProjectIntegrationView, createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
+import { ActionBoardProjectIntegrationView } from "./ActionBoardProjectIntegration";
 import { KanbanBoard } from "./ActionBoardViews";
 import { EMPTY_DRAFT, KANBAN_STATUSES, type ActionItem } from "./actionBoardModel";
 
@@ -27,8 +27,6 @@ function layout(width: number) {
 // Board or Calendar switch at any width; the tab keeps them.
 it.each([320, 480, 720, 1200])("is a list with no view switch in a %i px container", (width) => {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
-  const integration = createActionBoardProjectIntegration();
-  expect(integration.HeaderControls).toBeUndefined();
   render(<section className="lens-project-integration-bento" style={{ width }}>
     <ActionBoardProjectIntegrationView {...props} items={tasks} />
   </section>);

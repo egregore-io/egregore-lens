@@ -88,6 +88,15 @@ Reference implementation of the pattern: the **header contract**
 
 Frame shortcuts follow keyboard focus across panes and menus. Ctrl+W in a tab strip uses the focused tab or, from a strip control, its selected tab. Holding Ctrl+W closes at most one tab or pane per press. Session targets its open Brief inspector. Closing a background tab preserves the selected tab and its displayed body. Chords keep their originating pane when the palette opens and require Ctrl/Cmd on both strokes. Dialogs keep frame shortcuts from acting on background panes, and a focused terminal receives its control bytes. Hovering a frame details card preserves the focused input (C46). Pop out and return move keyboard focus with the surface.
 
+T-314 updates the C35 project view and C37 board instance contracts. Project
+ticket landings and board selections open in the right rail, carrying the
+selected discussion when present. A successful rail open also dismisses the source
+ticket popup, including links opened without a mounted board. The centre continues showing the board.
+Project List and Kanban share their filters. Subtasks appear under their own
+status with a parent crumb. New on the tab and Overview opens the project ticket form in the right rail,
+and quick add creates directly in the selected status column. New and detail
+share the same ticket owner IDs for linked agents.
+
 ## The pipeline — every contract, owner, stage (interlinked)
 
 Session brief telemetry is [IN BUILD](./session-brief-telemetry.md) (Earl/Bob,

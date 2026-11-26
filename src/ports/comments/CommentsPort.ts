@@ -245,8 +245,12 @@ export type TaskDiscussionSummary = {
   count: number;
   /** State of the latest entry's comment thread, or unknown if a legacy lookup raced an append. */
   state?: CommentThreadView["state"] | "unknown";
-  /** Null if all of this task's threads are empty. */
-  latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number } | null;
+  /**
+   * Null if all of this task's threads are empty. `addressedToPerson`: one of
+   * the entry's recipients is the person. The store has no recipient kind for
+   * the person yet (only runtime links), so it is absent: not a question to them.
+   */
+  latest: { id: string; preview: string; author: CommentEntryView["author"]; createdAt: number; addressedToPerson?: boolean } | null;
 };
 
 /** A decision's discussions, as a task card reads its own, plus its open threads. */

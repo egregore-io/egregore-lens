@@ -6,6 +6,8 @@ import type { ReferenceScope as ReferenceScopeValue } from "./references";
 /** A modal relinquishes the workbench after an agent link successfully opens its lane. */
 export const AgentLaneOpened = createContext<(() => void) | undefined>(undefined);
 
+export const TicketReferenceTarget = createContext<"rail" | "popup">("popup");
+
 const ScopeContext = createContext<ReferenceScopeValue | null>(null);
 
 /**
@@ -22,9 +24,14 @@ export function ReferenceScope({ value, children }: { value: ReferenceScopeValue
  * against that project and its authorized runtime links (its Nexus agents
  * and channels), read once while it is shown.
  */
-export function ProjectReferenceScope({ projectId, children }: { projectId: string | null; children: ReactNode }) {
+export function ProjectReferenceScope({ projectId, children, ticketTarget }: { projectId: string | null; children: ReactNode; ticketTarget?: "rail" | "popup" }) {
   const value = useProjectReferenceScope(projectId);
-  return <ScopeContext.Provider value={value}><ProjectFleetLanes projectId={projectId}>{children}</ProjectFleetLanes></ScopeContext.Provider>;
+  const inheritedTarget = useContext(TicketReferenceTarget);
+  return (
+    <TicketReferenceTarget.Provider value={ticketTarget ?? inheritedTarget}>
+      <ScopeContext.Provider value={value}><ProjectFleetLanes projectId={projectId}>{children}</ProjectFleetLanes></ScopeContext.Provider>
+    </TicketReferenceTarget.Provider>
+  );
 }
 
 export function useReferenceScope(): ReferenceScopeValue | null {

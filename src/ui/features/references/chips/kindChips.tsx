@@ -3,13 +3,15 @@
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
-import { AgentLaneOpened, useReferenceScope } from "../ReferenceScope";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { AgentLaneOpened, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
+import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
@@ -112,6 +114,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   const open = () => {
     if (!openReferenceOverlay({ kind: "ticket", alias })) openReference(reference, context);
   };
+  const ticketTarget = useContext(TicketReferenceTarget);
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
@@ -130,7 +133,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
         referenceKind={referenceKind}
         className="lens-ref-link"
-        onClick={clickOnly(open)}
+        {...linkActivation((alternate, from) => {
+          if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
+          if (ticketTarget === "rail" && !alternate) {
+            if (openTicketAnywhere(alias, "rail", from) === "fallback" && context.layout) openTaskTab(context.layout, alias);
+          } else open();
+        })}
       />
       </ReferenceMenu>
     </ReferencePeek>

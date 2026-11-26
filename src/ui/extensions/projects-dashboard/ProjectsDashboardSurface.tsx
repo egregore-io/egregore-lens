@@ -787,6 +787,7 @@ export function ProjectsDashboardSurface({
               <ProjectOverview
                 key={scope.projectId}
                 projectId={scope.projectId}
+                projectName={selectedProject?.name}
                 detail={projectDetail}
                 statusDigest={statusDigest}
                 sessions={projectSessions}
@@ -829,6 +830,8 @@ export function ProjectsDashboardSurface({
                 commentThreadId={boardTarget?.threadId}
                 projectId={scope.projectId}
                 projectName={selectedProject?.name ?? "Project"}
+                projectIcon={selectedProject?.icon}
+                projectColor={selectedProject?.color}
               />
             ) : effectiveDashboardTab === "threads" ? (
               <ProjectCommentThreads
@@ -1269,12 +1272,16 @@ function ProjectActionBoardTab({
   commentThreadId,
   projectId,
   projectName,
+  projectIcon,
+  projectColor,
 }: {
   integrations: readonly OwnedProjectIntegration[];
   openItemId: string | null;
   commentThreadId?: string;
   projectId: string;
   projectName: string;
+  projectIcon?: string | null;
+  projectColor?: string | null;
 }) {
   const state = useProjectDependency(integrations, "action-board");
   const View = state.status === "ready" ? state.contract.ProjectView : undefined;
@@ -1285,15 +1292,10 @@ function ProjectActionBoardTab({
       </div>
     );
   }
-  const board = <View projectId={projectId} projectName={projectName} openItemId={openItemId} />;
   return (
     <div className="lens-projects-board-tab">
       <RegionErrorBoundary label="Action Board" resetKey={projectId}>
-        {openItemId && commentThreadId ? (
-          <TaskDiscussionSummaries tasks={[]} initialCommentThread={{ taskId: openItemId, threadId: commentThreadId }}>
-            {board}
-          </TaskDiscussionSummaries>
-        ) : board}
+        <View projectId={projectId} projectName={projectName} projectIcon={projectIcon} projectColor={projectColor} openItemId={openItemId} openThreadId={commentThreadId} />
       </RegionErrorBoundary>
     </div>
   );

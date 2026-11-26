@@ -7,12 +7,13 @@ import {
   isOpen as isOpenTicket,
   reportBoardGesture,
   useActionColumnScopes,
+  useActionColumnsRevision,
   type BoardIntent,
 } from "./actionBoardColumns";
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CircleDot, Columns3, CalendarDays, Layers, List, ListTree, Lock, Plus, Search, User } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Columns3, CalendarDays, Group, List, ListTree, Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -27,6 +28,7 @@ import {
   getMessages,
   listProjects,
   useLayoutMax,
+  useOpenTiledExtensionSurface,
   useOpenTaskTabOptional,
   type ProjectMeta,
   type RestoredMessage,
@@ -39,6 +41,7 @@ import {
   filterTitle,
   getActionBoardRouteState,
   normalizeActionItem,
+  normalizeAssignee,
   taskChildren,
   storyProgress,
   taskPath,
@@ -85,7 +88,8 @@ import {
   ActionBoardTrackHeader,
   ActionBoardTrackOverview,
 } from "./ActionBoardTracks";
-import { revealBlock } from "./ActionBoardExpand";
+import { createBoardTicket } from "./ActionBoardCreation";
+import { projectIconForValue } from "./ActionBoardRail";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
 import {
@@ -106,18 +110,19 @@ import {
   KanbanBoard,
   TickTickActionList,
 } from "./ActionBoardViews";
-import { ActionBoardList, listGrouping, type ListGrouping } from "./ActionBoardList";
-export { listGrouping };
+import { ActionBoardList, SummaryAndFilters, useListContext, listGrouping, type ListGrouping } from "./ActionBoardList";
+import { EMPTY_LIST_FILTER, filterListItems, listFilterActive, summaryCounts } from "./actionBoardListModel";
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
 import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
 
+export { listGrouping };
+
 // Read at call time, so importing this module touches no store export.
 const backendText = (error: unknown) => backendRefusalText(error);
 
-/** The tab to show: a track that no longer exists falls back to All tasks. */
 /** A control's intent as it opens now: this visit, the ticket's project and the ticket. */
 const NOOP = () => undefined;
 
@@ -125,6 +130,7 @@ function openedIntentFor(item: Pick<ActionItem, "id" | "egregoreProjectId">): Bo
   return captureBoardIntent(item.egregoreProjectId || "", item.id);
 }
 
+/** A deleted track falls back to All tasks. */
 function resolveTrackTab(tab: ActionTrackTab, tracks: readonly ActionTrack[]): ActionTrackTab {
   if (tab === "overview" || tab === "none" || tab === "all") return tab;
   return tracks.some((track) => track.id === tab) ? tab : "all";
@@ -140,12 +146,13 @@ type ActionBoardInstance = {
   params: Record<string, unknown>;
   setParams(patch: Record<string, unknown>): void;
   selection: ActionBoardSelection;
-  openDetail(): void;
-  tabDetail?: { open: boolean; close(): void };
+  openDetail?(): void;
+  openItemId?: string | null;
+  openThreadId?: string;
   lockedProject: LockedProject | null;
 };
 
-type LockedProject = Readonly<{ id: string; name: string }>;
+type LockedProject = Readonly<{ id: string; name: string; icon?: string | null; color?: string | null }>;
 
 /**
  * The route a board instance shows. A locked board always shows its project
@@ -215,7 +222,7 @@ export function ActionBoardSurface({
   );
 }
 
-function ActionBoard({ params, setParams, selection, openDetail, lockedProject, tabDetail }: ActionBoardInstance) {
+function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId }: ActionBoardInstance) {
   const [items, setItems] = usePersistentActionItems();
   // The items as last rendered, for a write that patches one of them.
   const itemsRef = useRef(items);
@@ -223,13 +230,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const [selectedId, setSelectedId] = useState<string | null>(() => selection.read());
 
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
-  // The header's New: a fresh token in the route opens the New action chooser once.
-  const composeSeen = useRef(params.compose);
-  useEffect(() => {
-    if (!params.compose || params.compose === composeSeen.current) return;
-    composeSeen.current = params.compose;
-    setCaptureMode("chooser");
-  }, [params.compose]);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [assistantRunning, setAssistantRunning] = useState(false);
   const [assistantSessionId, setAssistantSessionId] = useState<string | null>(
@@ -255,6 +255,10 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   );
   const trackTab = resolveTrackTab(routeTrack, tracksOfProject);
   const currentTrack = tracksOfProject.find((track) => track.id === trackTab) ?? null;
+  const quickCreate = lockedProject ? (title: string, intent: BoardIntent) =>
+    createBoardTicket(intent, lockedProject.name, { title, status: intent.target, trackId: currentTrack?.id ?? null, labels: ["type:task"] }) : undefined;
+  const quickCreateView = lockedProject && (view === "list" || view === "kanban");
+
   const projectItems = useMemo(
     () => (routeProjectId ? items.filter((item) => item.egregoreProjectId === routeProjectId) : []),
     [items, routeProjectId],
@@ -348,25 +352,22 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     [selection],
   );
 
-  const openActionDetail = useCallback(
-    (id: string) => {
-      setSelectedId(id);
-      selection.write(id);
-      openDetail();
-    },
-    [openDetail, selection],
-  );
-
-  // Resolve a discussion deep link against this board's persisted actions.
-  const requestedTaskId = !lockedProject && params.taskRef
-    ? items.find((item) => item.ref === params.taskRef)?.id
-    : undefined;
-  const lastOpenedParams = useRef<Record<string, unknown> | null>(null);
+  const openTicket = useOpenTicket({ items, onOpened: selectAction, fallback: openDetail });
+  // Persisted board links may arrive before the ticket cache hydrates.
+  const requestedTask = lockedProject
+    ? items.find((item) => item.id === openItemId && item.egregoreProjectId === lockedProject.id)
+    : params.taskRef ? items.find((item) => item.ref === params.taskRef) : undefined;
+  const requestedId = requestedTask?.id;
+  const lastLanding = useRef<{ id: string; threadId?: string } | null>(null);
   useEffect(() => {
-    if (!requestedTaskId || lastOpenedParams.current === params) return;
-    lastOpenedParams.current = params;
-    openActionDetail(requestedTaskId);
-  }, [requestedTaskId, params, openActionDetail]);
+    if (!requestedId) {
+      lastLanding.current = null;
+      return;
+    }
+    if (lastLanding.current?.id === requestedId && lastLanding.current.threadId === openThreadId) return;
+    lastLanding.current = { id: requestedId, threadId: openThreadId };
+    openTicket(requestedId, "rail", null, openThreadId);
+  }, [openThreadId, openTicket, requestedId]);
 
   // A locked board's new tasks belong to its project (otherwise they would
   // vanish from the board they were created on).
@@ -404,11 +405,11 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         const visit = gestureVisit(intent);
         return createActionBoardItem(action, visit.door, visit);
       }).then((created) => {
-        if (boardIntentCurrent(intent)) openActionDetail(created.id);
+        if (boardIntentCurrent(intent)) openTicket(created.id);
       });
       reportBoardGesture(intent, pending, setAssistantError, backendRefusalText);
     },
-    [openActionDetail, projectDefaults],
+    [openTicket, projectDefaults],
   );
 
   // A subtask under a story: its story's project and board, starting where
@@ -482,7 +483,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         const created = await createAssistantItems(actions, projectDefaults, createActionBoardItem, Date.now(), visit);
         pendingCapture.current = null;
         if (!isBoardVisitCurrent(visit)) return;
-        if (created[0]) openActionDetail(created[0].id);
+        if (created[0]) openTicket(created[0].id);
         setCaptureMode("idle");
       } catch (error) {
         if (error instanceof CaptureIncompleteError) {
@@ -509,7 +510,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
       assistantSessionId,
       captureScope,
       filter,
-      openActionDetail,
+      openTicket,
       projectDefaults,
       projects,
       setItems,
@@ -546,63 +547,11 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
 
   // The board as DISPLAYED (this render's visit and scope): quick create carries it.
   const captureShown = captureBoardIntent(projectDefaults.egregoreProjectId || "", "");
-  const regionId = useId();
-  const openItem = tabDetail?.open ? projectItems.find((item) => item.id === selectedId) : null;
-  // Rows and cards never expand in place (a click opens the rail or the
-  // pop-up); the tab's own detail, where there is no rail, stands above the board.
-  const rowOwnsDetail = false;
-  const closeTabDetail = () => {
-    tabDetail?.close();
-    document.getElementById(`${regionId}-row-${selectedId}`)?.focus({ preventScroll: true });
-  };
-  const revealTabDetail = useCallback((node: HTMLElement | null) => {
-    if (!node) return;
-    node.focus({ preventScroll: true });
-    const header = node.previousElementSibling;
-    revealBlock(node, rowOwnsDetail && header instanceof HTMLElement ? header : node, false);
-  }, [rowOwnsDetail]);
-  const detail = openItem && (
-    <section
-      key={openItem.id}
-      id={regionId}
-      ref={revealTabDetail}
-      className="lens-project-action-detail"
-      aria-label={actionDisplayTitle(openItem)}
-      tabIndex={-1}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
-        event.preventDefault();
-        closeTabDetail();
-      }}
-    >
-      <ActionBoardDetailPanel
-        selection={selection}
-        onClose={closeTabDetail}
-        placement={rowOwnsDetail ? (view === "kanban" ? "card" : "list-row") : "page"}
-      />
-    </section>
-  );
-  const toggleDetail = (id: string) => {
-    if (openItem?.id === id) closeTabDetail();
-    else openActionDetail(id);
-  };
-
-  const summaryTasks = routeProjectId && trackTab === "overview" ? [] : projectsView ? items : filteredItems;
-
-  // A click opens the ticket in the right rail (Ctrl or middle click: the
-  // pop-up), never in place: its row or card stays collapsed, outlined as
-  // the open one (Earl 2026-11-25). Where there is no rail (no workbench, a
-  // ticket with no alias yet), the pop-up, else the board's own detail.
-  const openTicket = useOpenTicket({
-    items,
-    onOpened: selectAction,
-    fallback: (id) => {
-      const ticket = items.find((item) => item.id === id);
-      if (ticket && openTicketPopup(ticket)) return;
-      if (tabDetail) toggleDetail(id);
-      else openActionDetail(id);
-    },
-  });
+  const trackItems = useMemo(() => {
+    if (!quickCreateView || trackTab === "all") return projectItems;
+    return projectItems.filter((item) => trackTab === "none" ? !item.trackId : item.trackId === trackTab);
+  }, [projectItems, quickCreateView, trackTab]);
+  const summaryTasks = routeProjectId && trackTab === "overview" ? [] : quickCreateView ? trackItems : projectsView ? items : filteredItems;
   const grouping = listGrouping(params.group);
 
   return (
@@ -619,6 +568,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
           <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
             {routeProjectId ? (
               <ActionBoardTrackBar
+                allTasksFirst={Boolean(lockedProject)}
                 key={routeProjectId}
                 api={tracksApi}
                 activeTab={trackTab}
@@ -632,7 +582,6 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
               />
             ) : null}
             <div className={cn("lens-board-scroll", !lockedProject && "u-min-h-0 u-flex-1 u-scroll-y")}>
-              {!rowOwnsDetail && detail}
               {routeProjectId && trackTab === "overview" ? (
                 <ActionBoardTrackOverview
                   key={routeProjectId}
@@ -670,8 +619,40 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     search={search}
                     selectedId={selectedId}
                     onMove={moveAction}
-                    onSelect={openActionDetail}
+                    onSelect={openTicket}
                   />
+                ) : quickCreateView ? (
+                  <ProjectBoardFilters scope={lockedProject.id} items={filteredItems} trackItems={trackItems}>
+                    {(visible, filtering) => view === "list" ? (
+                      <ActionBoardList
+                        key={trackTab}
+                        onQuickCreate={quickCreate}
+                        hideSummary
+                        hideEmptyGroups={Boolean(search.trim()) || filtering}
+                        items={visible}
+                        allItems={projectItems}
+                        scope={boardScope}
+                        grouping={grouping}
+                        openId={selectedId}
+                        onOpen={openTicket}
+                        onMove={moveAction}
+                      />
+                    ) : (
+                      <KanbanBoard
+                        key={trackTab}
+                        onQuickCreate={quickCreate}
+                        items={visible}
+                        selectedId={selectedId}
+                        onOpenTicket={openTicket}
+                        onOpenDetail={openTicket}
+                        onSelect={selectAction}
+                        onMove={moveAction}
+                        scope={boardScope}
+                        onCreateSubtask={createSubtask}
+                        allItems={projectItems}
+                      />
+                    )}
+                  </ProjectBoardFilters>
                 ) : filteredItems.length === 0 &&
                   routeProjectId &&
                   trackTab !== "all" ? (
@@ -683,35 +664,23 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onCreate={() => createAction(captureShown)}
                     onCreateLinear={() => createAction(captureShown, "linear")}
                   />
-                ) : view === "list" && !lockedProject ? (
+                ) : view === "list" ? (
                   // The global board keeps its list (the redesign is the project's tab, Earl 2026-11-25).
                   <TickTickActionList
                     items={filteredItems}
                     projects={projects}
                     selectedId={selectedId}
-                    onSelect={openActionDetail}
+                    onSelect={openTicket}
                     onMove={moveAction}
                     scope={boardScope}
                     allItems={items}
                     onCreateSubtask={createSubtask}
                   />
-                ) : view === "list" ? (
-                  <ActionBoardList
-                    items={filteredItems}
-                    allItems={items}
-                    scope={boardScope}
-                    grouping={grouping}
-                    tracks={tracksOfProject}
-                    openId={selectedId}
-                    onOpen={(id, target, from) => void openTicket(id, target, from)}
-                    onMove={moveAction}
-                  />
                 ) : view === "kanban" ? (
                   <KanbanBoard
                     items={filteredItems}
                     selectedId={selectedId}
-                    onOpenTicket={lockedProject ? (id, target, from) => void openTicket(id, target, from) : undefined}
-                    onOpenDetail={toggleDetail}
+                    onOpenDetail={openTicket}
                     onSelect={selectAction}
                     onMove={moveAction}
                     scope={boardScope}
@@ -722,7 +691,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                   <CalendarProjection
                     items={filteredItems}
                     selectedId={selectedId}
-                    onSelect={openActionDetail}
+                    onSelect={openTicket}
                   />
                 )}
               </TaskDiscussionSummaries>
@@ -744,6 +713,26 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
         </div>
       </main>
     </div>
+  );
+}
+
+/** Both projections read the same filters and the same discussion summary snapshot. */
+function ProjectBoardFilters({ scope, items, trackItems, children }: {
+  scope: string;
+  items: ActionItem[];
+  trackItems: ActionItem[];
+  children(items: ActionItem[], filtering: boolean): ReactNode;
+}) {
+  const [filter, setFilter] = useState(EMPTY_LIST_FILTER);
+  const ctx = useListContext(scope);
+  const revision = useActionColumnsRevision();
+  const counts = useMemo(() => summaryCounts(trackItems, ctx), [trackItems, ctx, revision]);
+  const visible = useMemo(() => filterListItems(items, filter, ctx), [items, filter, ctx, revision]);
+  return (
+    <>
+      <SummaryAndFilters counts={counts} items={trackItems} filter={filter} setFilter={setFilter} variant="tab" />
+      {children(visible, listFilterActive(filter))}
+    </>
   );
 }
 
@@ -824,12 +813,6 @@ export function ActionBoardHeaderControls({
   return <ActionBoardControls params={surfaceParams} writeParams={writeParams} lockedProject={null} />;
 }
 
-const GROUPINGS: readonly { id: ListGrouping; Icon: typeof List; label: string }[] = [
-  { id: "status", Icon: CircleDot, label: "Status" },
-  { id: "assignee", Icon: User, label: "Assignee" },
-  { id: "story", Icon: Layers, label: "Story" },
-];
-
 /** Title, count, search and view switcher of one board instance (the pane header, or the project tab's toolbar). */
 function ActionBoardControls({
   params,
@@ -840,6 +823,7 @@ function ActionBoardControls({
   writeParams(nextParams: Record<string, unknown>): void;
   lockedProject: LockedProject | null;
 }) {
+  const openSurface = useOpenTiledExtensionSurface();
   const [items] = usePersistentActionItems();
   const route = boardRoute(params, lockedProject);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
@@ -851,7 +835,8 @@ function ActionBoardControls({
   // Filters that read kinds run again when the boards' columns land (C37).
   const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
   const grouping = listGrouping(params.group);
-  const openCount = countedItems(filteredItems, items).filter((item) => isOpenTicket(item)).length;
+  const openCount = lockedProject ? items.filter((item) =>
+    item.egregoreProjectId === lockedProject.id && isOpenTicket(item)).length : 0;
 
   const setActionRoute = useCallback(
     (
@@ -880,6 +865,7 @@ function ActionBoardControls({
     },
     [filter, grouping, lockedProject, routeProject, routeProjectId, search, view, writeParams],
   );
+  const ProjectIcon = lockedProject?.icon ? projectIconForValue(lockedProject.icon) : null;
   const toggles = lockedProject ? VIEW_TOGGLES.filter((toggle) => toggle.id !== "projects") : VIEW_TOGGLES;
 
   return (
@@ -888,11 +874,10 @@ function ActionBoardControls({
       style={lockedProject ? undefined : { height: "100%" }}
       leading={
         lockedProject ? (
-          <Lock
-            role="img"
-            aria-label={`Scoped to ${lockedProject.name}`}
-            className="lens-board-rail-heading-glyph u-shrink-0"
-          />
+          <span role="img" aria-label={`Scoped to ${lockedProject.name}`} className="lens-board-project-mark"
+            style={lockedProject.color ? { color: lockedProject.color } : undefined}>
+            {ProjectIcon ? <ProjectIcon aria-hidden="true" /> : lockedProject.name.trim().split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join("").toUpperCase()}
+          </span>
         ) : (
           <List className="lens-board-rail-heading-glyph u-shrink-0" />
         )
@@ -907,27 +892,23 @@ function ActionBoardControls({
         <Search className="lens-board-search-icon" />
         <Input
           className="lens-board-search-input"
-          placeholder="Search actions..."
+          aria-label="Search tickets"
+          placeholder={lockedProject ? "Search" : "Search actions..."}
           value={search}
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      {/* Grouping is the List's (Status, Assignee, Story). The Board is its columns:
-          screen 10 draws the switch above the Board, but no mock-up draws swimlanes,
-          so the Board deliberately has no Group switch rather than one that does nothing. */}
-      {view === "list" && lockedProject ? (
-        <div className="lens-board-group-seg u-row" role="group" aria-label="Group by">
-          <span className="lens-board-group-seg-label">Group</span>
-          {GROUPINGS.map(({ id, Icon, label }) => (
-            <button key={id} type="button" className="lens-board-group-btn" aria-pressed={grouping === id}
-              data-active={grouping === id ? "true" : "false"} title={`Group by ${label.toLowerCase()}`}
-              onClick={() => setActionRoute({ group: id })}>
-              <Icon aria-hidden="true" className="lens-board-rail-heading-glyph" />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {lockedProject && (view === "list" || view === "kanban") && (
+        <label className="lens-board-group-select" title="Group list by">
+          <Group aria-hidden="true" />
+          <select aria-label="Group by" value={grouping}
+            onChange={(event) => setActionRoute({ group: listGrouping(event.target.value), view: "list" })}>
+            <option value="status">Status</option>
+            <option value="assignee">Assignee</option>
+            <option value="priority">Priority</option>
+          </select>
+        </label>
+      )}
       <ActionBoardViewToggles
         toggles={toggles}
         view={view}
@@ -937,9 +918,13 @@ function ActionBoardControls({
         }
       />
       {lockedProject ? (
-        // New (the mock-ups' header): the same chooser as the board's New action button.
+        // The project and active track travel with the rail form.
         <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
-          onClick={() => writeParams({ ...params, compose: String(Date.now()) })}>
+          disabled={!openSurface}
+          onClick={() => openSurface?.("lens.action-board", "action-board-new", {
+            projectId: lockedProject.id, project: lockedProject.name,
+            trackId: tracks.find(track => track.id === trackTab)?.id ?? "",
+          })}>
           <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
           <span>New</span>
         </button>
@@ -1004,26 +989,25 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   if (!task) {
     return <p role="status">{loaded ? `Task ${taskRef} is unavailable.` : "Loading task"}</p>;
   }
+  const threadId = contract.params.openThreadId;
   return (
     <div ref={panel} className="lens-board-task-tab u-stack u-min-h-0" data-frame-owns-identity={framed ? "true" : undefined}>
       <TicketFrameControls.Provider value={framed ? { taskId: task.id, popOut, keepOpen } : null}>
-        <ActionBoardItemDetail
-          selected={task}
-          selectedId={task.id}
-          selection={selection}
-          initialThreadRef={threadRef}
-          onClose={close}
-        />
+        <TaskDiscussionSummaries tasks={[]} initialCommentThread={typeof threadId === "string" ? { taskId: task.id, threadId } : undefined}>
+          <ActionBoardItemDetail
+            selected={task}
+            selectedId={task.id}
+            selection={selection}
+            initialThreadRef={threadRef}
+            onClose={close}
+          />
+        </TaskDiscussionSummaries>
       </TicketFrameControls.Provider>
     </div>
   );
 }
 
-/**
- * The task detail editor of one board instance, bound to that instance's
- * selection: the global companion, the project tab's inline detail and the
- * Overview panel's expanded task.
- */
+/** The global board companion follows its board instance’s selection. */
 type DetailPanelProps = {
   placement?: ActionDetailPlacement;
   selection: ActionBoardSelection;
@@ -1151,7 +1135,7 @@ function ActionBoardItemDetail({
   const editRevision = useRef(0);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const editing = editingId !== null && editingId === selectedId;
-  const { tracks, status: tracksStatus } = useActionBoardTracks(editing);
+  const { tracks, status: tracksStatus } = useActionBoardTracks(editing || Boolean(selected?.trackId));
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
@@ -1341,7 +1325,7 @@ function ActionBoardItemDetail({
     const inVisit = () => visitRef.current === visit && selection.read() === itemId;
     setSaveError(null);
     setChangingOwner(true);
-    dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, { assignee: { type: "user", id } }, gestureVisit(opened)), {
+    dispatchBoardGesture(opened, () => updateActionBoardItem(itemId, { assignee: normalizeAssignee(id) }, gestureVisit(opened)), {
       currentScope: () => cachedItemScope(itemId),
     }).then(
       (result) => {
@@ -1446,10 +1430,9 @@ function ActionBoardItemDetail({
  * board, controls and detail as the surface, locked to `projectId`, with its
  * own in-memory scope per project (route and selection; see
  * `projectTabBoardScope`). It never touches the global selection or params,
- * never opens the detail companion, never navigates and never changes the
- * right slot. List rows and board cards expand in place.
+ * and opens the selected ticket in the shared right rail.
  */
-export function ActionBoardProjectView({ projectId, projectName, openItemId = null }: ProjectIntegrationProjectViewProps) {
+export function ActionBoardProjectView({ projectId, projectName, projectIcon, projectColor, openItemId = null, openThreadId }: ProjectIntegrationProjectViewProps) {
   const scope = useMemo(() => projectTabBoardScope(projectId), [projectId]);
   // A project switch is another tab: its detail starts closed.
   return (
@@ -1458,7 +1441,10 @@ export function ActionBoardProjectView({ projectId, projectName, openItemId = nu
       scope={scope}
       projectId={projectId}
       projectName={projectName}
+      projectIcon={projectIcon}
+      projectColor={projectColor}
       openItemId={openItemId}
+      openThreadId={openThreadId}
     />
   );
 }
@@ -1467,26 +1453,21 @@ function ProjectTabBoard({
   scope,
   projectId,
   projectName,
+  projectIcon,
+  projectColor,
   openItemId,
+  openThreadId,
 }: {
   scope: ActionBoardInstanceScope;
   projectId: string;
   projectName: string;
+  projectIcon?: string | null;
+  projectColor?: string | null;
   openItemId: string | null;
+  openThreadId?: string;
 }) {
   const params = useSyncExternalStore(scope.subscribeParams, scope.readParams, scope.readParams);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName }), [projectId, projectName]);
-  const openDetail = useCallback(() => setDetailOpen(true), []);
-  const closeDetail = useCallback(() => setDetailOpen(false), []);
-
-  // The Overview panel's selection, handed over when the tab is opened with it.
-  useEffect(() => {
-    if (!openItemId) return;
-    scope.selection.write(openItemId);
-    setDetailOpen(true);
-  }, [openItemId, scope]);
-
+  const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName, icon: projectIcon, color: projectColor }), [projectId, projectName, projectIcon, projectColor]);
   return (
     <div className="lens-board-project-view u-stack u-min-h-0">
       <div className="lens-board-project-view-toolbar u-row">
@@ -1496,8 +1477,8 @@ function ProjectTabBoard({
         params={params}
         setParams={scope.writeParams}
         selection={scope.selection}
-        openDetail={openDetail}
-        tabDetail={{ open: detailOpen, close: closeDetail }}
+        openItemId={openItemId}
+        openThreadId={openThreadId}
         lockedProject={lockedProject}
       />
     </div>

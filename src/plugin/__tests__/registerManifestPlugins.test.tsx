@@ -22,6 +22,10 @@ import {
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
+import { openTaskTab, openTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
+import { PROJECTS_EXTENSION_META, registerProjectsExtension } from "@/ui/extensions/projects-dashboard/register";
+import { goToSource } from "@/ui/features/references/chips/referenceSource";
+import * as referenceLoaders from "@/ui/features/references/chips/referenceLoaders";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -4933,6 +4937,78 @@ describe("plugin ctx.nav", () => {
       expect((draft as HTMLInputElement).value).toBe("still working");
       expect(to).not.toHaveBeenCalled();
     } finally {
+      await board.dispose();
+    }
+  });
+  // Hand check 2026-11-25: with the right rail CLOSED, a ticket must still open in the rail
+  // (reopening it), through every door: a new task tab, a known one, and the swap in place.
+  it("opens a ticket in the rail when the rail is closed, through every door", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const rail = () => probe.layout.state.regions.right;
+      const shown = () => probe.layout.state.surfaces[rail().activeSurfaceId ?? ""]?.params?.taskRef;
+      act(() => probe.layout.closeRegion("right"));
+      expect(rail().mode).not.toBe("open");
+      act(() => openTaskTab(probe.layout, "T-12"));
+      expect([rail().mode, shown()]).toEqual(["open", "T-12"]);
+      const first = rail().activeSurfaceId!;
+      act(() => probe.layout.closeRegion("right"));
+      act(() => openTaskTab(probe.layout, "T-12"));
+      expect([rail().mode, shown()]).toEqual(["open", "T-12"]);
+      act(() => probe.layout.collapseRegion("right"));
+      let swapped: string | null = null;
+      act(() => { swapped = openTaskTabReplacing(probe.layout, "T-13", first); });
+      expect([rail().mode, shown(), rail().activeSurfaceId]).toEqual(["open", "T-13", swapped]);
+      act(() => probe.layout.closeRegion("right"));
+      act(() => { openTaskTabReplacing(probe.layout, "T-14", swapped); });
+      expect([rail().mode, shown()]).toEqual(["open", "T-14"]);
+    } finally {
+      await board.dispose();
+    }
+  });
+  // Hand check 2026-11-25: "Go to source" on a ticket chip while an agent's lane fills the
+  // centre only switched the left sidebar on the first try. It navigates the centre to the
+  // project's dashboard, then opens the ticket's rail tab with the layout the chip was given.
+  it("Go to source on a ticket from a lane lands the dashboard in the centre and the ticket in the rail, first try", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    const projects = registerBundledExtension(PROJECTS_EXTENSION_META, registerProjectsExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      screen.getByRole("textbox", { name: "main draft" }).focus();
+      const lane = probe.layout.state.regions.main.activeSurfaceId;
+      // The chip holds the layout from its last render.
+      const chipLayout = probe.layout;
+      vi.spyOn(referenceLoaders, "aliasLoader").mockImplementation((alias) => async () => ({ status: "ready", data: { kind: "task", task: { id: alias, ref: alias, egregoreProjectId: "p1" } } }) as never);
+      await act(async () => {
+        await goToSource({ kind: "ticket", alias: "T-12" }, { layout: chipLayout, navigation: probe.navigation });
+      });
+      const state = probe.layout.state;
+      const centre = state.surfaces[state.regions.main.activeSurfaceId ?? ""];
+      expect(centre?.extensionSurfaceId).toBe("projects-dashboard");
+      expect(state.regions.main.activeSurfaceId).not.toBe(lane);
+      expect(state.surfaces[state.regions.right.activeSurfaceId ?? ""]?.params?.taskRef).toBe("T-12");
+      expect(state.regions.right.mode).toBe("open");
+      const dashboard = state.regions.main.activeSurfaceId;
+      const go = async (alias: string) => {
+        const layout = probe.layout;
+        await act(async () => { await goToSource({ kind: "ticket", alias }, { layout, navigation: probe.navigation }); });
+        const now = probe.layout.state;
+        return [now.surfaces[now.regions.main.activeSurfaceId ?? ""]?.extensionSurfaceId, now.surfaces[now.regions.right.activeSurfaceId ?? ""]?.params?.taskRef];
+      };
+      // From the dashboard itself: it stays, the rail takes the ticket.
+      (document.activeElement as HTMLElement | null)?.blur();
+      expect(await go("T-13")).toEqual(["projects-dashboard", "T-13"]);
+      expect(probe.layout.state.regions.main.activeSurfaceId).toBe(dashboard);
+      // From a channel in the rail, with the centre back on the lane.
+      act(() => probe.layout.focusSurface(lane!));
+      act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "channel", regionAffinity: "right", placement: "tab" }); });
+      screen.getByRole("textbox", { name: "right draft" }).focus();
+      expect(await go("T-14")).toEqual(["projects-dashboard", "T-14"]);
+    } finally {
+      await projects.dispose();
       await board.dispose();
     }
   });

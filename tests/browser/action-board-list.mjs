@@ -1,22 +1,5 @@
-// Chromium layout check of the redrawn Action Board list (Earl approved
-// 2026-11-25; mock-ups ~/Downloads/temp/action-board-list-mockups): the real
-// project tab (ActionBoardProjectView) and Overview panel over the test
-// backend, 270 tickets (fixtures/action-board-list), with the app's CSS.
-// At 1400, 890, 630 and 360:
-// - every column sits at one x down the whole list, subtask rows included
-//   (each cell's left edge; the age, right-aligned, by its right edge);
-// - nothing scrolls sideways, and no row's content passes its right edge;
-// - the groups come in attention order with the right counts, Needs you
-//   holds exactly the person's open tickets, and the stale ticket reads its
-//   time in status in amber;
-// - a story with 12 subtasks unfolds six indented rows, then "N more", the
-//   finished folded;
-// - a click opens the ticket in the rail (the door is recorded), the row is
-//   outlined and nothing expands in place;
-// and the Overview panel has no view switch and opens a click in the rail.
-// It also measures regrouping and scrolling a list of about 300 rows.
-//
-// Run: timeout 300s node tests/browser/action-board-list.mjs
+// Isolated Chromium geometry, row grouping, rail routing and performance checks
+// for the project tab and Overview list over 270 seeded tickets.
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -47,21 +30,18 @@ const check = (label, fn) => {
 
 /** In the page: each column's x across every drawn row (null where a column is hidden at this width). */
 function measure() {
-  const COLUMNS = ["lens-abl-st", "lens-abl-ref", "lens-abl-state", "lens-abl-sub", "lens-abl-talk", "lens-abl-type", "lens-abl-prio", "lens-abl-own", "lens-abl-now"];
+  const COLUMNS = ["lens-abl-st", "lens-abl-ref", "lens-abl-title", "lens-abl-state", "lens-abl-type", "lens-abl-prio", "lens-abl-own"];
   const rows = [...document.querySelectorAll(".lens-abl-row")].filter((row) => row.getBoundingClientRect().height > 0);
   const xs = {};
   for (const name of [...COLUMNS, "lens-abl-age"]) xs[name] = new Set();
-  const top = rows.filter((row) => row.dataset.level === "0");
   for (const row of rows) {
     for (const name of COLUMNS) {
-      // The first three columns move in with the indent of a subtask row; the rest stay put.
-      if (row.dataset.level !== "0" && (name === "lens-abl-st" || name === "lens-abl-ref")) continue;
       const cell = row.querySelector(`:scope > .${name}`);
       if (!cell || getComputedStyle(cell).display === "none") continue;
       xs[name].add(Math.round(cell.getBoundingClientRect().left * 2) / 2);
     }
     const age = row.querySelector(":scope > .lens-abl-age");
-    if (age) xs["lens-abl-age"].add(Math.round(age.getBoundingClientRect().right * 2) / 2);
+    if (age && getComputedStyle(age).display !== "none") xs["lens-abl-age"].add(Math.round(age.getBoundingClientRect().right * 2) / 2);
   }
   const past = [];
   for (const row of rows) {
@@ -76,8 +56,8 @@ function measure() {
   const groups = [...document.querySelectorAll(".lens-abl-group")].map((group) => [
     group.querySelector(".lens-abl-gn").textContent, Number(group.querySelector(".lens-abl-gc").textContent),
   ]);
-  const you = [...document.querySelectorAll('.lens-abl-group[data-kind="you"] .lens-abl-row[data-level="0"] .lens-abl-ref')].map((node) => node.textContent);
-  const heights = top.filter((row) => !row.closest(".lens-abl-r2")).map((row) => Math.round(row.getBoundingClientRect().height));
+  const you = [...document.querySelectorAll('.lens-abl-row[data-you] .lens-abl-ref')].map((node) => node.textContent);
+  const heights = rows.map((row) => Math.round(row.getBoundingClientRect().height));
   return {
     columns: Object.fromEntries(Object.entries(xs).map(([name, set]) => [name, [...set]])),
     rows: rows.length,
@@ -100,6 +80,7 @@ try {
       alias: [
         // The rail door is recorded (no workbench layout here); everything else is real.
         { find: "@/plugin/taskDiscussionSideOpen", replacement: join(fixture, "railDoorStub.ts") },
+        { find: "@/stores/extensions/extensionStore", replacement: join(fixture, "surfaceDoorStub.ts") },
         { find: "@", replacement: join(root, "src") },
       ],
     },
@@ -111,7 +92,7 @@ try {
   const open = async (width, surface) => {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     page.setDefaultTimeout(10_000);
-    page.on("pageerror", (error) => failures.push(`${surface} ${width}: page error ${error.message}`));
+    page.on("pageerror", error => { console.error(error); failures.push(`${surface} ${width}: page error ${error.message}`); });
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== ORIGIN) return route.abort();
@@ -129,6 +110,61 @@ try {
   };
 
   try {
+    // The 890px workbench must keep both narrow projections legible.
+    {
+      const page = await open(890, "tab&rail=1");
+      await page.getByRole("button", { name: "Board", exact: true }).click();
+      const lane = page.getByRole("region", { name: "Status columns" });
+      await lane.locator(".lens-abc").first().waitFor();
+      const board = await lane.evaluate(node => {
+        const columns = [...node.querySelectorAll('.lens-board-column[data-collapsed="false"]')];
+        return {
+          widths: columns.map(col => col.getBoundingClientRect().width),
+          headers: columns.map(col => col.querySelector(".lens-board-kanban-col-header").getBoundingClientRect().height),
+          firstCards: columns.map(col => col.querySelector(".lens-abc")?.getBoundingClientRect().top).filter(Number.isFinite),
+          scrolls: node.scrollWidth > node.clientWidth,
+          pageOverflow: document.documentElement.scrollWidth > innerWidth,
+        };
+      });
+      check(`890: open kanban columns are at least 232px and scroll in their viewport ${JSON.stringify(board)}`, () => {
+        assert.ok(board.widths.every(width => width >= 232) && board.scrolls && !board.pageOverflow);
+      });
+      check(`890: 36px kanban headers align first cards ${JSON.stringify(board)}`, () => {
+        assert.ok(board.headers.every(height => height === 36));
+        assert.equal(new Set(board.firstCards).size, 1);
+      });
+      console.log("890px kanban:", JSON.stringify(board));
+      if (shots) await page.screenshot({ path: join(shots, "t284-kanban-890.png") });
+
+      await page.getByRole("button", { name: "List", exact: true }).click();
+      const ticket = page.locator('.lens-abl-row[data-ticket="t4"]');
+      const mark = ticket.locator(".lens-abl-block");
+      await ticket.hover();
+      const hoveredVisible = await mark.isVisible();
+      check("hovered status-group row keeps its blocked mark", () => assert.ok(hoveredVisible));
+      const hint = await mark.getAttribute("title");
+      check("blocked mark names its unfinished blocker", () => assert.match(hint ?? "", /T-2\b/));
+      await page.mouse.move(0, 0);
+      await ticket.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await ticket.focus();
+      const focusedVisible = await mark.isVisible();
+      check("focused status-group row keeps its blocked mark", () => assert.ok(focusedVisible));
+      if (shots) await page.screenshot({ path: join(shots, "t284-blocker-focus-890.png") });
+      await ticket.click();
+      await page.locator('[data-region="right"]').waitFor();
+      // The reviewer's 350px workbench rail leaves a 540px board.
+      await page.locator('[data-region="right"]').evaluate(node => { node.parentElement.style.gridTemplateColumns = "minmax(0, 1fr) 350px"; });
+      await page.mouse.move(0, 0);
+      await page.locator(".lens-board-project-view-toolbar").scrollIntoViewIfNeeded();
+      const labels = await page.locator(".lens-abl-smc .lens-abl-w:visible").allTextContents();
+      check("540: all four quick-filter labels stay visible next to the open rail", () =>
+        assert.deepEqual(labels, ["need you", "in review", "blocked", "stale"]));
+      console.log("540px labels:", labels.join(", "), "— blocker:", hint, "visible on hover/focus:", hoveredVisible, focusedVisible);
+      if (shots) await page.screenshot({ path: join(shots, "t284-rail-890.png"), animations: "disabled" });
+      await page.close();
+    }
     for (const width of [1400, 1080, 890, 760, 630, 480, 360]) {
       const page = await open(width, "tab");
       const expected = await page.evaluate(() => window.__expected);
@@ -152,7 +188,7 @@ try {
         return {
           title: part(".lens-board-header-title"),
           search: part(".lens-board-search-wrap"),
-          group: part(".lens-board-group-seg"),
+          group: part(".lens-board-group-select"),
           views: part(".lens-board-view-toggle-group"),
           newButton: part(".lens-board-new-btn"),
           overflowing: bar.scrollWidth > bar.clientWidth + 1,
@@ -161,22 +197,14 @@ try {
       check(`${width}: the header fits: title whole, search, grouping, List/Board, New ${JSON.stringify(header)}`, () => {
         assert.ok(header.title?.inside && !header.title.cut && header.title.reachable, "title");
         assert.ok(header.search?.inside && header.search.reachable && (header.search.width >= 160 || header.search.width <= 40), "search: a field or its icon");
-        if (width > 480) assert.ok(header.group?.inside && header.group.reachable && !header.group.cut, "group switch");
+        assert.ok(header.group?.inside && header.group.reachable && !header.group.cut, "group switch");
         assert.ok(header.views?.inside && header.views.reachable && !header.views.cut, "List/Board");
         assert.ok(header.newButton?.inside && header.newButton.reachable && !header.newButton.cut, "New");
         assert.equal(header.overflowing, false);
       });
-      // Unfold Done and Cancelled, and the 12-subtask story, so the whole list is measured.
+      // Unfold terminal columns to measure the full list.
       for (let left = 10; left > 0 && await page.getByRole("button", { name: /^Unfold / }).count(); left -= 1) {
         await page.getByRole("button", { name: /^Unfold / }).first().click();
-      }
-      const caret = page.getByRole("button", { name: `Show subtasks of ${expected.story12}` });
-      const hasCaret = await caret.count() > 0;
-      if (hasCaret) {
-        await caret.click();
-      } else {
-        // 360: the caret column is gone (as the mock-up draws it); the subtasks are one click away in the rail.
-        check(`${width}: no caret column`, () => assert.equal(0, 0));
       }
       const m = await page.evaluate(measure);
       check(`${width}: every column at one x`, () => {
@@ -188,45 +216,31 @@ try {
         assert.equal(m.sideways, false, "the page scrolls sideways");
         assert.deepEqual(m.past, []);
       });
-      check(`${width}: groups by attention, with counts`, () => assert.deepEqual(m.groups, expected.groups));
+      check(`${width}: groups by status, with counts`, () => assert.deepEqual(new Map(m.groups), new Map(expected.groups)));
       check(`${width}: Needs you holds the person's open tickets`, () => assert.deepEqual([...m.you].sort(), [...expected.needsYou].sort()));
-      const chips = await page.evaluate(() => {
-        const cells = [...document.querySelectorAll(".lens-abl-row > .lens-abl-now")].filter((cell) => getComputedStyle(cell).display !== "none");
-        const withChip = cells.filter((cell) => cell.querySelector(".lens-refchip"));
-        return { cells: cells.length, withChip: withChip.length, raw: cells.filter((cell) => /(^|\s)!T-\d/.test([...cell.childNodes].map((n) => n.textContent).join("").replace(/\S*refchip\S*/g, ""))).length };
+      const childRows = page.locator(".lens-abl-row").filter({ has: page.getByRole("button", { name: `Open parent ${expected.story12}` }) });
+      const statuses = await childRows.evaluateAll(rows => rows.map(row => row.closest("[data-group]").dataset.group));
+      check(`${width}: 12 children occupy their own status groups`, () => {
+        assert.equal(statuses.length, 12);
+        assert.deepEqual(new Set(statuses), new Set(["backlog", "todo", "in_progress", "in_review", "done", "cancelled"]));
       });
-      if (width >= 1400) check(`${width}: references in the update column are chips ${JSON.stringify(chips)}`, () => assert.ok(chips.withChip > 0));
-      check(`${width}: one line per ticket (two only in Needs you)`, () => {
-        const one = width > 480 ? 34 : 40;
-        const outside = await_heights(m.heights, one, width);
-        assert.deepEqual(outside, [], `row heights ${m.heights.join(", ")}`);
+      check(`${width}: all ${expected.total} tickets have a single 40px row`, () => {
+        assert.equal(m.rows, expected.total);
+        assert.deepEqual(m.heights, [40]);
       });
+      const widthUsed = await page.evaluate(() => {
+        const board = document.querySelector(".lens-board-project-view").getBoundingClientRect();
+        const row = document.querySelector(".lens-abl-row").getBoundingClientRect();
+        return row.width / board.width;
+      });
+      check(`${width}: rows fill the board`, () => assert.ok(widthUsed >= 0.98));
       const staleRow = page.getByRole("button", { name: new RegExp(`^Open ${expected.stale} `) });
       const staleAge = staleRow.locator(".lens-abl-age");
-      check(`${width}: time in status, amber when stale`, async () => undefined);
       const [ageText, ageStale] = [await staleAge.textContent(), await staleAge.getAttribute("data-stale")];
       check(`${width}: time in status, amber when stale`, () => {
         assert.equal(ageText, expected.staleAge);
         assert.equal(ageStale, "true");
       });
-      if (hasCaret) {
-        const kids = await page.evaluate((ref) => {
-          const parent = [...document.querySelectorAll(".lens-abl-row")].find((row) => row.querySelector(".lens-abl-ref")?.textContent === ref);
-          const node = parent.closest(".lens-abl-node");
-          const kidRows = [...node.querySelectorAll(':scope > .lens-abl-kids > .lens-abl-row[data-level="1"]')];
-          const title = (row) => row.querySelector(".lens-abl-title").getBoundingClientRect().left;
-          return {
-            shown: kidRows.length,
-            more: [...node.querySelectorAll(".lens-abl-kline")].map((line) => line.textContent),
-            indent: kidRows.every((row) => title(row) > title(parent) + 10),
-          };
-        }, expected.story12);
-        check(`${width}: 12 subtasks unfold six, indented, then more; finished folded`, () => {
-          assert.equal(kids.shown, 6);
-          assert.equal(kids.indent, true, "subtask titles start further in than the story's");
-          assert.deepEqual(kids.more.map((text) => text.replace(/\s+/g, " ").trim().split(/(?<=more|dropped)/)[0]), ["3 more", "2 done · 1 dropped"]);
-        });
-      }
       // A click: the rail door, the outline, nothing in place.
       const row = page.locator('.lens-abl-group[data-kind="status"] .lens-abl-row[data-level="0"]').first();
       const ref = await row.locator(".lens-abl-ref").textContent();
@@ -241,45 +255,65 @@ try {
         assert.deepEqual(after.selected, [ref]);
         assert.equal(after.inPlace, 0);
       });
-      if (width === 890) {
+      if (width === 630) {
         // The collapsed search opens its field over the header, and keeps it while it holds text.
         await page.locator(".lens-board-search-input").click();
         await page.keyboard.type("zzz-nothing");
-        await page.locator(".lens-abl").click({ position: { x: 4, y: 4 } }).catch(() => undefined);
+        await page.getByRole("combobox", { name: "Group by" }).focus();
         const search = await page.evaluate(() => {
           const bar = document.querySelector(".lens-board-project-view-toolbar").getBoundingClientRect();
           const box = document.querySelector(".lens-board-search-input").getBoundingClientRect();
           return { width: Math.round(box.width), inside: box.left >= bar.left - 0.5 && box.right <= bar.right + 0.5 };
         });
-        check(`890: the search icon opens its field over the header, kept while it holds text ${JSON.stringify(search)}`, () => {
-          assert.ok(search.width >= 200 && search.inside);
+        check(`630: the search icon opens its field over the header, kept while it holds text ${JSON.stringify(search)}`, () => {
+          assert.ok(search.width >= 180 && search.inside);
         });
         await page.locator(".lens-board-search-input").fill("");
-        // New opens the New action chooser.
-        await page.locator(".lens-board-new-btn").click();
-        const chooser = await page.locator(".lens-board-chooser").waitFor({ timeout: 2_000 }).then(() => 1, () => 0);
-        check("890: New opens the New action chooser", () => assert.equal(chooser, 1));
-        await page.keyboard.press("Escape");
+        const [opened] = await Promise.all([
+          page.evaluate(() => new Promise(resolve => window.addEventListener("fixture-surface", event => resolve(event.detail), { once: true }))),
+          page.getByRole("button", { name: "New ticket", exact: true }).click(),
+        ]);
+        check("630: New opens the extension's ticket form", () => assert.deepEqual(opened, {
+          extensionId: "lens.action-board", surfaceId: "action-board-new",
+        }));
       }
       if (shots) await page.screenshot({ path: join(shots, `chromium-tab-${width}.png`), fullPage: false });
 
       if (width === 1400) {
-        // 300 tickets, every group and story open: regroup and scroll.
+        await page.getByRole("combobox", { name: "Group by" }).selectOption("priority");
+        const row = page.locator('.lens-abl[data-grouping="priority"] .lens-abl-row')
+          .filter({ has: page.getByRole("button", { name: /^Mark .+ done$/ }) }).first();
+        await row.locator(".lens-abl-tt").click();
+        const mark = row.getByRole("button", { name: /^Mark .+ done$/ });
+        await mark.focus();
+        const indicator = node => {
+          const style = getComputedStyle(node);
+          return [style.outlineStyle, style.outlineWidth, style.outlineColor, style.boxShadow].join(" ");
+        };
+        const selected = await row.evaluate(indicator);
+        await page.keyboard.press("Shift+Tab");
+        const keyboardFocus = await row.evaluate(node =>
+          node.dataset.selected === "true" && node === document.activeElement && node.matches(":focus-visible"));
+        const focused = await row.evaluate(indicator);
+        check("Shift+Tab from Mark done visibly focuses the selected priority row", () => {
+          assert.ok(keyboardFocus);
+          assert.notEqual(focused, selected, `same indicator in both states: ${focused}`);
+        });
+
+        // 300 tickets with every group open.
         await page.goto(`${ORIGIN}/index.html?surface=tab&count=300`);
         await page.locator(".lens-abl-row").first().waitFor();
         for (let left = 10; left > 0 && await page.getByRole("button", { name: /^Unfold / }).count(); left -= 1) {
           await page.getByRole("button", { name: /^Unfold / }).first().click();
         }
-        for (let left = 20; left > 0 && await page.getByRole("button", { name: /^Show subtasks / }).count(); left -= 1) {
-          await page.getByRole("button", { name: /^Show subtasks / }).first().click();
-        }
-        const regroup = await page.evaluate(async () => {
+        const regroup = await page.getByRole("combobox", { name: "Group by" }).evaluate(async select => {
           const times = [];
-          for (const name of ["Assignee", "Story", "Status"]) {
-            const button = [...document.querySelectorAll(".lens-board-group-btn")].find((node) => node.textContent.trim() === name);
+          for (const name of ["assignee", "priority", "status"]) {
             const start = performance.now();
-            button.click();
-            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            select.value = name;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            if (document.querySelector(".lens-abl[data-grouping]").dataset.grouping !== name) throw new Error(`Group change failed: ${name}`);
             times.push(Math.round(performance.now() - start));
           }
           return times;
@@ -310,7 +344,7 @@ try {
           deltas.sort((a, b) => a - b);
           return { frames: deltas.length, median: Math.round(deltas[Math.floor(deltas.length / 2)]), p95: Math.round(deltas[Math.floor(deltas.length * 0.95)]), max: Math.round(deltas.at(-1)) };
         });
-        console.log(`perf: ${rowsShown} rows; regroup (assignee, story, status) ${regroup.join(", ")} ms to the next painted frame; scroll ${frames.frames} frames, median ${frames.median} ms, p95 ${frames.p95} ms, max ${frames.max} ms`);
+        console.log(`perf: ${rowsShown} rows; regroup (assignee, priority, status) ${regroup.join(", ")} ms to the next painted frame; scroll ${frames.frames} frames, median ${frames.median} ms, p95 ${frames.p95} ms, max ${frames.max} ms`);
         check("1400: regrouping is instant (under 100 ms to paint)", () => assert.ok(Math.max(...regroup) < 100, regroup.join(", ")));
         check("1400: scrolling about 300 rows stays smooth (p95 frame under 34 ms)", () => assert.ok(frames.p95 < 34, JSON.stringify(frames)));
       }
@@ -337,21 +371,12 @@ try {
       const cardWidth = { 1400: 0, 1180: 180, 1100: 196, 1040: 204, 980: 212, 940: 224, 890: 240, 630: 280 }[width];
       if (cardWidth) await page.addStyleTag({ content: `.lens-abc-wrap { inline-size: ${cardWidth}px !important; max-inline-size: ${cardWidth}px !important; }` });
       await page.waitForTimeout(100);
-      const owners = await page.evaluate(() => {
-        let whole = 0, avatarOnly = 0;
-        const cut = [];
-        for (const owner of document.querySelectorAll(".lens-abc .lens-abl-own")) {
-          const name = owner.querySelector(".lens-abl-nm");
-          const box = owner.getBoundingClientRect();
-          const rect = name.getBoundingClientRect();
-          const shown = getComputedStyle(name).display !== "none" && rect.width > 0 && rect.top < box.bottom - 1 && rect.bottom > box.top + 1;
-          if (!shown) { avatarOnly += 1; continue; }
-          if (name.scrollWidth > name.clientWidth + 1 || rect.right > box.right + 0.5) cut.push(name.textContent);
-          else whole += 1;
-        }
-        return { whole, avatarOnly, cut: cut.slice(0, 5) };
-      });
-      check(`board ${width}: owners are a whole name or the avatar alone ${JSON.stringify(owners)}`, () => assert.deepEqual(owners.cut, []));
+      const bounds = await page.locator(".lens-abc-foot:visible").evaluateAll(feet => feet.map(foot => {
+        const owner = foot.querySelector(".lens-abl-av").getBoundingClientRect();
+        const box = foot.getBoundingClientRect();
+        return owner.width > 0 && owner.right <= box.right + 1 && foot.scrollWidth <= foot.clientWidth + 1;
+      }));
+      check(`board ${width}: every footer and avatar fits`, () => assert.ok(bounds.length && bounds.every(Boolean)));
       await page.close();
     }
 
@@ -486,11 +511,6 @@ try {
   }
 } finally {
   await rm(out, { recursive: true, force: true });
-}
-
-/** Row heights other than one line (and the Needs you second line). */
-function await_heights(heights, one, width) {
-  return heights.filter((height) => Math.abs(height - one) > 1 && !(width <= 480 && height <= 2 * 40));
 }
 
 console.log(`${cases - failures.length}/${cases} checks passed`);

@@ -86,11 +86,11 @@ export function statusColumns(rows: readonly ActionItem[], scope: string | null 
 // occupied columns split the space left after its strips (empty or folded).
 // Keep DOM keys stable across a resize so a focused control or an open
 // editor stays mounted.
-function columnPages<C extends Column>(columns: C[], widthRem: number, shut: (column: C) => boolean) {
+function columnPages<C extends Column>(columns: C[], widthRem: number, cardMinRem: number, shut: (column: C) => boolean) {
   const pages: C[][] = [];
   let used = 0;
   for (const column of columns) {
-    const cost = shut(column) ? STRIP_REM : CARD_MIN_REM;
+    const cost = shut(column) ? STRIP_REM : cardMinRem;
     if (!pages.length || used + cost > widthRem) {
       pages.push([]);
       used = 0;
@@ -101,7 +101,7 @@ function columnPages<C extends Column>(columns: C[], widthRem: number, shut: (co
   return pages;
 }
 
-export function BoardColumnsViewport<C extends Column>({ columns, folded, columnProps, openId, expandedId, landed, className, columnClassName, trailing, children }: {
+export function BoardColumnsViewport<C extends Column>({ columns, folded, columnProps, openId, expandedId, landed, className, columnClassName, cardMinWidth, trailing, children }: {
   columns: C[];
   /** Columns folded with their cards: drawn as the empty column's strip (name, count), opened the same ways. */
   folded?: ReadonlySet<string>;
@@ -113,15 +113,19 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
   landed?: ReturnType<typeof useActionCardDrag>["landed"];
   className: string;
   columnClassName: string;
+  /** Minimum width in pixels for a column containing cards. */
+  cardMinWidth?: number;
   /** After the last column (a project board's Add column). */
   trailing?: ReactNode;
   children(column: C): ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [widthRem, setWidthRem] = useState(Infinity);
+  const [rootFontSize, setRootFontSize] = useState(16);
+  const cardMinRem = cardMinWidth === undefined ? CARD_MIN_REM : cardMinWidth / rootFontSize;
   // An empty or folded column is a strip unless something opens it.
   const shut = (column: C) => !column.items.length || folded?.has(column.status) === true;
-  const pages = columnPages(columns, widthRem, shut);
+  const pages = columnPages(columns, widthRem, cardMinRem, shut);
   const overflow = pages.length > 1;
   const shown = useRef<number | null>(null);
 
@@ -166,6 +170,7 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
         visibleBottom = Math.min(visibleBottom, top + frame.clientHeight);
       }
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      setRootFontSize(rem);
       if (lane.clientWidth) setWidthRem(lane.clientWidth / rem);
       lane.style.setProperty("--board-available-height", `${Math.max(0, visibleBottom - Math.max(visibleTop, bounds.top))}px`);
       lane.style.setProperty("--board-visible-top", `${Math.max(0, visibleTop - bounds.top)}px`);
@@ -211,14 +216,14 @@ export function BoardColumnsViewport<C extends Column>({ columns, folded, column
             // Keep an opened empty column (the drop target under the pointer,
             // a title being renamed) on the same page. Grow into spare width
             // first, preserving space for neighboring cards.
-            const spare = widthRem - strips * STRIP_REM - occupied * CARD_MIN_REM;
-            const targetWidth = openEmpty ? Math.min(CARD_MIN_REM, Math.max(4, spare / openEmpty)) : 0;
+            const spare = widthRem - strips * STRIP_REM - occupied * cardMinRem;
+            const targetWidth = openEmpty ? Math.min(cardMinRem, Math.max(4, spare / openEmpty)) : 0;
             const reserved = strips * STRIP_REM + targetWidth * openEmpty;
             return entries.map(({ column, drop, collapsed }, index) => {
               const basis = !shut(column)
                 ? `calc((100% - ${reserved}rem) / ${occupied})`
                 : `${collapsed ? STRIP_REM : targetWidth}rem`;
-              const style = { "--board-column-basis": basis } as CSSProperties;
+              const style = { "--board-column-basis": basis, minInlineSize: shut(column) ? undefined : cardMinWidth } as CSSProperties;
               // A final page containing only strips still needs a full snap distance.
               if (!occupied && index === entries.length - 1 && overflow) {
                 style.marginInlineEnd = `calc(100% - ${reserved}rem)`;

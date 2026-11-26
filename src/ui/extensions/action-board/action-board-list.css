@@ -21,7 +21,7 @@
   /* ---------- summary strip and filters ---------- */
   .lens-abl-filters { z-index: 3; }
   .lens-abl-tb2 { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 16px; }
-  .lens-abl-sum { display: flex; align-items: center; gap: 6px; }
+  .lens-abl-sum { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .lens-abl-smc, .lens-abl-fl, .lens-abl-clear {
     display: inline-flex; align-items: center; gap: 6px; block-size: 26px; padding: 0 9px;
     background: transparent; border: 1px solid var(--lens-border-subtle); border-radius: 13px;
@@ -83,9 +83,8 @@
   .lens-abl-row:focus-visible { outline: 1px solid var(--lens-text-faint); outline-offset: -1px; }
   .lens-abl-st { display: grid; place-items: center; }
   .lens-abl-st > * { grid-area: 1 / 1; }
-  .lens-abl-st[data-status-group] > :not(.lens-abl-block) { opacity: 0; }
+  .lens-abl-st[data-status-group] > :not(.lens-abl-block, [data-blocked]) { opacity: 0; }
   .lens-abl-row:is(:hover, :focus-within) .lens-abl-st[data-status-group] > button { opacity: 1; }
-  .lens-abl-row:is(:hover, :focus-within) .lens-abl-st:has(button) > .lens-abl-block { visibility: hidden; }
   .lens-abl-block { display: inline-flex; color: var(--lens-danger); }
   .lens-abl-block svg { inline-size: 14px; block-size: 14px; }
   .lens-abl-st button { display: grid; place-items: center; border-radius: 50%; }
@@ -142,11 +141,23 @@
     .lens-abl-row > .lens-board-ticket-tags { display: none; }
   }
   @container abl (max-width: 560px) {
-    .lens-abl-flwrap:not([data-all]), .lens-abl-smc .lens-abl-w { display: none; }
+    .lens-abl-flwrap:not([data-all]) { display: none; }
     .lens-abl-flwrap[data-all] { display: block; }
     .lens-abl-flwrap[data-all] .lens-abl-menu { inset-inline: auto 0; }
     .lens-abl-row { grid-template-columns: 16px 46px minmax(0, 1fr) 30px 20px; column-gap: 8px; padding-inline: 12px; }
     .lens-abl-row > :is(.lens-abl-type, .lens-abl-prio, .lens-abl-age), .lens-abl-sep { display: none; }
+  }
+
+  .lens-board-project-view .lens-board-column[data-collapsed="false"] .lens-board-kanban-col-header {
+    block-size: 36px;
+    gap: 6px;
+    padding: 0 8px 0 12px;
+  }
+  .lens-board-project-view .lens-board-column[data-collapsed="false"] h2.lens-board-kanban-col-title {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* ---------- the Board card face (screen 10) ---------- */

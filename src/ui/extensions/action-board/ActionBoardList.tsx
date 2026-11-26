@@ -1,4 +1,5 @@
 // Each ticket occupies its own row in the current project grouping.
+import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
@@ -454,7 +455,11 @@ const ListRow = memo(function ListRow({
   const kind = itemKind(item);
   const reason: NeedsYouReason | null = signals.needsYou(item);
   const stale = signals.stale(item);
-  const blocked = isBlocked(item);
+  const blocked = groupedByStatus && isBlocked(item);
+  const blocker = item.blocked || item.blockedByRefs?.length ? blockedTitle(item.blockedByRefs) : "Blocked";
+  const statusMark = blocked
+    ? <span className="lens-abl-block" role="img" aria-label={blocker} title={blocker}><Ban aria-hidden="true" /></span>
+    : <StatusRing status={item.status} scope={item.egregoreProjectId} />;
   const discussion = discussions.get(item.id) ?? null;
   const progress = widgetSubtasks && subtaskProgress(widgetSubtasks);
   const age = timeInStatusMs(item, now);
@@ -484,13 +489,13 @@ const ListRow = memo(function ListRow({
       }}
     >
       <span className="lens-abl-st" data-status-group={groupedByStatus || undefined}>
-        {blocked && groupedByStatus ? <span className="lens-abl-block" title="Blocked"><Ban aria-hidden="true" /></span> : null}
         {onMove ? (
-          <button type="button" title={done ? "Reopen" : "Mark done"} aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
+          <button type="button" title={blocked ? blocker : done ? "Reopen" : "Mark done"} data-blocked={blocked || undefined}
+            aria-description={blocked ? blocker : undefined} aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
             onClick={() => onMove(item)}>
-            <StatusRing status={item.status} scope={item.egregoreProjectId} />
+            {statusMark}
           </button>
-        ) : <StatusRing status={item.status} scope={item.egregoreProjectId} />}
+        ) : statusMark}
       </span>
       <span className="lens-abl-ref">{item.ref ?? ""}</span>
       <span className="lens-abl-title" title={title}>

@@ -110,6 +110,61 @@ try {
   };
 
   try {
+    // The 890px workbench must keep both narrow projections legible.
+    {
+      const page = await open(890, "tab&rail=1");
+      await page.getByRole("button", { name: "Board", exact: true }).click();
+      const lane = page.getByRole("region", { name: "Status columns" });
+      await lane.locator(".lens-abc").first().waitFor();
+      const board = await lane.evaluate(node => {
+        const columns = [...node.querySelectorAll('.lens-board-column[data-collapsed="false"]')];
+        return {
+          widths: columns.map(col => col.getBoundingClientRect().width),
+          headers: columns.map(col => col.querySelector(".lens-board-kanban-col-header").getBoundingClientRect().height),
+          firstCards: columns.map(col => col.querySelector(".lens-abc")?.getBoundingClientRect().top).filter(Number.isFinite),
+          scrolls: node.scrollWidth > node.clientWidth,
+          pageOverflow: document.documentElement.scrollWidth > innerWidth,
+        };
+      });
+      check(`890: open kanban columns are at least 232px and scroll in their viewport ${JSON.stringify(board)}`, () => {
+        assert.ok(board.widths.every(width => width >= 232) && board.scrolls && !board.pageOverflow);
+      });
+      check(`890: 36px kanban headers align first cards ${JSON.stringify(board)}`, () => {
+        assert.ok(board.headers.every(height => height === 36));
+        assert.equal(new Set(board.firstCards).size, 1);
+      });
+      console.log("890px kanban:", JSON.stringify(board));
+      if (shots) await page.screenshot({ path: join(shots, "t284-kanban-890.png") });
+
+      await page.getByRole("button", { name: "List", exact: true }).click();
+      const ticket = page.locator('.lens-abl-row[data-ticket="t4"]');
+      const mark = ticket.locator(".lens-abl-block");
+      await ticket.hover();
+      const hoveredVisible = await mark.isVisible();
+      check("hovered status-group row keeps its blocked mark", () => assert.ok(hoveredVisible));
+      const hint = await mark.getAttribute("title");
+      check("blocked mark names its unfinished blocker", () => assert.match(hint ?? "", /T-2\b/));
+      await page.mouse.move(0, 0);
+      await ticket.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await ticket.focus();
+      const focusedVisible = await mark.isVisible();
+      check("focused status-group row keeps its blocked mark", () => assert.ok(focusedVisible));
+      if (shots) await page.screenshot({ path: join(shots, "t284-blocker-focus-890.png") });
+      await ticket.click();
+      await page.locator('[data-region="right"]').waitFor();
+      // The reviewer's 350px workbench rail leaves a 540px board.
+      await page.locator('[data-region="right"]').evaluate(node => { node.parentElement.style.gridTemplateColumns = "minmax(0, 1fr) 350px"; });
+      await page.mouse.move(0, 0);
+      await page.locator(".lens-board-project-view-toolbar").scrollIntoViewIfNeeded();
+      const labels = await page.locator(".lens-abl-smc .lens-abl-w:visible").allTextContents();
+      check("540: all four quick-filter labels stay visible next to the open rail", () =>
+        assert.deepEqual(labels, ["need you", "in review", "blocked", "stale"]));
+      console.log("540px labels:", labels.join(", "), "— blocker:", hint, "visible on hover/focus:", hoveredVisible, focusedVisible);
+      if (shots) await page.screenshot({ path: join(shots, "t284-rail-890.png"), animations: "disabled" });
+      await page.close();
+    }
     for (const width of [1400, 1080, 890, 760, 630, 480, 360]) {
       const page = await open(width, "tab");
       const expected = await page.evaluate(() => window.__expected);

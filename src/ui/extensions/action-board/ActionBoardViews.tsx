@@ -527,6 +527,7 @@ export function KanbanBoard({
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
+      cardMinWidth={onOpenTicket ? 232 : undefined}
       columns={columns} folded={folded} columnProps={drag.columnProps} openId={inline?.openId}
       expandedId={adding?.target ?? admin.renaming ?? admin.deleting ?? admin.rekinding?.id ?? null} landed={drag.landed}
       trailing={scope !== null && editable ? <AddColumn admin={board.admin} state={admin} /> : undefined}>

@@ -92,7 +92,8 @@ add([
   ticket("backlog", { assignee: { type: "user", id: "earl" }, title: "Someday: a backlog ticket of the person" }),
 ]);
 // A stale one: in progress for three days.
-const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR })])[0]!;
+const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR,
+  blocked: true, blockedByCount: 1, blockedByRefs: [items[1]!.ref!] })])[0]!;
 // Stories: 12, 7 and 3 subtasks.
 function story(status: string, kids: string[], title: string) {
   const parent = add([ticket(status, { title })])[0]!;

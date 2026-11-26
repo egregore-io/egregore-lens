@@ -1088,4 +1088,4 @@ this window.", "No agent is linked to this project yet."
   `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
   `commentFormat.ts`.
 
-A recognised agent’s name and avatar open the same chat tab as Fleet when the thread project resolves the agent. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.
+In full and card discussions, a recognised agent’s name, avatar and preview actions open the thread project’s Fleet chat. The stored relay author ID must match a single project Fleet target, including across Gateway sources. For a local script that recorded its speaker name as its ID, the stored link label and live Fleet label must both match that name uniquely. In both cases the link must already have existed when the comment was written. Missing, ambiguous or replaced links leave the author display-only. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.

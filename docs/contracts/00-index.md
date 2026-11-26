@@ -171,7 +171,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
-- 2026-11-26 — C35 and C40 share Fleet’s bound chat tab for agent references and resolved discussion identities.
+- 2026-11-26 — C35 and C40 share Fleet’s bound chat tab for agent references. A stored discussion author requires one matching Fleet identity in the thread project at the time of the comment, including trusted Projects links without a provider stamp.
 
 - 2026-11-26 — C29/C42 accept an explicit Vim write as save confirmation for the active file. The editor keeps the saved file editable, preserves marks through a write, groups typed and pasted replacements for undo, and restores editor focus on palette dismissal.
 

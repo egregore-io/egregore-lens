@@ -498,12 +498,19 @@ function ScopedPeek(props: CardProps) {
  * Show the stored identity and role when there is no confirmed lane.
  */
 function PersonPeek({ name, role, ...props }: CardProps & { name: string; role?: string }) {
+  const open = props.actions.open;
+  const avatar = <Identicon seed={name} />;
   return (
     <>
       <div className="lens-peek-row">
-        <span className="lens-peek-lead" data-lead="avatar"><Identicon seed={name} /></span>
+        {open
+          ? <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" aria-label={`Open ${name}’s lane`} onClick={open}>{avatar}</button>
+          : <span className="lens-peek-lead" data-lead="avatar">{avatar}</span>}
         <div className="lens-peek-main">
-          <div className="lens-peek-l1"><span className="lens-peek-who">{name}</span></div>
+          <div className="lens-peek-l1">
+            {open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={open}>{name}</button>
+              : <span className="lens-peek-who">{name}</span>}
+          </div>
           {role ? <div className="lens-peek-snip">{role}</div> : null}
         </div>
       </div>

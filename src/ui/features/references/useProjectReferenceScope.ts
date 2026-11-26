@@ -7,9 +7,10 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime/LensRuntimeProvider";
-import type { ReferenceScope, ReferenceScopeLink } from "./references";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import type { ReferenceScope } from "./references";
 
-const NO_LINKS: readonly ReferenceScopeLink[] = [];
+const NO_LINKS: readonly ProjectRuntimeLink[] = [];
 
 function concerns(event: Event, projectId: string): boolean {
   const detail = (event as CustomEvent<unknown>).detail;
@@ -17,7 +18,7 @@ function concerns(event: Event, projectId: string): boolean {
   return typeof id !== "string" || id === projectId;
 }
 
-type ProjectRead = { links: readonly ReferenceScopeLink[]; listeners: Set<() => void>; stop: () => void };
+type ProjectRead = { links: readonly ProjectRuntimeLink[]; listeners: Set<() => void>; stop: () => void };
 const reads = new WeakMap<LensRuntimeContract, Map<string, ProjectRead>>();
 
 function subscribe(runtime: LensRuntimeContract, projectId: string, listener: () => void) {
@@ -34,10 +35,8 @@ function subscribe(runtime: LensRuntimeContract, projectId: string, listener: ()
       try {
         const detail = await runtime.projects.get(projectId);
         if (detail?.project?.id === projectId) {
-          links = (detail.runtime_links ?? []).flatMap((link): ReferenceScopeLink[] =>
-            link.project_id === projectId && typeof link.kind === "string" && typeof link.target_id === "string"
-              ? [{ kind: link.kind, source: link.source ?? null, targetId: link.target_id, provider: link.provider_id ?? null }]
-              : [],
+          links = (detail.runtime_links ?? []).filter((link) =>
+            link.project_id === projectId && typeof link.kind === "string" && typeof link.target_id === "string",
           );
         }
       } catch {
@@ -67,11 +66,20 @@ function subscribe(runtime: LensRuntimeContract, projectId: string, listener: ()
 }
 
 /** One live project read across all of its visible references, released with the last chip. */
-export function useProjectReferenceScope(projectId: string | null): ReferenceScope | null {
+export function useReferenceProjectLinks(projectId: string | null): readonly ProjectRuntimeLink[] {
   const runtime = useLensRuntimeOptional();
   const listen = useCallback((notify: () => void) =>
     runtime && projectId ? subscribe(runtime, projectId, notify) : () => undefined, [runtime, projectId]);
   const snapshot = useCallback(() => runtime && projectId ? reads.get(runtime)?.get(projectId)?.links ?? NO_LINKS : NO_LINKS, [runtime, projectId]);
-  const links = useSyncExternalStore(listen, snapshot, snapshot);
-  return useMemo(() => projectId ? { projectId, links } : null, [projectId, links]);
+  return useSyncExternalStore(listen, snapshot, snapshot);
+}
+
+export function useProjectReferenceScope(projectId: string | null): ReferenceScope | null {
+  const links = useReferenceProjectLinks(projectId);
+  return useMemo(() => projectId ? {
+    projectId,
+    links: links.map((link) => ({
+      kind: link.kind, source: link.source ?? null, targetId: link.target_id, provider: link.provider_id ?? null,
+    })),
+  } : null, [projectId, links]);
 }

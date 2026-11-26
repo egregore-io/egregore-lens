@@ -85,6 +85,7 @@ import {
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
 import { ProjectReferenceScope, ReferenceText, useReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { ProjectAuthorLanes, StoredAuthorPeek } from "@/ui/features/references/ProjectAuthorLane";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
 
 /**
@@ -388,20 +389,24 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
 /** Stored threads keep their original project even when the selected workspace changes. */
 export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
   const inherited = useReferenceScope();
-  if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) return <>{children}</>;
-  return <ProjectReferenceScope projectId={thread.projectId}>{children}</ProjectReferenceScope>;
+  const authors = <ProjectAuthorLanes projectId={thread.projectId ?? null}>{children}</ProjectAuthorLanes>;
+  if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) return authors;
+  return <ProjectReferenceScope projectId={thread.projectId}>{authors}</ProjectReferenceScope>;
 }
 
-function CommentAuthorPeek({ author, openOnClick, children }: {
+type AuthorEvidence = Pick<CommentEntryView, "createdAt" | "provenance">;
+function CommentAuthorPeek({ author, evidence, openOnClick, children }: {
   author: CommentEntryView["author"];
+  evidence?: AuthorEvidence;
   openOnClick: boolean;
   children: ReactElement;
 }) {
   if (author.kind !== "agent" || !author.label) return children;
   return (
-    <PeekFor person={{ name: author.label, role: "Wrote this comment" }} openOnClick={openOnClick}>
+    <StoredAuthorPeek actor={{ ...author, createdAt: evidence?.createdAt ?? 0, namedByScript: evidence?.provenance === "script" }}
+      openOnClick={openOnClick && Boolean(evidence)}>
       {children}
-    </PeekFor>
+    </StoredAuthorPeek>
   );
 }
 
@@ -415,7 +420,9 @@ export function CommentAuthorAvatar({
   author,
   title,
   openOnClick = false,
+  evidence,
 }: {
+  evidence?: AuthorEvidence;
   author: CommentEntryView["author"];
   /** Only passive author marks may open a lane. A containing disclosure or picker owns its click. */
   openOnClick?: boolean;
@@ -434,7 +441,7 @@ export function CommentAuthorAvatar({
         <Identicon seed={author.id || author.label} className="lens-comments-avatar-mark" />
       </span>
     );
-    return <CommentAuthorPeek author={author} openOnClick={openOnClick}>{avatar}</CommentAuthorPeek>;
+    return <CommentAuthorPeek author={author} evidence={evidence} openOnClick={openOnClick}>{avatar}</CommentAuthorPeek>;
   }
   const user = author.kind === "user";
   const Glyph = user ? UserRound : CircleHelp;
@@ -523,8 +530,8 @@ export function CommentEntryRow({
     <li className="lens-comments-entry" data-author={kind} aria-label={`Comment ${entry.alias}`}>
       <div className="lens-comments-entry-head">
         <span className="lens-comments-entry-who">
-          <CommentAuthorAvatar author={author} title={nameFolds ? authorName(author) : undefined} openOnClick />
-          <CommentAuthorPeek author={author} openOnClick>
+          <CommentAuthorAvatar author={author} evidence={entry} title={nameFolds ? authorName(author) : undefined} openOnClick />
+          <CommentAuthorPeek author={author} evidence={entry} openOnClick>
             <span className={nameFolds ? "lens-comments-author lens-comments-sr-only" : "lens-comments-author"}>
               {authorName(author)}
             </span>
@@ -1247,10 +1254,10 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
   const name = author.kind === "user" ? "You" : authorName(author);
   return (
     <li className="lens-comments-card-entry" data-author={author.kind} aria-label={`Comment ${entry.alias}`}>
-      <CommentAuthorAvatar author={author} openOnClick />
+      <CommentAuthorAvatar author={author} evidence={entry} openOnClick />
       <div className="lens-comments-card-entry-body">
         <div className="lens-comments-card-entry-head">
-          <CommentAuthorPeek author={author} openOnClick>
+          <CommentAuthorPeek author={author} evidence={entry} openOnClick>
             <span className="lens-comments-author">{name}</span>
           </CommentAuthorPeek>
           <CommentProvenanceMark author={author} provenance={entry.provenance} />

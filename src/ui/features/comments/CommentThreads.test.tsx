@@ -554,7 +554,7 @@ describe("CommentThreads: writing", () => {
 });
 
 describe("CommentThreads: provenance, recipients and receipts", () => {
-  it.each(["full", "card"] as const)("opens the project agent from the author name and avatar in %s discussion", async (presentation) => {
+  it.each(["full", "card"] as const)("does not let a reference plugin claim author names and avatars in %s discussion", async (presentation) => {
     const get = vi.fn(async () => ({
       project: { id: "p1" },
       runtime_links: [{ project_id: "p1", provider_id: "test", kind: "agent", source: "g", target_id: "a_paul" }],
@@ -580,7 +580,8 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
       await act(async () => undefined);
       fireEvent.click(within(row).getByText("paul"));
       fireEvent.click(row.querySelector(".lens-comments-avatar")!);
-      expect(open.mock.calls.map(([params]) => params)).toEqual([{ agentId: "a_paul" }, { agentId: "a_paul" }]);
+      expect(open).not.toHaveBeenCalled();
+      expect(within(row).queryByRole("button", { name: "Open paul’s lane" })).toBeNull();
     } finally {
       dispose();
     }

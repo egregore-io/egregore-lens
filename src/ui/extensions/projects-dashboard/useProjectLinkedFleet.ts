@@ -129,14 +129,13 @@ export type ProjectLinkedFleet = {
  * an earlier capture are retired. A provider that throws, rejects, returns
  * no rows or has no source is listed from stored labels as unavailable.
  */
-export function useProjectLinkedFleet({
+export function useProjectFleetSeats({
   projectId,
   links,
 }: {
   projectId: string | null;
   links: readonly ProjectRuntimeLink[];
-}): ProjectLinkedFleet {
-  const navigation = useNavigation();
+}) {
   const registryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
     registeredExtensionsRevision,
@@ -259,19 +258,26 @@ export function useProjectLinkedFleet({
           owned.integration.id === member.integrationId,
       );
       if (!entry?.links.some((link) => link.id === member.linkId)) return;
-      const result = entry.owned.integration.open({
+      return entry.owned.integration.open({
         projectId,
         selectedId: member.linkId,
         runtimeLinks: links.filter((link) => link.project_id === projectId),
       });
-      // null: the host refused and already reported it. An acknowledgement:
-      // the host opened or refocused a side target itself (no navigation).
-      if (!result || "status" in result) return;
-      navigation.to(projectIntegrationViewRef(result));
     },
-    [entries, links, navigation, projectId],
+    [entries, links, projectId],
   );
 
+  return { members, open };
+}
+
+/** The rail also accepts the integration's ordinary navigation fallback. */
+export function useProjectLinkedFleet(input: Parameters<typeof useProjectFleetSeats>[0]): ProjectLinkedFleet {
+  const navigation = useNavigation();
+  const { members, open: openSeat } = useProjectFleetSeats(input);
+  const open = useCallback((member: ProjectFleetLinkMember) => {
+    const result = openSeat(member);
+    if (result && !("status" in result)) navigation.to(projectIntegrationViewRef(result));
+  }, [navigation, openSeat]);
   return { members, open };
 }
 

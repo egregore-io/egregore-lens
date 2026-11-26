@@ -2,6 +2,7 @@ import { type ComponentProps, type ComponentType, createElement, useMemo, useSyn
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
+import { useReferenceScope } from "@/ui/features/references/ReferenceScope";
 import {
   isHomePath,
   OPEN_CODE_MARK,
@@ -9,7 +10,10 @@ import {
   referenceFromHref,
   referenceKindsRevision,
   remarkReferences,
+  resolveScopedReference,
+  scopedReferencesRevision,
   subscribeReferenceKinds,
+  subscribeScopedReferences,
 } from "@/ui/features/references/references";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
@@ -25,8 +29,17 @@ type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
  * while granted, else its plain text); an author's own link is as before.
  */
 function ReferenceAwareLink(props: AnchorProps) {
+  if (referenceMark(props.title) === "bare-agent") return <BareCodeAgentLink {...props} />;
   if (referenceMark(props.title)) return <BudgetedReference {...props} />;
   return <MarkdownPathLink {...props} />;
+}
+
+function BareCodeAgentLink(props: AnchorProps) {
+  const scope = useReferenceScope();
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const ref = referenceFromHref(props.href);
+  if (!ref || !resolveScopedReference(ref, scope)) return <>{props.children}</>;
+  return <BudgetedReference {...props} />;
 }
 
 // A caller's own link renderer (the concierge, the wiki) gets the author's
@@ -37,7 +50,7 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
   let wrapped = withGenerated.get(caller);
   if (!wrapped) {
     wrapped = function CallerLinkAfterReferences(props: AnchorProps) {
-      if (referenceMark(props.title)) return <BudgetedReference {...props} />;
+      if (referenceMark(props.title)) return <ReferenceAwareLink {...props} />;
       return createElement(caller, props);
     };
     withGenerated.set(caller, wrapped);
@@ -45,16 +58,16 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
   return wrapped;
 }
 
-function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorProps) {
+function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
-  void _mark;
   if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
   const reference = referenceFromHref(href);
   let link;
   // An absolute path or a web link keeps the anchor it was parsed as; every
   // other reference (a `~/` path, a local address, an id) is drawn by its kind.
   if (reference && (reference.kind !== "path" || isHomePath(reference))) {
-    link = <ReferenceAnchor reference={reference}>{children}</ReferenceAnchor>;
+    const written = referenceMark(title) === "bare-agent" ? { ...reference, text: reference.value } : reference;
+    link = <ReferenceAnchor reference={written}>{children}</ReferenceAnchor>;
   } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }

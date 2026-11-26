@@ -659,6 +659,13 @@ export function hrefForReference(ref: Reference): string {
   return `${REFERENCE_SCHEME}${ref.kind}:${encodeURIComponent(ref.text)}`;
 }
 
+/** The agent grammar a WHOLE unsigilled code span could name. Its owner's
+ * scoped roster still decides whether the renderer makes a chip. */
+export function bareCodeAgent(value: string): Reference | null {
+  const ref = referenceFor(`@${value.trim()}`);
+  return ref && scopedReferenceStyle(ref.kind) === "agent" ? ref : null;
+}
+
 /** Open a reference through its kind. False when its kind cannot open it here. */
 export function openReference(ref: Reference, context: ReferenceOpenContext): boolean {
   const open = kinds.get(ref.kind)?.open;
@@ -937,7 +944,10 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       // inside the code. A span still being streamed links nothing yet.
       const value = child.value ?? "";
       const links = child === budget.open ? [] : codeSpanReferences(value, budget.left, options.pathsInCode !== false);
-      if (!links.length) next.push(child);
+      if (!links.length) {
+        const agent = child !== budget.open && bareCodeAgent(value);
+        next.push(agent ? markedLink(hrefForReference(agent), "bare-agent", [child]) : child);
+      }
       else if (links.length === 1 && value.slice(links[0].start, links[0].end) === value.trim()) {
         next.push(markedLink(links[0].url, links[0].kind, [child]));
       } else next.push(codeWithLinks(value, links));

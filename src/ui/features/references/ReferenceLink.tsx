@@ -10,6 +10,7 @@ import {
   type ReactNode,
   useEffect,
   useState,
+  useMemo,
   useSyncExternalStore,
 } from "react";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
@@ -22,9 +23,11 @@ import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink"
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import { DecisionChip, ScopedChip, TicketChip } from "./chips/kindChips";
 import { useReferenceScope } from "./ReferenceScope";
+import { markdownCodeRanges } from "./markdownCodeRanges";
 export { ProjectReferenceScope, ReferenceScope, useReferenceScope } from "./ReferenceScope";
 import {
   REFERENCE_LINK_LIMIT,
+  bareCodeAgent,
   codeSpanReferences,
   describeReference,
   hrefForReference,
@@ -210,8 +213,7 @@ export function ReferenceAnchor({ reference, children }: { reference: Reference;
   return <ReferenceLink reference={reference}>{children}</ReferenceLink>;
 }
 
-/** Plain text with its references made clickable (everything else stays text). */
-const CODE_SPAN = /`([^`\n]+)`/g;
+const noSubscription = () => () => {};
 
 /**
  * Plain text (a comment entry, board text) with its references clickable:
@@ -225,6 +227,10 @@ const CODE_SPAN = /`([^`\n]+)`/g;
 export function ReferenceText({ text, code = false }: { text: string; code?: boolean }) {
   // A kind bound or unbound (a plugin activating) draws the text afresh.
   useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
+  const scope = useReferenceScope();
+  const ranges = useMemo(() => markdownCodeRanges(text), [text]);
+  const hasBareName = scope && ranges.some(range => range.code && bareCodeAgent(range.code));
+  useSyncExternalStore(hasBareName ? subscribeScopedReferences : noSubscription, scopedReferencesRevision, scopedReferencesRevision);
   const parts: ReactNode[] = [];
   let left = REFERENCE_LINK_LIMIT;
   const prose = (from: number, to: number) => {
@@ -239,16 +245,24 @@ export function ReferenceText({ text, code = false }: { text: string; code?: boo
     if (at < segment.length) parts.push(<Fragment key={`t${from + at}`}>{segment.slice(at)}</Fragment>);
   };
   let at = 0;
-  for (const match of text.matchAll(CODE_SPAN)) {
-    const start = match.index ?? 0;
+  for (const { start, end, code: value } of ranges) {
     // The prose before it spends the budget first: one budget, in document order.
     prose(at, start);
-    at = start + match[0].length;
-    const value = match[1];
+    at = end;
+    if (value === undefined) {
+      parts.push(<Fragment key={`k${start}`}>{text.slice(start, end)}</Fragment>);
+      continue;
+    }
     const links = codeSpanReferences(value, left);
     if (!links.length) {
+      const agent = left > 0 && scope && bareCodeAgent(value);
+      if (agent && resolveScopedReference(agent, scope)) {
+        left -= 1;
+        parts.push(<ReferenceAnchor key={`c${start}`} reference={{ ...agent, text: agent.value }}><code>{value}</code></ReferenceAnchor>);
+        continue;
+      }
       // A code span with no reference in it stays as written (or is shown as code).
-      parts.push(code ? <code key={`k${start}`}>{value}</code> : <Fragment key={`k${start}`}>{match[0]}</Fragment>);
+      parts.push(code ? <code key={`k${start}`}>{value}</code> : <Fragment key={`k${start}`}>{text.slice(start, end)}</Fragment>);
       continue;
     }
     left -= links.length;

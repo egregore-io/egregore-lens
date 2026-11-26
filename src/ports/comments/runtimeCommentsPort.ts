@@ -419,7 +419,7 @@ function threadView(thread: CommentThread): CommentThreadView {
 }
 
 const FILE_BLOCKS = new Set<CommentFileBlockKind>([
-  "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+  "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
 ]);
 
 function lineNumber(value: unknown): number | null {

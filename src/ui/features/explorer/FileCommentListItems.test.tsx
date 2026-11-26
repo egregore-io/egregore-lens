@@ -169,8 +169,8 @@ describe("comments on one list item", () => {
     const { container } = render(<Reader doc={NUMBERED} onFocus={onFocus} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this item (L7–9)" }));
     const focus = lastPlace(onFocus);
-    expect(focus.placement).toStrictEqual({ startLine: 7, endLine: 9, block: "list", anchor: lineText(NUMBERED, 7, 9) });
-    expect(focus.block).toEqual({ start: 7, end: 9, kind: "list", part: true });
+    expect(focus.placement).toStrictEqual({ startLine: 7, endLine: 9, block: "list_item", anchor: lineText(NUMBERED, 7, 9) });
+    expect(focus.block).toEqual({ start: 7, end: 9, kind: "list_item", part: true });
     await waitFor(() => expect(activeBox(container)).toEqual([`${6 * LINE}px`, `${3 * LINE}px`]));
   });
 
@@ -193,7 +193,7 @@ describe("comments on one list item", () => {
   });
 
   it("keeps a comment already stored on the whole list on the list, and an item's on its item", async () => {
-    const marks = [thread(NUMBERED, "TH-171", 3, 13), thread(NUMBERED, "TH-2", 7, 9)];
+    const marks = [thread(NUMBERED, "TH-171", 3, 13), thread(NUMBERED, "TH-2", 7, 9, { block: "list_item" })];
     render(<Reader doc={NUMBERED} marks={marks} />);
     expect(await screen.findByRole("button", { name: /^1 comment on this list \(L3–13\)/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^1 comment on this item \(L7–9\)/ })).toBeTruthy();
@@ -203,7 +203,7 @@ describe("comments on one list item", () => {
   it("finds an item's comment again after an item is inserted above it", async () => {
     // The store relocated TH-2 by its anchor: the item moved down four lines.
     const edited = NUMBERED.replace("1. **Ratify", "1. **A new first item?**\n   New.\n   Yes.\n\n1. **Ratify");
-    const marks = [thread(edited, "TH-2", 11, 13, { anchor: lineText(NUMBERED, 7, 9), placedStartLine: 7, placedEndLine: 9 })];
+    const marks = [thread(edited, "TH-2", 11, 13, { block: "list_item", anchor: lineText(NUMBERED, 7, 9), placedStartLine: 7, placedEndLine: 9 })];
     render(<Reader doc={edited} marks={marks} />);
     expect(await screen.findByRole("button", { name: /^1 comment on this item \(L11–13\)/ })).toBeTruthy();
   });
@@ -216,9 +216,9 @@ describe("comments on one list item", () => {
     expect(inner.getAttribute("data-visible")).toBe("true");
     expect(screen.getByRole("button", { name: "Comment on this item (L1–3)" }).getAttribute("data-visible")).toBe("false");
     fireEvent.click(inner);
-    expect(lastPlace(onFocus).placement).toStrictEqual({ startLine: 3, endLine: 3, block: "list", anchor: lineText(NESTED, 3, 3) });
+    expect(lastPlace(onFocus).placement).toStrictEqual({ startLine: 3, endLine: 3, block: "list_item", anchor: lineText(NESTED, 3, 3) });
     fireEvent.click(screen.getByRole("button", { name: "Comment on this item (L1–3)" }));
-    expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 1, endLine: 3, block: "list" }));
+    expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 1, endLine: 3, block: "list_item" }));
     fireEvent.click(screen.getByRole("button", { name: "Comment on this item (L4)" }));
     expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 4, endLine: 4 }));
   });
@@ -227,7 +227,7 @@ describe("comments on one list item", () => {
     const onFocus = vi.fn();
     render(<Reader doc={TASKS} onFocus={onFocus} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this item (L2)" }));
-    expect(lastPlace(onFocus).placement).toStrictEqual({ startLine: 2, endLine: 2, block: "list", anchor: "- [x] Review the spec" });
+    expect(lastPlace(onFocus).placement).toStrictEqual({ startLine: 2, endLine: 2, block: "list_item", anchor: "- [x] Review the spec" });
   });
 
   it("comments on a later paragraph inside an item, and on the item from its lead paragraph", async () => {
@@ -240,7 +240,7 @@ describe("comments on one list item", () => {
     // The lead paragraph is the item itself: no section of its own.
     expect(screen.queryByRole("button", { name: "Comment on this paragraph (L1)" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Comment on this item (L1–3)" }));
-    expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 1, endLine: 3, block: "list" }));
+    expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 1, endLine: 3, block: "list_item" }));
   });
 
   it("comments on one paragraph of a quote", async () => {
@@ -269,7 +269,7 @@ describe("comments on one list item", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Comment on the selected words" }));
     const focus = lastPlace(onFocus);
     expect(focus.placement).toEqual(expect.objectContaining({ startLine: 8, endLine: 8, quote: "Pure files" }));
-    expect(focus.block).toEqual({ start: 7, end: 9, kind: "list", part: true });
+    expect(focus.block).toEqual({ start: 7, end: 9, kind: "list_item", part: true });
     await waitFor(() => expect(activeBox(container)).toEqual([`${6 * LINE}px`, `${3 * LINE}px`]));
   });
 });

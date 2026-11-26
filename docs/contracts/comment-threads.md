@@ -152,10 +152,15 @@ derived from the subject at creation that never changes afterwards.
   path, startLine, endLine, block, anchor, quote?, projectId?}`. Key: the
   absolute `path` (normalised POSIX: no `.`, `..` or empty segment, at most
   4096 characters). `startLine`/`endLine` are 1-based inclusive source lines
-  when placed; `block` is what was pointed at (`paragraph`, `heading`, `list`,
+  when placed; `block` is what was pointed at (`paragraph`, `heading`, `list`, `list_item`,
   `table`, `code`, `image`, `blockquote`, `html`, `rule`, `math`, `block`);
   `anchor` (1 to 6000 characters) is the full source text of those lines when
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
+  A whole list and a single list item retain distinct kinds even when they
+  span identical lines. Existing whole-list subjects keep the `list` kind.
+  Renumbering an ordered item can preserve its placement when its content
+  matches an actual list item. A change to a quoted ordinal or a number
+  recorded inside fenced code counts as an edit when the quoted text is lost.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
   source view) and the chosen lines' text as `anchor`.

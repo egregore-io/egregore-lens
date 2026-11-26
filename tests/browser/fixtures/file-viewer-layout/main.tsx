@@ -1,7 +1,14 @@
 import "@/app/layer-order.css";
 import "@/app/styles.css";
 import "@/ui/features/explorer/ExplorerSurface.css";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { createFakeActionItemsBackend, domainCommentsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
+import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { FileCommentPanel, useFileComments, type FileCommentFocus } from "@/ui/features/comments/fileReader";
+import decisions from "./editor-decisions.md?raw";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type { FileEditBinding } from "@/stores/workbench/explorer";
 import { FileViewer } from "@/ui/features/explorer/FileViewer";
@@ -28,9 +35,12 @@ function makeFile(path: string, contents: string): WorkspaceFileReadResult {
   };
 }
 
-const file = scenario === "markdown-localhost"
-  ? makeFile("/repo/notes.md", mdLines)
-  : makeFile("/repo/app.ts", codeLines);
+// Preserve the original source coordinates for this excerpt of Bob's Preview reproduction.
+const files: Record<string, WorkspaceFileReadResult> = {
+  "list-comments": makeFile("/repo/editor-decisions.md", "\n".repeat(29) + decisions),
+  "markdown-localhost": makeFile("/repo/notes.md", mdLines),
+};
+const file = files[scenario] ?? makeFile("/repo/app.ts", codeLines);
 
 const openEdit = scenario === "readonly-refusal"
   ? async (): Promise<FileEditBinding> => {
@@ -55,7 +65,22 @@ const localhostEntries = scenario === "markdown-localhost"
   ? [{ port: 5173, owner: "vite", purpose: "dev server", pid: 1234 }]
   : [];
 
+const comments = domainCommentsRuntime();
+const port = createRuntimeCommentsPort(comments);
+if (scenario === "list-comments") {
+  const backend = createFakeActionItemsBackend();
+  backend.install();
+  installLensRuntime(createTestRuntime({ comments }));
+  Object.assign(window, {
+    openedFileThreads: () => backend.state.calls
+      .filter(call => call.command === "comments.thread_open")
+      .map(call => call.args.subject),
+  });
+}
+
 function App() {
+  const [focus, setFocus] = useState<FileCommentFocus | null>(null);
+  const { marks } = useFileComments(scenario === "list-comments" ? port : null, file.path);
   return (
     <div className="explorer-surface" style={{ width: "100vw", height: "900px" }}>
       <div className="explorer-body">
@@ -64,6 +89,7 @@ function App() {
           canEditFile={true}
           error={null}
           file={file}
+          fileComments={scenario === "list-comments" ? { path: file.path, marks, focus, onFocus: setFocus } : null}
           fileEditOwner="fixture-owner"
           fileEditWriter="workspace"
           fileVisit={1}
@@ -83,6 +109,17 @@ function App() {
           treeOpen={false}
           versionPreview={versionPreview}
         />
+        {focus?.kind === "place" && (
+          <FileCommentPanel
+            focus={focus}
+            marks={marks}
+            contents={file.contents}
+            port={port}
+            readSaved={async () => ({ contents: file.contents, truncated: false })}
+            onClose={() => setFocus(null)}
+            onFocus={setFocus}
+          />
+        )}
       </div>
     </div>
   );

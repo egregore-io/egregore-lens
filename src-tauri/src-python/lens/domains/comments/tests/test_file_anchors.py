@@ -152,17 +152,23 @@ ITEM_TWO = "2. **Open mixed line endings read-only?**\n   Pure files stay editab
 def test_a_list_item_is_found_after_an_item_is_inserted_above_it():
     old = lines(LIST)
     new = lines(LIST.replace("1. **Ratify", "1. **A new first item?**\n   New.\n\n1. **Ratify"))
-    assert relocate(ITEM_TWO, 7, 9, old, new) == Placement(10, 12, "placed")
+    assert relocate(ITEM_TWO, 7, 9, old, new, block="list_item") == Placement(10, 12, "placed")
 
 
 def test_a_renumbered_list_item_is_still_the_same_item():
     old = lines(LIST)
     renumbered = LIST.replace("3. **Keep", "4. **Keep").replace("2. **Open", "3. **Open").replace(
         "1. **Ratify", "1. **A new first item?**\n   New.\n\n2. **Ratify")
-    assert relocate(ITEM_TWO, 7, 9, old, lines(renumbered)) == Placement(10, 12, "placed")
+    assert relocate(ITEM_TWO, 7, 9, old, lines(renumbered), block="list_item") == Placement(10, 12, "placed")
 
 
 def test_bullets_are_not_numbers_and_a_changed_number_inside_the_text_still_counts_as_edited():
     old = ["- Ship in 2 weeks", "- Then review"]
     new = ["- Ship in 3 weeks", "- Then review"]
     assert relocate("- Ship in 2 weeks", 1, 1, old, new).state == "edited"
+
+def test_item_renumbering_cannot_move_a_list_comment_into_a_code_sample():
+    old = ["2. Invoice check"]
+    for example in ("2. Invoice check", "3. Invoice check"):
+        new = ["~~~", example, "~~~", "", "4. Invoice check"]
+        assert relocate(old[0], 1, 1, old, new, block="list_item") == Placement(5, 5, "placed")

@@ -37,7 +37,7 @@ the way crit locates comments (``lens.domains.comments.file_anchors``):
 
 - ``path``: the absolute, normalised POSIX path the reader opened.
 - ``startLine``/``endLine``: 1-based source lines (inclusive) when placed.
-- ``block``: what was pointed at (``paragraph``, ``heading``, ``list``,
+- ``block``: what was pointed at (``paragraph``, ``heading``, ``list``, ``list_item``,
   ``table``, ``code``, ``image``, ``blockquote``, ``html``, ``rule``,
   ``math`` or ``block``).
 - ``anchor``: the full source text of those lines when placed (it may be
@@ -233,7 +233,7 @@ def _file_range_v1(raw: dict[str, Any]) -> Subject:
 
 
 FILE_BLOCKS = frozenset({
-    "paragraph", "heading", "list", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
+    "paragraph", "heading", "list", "list_item", "table", "code", "image", "blockquote", "html", "rule", "math", "block",
 })
 _ABSOLUTE_PATH_MAX = 4096
 _ANCHOR_MAX = 6000

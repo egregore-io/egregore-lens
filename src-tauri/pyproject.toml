@@ -15,6 +15,7 @@ dependencies = [
     "pactree",
     "ag-ui-protocol >= 0.1.19",  # AG-UI seam: RunTranslator event types (egregore.interfaces.agui)
     "mcp >= 1.0",
+    "markdown-it-py >= 4, < 5",
     # Provider extensions. Declared so `uv sync` keeps them installed
     # across run.sh invocations — without these entries, uv strips
     # any editable install we did manually and the OAuth bridges

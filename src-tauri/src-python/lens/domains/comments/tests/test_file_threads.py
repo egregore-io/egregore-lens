@@ -421,3 +421,45 @@ def test_agent_reads_history_and_replies_on_a_file_comment(doc, store):
     _close(thread.id)
     closed = cli(store["home"], "reply", thread.ref, "Late.", who="bea")
     assert closed.returncode == 1 and "closed" in closed.stderr
+
+
+def test_code_section_with_changed_number_links_to_the_actual_edit(doc):
+    recorded = "42. recorded error"
+    old = f"```text\n{recorded}\n```"
+    write(doc, old, 4_000_000_000)
+    section = open_file_thread(file_subject(doc, 1, 3, old, "code"))
+    number = open_file_thread(file_subject(doc, 2, 2, recorded, "code", quote="42"))
+    line = open_file_thread(file_subject(doc, 2, 2, recorded, "code", quote=recorded))
+    words = open_file_thread(file_subject(doc, 2, 2, recorded, "code", quote="recorded error"))
+    assert observe(doc).changed is False
+    write(doc, old.replace("42.", "17."), 5_000_000_000)
+    change = observe(doc).change
+    assert anchor_of(doc, words.id).state == "placed"
+    for thread in (section, number, line):
+        anchor = anchor_of(doc, thread.id)
+        assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
+
+
+def test_list_item_kind_round_trips_and_only_its_own_number_can_change(doc):
+    old = "1. Check the invoice\n   ~~~text\n   1. charge 100\n   ~~~"
+    write(doc, old, 4_000_000_000)
+    item = open_file_thread(file_subject(doc, 1, 4, old, "list_item"))
+    whole = open_file_thread(file_subject(doc, 1, 4, old, "list"))
+    marker = open_file_thread(file_subject(doc, 1, 1, "1. Check the invoice", "list_item", quote="1."))
+    assert observe(doc).changed is False
+
+    renumbered = old.replace("1. Check", "2. Check")
+    write(doc, renumbered, 5_000_000_000)
+    change = observe(doc).change
+    assert anchor_of(doc, item.id).state == "placed"
+    for thread in (whole, marker):
+        anchor = anchor_of(doc, thread.id)
+        assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
+
+    write(doc, renumbered.replace("1. charge", "2. charge"), 6_000_000_000)
+    change = observe(doc).change
+    anchor = anchor_of(doc, item.id)
+    assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
+    subjects = {t.id: t.subject for t in list_file_threads(doc)}
+    assert subjects[item.id]["block"] == "list_item"
+    assert subjects[whole.id]["block"] == "list"

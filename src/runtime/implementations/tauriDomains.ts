@@ -970,6 +970,7 @@ export type CommentFileBlock =
   | "paragraph"
   | "heading"
   | "list"
+  | "list_item"
   | "table"
   | "code"
   | "image"

@@ -23,6 +23,7 @@ export type CommentFileBlockKind =
   | "paragraph"
   | "heading"
   | "list"
+  | "list_item"
   | "table"
   | "code"
   | "image"

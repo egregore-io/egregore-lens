@@ -37,6 +37,7 @@ import type { FileCommentMark } from "./useFileComments";
 const BLOCK_ICONS: Partial<Record<SourceBlock["kind"], LucideIcon>> = {
   heading: Heading,
   list: List,
+  list_item: List,
   table: Table2,
   code: Code2,
   image: ImageIcon,

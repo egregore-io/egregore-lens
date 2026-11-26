@@ -16,8 +16,8 @@
 // quote's paragraph and an item's later paragraph are sections of their own
 // too ("parts"), inside their block: the pointer shows the innermost one's
 // add mark, and the whole block's moves to its bottom edge when its first
-// line is a part's. An item's lead paragraph is the item itself, and a part
-// over all of the lines of the section around it is that section.
+// line is a part's. An item's lead paragraph is the item itself, and the
+// item and list keep distinct marks even when the list has only one item.
 //
 // What a person picks gets an identity of its own (a choice): exact rows of
 // one table, a whole section, or words in a block, with the text that proves
@@ -1029,10 +1029,12 @@ function measureParts(element: Element, block: MeasuredBlock, originTop: number)
     let around: MeasuredBlock | undefined;
     for (let up = node.parentElement; up && up !== element && !around; up = up.parentElement) around = kept.get(up);
     const enclosing = around ?? block;
-    if (enclosing.start === lines.start && enclosing.end === lines.end) continue;
+    const sameRange = enclosing.start === lines.start && enclosing.end === lines.end;
+    // A one-item list has two distinct margin actions at the same source range.
+    if (sameRange && (!item || around)) continue;
     const box = node.getBoundingClientRect();
     const part: MeasuredBlock = {
-      start: lines.start, end: lines.end, kind: item ? "list" : "paragraph", part: true, depth: (around?.depth ?? 0) + 1,
+      start: lines.start, end: lines.end, kind: item ? "list_item" : "paragraph", part: true, depth: (around?.depth ?? 0) + 1,
       key: `${block.key}/part${lines.start}-${lines.end}`, top: box.top - originTop, height: box.height, parent: block.key,
     };
     kept.set(node, part);

@@ -15,9 +15,8 @@
 // it), a quote's paragraph and an item's later paragraph also carry their own
 // lines (`data-source-part-start`/`-end`) and are sections of their own (a
 // "part"): a comment on one is an ordinary placement on its lines (block
-// `list` for an item, `paragraph` for a paragraph). A comment shows on the
-// innermost part holding all of its lines, else on its block, so a comment
-// stored on a whole list stays the list's.
+// `list_item` for an item, `paragraph` for a paragraph). The stored kind distinguishes an
+// item from a whole list even when both originally covered the same lines.
 import type {
   CommentFileBlockKind,
   CommentFilePlacement,
@@ -54,7 +53,7 @@ const BLOCK_KINDS = new Set<CommentFileBlockKind>([
  * `inner`: a table inside a quote or a list, over its own source lines
  * (also when they are all of the container's); a table that is a block of
  * its own is that block. `table`: the source lines of the table a row,
- * rows or a table section belong to. `part`: a list item (kind `list`) or
+ * rows or a table section belong to. `part`: a list item (kind `list_item`) or
  * a paragraph (kind `paragraph`) inside a block, over its own source lines.
  */
 export type SourceBlock = {
@@ -122,6 +121,7 @@ const BLOCK_NAMES: Record<SourceBlock["kind"], string> = {
   paragraph: "paragraph",
   heading: "heading",
   list: "list",
+  list_item: "item",
   table: "table",
   code: "code block",
   image: "image",
@@ -138,9 +138,8 @@ export function blockName(kind: SourceBlock["kind"]): string {
 }
 
 /** What the reader calls this section: its kind's name, a table's row, or a list's item. */
-export function sectionName(block: Pick<SourceBlock, "kind" | "row" | "part">): string {
+export function sectionName(block: Pick<SourceBlock, "kind" | "row">): string {
   if (block.row === "header") return "header row";
-  if (block.part && block.kind === "list") return "item";
   return block.row ? "row" : blockName(block.kind);
 }
 
@@ -323,7 +322,7 @@ export function blockForLine<T extends Pick<SourceBlock, "start" | "end">>(
   return next ?? blocks.at(-1) ?? null;
 }
 
-type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner" | "part">;
+type Section = Pick<SourceBlock, "start" | "end" | "row" | "inner" | "part"> & { kind?: CommentFileBlockKind };
 
 /**
  * The innermost part of `block` holding all of lines `start`..`end` (the
@@ -334,10 +333,11 @@ export function innermostPart<T extends Section>(
   block: Pick<SourceBlock, "start" | "end">,
   start: number,
   end: number,
+  kind?: CommentFileBlockKind,
 ): T | null {
   let found: T | null = null;
   for (const entry of blocks) {
-    if (!entry.part || entry.start < block.start || entry.end > block.end) continue;
+    if (!entry.part || (kind && entry.kind !== kind) || entry.start < block.start || entry.end > block.end) continue;
     if (entry.start > start || entry.end < end) continue;
     if (!found || entry.end - entry.start < found.end - found.start) found = entry;
   }
@@ -350,14 +350,12 @@ export function innermostPart<T extends Section>(
  * from a header row down are that table's: a table inside a quote or a list
  * while they stay within it, else (and for a table that is a whole block)
  * the block, so a table comment stays the table's when rows are added under
- * it and a comment on a whole quote stays the quote's. Otherwise the
- * innermost part of that block holding all of its lines (a list item, an
- * inner paragraph), else the block: a comment on a whole list stays the
- * list's.
+ * it. An unquoted list or quote stays on its block. An item or paragraph
+ * belongs to the innermost matching part containing the anchor.
  */
 export function threadHome<T extends Section>(
   blocks: readonly T[],
-  location: { startLine: number; endLine: number; block?: CommentFileBlockKind },
+  location: { startLine: number; endLine: number; block?: CommentFileBlockKind; quote?: string },
 ): T | null {
   // A comment stored on another kind (a whole quote or list) is its block's,
   // even on the very lines of a table it holds.
@@ -369,7 +367,14 @@ export function threadHome<T extends Section>(
     if (table) return table;
   }
   const block = blockForLine(blocks.filter((entry) => !entry.row && !entry.inner && !entry.part), location.startLine);
-  return block ? innermostPart(blocks, block, location.startLine, location.endLine) ?? block : null;
+  if (!block) return null;
+  // A highlight follows its words. An explicit section follows its stored
+  // kind: appending another item must not turn a whole-list thread into an item.
+  if (location.quote) return innermostPart(blocks, block, location.startLine, location.endLine) ?? block;
+  if (location.block === "list_item" || location.block === "paragraph") {
+    return innermostPart(blocks, block, location.startLine, location.endLine, location.block) ?? block;
+  }
+  return block;
 }
 
 /**

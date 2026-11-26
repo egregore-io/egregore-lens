@@ -22,10 +22,11 @@ import json
 import os
 import time
 import uuid
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
-from lens.domains.comments.file_anchors import relocate, short_diff, split_lines
+from lens.domains.comments.file_anchors import list_item_starts, relocate, short_diff, split_lines
 from lens.domains.comments.subjects import absolute_path
 from lens.domains.projects import _helpers as project_helpers
 from lens.domains.projects._helpers import _project_ms
@@ -194,6 +195,10 @@ def _relocate_all(
         """,
         (path,),
     ).fetchall()
+    @cache
+    def item_starts() -> set[int]:
+        return list_item_starts(new_lines)
+
     moved: list[dict[str, Any]] = []
     for thread_id, ref_number, subject_json, start, end, state, linked in rows:
         try:
@@ -207,7 +212,8 @@ def _relocate_all(
         state = str(state or "placed")
         quote = subject.get("quote")
         placement = relocate(subject["anchor"], start, end, old_lines, new_lines,
-                             quote=quote if isinstance(quote, str) else None)
+                             quote=quote if isinstance(quote, str) else None,
+                             block=subject.get("block"), item_starts=item_starts)
         if (placement.start_line, placement.end_line, placement.state) == (start, end, state):
             continue
         if placement.state == "placed":

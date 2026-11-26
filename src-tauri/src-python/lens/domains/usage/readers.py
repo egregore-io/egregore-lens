@@ -308,17 +308,20 @@ def read_subscription(provider, *, slot: int = 1, capture_dir=None, auth_path=No
     """Called behind the store's shared poll limiter. No caller-supplied URL or credential."""
     filename = _capture_filename(provider, slot) if provider in _NATIVE else None
     try:
-        if filename:
-            path = (capture_dir or _native_dir()) / filename
-            return _read_native(path, provider)
-        source, url = VENDOR_SOURCES[provider]
-        if auth_path is None:
-            data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-            auth_path = data_home / "opencode" / "auth.json"
-        # The standalone native capture command never imports the vendor reader.
-        from .provider_key import read_provider_key
+        try:
+            if filename:
+                path = (capture_dir or _native_dir()) / filename
+                return _read_native(path, provider)
+            source, url = VENDOR_SOURCES[provider]
+            if auth_path is None:
+                data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+                auth_path = data_home / "opencode" / "auth.json"
+            # The standalone native capture command never imports the vendor reader.
+            from .provider_key import read_provider_key
 
-        key = read_provider_key(auth_path, source, _MAX_BYTES)
+            key = read_provider_key(auth_path, source, _MAX_BYTES)
+        except FileNotFoundError:
+            return _row()
         if key is None:
             return _row()
         status, headers, body = _vendor_get(url, f"Bearer {key}" if provider == "opencode-go" else key)
@@ -340,8 +343,6 @@ def read_subscription(provider, *, slot: int = 1, capture_dir=None, auth_path=No
         if not windows:
             raise UsageUnavailable()
         return _row("ok", windows=windows, observed_at=now, plan=plan)
-    except FileNotFoundError:
-        return _row()
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         pass
     # Raise outside the exception handler so even chained error logs contain no input.

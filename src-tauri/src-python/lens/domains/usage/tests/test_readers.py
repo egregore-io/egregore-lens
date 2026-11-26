@@ -302,3 +302,15 @@ def test_ambiguous_or_malformed_auth_file_fails_closed(tmp_path, monkeypatch, ra
     with pytest.raises(readers.UsageUnavailable) as error:
         readers.read_subscription("opencode-go", auth_path=path)
     assert str(error.value) == "Usage check unavailable" and error.value.__context__ is None
+
+
+def test_missing_transport_dependency_is_not_a_logout(tmp_path, monkeypatch):
+    auth = tmp_path / "auth.json"
+    auth.write_text('{"opencode-go":{"type":"api","key":"synthetic"}}')
+
+    def unavailable_transport(*args):
+        raise FileNotFoundError()
+
+    monkeypatch.setattr(readers, "_vendor_get", unavailable_transport)
+    with pytest.raises(readers.UsageUnavailable):
+        readers.read_subscription("opencode-go", auth_path=auth)

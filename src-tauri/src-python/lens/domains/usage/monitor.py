@@ -90,13 +90,20 @@ class UsageMonitor:
                 event_id TEXT, message TEXT, retry_at INTEGER,
                 PRIMARY KEY(provider,slot))""")
 
-            if db.execute("PRAGMA main.user_version").fetchone()[0] == 0:
+            version = db.execute("PRAGMA main.user_version").fetchone()[0]
+            if version == 0:
                 # Earlier builds could import another home's reading or alert. Its
                 # origin cannot be established. Preserve local settings and deadlines.
                 db.executemany("""UPDATE profiles SET reading='{}',history='[]',stale=0,
                     revision=revision+1 WHERE provider=?""", [(p,) for p in OUTBOUND_PROVIDERS])
                 db.executemany("DELETE FROM marks WHERE provider=?", [(p,) for p in OUTBOUND_PROVIDERS])
-                db.execute("PRAGMA main.user_version=1")
+            elif version == 1:
+                # An older signed-out row may still own the previous login's alerts and history.
+                for row in db.execute("SELECT provider,slot,reading FROM profiles").fetchall():
+                    if row["provider"] in OUTBOUND_PROVIDERS and json.loads(row["reading"]).get("auth_state") == "not_seen":
+                        self._retire_login(db, (row["provider"], row["slot"]))
+            if version < 2:
+                db.execute("PRAGMA main.user_version=2")
 
     @contextmanager
     def transaction(self, *, outbound=False):
@@ -168,6 +175,11 @@ class UsageMonitor:
                     WHERE provider=?""", (next_at, provider))
             db.execute("UPDATE profiles SET next_at=max(next_at,?) WHERE provider=? AND slot=?",
                        (next_at, *profile))
+            if outbound and reading is not None and reading.auth_state == "not_seen":
+                # The provider lock fences a later login. A local monitoring toggle
+                # cannot invalidate an observed logout or revive its pending alert.
+                self._retire_login(db, profile)
+                return True
             current = db.execute("SELECT * FROM profiles WHERE provider=? AND slot=? AND revision=?",
                                  (*profile, revision)).fetchone()
             if not current:
@@ -177,6 +189,13 @@ class UsageMonitor:
                 return False
             self._record(db, current, reading, finished)
         return True
+
+    @staticmethod
+    def _retire_login(db, profile):
+        # An empty reading projects not_seen, with no previous quota timestamp or credits.
+        db.execute("""UPDATE profiles SET reading='{}',history='[]',stale=0,revision=revision+1
+                      WHERE provider=? AND slot=?""", profile)
+        db.execute("DELETE FROM marks WHERE provider=? AND slot=?", profile)
 
     @staticmethod
     def _record(db, current, reading, now):

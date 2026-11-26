@@ -102,8 +102,6 @@ def _rpc() -> dict:
 
     try:
         return asyncio.run(run())
-    except FileNotFoundError:
-        raise _AuthError("not_seen") from None
     except (OSError, TimeoutError, ValueError, RecursionError):
         # Parsing errors may include raw contents; never propagate diagnostics.
         raise RuntimeError(_UNAVAILABLE) from None

@@ -340,3 +340,87 @@ def test_go_logout_during_cooldown_cannot_publish_another_homes_alert(tmp_path, 
     account = next(row for row in peer.snapshot().accounts if row.provider == "opencode-go")
     assert not account.windows and account.observed_at is None and not peer.claim_alerts(1001)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_confirmed_logout_retires_slot_observation_and_alert(tmp_path, acknowledged):
+    store = UsageMonitor(tmp_path / "quota.db")
+    assert store.poll("codex", 1, lambda *_: observation(1000, 9), 1000)
+    old, = store.claim_alerts(1000)
+    if acknowledged:
+        store.acknowledge(old["event_id"])
+    assert store.poll("codex", 1, lambda *_: {"auth_state": "not_seen", "observed_at": 1400}, 1400)
+    reopened = UsageMonitor(store.path)
+    account = next(row for row in reopened.snapshot().accounts if row.provider == "codex")
+    assert account.auth_state == "not_seen" and account.observed_at is None and not account.history
+    assert account.next_check_at == 1700 and not reopened.claim_alerts(1400)
+    assert not reopened.poll("codex", 1, lambda *_: pytest.fail("logout bypassed cooldown"), 1699)
+    assert reopened.poll("codex", 1, lambda *_: observation(5000, 2), 5000)
+    fresh, = reopened.claim_alerts(5000)
+    assert fresh["event_id"] != old["event_id"] and "2% weekly left" in fresh["message"]
+    account = next(r for r in reopened.snapshot().accounts if r.provider == "codex")
+    assert [p.percent_left for p in account.history] == [2]
+
+
+@pytest.mark.parametrize("status", ["transient", "expired", "no_access"])
+def test_unconfirmed_login_loss_preserves_same_login_retry(tmp_path, status):
+    store = UsageMonitor(tmp_path / "quota.db")
+    assert store.poll("glm", 1, lambda *_: observation(1000, 9), 1000)
+    original, = store.claim_alerts(1000)
+
+    def unavailable(*_):
+        if status == "transient":
+            raise UsageUnavailable()
+        return {"auth_state": status, "observed_at": 1400}
+
+    store.poll("glm", 1, unavailable, 1400)
+    assert not store.claim_alerts(1400)
+    reopened = UsageMonitor(store.path)
+    row = next(r for r in reopened.snapshot().accounts if r.provider == "glm")
+    assert row.observed_at == 1000 and [p.percent_left for p in row.history] == [9]
+    assert reopened.poll("glm", 1, lambda *_: observation(5000, 9), 5000)
+    assert reopened.claim_alerts(5000) == [original]
+
+
+def test_observed_logout_during_local_toggle_still_retires_the_previous_login(tmp_path):
+    store = UsageMonitor(tmp_path / "quota.db")
+    assert store.poll("glm", 1, lambda *_: observation(1000, 9), 1000)
+    old, = store.claim_alerts(1000)
+
+    def logout(provider, slot):
+        store.set_enabled(provider, slot, False)
+        return {"auth_state": "not_seen"}
+
+    store.poll("glm", 1, logout, 1400)
+    store.set_enabled("glm", 1, True)
+    assert not store.claim_alerts(1400)
+    assert store.poll("glm", 1, lambda *_: observation(5000, 2), 5000)
+    assert store.claim_alerts(5000)[0]["event_id"] != old["event_id"]
+
+
+def test_reopen_prior_signed_out_row_retires_only_its_state(tmp_path):
+    store = UsageMonitor(tmp_path / "quota.db")
+    for provider in ("glm", "codex"):
+        assert store.poll(provider, 1, lambda *_: observation(1000, 9), 1000)
+    events = {event["provider"]: event for event in store.claim_alerts(1000)}
+    with store.transaction() as db:
+        db.execute("UPDATE profiles SET reading=? WHERE provider='glm'", ('{"auth_state":"not_seen","observed_at":1000}',))
+        db.execute("PRAGMA user_version=1")
+    reopened = UsageMonitor(store.path)
+    row = next(r for r in reopened.snapshot().accounts if r.provider == "glm")
+    assert row.observed_at is None and not row.history and row.next_check_at == 1300
+    assert reopened.claim_alerts(1600) == [events["codex"]]
+    assert reopened.poll("glm", 1, lambda *_: observation(5000, 2), 5000)
+    new = next(event for event in reopened.claim_alerts(5000) if event["provider"] == "glm")
+    assert new["event_id"] != events["glm"]["event_id"]
+
+
+def test_missing_codex_executable_is_not_a_confirmed_logout(tmp_path, monkeypatch):
+    from lens.domains.usage import codex
+
+    store = UsageMonitor(tmp_path / "quota.db")
+    assert store.poll("codex", 1, lambda *_: observation(1000, 9), 1000)
+    monkeypatch.setattr(codex, "_COMMAND", (str(tmp_path / "missing-codex"),))
+    assert not store.poll("codex", 1, now=1400)
+    account = next(row for row in store.snapshot().accounts if row.provider == "codex")
+    assert account.stale and account.observed_at == 1000 and account.windows[0].percent_left == 9

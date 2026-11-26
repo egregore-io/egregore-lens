@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, JsonValue, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, JsonValue, SerializationInfo, model_serializer, model_validator
 
 from .runtime_telemetry import Counter, Identity, Source, TelemetryWire
 
@@ -100,6 +100,21 @@ class _Tool(HookWire):
     kind: Identity | None = None
     raw_input: BoundedJson | None = None
     content: BoundedJson | None = None
+
+    @model_serializer(mode="plain")
+    def _serialize_tool(self, info: SerializationInfo) -> dict[str, object]:
+        by_alias = info.by_alias
+        out: dict[str, object] = {
+            ("toolCallId" if by_alias else "tool_call_id"): self.tool_call_id,
+            "title": self.title,
+        }
+        if self.kind is not None:
+            out["kind"] = self.kind
+        if "raw_input" in self.model_fields_set:
+            out["rawInput" if by_alias else "raw_input"] = self.raw_input
+        if "content" in self.model_fields_set:
+            out["content"] = self.content
+        return out
 
 
 class _Permission(HookWire):

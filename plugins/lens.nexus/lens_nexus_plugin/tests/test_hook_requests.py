@@ -349,3 +349,53 @@ def test_oversized_tool_call_content_rejected():
     }
     with pytest.raises(ValueError):
         parse_snapshot({**SCOPE, "items": [bad_item]}, agent_id="a_test", session_id="s_test")
+
+
+@pytest.mark.parametrize("as_snapshot", [True, False])
+@pytest.mark.parametrize("tool_call", [
+    {
+        "toolCallId": "call-null-raw-with-content",
+        "title": "Edit second.md",
+        "rawInput": None,
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}],
+    },
+    {
+        "toolCallId": "call-cmd-empty-content",
+        "title": "Run ls",
+        "rawInput": {"command": "ls"},
+        "content": [],
+    },
+    {
+        "toolCallId": "call-empty-obj-null-content",
+        "title": "Empty object and null content",
+        "rawInput": {},
+        "content": None,
+    },
+    {
+        "toolCallId": "call-raw-only",
+        "title": "Raw input only",
+        "rawInput": {"command": "ls"},
+    },
+    {
+        "toolCallId": "call-content-only",
+        "title": "Content only",
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}],
+    },
+])
+def test_tool_call_preserves_explicit_empty_or_null_without_inventing_absent(as_snapshot, tool_call):
+    from lens_nexus.models.hook_requests import HookSnapshot
+    item = {**ITEM, "params": {**ITEM["params"], "toolCall": tool_call}}
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["params"]["toolCall"] == tool_call
+    assert ("rawInput" in projected["params"]["toolCall"]) == ("rawInput" in tool_call)
+    assert ("content" in projected["params"]["toolCall"]) == ("content" in tool_call)
+    if as_snapshot:
+        # Also verify HTTP HookSnapshot round-trip preserves explicit None/[] without inventing absent keys.
+        roundtripped = HookSnapshot.model_validate(
+            parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
+        ).model_dump(by_alias=True, exclude_none=True)
+        assert roundtripped["items"][0]["params"]["toolCall"] == tool_call

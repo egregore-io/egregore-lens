@@ -279,12 +279,6 @@ const KNOWN_DIFF_OBJECT_KEYS = new Set([
   "arguments",
 ]);
 
-function hasPresentPayload(value: unknown): boolean {
-  if (value === undefined) return false;
-  if (Array.isArray(value) && value.length === 0) return false;
-  return true;
-}
-
 function hasExtraCommandFields(input: Record<string, unknown>): boolean {
   const commandKey = "command" in input ? "command" : "cmd";
   for (const [key, value] of Object.entries(input)) {
@@ -443,7 +437,7 @@ function buildCombinedPayload(
   extraContent: unknown,
 ): unknown {
   const hasInput = input !== undefined;
-  const hasExtra = hasPresentPayload(extraContent);
+  const hasExtra = extraContent !== undefined;
   if (!hasInput && !hasExtra) return undefined;
   if (hasInput && !hasExtra) return input;
   if (!hasInput && hasExtra) return extraContent;
@@ -773,27 +767,26 @@ export function extractControlRequestDetails(
   input: unknown,
   extraContent?: unknown,
 ): ControlRequestDetails | undefined {
-  const hasExtra = hasPresentPayload(extraContent);
-  const payload =
-    input === null && !hasExtra
-      ? undefined
-      : buildCombinedPayload(input, extraContent);
+  const hasExtra = extraContent !== undefined;
+  const hasNonEmptyExtra =
+    hasExtra && !(Array.isArray(extraContent) && extraContent.length === 0);
+  const payload = buildCombinedPayload(input, extraContent);
   if (payload === undefined) return undefined;
 
   const formattedArgs = safeJsonStringify(payload, 2);
   if (!formattedArgs) return undefined;
   const compact = safeJsonStringify(payload) ?? firstPreviewLine(formattedArgs);
 
-  // Collapsed row shows a 1-line summary; expanded view ALWAYS renders the
-  // faithful raw combined payload (`formattedArgs`) so no key or array element
-  // of `rawInput` or `extraContent` can ever be hidden.
+  // Collapsed row shows a compact 1-line summary; expanded view ALWAYS renders
+  // the faithful raw combined payload (`formattedArgs`), preserving explicitly
+  // supplied empty/null fields without inventing absent ones.
   const cmd = extractControlCommandPreview(input);
   if (cmd !== undefined) {
     const hasExtraInputFields =
       isPlainObject(input) && hasExtraCommandFields(input);
     const cmdPreview = firstPreviewLine(cmd);
     const previewLine =
-      !hasExtra && !hasExtraInputFields
+      !hasNonEmptyExtra && !hasExtraInputFields
         ? cmdPreview || compact
         : cmdPreview
           ? `${cmdPreview} (+details)`
@@ -812,7 +805,7 @@ export function extractControlRequestDetails(
     input !== undefined
       ? extractDiffFromValue(input, { allowPlainStrings: false })
       : { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
-  const fromExtra: ExtractedDiff = hasExtra
+  const fromExtra: ExtractedDiff = hasNonEmptyExtra
     ? extractDiffFromValue(extraContent, {
         allowPlainStrings: false,
         inheritedPath: topPath,
@@ -842,7 +835,7 @@ export function extractControlRequestDetails(
     previewLine = path ? `${path}  ${firstChanged}`.trim() : firstChanged;
   } else if (
     extracted.hasUnrendered &&
-    (extracted.lines.length > 0 || hasExtra)
+    (extracted.lines.length > 0 || hasNonEmptyExtra)
   ) {
     previewLine =
       extracted.paths.length > 1
@@ -852,7 +845,7 @@ export function extractControlRequestDetails(
           : compact;
   } else {
     previewLine =
-      !hasExtra && topPath ? `${topPath}  ${compact}`.trim() : compact;
+      !hasNonEmptyExtra && topPath ? `${topPath}  ${compact}`.trim() : compact;
   }
 
   return {

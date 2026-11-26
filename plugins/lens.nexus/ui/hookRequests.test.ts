@@ -666,3 +666,42 @@ it("preserves toolCall.content on pending rows through snapshot and live opens, 
     f.store.dispose();
   }
 });
+
+it("preserves explicitly supplied null and empty rawInput/content without inventing absent keys", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    const [watch] = f.watches();
+    const contentBlocks = [{ type: "diff", path: "second.md", oldText: "a", newText: "b" }];
+    const cases = [
+      { id: "cmd-empty-content", toolCall: { toolCallId: "t1", title: "Run ls", rawInput: { command: "ls" }, content: [] } },
+      { id: "null-raw-with-content", toolCall: { toolCallId: "t2", title: "Edit", rawInput: null, content: contentBlocks } },
+      { id: "empty-obj-null-content", toolCall: { toolCallId: "t3", title: "Empty", rawInput: {}, content: null } },
+      { id: "raw-only", toolCall: { toolCallId: "t4", title: "Raw only", rawInput: { command: "ls" } } },
+      { id: "content-only", toolCall: { toolCallId: "t5", title: "Content only", content: contentBlocks } },
+    ];
+    f.emit(
+      watch,
+      snap(
+        cases.map((c) => ({
+          ...item(c.id),
+          params: { sessionId: lane.sessionId, toolCall: c.toolCall, options: [option] },
+        })),
+      ),
+    );
+    const snapRows = f.store.forLane(lane);
+    expect(snapRows).toHaveLength(cases.length);
+    for (let i = 0; i < cases.length; i += 1) {
+      const row = snapRows[i];
+      expect(row.method).toBe("session/request_permission");
+      if (row.method === "session/request_permission") {
+        expect("rawInput" in row.toolCall).toBe("rawInput" in cases[i].toolCall);
+        expect("content" in row.toolCall).toBe("content" in cases[i].toolCall);
+        expect(row.toolCall.rawInput).toEqual((cases[i].toolCall as { rawInput?: unknown }).rawInput);
+        expect(row.toolCall.content).toEqual((cases[i].toolCall as { content?: unknown }).content);
+      }
+    }
+  } finally {
+    f.store.dispose();
+  }
+});

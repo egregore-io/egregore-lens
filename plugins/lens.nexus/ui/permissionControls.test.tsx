@@ -818,9 +818,12 @@ it("fails closed to combined details for unconsumed positional array elements in
   expect(pureEdit?.diffLines).toBeUndefined();
   expect(pureEdit?.previewLine).toBe("notes.md  - a");
   expect(JSON.parse(pureEdit!.formattedArgs!)).toEqual({
-    path: "notes.md",
-    old_string: "a",
-    new_string: "b",
+    rawInput: {
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+    },
+    content: [],
   });
   mounted.unmount();
 });
@@ -1034,6 +1037,57 @@ it("preserves toolCall.content end-to-end through snapshot and live ingress into
       settledAtMs: Date.now(),
     });
     expect(JSON.stringify(store.forLane(lane))).not.toMatch(/second\.md|content-only\.md|old_b|c_old|npm test/);
+
+    // 3. Explicit empty/null fields preserved on snapshot and live opens without inventing absent keys
+    emit({
+      t: "acp.request",
+      ...makeWirePermission("live-cmd-empty-content", {
+        toolCallId: "tc-5",
+        title: "Run ls",
+        rawInput: { command: "ls" },
+        content: [],
+      }),
+      streamIncarnation: "inc-1",
+      seq: 7,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual({ rawInput: { command: "ls" }, content: [] });
+
+    emit({
+      t: "acp.request",
+      ...makeWirePermission("live-null-raw-plus-content", {
+        toolCallId: "tc-6",
+        title: "Edit second.md",
+        rawInput: null,
+        content: combinedContent,
+      }),
+      streamIncarnation: "inc-1",
+      seq: 8,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual({ rawInput: null, content: combinedContent });
+
+    emit({
+      t: "acp.request",
+      ...makeWirePermission("live-empty-obj-null-content", {
+        toolCallId: "tc-7",
+        title: "Empty obj and null content",
+        rawInput: {},
+        content: null,
+      }),
+      streamIncarnation: "inc-1",
+      seq: 9,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual({ rawInput: {}, content: null });
   } finally {
     view.unmount();
     cleanup();

@@ -662,7 +662,10 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     const pureCommandEmptyExtra = extractControlRequestDetails({ command: "npm test" }, []);
     expect(pureCommandEmptyExtra?.command).toBeUndefined();
     expect(pureCommandEmptyExtra?.previewLine).toBe("npm test");
-    expect(JSON.parse(pureCommandEmptyExtra!.formattedArgs!)).toEqual({ command: "npm test" });
+    expect(JSON.parse(pureCommandEmptyExtra!.formattedArgs!)).toEqual({
+      rawInput: { command: "npm test" },
+      content: [],
+    });
 
     const pureSingleDiff = extractControlRequestDetails(
       { path: "src/a.ts", old_string: "a1", new_string: "a2" },
@@ -905,6 +908,40 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(normalizedWithBoth?.diffLines).toBeUndefined();
     expect(normalizedWithBoth?.formattedArgs).toContain("npm test");
     expect(normalizedWithBoth?.formattedArgs).toContain("extra");
+
+    // Explicit empty/null fields are preserved verbatim without inventing absent ones.
+    const cmdPlusEmptyContent = extractControlRequestDetails({ command: "ls" }, []);
+    expect(cmdPlusEmptyContent?.previewLine).toBe("ls");
+    expect(JSON.parse(cmdPlusEmptyContent!.formattedArgs!)).toEqual({
+      rawInput: { command: "ls" },
+      content: [],
+    });
+
+    const nullRawPlusContent = extractControlRequestDetails(null, [
+      { type: "diff", path: "second.md", oldText: "a", newText: "b" },
+    ]);
+    expect(JSON.parse(nullRawPlusContent!.formattedArgs!)).toEqual({
+      rawInput: null,
+      content: [{ type: "diff", path: "second.md", oldText: "a", newText: "b" }],
+    });
+
+    const emptyObjPlusNullContent = extractControlRequestDetails({}, null);
+    expect(JSON.parse(emptyObjPlusNullContent!.formattedArgs!)).toEqual({
+      rawInput: {},
+      content: null,
+    });
+
+    const rawOnly = extractControlRequestDetails({ command: "ls" }, undefined);
+    expect(JSON.parse(rawOnly!.formattedArgs!)).toEqual({ command: "ls" });
+
+    const contentOnly = extractControlRequestDetails(undefined, [
+      { type: "diff", path: "second.md", oldText: "a", newText: "b" },
+    ]);
+    expect(JSON.parse(contentOnly!.formattedArgs!)).toEqual([
+      { type: "diff", path: "second.md", oldText: "a", newText: "b" },
+    ]);
+
+    expect(extractControlRequestDetails(undefined, undefined)).toBeUndefined();
   });
 });
 

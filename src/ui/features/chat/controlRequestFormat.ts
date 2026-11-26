@@ -279,17 +279,9 @@ const KNOWN_DIFF_OBJECT_KEYS = new Set([
   "arguments",
 ]);
 
-function isNonEmptyContainer(value: unknown): boolean {
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
-  return false;
-}
-
-function hasNonEmptyValue(value: unknown): boolean {
-  if (value === undefined || value === null) return false;
-  if (typeof value === "string") return value.trim().length > 0;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
+function hasPresentPayload(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (Array.isArray(value) && value.length === 0) return false;
   return true;
 }
 
@@ -297,7 +289,7 @@ function hasExtraCommandFields(input: Record<string, unknown>): boolean {
   const commandKey = "command" in input ? "command" : "cmd";
   for (const [key, value] of Object.entries(input)) {
     if (key === commandKey) continue;
-    if (hasNonEmptyValue(value)) return true;
+    if (value !== undefined) return true;
   }
   return false;
 }
@@ -446,27 +438,16 @@ function formatMultiFilePreview(
   return compactFallback;
 }
 
-function buildFallbackPayload(
+function buildCombinedPayload(
   input: unknown,
   extraContent: unknown,
-  includeExtra: boolean,
 ): unknown {
-  const hasExtra = includeExtra && hasNonEmptyValue(extraContent);
-  if (!hasExtra) {
-    return input && typeof input === "object" ? input : undefined;
-  }
-  if (input === undefined || input === null) {
-    return extraContent;
-  }
-  if (typeof input !== "object") {
-    return { input, content: extraContent };
-  }
-  if (isPlainObject(input)) {
-    if (Object.keys(input).length === 0) return extraContent;
-    if (!("content" in input)) return { ...input, content: extraContent };
-    return { input, content: extraContent };
-  }
-  return { input, content: extraContent };
+  const hasInput = input !== undefined;
+  const hasExtra = hasPresentPayload(extraContent);
+  if (!hasInput && !hasExtra) return undefined;
+  if (hasInput && !hasExtra) return input;
+  if (!hasInput && hasExtra) return extraContent;
+  return { rawInput: input, content: extraContent };
 }
 
 function diffSourceSignature(diff: ExtractedDiff): string {
@@ -539,33 +520,21 @@ function extractDiffFromValue(
     allowPlainStrings: boolean;
     inheritedPath?: string;
     depth?: number;
-    treatOpaqueObjectsAsUnrendered?: boolean;
   },
 ): ExtractedDiff {
   const depth = options.depth ?? 0;
-  if (value === null || value === undefined) {
+  if (value === undefined) {
     return { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
   }
   if (depth >= MAX_DIFF_EXTRACT_DEPTH) {
-    if (
-      isNonEmptyContainer(value) ||
-      (typeof value === "string" && value.trim().length > 0)
-    ) {
-      return { lines: [], paths: [], ambiguous: true, hasUnrendered: true };
-    }
-    return { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+    return { lines: [], paths: [], ambiguous: true, hasUnrendered: true };
+  }
+  if (value === null) {
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
   }
   if (typeof value === "string") {
-    if (value.length === 0) {
-      return { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
-    }
-    if (!options.allowPlainStrings) {
-      return {
-        lines: [],
-        paths: [],
-        ambiguous: false,
-        hasUnrendered: value.trim().length > 0,
-      };
+    if (!options.allowPlainStrings || value.length === 0) {
+      return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
     }
     const patchInfo = extractUnifiedDiffPaths(value);
     const paths = combinePaths(options.inheritedPath, patchInfo.paths);
@@ -577,18 +546,24 @@ function extractDiffFromValue(
     };
   }
   if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+    }
     const lines: ControlRequestDiffLine[] = [];
     const paths: string[] = [];
     let anyAmbiguous = false;
     let anyUnrendered = false;
     let sawOwnedChunk = false;
     let sawUnownedChunk = false;
-    for (const item of value) {
-      const extracted = extractDiffFromValue(item, {
+    for (let i = 0; i < value.length; i += 1) {
+      if (!(i in value) || value[i] === undefined) {
+        anyUnrendered = true;
+        continue;
+      }
+      const extracted = extractDiffFromValue(value[i], {
         allowPlainStrings: options.allowPlainStrings,
         inheritedPath: options.inheritedPath,
         depth: depth + 1,
-        treatOpaqueObjectsAsUnrendered: options.treatOpaqueObjectsAsUnrendered,
       });
       for (const path of extracted.paths) pushUniquePath(paths, path);
       if (extracted.ambiguous) anyAmbiguous = true;
@@ -597,6 +572,8 @@ function extractDiffFromValue(
         lines.push(...extracted.lines);
         if (extracted.paths.length > 0) sawOwnedChunk = true;
         else sawUnownedChunk = true;
+      } else {
+        anyUnrendered = true;
       }
     }
     return {
@@ -608,7 +585,12 @@ function extractDiffFromValue(
     };
   }
   if (!isPlainObject(value)) {
-    return { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+  }
+
+  const definedEntries = Object.entries(value).filter(([, v]) => v !== undefined);
+  if (definedEntries.length === 0) {
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
   }
 
   const ownPaths: string[] = [];
@@ -616,22 +598,19 @@ function extractDiffFromValue(
   let extraAmbiguous = false;
 
   for (const key of ["path", "file_path", "filePath"]) {
-    if (!(key in value)) continue;
+    if (!(key in value) || value[key] === undefined) continue;
     const candidate = value[key];
-    if (typeof candidate === "string") {
-      if (candidate.trim().length > 0) pushUniquePath(ownPaths, candidate);
-    } else if (candidate !== undefined && candidate !== null) {
-      if (typeof candidate !== "object") {
-        hasUnrendered = true;
-      } else {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      pushUniquePath(ownPaths, candidate);
+    } else {
+      hasUnrendered = true;
+      if (Array.isArray(candidate) || isPlainObject(candidate)) {
         const child = extractDiffFromValue(candidate, {
           allowPlainStrings: false,
           inheritedPath: options.inheritedPath,
           depth: depth + 1,
-          treatOpaqueObjectsAsUnrendered: true,
         });
         if (child.ambiguous) extraAmbiguous = true;
-        if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
       }
     }
   }
@@ -666,16 +645,26 @@ function extractDiffFromValue(
     hasUnrendered = true;
   }
   for (const key of ["old_string", "oldText", "new_string", "newText"]) {
-    if (!(key in value)) continue;
+    if (!(key in value) || value[key] === undefined) continue;
     const raw = value[key];
-    if (typeof raw !== "string" && raw !== undefined && raw !== null) {
-      const child = extractDiffFromValue(raw, {
-        allowPlainStrings: false,
-        inheritedPath: effectivePath,
-        depth: depth + 1,
-      });
-      if (child.ambiguous) extraAmbiguous = true;
-      if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
+    if (typeof raw !== "string") {
+      const isOldKey = key === "old_string" || key === "oldText";
+      const isValidNullCounterpart =
+        raw === null &&
+        (isOldKey
+          ? oldStrings.length === 0 && newStrings.length > 0
+          : newStrings.length === 0 && oldStrings.length > 0);
+      if (!isValidNullCounterpart) {
+        hasUnrendered = true;
+        if (Array.isArray(raw) || isPlainObject(raw)) {
+          const child = extractDiffFromValue(raw, {
+            allowPlainStrings: false,
+            inheritedPath: effectivePath,
+            depth: depth + 1,
+          });
+          if (child.ambiguous) extraAmbiguous = true;
+        }
+      }
     }
   }
 
@@ -689,32 +678,25 @@ function extractDiffFromValue(
     });
   }
 
-  const inspectNestedKey = (
-    key: string,
-    allowPlainStrings: boolean,
-    treatOpaqueObjectsAsUnrendered: boolean,
-  ) => {
-    if (!(key in value)) return;
-    const raw = value[key];
-    if (raw === undefined || raw === null) return;
-    const child = extractDiffFromValue(raw, {
+  const inspectNestedKey = (key: string, allowPlainStrings: boolean) => {
+    if (!(key in value) || value[key] === undefined) return;
+    const child = extractDiffFromValue(value[key], {
       allowPlainStrings,
       inheritedPath: effectivePath,
       depth: depth + 1,
-      treatOpaqueObjectsAsUnrendered,
     });
     if (child.ambiguous) extraAmbiguous = true;
-    if (child.hasUnrendered) hasUnrendered = true;
+    if (child.hasUnrendered || child.lines.length === 0) hasUnrendered = true;
     if (hasDiffEvidence(child)) {
       sources.push(mergeWithBase(child));
     }
   };
 
-  inspectNestedKey("diff", true, false);
-  inspectNestedKey("patch", true, false);
-  inspectNestedKey("edits", false, true);
-  inspectNestedKey("content", false, true);
-  inspectNestedKey("arguments", false, true);
+  inspectNestedKey("diff", true);
+  inspectNestedKey("patch", true);
+  inspectNestedKey("edits", false);
+  inspectNestedKey("content", false);
+  inspectNestedKey("arguments", false);
 
   let consumedTypeText = false;
   if (
@@ -734,71 +716,52 @@ function extractDiffFromValue(
     );
   }
   if (!consumedTypeText) {
-    if ("text" in value && value.text !== undefined && value.text !== null) {
-      if (typeof value.text !== "object" && typeof value.text !== "string") {
-        hasUnrendered = true;
-      } else {
+    if ("text" in value && value.text !== undefined) {
+      hasUnrendered = true;
+      if (Array.isArray(value.text) || isPlainObject(value.text)) {
         const child = extractDiffFromValue(value.text, {
           allowPlainStrings: false,
           inheritedPath: effectivePath,
           depth: depth + 1,
-          treatOpaqueObjectsAsUnrendered: options.treatOpaqueObjectsAsUnrendered,
         });
         if (child.ambiguous) extraAmbiguous = true;
-        if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
       }
     }
-    if (
-      "type" in value &&
-      value.type !== undefined &&
-      value.type !== null &&
-      value.type !== "diff"
-    ) {
+    if ("type" in value && value.type !== undefined && value.type !== "diff") {
       hasUnrendered = true;
     }
   }
 
-  let hasUnknownNonEmptyPrimitive = false;
-  let hasUnknownContainer = false;
-  for (const [key, raw] of Object.entries(value)) {
-    if (KNOWN_DIFF_OBJECT_KEYS.has(key) || raw === undefined || raw === null) {
-      continue;
-    }
-    if (typeof raw === "string") {
-      if (raw.trim().length > 0) hasUnrendered = true;
-      continue;
-    }
+  for (const [key, raw] of definedEntries) {
+    if (KNOWN_DIFF_OBJECT_KEYS.has(key)) continue;
+    hasUnrendered = true;
     if (Array.isArray(raw) || isPlainObject(raw)) {
       const child = extractDiffFromValue(raw, {
         allowPlainStrings: false,
         inheritedPath: effectivePath,
         depth: depth + 1,
-        treatOpaqueObjectsAsUnrendered: true,
       });
       if (child.ambiguous) extraAmbiguous = true;
-      if (child.hasUnrendered) hasUnrendered = true;
       if (hasDiffEvidence(child)) {
         sources.push(mergeWithBase(child));
-      } else if (isNonEmptyContainer(raw)) {
-        hasUnknownContainer = true;
       }
-      continue;
     }
-    hasUnknownNonEmptyPrimitive = true;
   }
 
   const combined = combineDiffSources(
     sources,
     basePaths,
     baseAmbiguous || extraAmbiguous,
-    hasUnrendered || hasUnknownContainer,
+    hasUnrendered,
   );
+  const onlyValidPathKeys =
+    ownPaths.length === 1 &&
+    definedEntries.every(
+      ([k]) => k === "path" || k === "file_path" || k === "filePath",
+    );
   const objectHasUnrendered =
     combined.hasUnrendered ||
-    (hasUnknownNonEmptyPrimitive &&
-      (hasDiffEvidence(combined) ||
-        ownPaths.length > 0 ||
-        Boolean(options.treatOpaqueObjectsAsUnrendered)));
+    (combined.lines.length === 0 && !onlyValidPathKeys);
 
   return {
     ...combined,
@@ -810,32 +773,34 @@ export function extractControlRequestDetails(
   input: unknown,
   extraContent?: unknown,
 ): ControlRequestDetails | undefined {
+  const hasExtra = hasPresentPayload(extraContent);
+  const payload =
+    input === null && !hasExtra
+      ? undefined
+      : buildCombinedPayload(input, extraContent);
+  if (payload === undefined) return undefined;
+
+  const formattedArgs = safeJsonStringify(payload, 2);
+  if (!formattedArgs) return undefined;
+  const compact = safeJsonStringify(payload) ?? firstPreviewLine(formattedArgs);
+
+  // Collapsed row shows a 1-line summary; expanded view ALWAYS renders the
+  // faithful raw combined payload (`formattedArgs`) so no key or array element
+  // of `rawInput` or `extraContent` can ever be hidden.
   const cmd = extractControlCommandPreview(input);
-  const hasExtraContent = hasNonEmptyValue(extraContent);
   if (cmd !== undefined) {
     const hasExtraInputFields =
       isPlainObject(input) && hasExtraCommandFields(input);
-    if (!hasExtraContent && !hasExtraInputFields) {
-      return {
-        previewLine: firstPreviewLine(cmd),
-        command: cmd,
-      };
-    }
-    const payload = buildFallbackPayload(input, extraContent, true);
-    const formattedArgs =
-      payload !== undefined ? safeJsonStringify(payload, 2) : undefined;
-    if (formattedArgs) {
-      const cmdPreview = firstPreviewLine(cmd);
-      return {
-        formattedArgs,
-        previewLine: cmdPreview
+    const cmdPreview = firstPreviewLine(cmd);
+    const previewLine =
+      !hasExtra && !hasExtraInputFields
+        ? cmdPreview || compact
+        : cmdPreview
           ? `${cmdPreview} (+details)`
-          : firstPreviewLine(formattedArgs),
-      };
-    }
+          : compact;
     return {
-      previewLine: firstPreviewLine(cmd),
-      command: cmd,
+      previewLine,
+      formattedArgs,
     };
   }
 
@@ -844,32 +809,15 @@ export function extractControlRequestDetails(
     : undefined;
 
   const fromInput: ExtractedDiff =
-    isPlainObject(input) || Array.isArray(input)
-      ? extractDiffFromValue(input, {
-          allowPlainStrings: false,
-          treatOpaqueObjectsAsUnrendered: true,
-        })
-      : {
-          lines: [],
-          paths: [],
-          ambiguous: false,
-          hasUnrendered: hasNonEmptyValue(input),
-        };
-  const fromExtra: ExtractedDiff =
-    isPlainObject(extraContent) ||
-    Array.isArray(extraContent) ||
-    typeof extraContent === "string"
-      ? extractDiffFromValue(extraContent, {
-          allowPlainStrings: false,
-          inheritedPath: topPath,
-          treatOpaqueObjectsAsUnrendered: true,
-        })
-      : {
-          lines: [],
-          paths: [],
-          ambiguous: false,
-          hasUnrendered: hasNonEmptyValue(extraContent),
-        };
+    input !== undefined
+      ? extractDiffFromValue(input, { allowPlainStrings: false })
+      : { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+  const fromExtra: ExtractedDiff = hasExtra
+    ? extractDiffFromValue(extraContent, {
+        allowPlainStrings: false,
+        inheritedPath: topPath,
+      })
+    : { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
 
   const sources: ExtractedDiff[] = [];
   if (hasDiffEvidence(fromInput)) sources.push(fromInput);
@@ -882,55 +830,34 @@ export function extractControlRequestDetails(
     fromInput.hasUnrendered || fromExtra.hasUnrendered,
   );
 
-  if (
-    !extracted.ambiguous &&
-    !extracted.hasUnrendered &&
-    extracted.lines.length > 0
-  ) {
+  let previewLine: string;
+  if (extracted.ambiguous) {
+    previewLine = formatMultiFilePreview(extracted.paths, compact);
+  } else if (!extracted.hasUnrendered && extracted.lines.length > 0) {
     const path = extracted.paths[0] ?? topPath;
     const firstChanged =
       extracted.lines.find((line) => line.kind !== "ctx")?.text ??
       extracted.lines[0]?.text ??
       "";
-    return {
-      path,
-      diffLines: extracted.lines,
-      previewLine: path ? `${path}  ${firstChanged}`.trim() : firstChanged,
-    };
-  }
-
-  const payload = buildFallbackPayload(input, extraContent, true);
-  if (payload === undefined) return undefined;
-
-  const formattedArgs = safeJsonStringify(payload, 2);
-  if (!formattedArgs) return undefined;
-  const compact = safeJsonStringify(payload) ?? firstPreviewLine(formattedArgs);
-  if (extracted.ambiguous) {
-    return {
-      formattedArgs,
-      previewLine: formatMultiFilePreview(extracted.paths, compact),
-    };
-  }
-  if (
+    previewLine = path ? `${path}  ${firstChanged}`.trim() : firstChanged;
+  } else if (
     extracted.hasUnrendered &&
-    (extracted.lines.length > 0 || hasExtraContent)
+    (extracted.lines.length > 0 || hasExtra)
   ) {
-    const preview =
+    previewLine =
       extracted.paths.length > 1
         ? formatMultiFilePreview(extracted.paths, compact)
         : extracted.paths.length === 1
           ? `${extracted.paths[0]} (+details)`
           : compact;
-    return {
-      formattedArgs,
-      previewLine: preview,
-    };
+  } else {
+    previewLine =
+      !hasExtra && topPath ? `${topPath}  ${compact}`.trim() : compact;
   }
+
   return {
-    path: hasExtraContent ? undefined : topPath,
+    previewLine,
     formattedArgs,
-    previewLine:
-      !hasExtraContent && topPath ? `${topPath}  ${compact}`.trim() : compact,
   };
 }
 
@@ -1001,7 +928,7 @@ export function normalizeControlRequestDetails(
               allowPlainStrings: false,
               inheritedPath: path,
             });
-            if (textCheck.ambiguous || textCheck.hasUnrendered) {
+            if (textCheck.ambiguous) {
               diffAmbiguous = true;
             }
           } else {

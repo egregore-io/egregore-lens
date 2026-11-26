@@ -562,7 +562,7 @@ it("renders two-file permission diffs as faithful full arguments without showing
   expect(sameFilePre?.textContent).toContain("a4");
   sameFileView.unmount();
 
-  // Positive control: single-file direct edit with identical content mirror stays crisp single-file diff.
+  // Single-file direct edit with identical content mirror keeps concise collapsed preview and faithful raw expanded payload.
   const mirrorReq: ControlRequestContract = {
     ...multiFileReq,
     id: "single-file-mirror",
@@ -576,89 +576,164 @@ it("renders two-file permission diffs as faithful full arguments without showing
     },
   };
   const mirrorView = render(chat([mirrorReq]));
+  expect(screen.getByRole("button", { name: /src\/a\.ts\s+- a1/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
-  expect(mirrorView.container.querySelector(".lens-composer-auxbar-perm-path")?.textContent).toBe("src/a.ts");
-  expect(screen.getByText(/- a1/)).toBeTruthy();
-  expect(screen.getByText(/\+ a2/)).toBeTruthy();
+  expect(mirrorView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const mirrorPre = mirrorView.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(JSON.parse(mirrorPre!.textContent!)).toEqual({
+    rawInput: { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+    content: [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+  });
   mirrorView.unmount();
 
-  // Fail-closed expanded invariant: command + content[B], shallow A + depth-limited B, diff A + text B.
-  const failClosedCases = [
+  // Required invariant: for every complex/tricky payload, EVERY key and EVERY array element is present in the expanded view.
+  const assertEveryKeyAndElementPresent = (text: string, value: unknown): void => {
+    if (value === undefined) return;
+    if (value === null || typeof value !== "object") {
+      expect(text).toContain(JSON.stringify(value));
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) assertEveryKeyAndElementPresent(text, item);
+      return;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined) continue;
+      expect(text).toContain(JSON.stringify(key));
+      assertEveryKeyAndElementPresent(text, entry);
+    }
+  };
+
+  const failClosedCases: ReadonlyArray<{
+    id: string;
+    rawInput: unknown;
+    extraContent?: unknown;
+    mustContain: readonly string[];
+  }> = [
+    {
+      id: "multi-file-content",
+      rawInput: undefined,
+      extraContent: [
+        { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+      ],
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "combined-edits-and-content",
+      rawInput: { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      extraContent: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "combined-diff-and-edits",
+      rawInput: {
+        diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      },
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
     {
       id: "cmd-plus-diff-content",
-      details: extractControlRequestDetails(
-        { command: "npm test" },
-        [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
-      ),
+      rawInput: { command: "npm test" },
+      extraContent: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
       mustContain: ["npm test", "src/b.ts", "b2"],
     },
     {
       id: "cmd-plus-text-content",
-      details: extractControlRequestDetails(
-        { command: "npm test" },
-        [{ type: "text", text: "extra B" }],
-      ),
+      rawInput: { command: "npm test" },
+      extraContent: [{ type: "text", text: "extra B" }],
       mustContain: ["npm test", "extra B"],
     },
     {
       id: "shallow-plus-deep-input",
-      details: extractControlRequestDetails({
+      rawInput: {
         edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
         nested: { l1: { l2: { l3: { l4: { l5: { path: "src/b.ts", oldText: "b1", newText: "b2" } } } } } },
-      }),
+      },
       mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
     },
     {
       id: "shallow-plus-deep-content",
-      details: extractControlRequestDetails(
-        { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
-        [[[[[{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }]]]]],
-      ),
+      rawInput: { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      extraContent: [[[[[{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }]]]]],
       mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
     },
     {
       id: "diff-plus-text-content",
-      details: extractControlRequestDetails(
-        { path: "src/a.ts", old_string: "a1", new_string: "a2" },
-        [{ type: "text", text: "extra note B" }],
-      ),
+      rawInput: { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      extraContent: [{ type: "text", text: "extra note B" }],
       mustContain: ["src/a.ts", "a2", "extra note B"],
     },
     {
       id: "replace-all-plus-content-diff",
-      details: extractControlRequestDetails(
-        { replace_all: true },
-        [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
-      ),
+      rawInput: { replace_all: true },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
       mustContain: ['"replace_all": true', "notes.md"],
     },
     {
       id: "inline-edit-replace-all",
-      details: extractControlRequestDetails({
+      rawInput: {
         path: "notes.md",
         old_string: "a",
         new_string: "b",
         replace_all: true,
-      }),
+      },
       mustContain: ['"replace_all": true', "notes.md"],
     },
     {
       id: "inline-edit-line-zero",
-      details: extractControlRequestDetails({
+      rawInput: {
         path: "notes.md",
         old_string: "a",
         new_string: "b",
         line: 0,
-      }),
+      },
       mustContain: ['"line": 0', "notes.md"],
     },
     {
       id: "cmd-recursive-bool",
-      details: extractControlRequestDetails({
+      rawInput: {
         command: "rm file",
         recursive: true,
-      }),
+      },
       mustContain: ["rm file", '"recursive": true'],
+    },
+    {
+      id: "args-positional-bundle-plus-diff",
+      rawInput: { arguments: [false, 0, 7] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "false", "0", "7", "notes.md"],
+    },
+    {
+      id: "args-false-plus-diff",
+      rawInput: { arguments: [false] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "false", "notes.md"],
+    },
+    {
+      id: "args-zero-plus-diff",
+      rawInput: { arguments: [0] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "0", "notes.md"],
+    },
+    {
+      id: "args-seven-plus-diff",
+      rawInput: { arguments: [7] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "7", "notes.md"],
+    },
+    {
+      id: "diff-plus-extra-true",
+      rawInput: { path: "notes.md", old_string: "a", new_string: "b" },
+      extraContent: [true],
+      mustContain: ["notes.md", "true"],
+    },
+    {
+      id: "diff-plus-extra-null",
+      rawInput: { path: "notes.md", old_string: "a", new_string: "b" },
+      extraContent: [null],
+      mustContain: ["notes.md", "null"],
     },
   ];
   for (const item of failClosedCases) {
@@ -666,19 +741,25 @@ it("renders two-file permission diffs as faithful full arguments without showing
       ...multiFileReq,
       id: item.id,
       key: `lane:${item.id}`,
-      presentation: { ...multiFileReq.presentation!, details: item.details },
+      presentation: {
+        ...multiFileReq.presentation!,
+        details: extractControlRequestDetails(item.rawInput, item.extraContent),
+      },
     };
     const failView = render(chat([req]));
     fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
     expect(failView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
     const preEl = failView.container.querySelector(".lens-composer-auxbar-perm-pre");
+    const expandedText = preEl?.textContent ?? "";
     for (const expectedText of item.mustContain) {
-      expect(preEl?.textContent).toContain(expectedText);
+      expect(expandedText).toContain(expectedText);
     }
+    assertEveryKeyAndElementPresent(expandedText, item.rawInput);
+    assertEveryKeyAndElementPresent(expandedText, item.extraContent);
     failView.unmount();
   }
 
-  // Positive control: pure command keeps crisp command rendering.
+  // Pure command keeps concise 1-line collapsed preview and faithful raw payload when expanded.
   const pureCmdReq: ControlRequestContract = {
     ...multiFileReq,
     id: "pure-cmd",
@@ -689,9 +770,12 @@ it("renders two-file permission diffs as faithful full arguments without showing
     },
   };
   const pureCmdView = render(chat([pureCmdReq]));
+  expect(screen.getByRole("button", { name: "npm test" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
   expect(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
-  expect(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-pre")?.textContent).toBe("npm test");
+  expect(
+    JSON.parse(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+  ).toEqual({ command: "npm test" });
   pureCmdView.unmount();
 });
 

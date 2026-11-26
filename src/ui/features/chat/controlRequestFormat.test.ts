@@ -78,11 +78,11 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
       diff: { unrelated: 1 },
       patch: "- old\n+ new",
     });
-    expect(malformedDiffAndPatch?.path).toBe("src/b.ts");
-    expect(malformedDiffAndPatch?.diffLines).toEqual([
-      { kind: "del", text: "- old" },
-      { kind: "add", text: "+ new" },
-    ]);
+    expect(malformedDiffAndPatch?.path).toBeUndefined();
+    expect(malformedDiffAndPatch?.diffLines).toBeUndefined();
+    expect(malformedDiffAndPatch?.formattedArgs).toContain('"unrelated": 1');
+    expect(malformedDiffAndPatch?.formattedArgs).toContain("+ new");
+    expect(malformedDiffAndPatch?.previewLine).toBe("src/b.ts (+details)");
 
     const stringDiffAndStructuredPatch = extractControlRequestDetails({
       path: "src/c.ts",
@@ -109,14 +109,14 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
         { malformed: true },
       ],
     });
-    expect(details?.path).toBe("src/file.rs");
-    expect(details?.diffLines).toEqual([
-      { kind: "del", text: "- fn old()" },
-      { kind: "add", text: "+ fn new()" },
-      { kind: "del", text: "- remove_me" },
-      { kind: "add", text: "+ add_me" },
-      { kind: "add", text: "+ created line" },
-    ]);
+    expect(details?.path).toBeUndefined();
+    expect(details?.diffLines).toBeUndefined();
+    expect(details?.previewLine).toBe("src/file.rs (+details)");
+    expect(details?.formattedArgs).toContain("fn new()");
+    expect(details?.formattedArgs).toContain("add_me");
+    expect(details?.formattedArgs).toContain("123");
+    expect(details?.formattedArgs).toContain("created line");
+    expect(details?.formattedArgs).toContain('"malformed": true');
   });
 
   it("handles non-string oldText/newText/old_string/new_string safely", () => {
@@ -127,10 +127,12 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
       new_string: { obj: true },
       newText: "new_line",
     });
-    expect(mixedAliases?.diffLines).toEqual([
-      { kind: "del", text: "- old_line" },
-      { kind: "add", text: "+ new_line" },
-    ]);
+    expect(mixedAliases?.path).toBeUndefined();
+    expect(mixedAliases?.diffLines).toBeUndefined();
+    expect(mixedAliases?.formattedArgs).toContain("42");
+    expect(mixedAliases?.formattedArgs).toContain('"obj": true');
+    expect(mixedAliases?.formattedArgs).toContain("old_line");
+    expect(mixedAliases?.formattedArgs).toContain("new_line");
 
     const onlyNonStrings = extractControlRequestDetails({
       path: "src/nonstring.ts",
@@ -139,6 +141,7 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     });
     expect(onlyNonStrings?.diffLines).toBeUndefined();
     expect(onlyNonStrings?.formattedArgs).toContain('"bad": 1');
+    expect(onlyNonStrings?.formattedArgs).toContain("99");
   });
 
   it("handles rawInput patch alongside structured content blocks without crashing or hiding other files", () => {
@@ -157,11 +160,12 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
       { diff: { broken: true } },
       [{ type: "diff", path: "src/y.ts", oldText: "c", newText: "d" }, null, 12],
     );
-    expect(fallbackToContent?.path).toBe("src/y.ts");
-    expect(fallbackToContent?.diffLines).toEqual([
-      { kind: "del", text: "- c" },
-      { kind: "add", text: "+ d" },
-    ]);
+    expect(fallbackToContent?.path).toBeUndefined();
+    expect(fallbackToContent?.diffLines).toBeUndefined();
+    expect(fallbackToContent?.formattedArgs).toContain('"broken": true');
+    expect(fallbackToContent?.formattedArgs).toContain("src/y.ts");
+    expect(fallbackToContent?.formattedArgs).toContain("12");
+    expect(fallbackToContent?.previewLine).toBe("src/y.ts (+details)");
 
     // Plain write_file string content stays formattedArgs instead of being misread as a diff.
     const plainContent = extractControlRequestDetails({
@@ -357,19 +361,17 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(normalizedMulti?.previewLine).toBe("src/a.ts (+1 file)");
   });
 
-  it("keeps genuine single-file multi-hunk diffs crisp under that single filename", () => {
+  it("keeps concise collapsed previews for genuine single-file multi-hunk diffs while always exposing faithful formattedArgs", () => {
     const sameFileArray = extractControlRequestDetails(undefined, [
       { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
       { type: "diff", path: "src/a.ts", oldText: "a3", newText: "a4" },
     ]);
-    expect(sameFileArray?.path).toBe("src/a.ts");
-    expect(sameFileArray?.diffLines).toEqual([
-      { kind: "del", text: "- a1" },
-      { kind: "add", text: "+ a2" },
-      { kind: "del", text: "- a3" },
-      { kind: "add", text: "+ a4" },
-    ]);
-    expect(sameFileArray?.formattedArgs).toBeUndefined();
+    expect(sameFileArray?.path).toBeUndefined();
+    expect(sameFileArray?.diffLines).toBeUndefined();
+    expect(sameFileArray?.previewLine).toBe("src/a.ts  - a1");
+    expect(sameFileArray?.formattedArgs).toContain("src/a.ts");
+    expect(sameFileArray?.formattedArgs).toContain("a2");
+    expect(sameFileArray?.formattedArgs).toContain("a4");
 
     const sameFileEdits = extractControlRequestDetails({
       path: "src/a.ts",
@@ -378,13 +380,11 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
         { path: "src/a.ts", oldText: "a3", newText: "a4" },
       ],
     });
-    expect(sameFileEdits?.path).toBe("src/a.ts");
-    expect(sameFileEdits?.diffLines).toEqual([
-      { kind: "del", text: "- a1" },
-      { kind: "add", text: "+ a2" },
-      { kind: "del", text: "- a3" },
-      { kind: "add", text: "+ a4" },
-    ]);
+    expect(sameFileEdits?.path).toBeUndefined();
+    expect(sameFileEdits?.diffLines).toBeUndefined();
+    expect(sameFileEdits?.previewLine).toBe("src/a.ts  - a1");
+    expect(sameFileEdits?.formattedArgs).toContain("a2");
+    expect(sameFileEdits?.formattedArgs).toContain("a4");
 
     const sameFilePatch = extractControlRequestDetails({
       patch: [
@@ -399,9 +399,11 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
         "+a4",
       ].join("\n"),
     });
-    expect(sameFilePatch?.path).toBe("src/a.ts");
-    expect(sameFilePatch?.diffLines?.some((line) => line.text === "+a2")).toBe(true);
-    expect(sameFilePatch?.diffLines?.some((line) => line.text === "+a4")).toBe(true);
+    expect(sameFilePatch?.path).toBeUndefined();
+    expect(sameFilePatch?.diffLines).toBeUndefined();
+    expect(sameFilePatch?.previewLine).toContain("src/a.ts");
+    expect(sameFilePatch?.formattedArgs).toContain("+a2");
+    expect(sameFilePatch?.formattedArgs).toContain("+a4");
   });
 
   it("never short-circuits across combined single-file diff sources and preserves genuine single-source mirrors", () => {
@@ -496,29 +498,27 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(sameFileEditsPlusExtra?.formattedArgs).toContain("a4");
     expect(sameFileEditsPlusExtra?.previewLine).toBe("src/a.ts (+other edits)");
 
-    // 6. Positive controls: genuine single-file diff with identical mirror or no extra diff
+    // 6. Single-file diffs keep concise collapsed previews while always emitting faithful formattedArgs
     const identicalMirror = extractControlRequestDetails(
       { path: "src/a.ts", old_string: "a1", new_string: "a2" },
       [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
     );
-    expect(identicalMirror?.path).toBe("src/a.ts");
-    expect(identicalMirror?.diffLines).toEqual([
-      { kind: "del", text: "- a1" },
-      { kind: "add", text: "+ a2" },
-    ]);
-    expect(identicalMirror?.formattedArgs).toBeUndefined();
+    expect(identicalMirror?.path).toBeUndefined();
+    expect(identicalMirror?.diffLines).toBeUndefined();
+    expect(identicalMirror?.previewLine).toBe("src/a.ts  - a1");
+    expect(identicalMirror?.formattedArgs).toContain("src/a.ts");
+    expect(identicalMirror?.formattedArgs).toContain("a2");
 
     const singleDirectOnly = extractControlRequestDetails({
       path: "src/a.ts",
       old_string: "a1",
       new_string: "a2",
     });
-    expect(singleDirectOnly?.path).toBe("src/a.ts");
-    expect(singleDirectOnly?.diffLines).toEqual([
-      { kind: "del", text: "- a1" },
-      { kind: "add", text: "+ a2" },
-    ]);
-    expect(singleDirectOnly?.formattedArgs).toBeUndefined();
+    expect(singleDirectOnly?.path).toBeUndefined();
+    expect(singleDirectOnly?.diffLines).toBeUndefined();
+    expect(singleDirectOnly?.previewLine).toBe("src/a.ts  - a1");
+    expect(singleDirectOnly?.formattedArgs).toContain("src/a.ts");
+    expect(singleDirectOnly?.formattedArgs).toContain("a2");
 
     const singleEditsMultiHunk = extractControlRequestDetails({
       edits: [
@@ -526,14 +526,11 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
         { path: "src/a.ts", oldText: "a3", newText: "a4" },
       ],
     });
-    expect(singleEditsMultiHunk?.path).toBe("src/a.ts");
-    expect(singleEditsMultiHunk?.diffLines).toEqual([
-      { kind: "del", text: "- a1" },
-      { kind: "add", text: "+ a2" },
-      { kind: "del", text: "- a3" },
-      { kind: "add", text: "+ a4" },
-    ]);
-    expect(singleEditsMultiHunk?.formattedArgs).toBeUndefined();
+    expect(singleEditsMultiHunk?.path).toBeUndefined();
+    expect(singleEditsMultiHunk?.diffLines).toBeUndefined();
+    expect(singleEditsMultiHunk?.previewLine).toBe("src/a.ts  - a1");
+    expect(singleEditsMultiHunk?.formattedArgs).toContain("a2");
+    expect(singleEditsMultiHunk?.formattedArgs).toContain("a4");
   });
 
   it("fails closed when command or shallow diff is paired with extra content, depth-limited subtrees, or unrendered fields", () => {
@@ -656,29 +653,28 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(normalizedCmdAndMulti?.formattedArgs).toContain("npm test");
     expect(normalizedCmdAndMulti?.formattedArgs).toContain("src/b.ts");
 
-    // 4. Positive controls: pure command and pure single-file diff / identical echo stay specialized
+    // 4. Pure command and pure single-file diff keep concise 1-line previews and faithful formattedArgs
     const pureCommand = extractControlRequestDetails({ command: "npm test" });
-    expect(pureCommand).toEqual({
-      previewLine: "npm test",
-      command: "npm test",
-    });
+    expect(pureCommand?.command).toBeUndefined();
+    expect(pureCommand?.previewLine).toBe("npm test");
+    expect(JSON.parse(pureCommand!.formattedArgs!)).toEqual({ command: "npm test" });
 
     const pureCommandEmptyExtra = extractControlRequestDetails({ command: "npm test" }, []);
-    expect(pureCommandEmptyExtra).toEqual({
-      previewLine: "npm test",
-      command: "npm test",
-    });
+    expect(pureCommandEmptyExtra?.command).toBeUndefined();
+    expect(pureCommandEmptyExtra?.previewLine).toBe("npm test");
+    expect(JSON.parse(pureCommandEmptyExtra!.formattedArgs!)).toEqual({ command: "npm test" });
 
     const pureSingleDiff = extractControlRequestDetails(
       { path: "src/a.ts", old_string: "a1", new_string: "a2" },
       [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
     );
-    expect(pureSingleDiff?.path).toBe("src/a.ts");
-    expect(pureSingleDiff?.diffLines).toEqual([
-      { kind: "del", text: "- a1" },
-      { kind: "add", text: "+ a2" },
-    ]);
-    expect(pureSingleDiff?.formattedArgs).toBeUndefined();
+    expect(pureSingleDiff?.path).toBeUndefined();
+    expect(pureSingleDiff?.diffLines).toBeUndefined();
+    expect(pureSingleDiff?.previewLine).toBe("src/a.ts  - a1");
+    expect(JSON.parse(pureSingleDiff!.formattedArgs!)).toEqual({
+      rawInput: { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      content: [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+    });
   });
 
   it("preserves unconsumed scalar fields across rawInput and extraContent by failing closed to combined details", () => {
@@ -750,24 +746,165 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     expect(extraContentScalar?.formattedArgs).toContain('"replace_all": true');
     expect(extraContentScalar?.formattedArgs).toContain("notes.md");
 
-    // 7. Positive controls: pure single-file edit and pure command still render specialized views
+    // 7. Pure single-file edit and pure command keep concise collapsed previews and faithful formattedArgs
     const pureEdit = extractControlRequestDetails({
       path: "notes.md",
       old_string: "a",
       new_string: "b",
     });
-    expect(pureEdit?.path).toBe("notes.md");
-    expect(pureEdit?.diffLines).toEqual([
-      { kind: "del", text: "- a" },
-      { kind: "add", text: "+ b" },
-    ]);
-    expect(pureEdit?.formattedArgs).toBeUndefined();
+    expect(pureEdit?.path).toBeUndefined();
+    expect(pureEdit?.diffLines).toBeUndefined();
+    expect(pureEdit?.previewLine).toBe("notes.md  - a");
+    expect(JSON.parse(pureEdit!.formattedArgs!)).toEqual({
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+    });
 
     const pureCmd = extractControlRequestDetails({ command: "npm test" });
-    expect(pureCmd).toEqual({
-      previewLine: "npm test",
+    expect(pureCmd?.command).toBeUndefined();
+    expect(pureCmd?.previewLine).toBe("npm test");
+    expect(JSON.parse(pureCmd!.formattedArgs!)).toEqual({ command: "npm test" });
+  });
+
+  it("invariant: every key and every array element of rawInput and extraContent is preserved in formattedArgs", () => {
+    const assertEveryKeyAndElementPresent = (text: string, value: unknown): void => {
+      if (value === undefined) return;
+      if (value === null || typeof value !== "object") {
+        expect(text).toContain(JSON.stringify(value));
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          assertEveryKeyAndElementPresent(text, item);
+        }
+        return;
+      }
+      for (const [key, entry] of Object.entries(value)) {
+        if (entry === undefined) continue;
+        expect(text).toContain(JSON.stringify(key));
+        assertEveryKeyAndElementPresent(text, entry);
+      }
+    };
+
+    const trickyPayloads: ReadonlyArray<{
+      name: string;
+      rawInput: unknown;
+      extraContent?: unknown;
+      expectedPreview?: string;
+    }> = [
+      {
+        name: "multi-file content diffs",
+        rawInput: undefined,
+        extraContent: [
+          { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+          { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+        ],
+        expectedPreview: "src/a.ts (+1 file)",
+      },
+      {
+        name: "combined edits[A] + content[B]",
+        rawInput: { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+        extraContent: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+        expectedPreview: "src/a.ts (+1 file)",
+      },
+      {
+        name: "combined diff[A] + edits[B]",
+        rawInput: {
+          diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+          edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+        },
+        expectedPreview: "src/a.ts (+1 file)",
+      },
+      {
+        name: "command + content[B]",
+        rawInput: { command: "npm test" },
+        extraContent: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+        expectedPreview: "npm test (+details)",
+      },
+      {
+        name: "shallow A + deeply nested B",
+        rawInput: {
+          edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+          nested: { l1: { l2: { l3: { l4: { l5: { path: "src/b.ts", oldText: "b1", newText: "b2" } } } } } },
+        },
+      },
+      {
+        name: "replace_all true + content diff",
+        rawInput: { replace_all: true },
+        extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "positional arguments [false, 0, 7] + content diff",
+        rawInput: { arguments: [false, 0, 7] },
+        extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "positional arguments [false] + content diff",
+        rawInput: { arguments: [false] },
+        extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "positional arguments [0] + content diff",
+        rawInput: { arguments: [0] },
+        extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "positional arguments [7] + content diff",
+        rawInput: { arguments: [7] },
+        extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "rawInput diff + extraContent [true]",
+        rawInput: { path: "notes.md", old_string: "a", new_string: "b" },
+        extraContent: [true],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "rawInput diff + extraContent [0, false, null]",
+        rawInput: { path: "notes.md", old_string: "a", new_string: "b" },
+        extraContent: [0, false, null],
+        expectedPreview: "notes.md (+details)",
+      },
+      {
+        name: "command + empty extra key",
+        rawInput: { command: "npm test", cwd: "" },
+        expectedPreview: "npm test (+details)",
+      },
+      {
+        name: "edit + null extra key",
+        rawInput: { path: "notes.md", old_string: "a", new_string: "b", scope: null },
+        expectedPreview: "notes.md (+details)",
+      },
+    ];
+
+    for (const fixture of trickyPayloads) {
+      const details = extractControlRequestDetails(fixture.rawInput, fixture.extraContent);
+      expect(details?.path, fixture.name).toBeUndefined();
+      expect(details?.diffLines, fixture.name).toBeUndefined();
+      expect(details?.command, fixture.name).toBeUndefined();
+      expect(details?.formattedArgs, fixture.name).toBeTruthy();
+      if (fixture.expectedPreview) {
+        expect(details?.previewLine, fixture.name).toBe(fixture.expectedPreview);
+      }
+      assertEveryKeyAndElementPresent(details!.formattedArgs!, fixture.rawInput);
+      assertEveryKeyAndElementPresent(details!.formattedArgs!, fixture.extraContent);
+    }
+
+    // normalizeControlRequestDetails never lets command or diffLines shadow formattedArgs.
+    const normalizedWithBoth = normalizeControlRequestDetails({
       command: "npm test",
+      formattedArgs: JSON.stringify({ command: "npm test", extra: true }, null, 2),
     });
+    expect(normalizedWithBoth?.command).toBeUndefined();
+    expect(normalizedWithBoth?.diffLines).toBeUndefined();
+    expect(normalizedWithBoth?.formattedArgs).toContain("npm test");
+    expect(normalizedWithBoth?.formattedArgs).toContain("extra");
   });
 });
 

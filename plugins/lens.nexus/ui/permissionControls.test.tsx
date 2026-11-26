@@ -155,11 +155,14 @@ it("projects rich permission details, tones, shortcuts, and quiet settled notice
   expect(ctrl.presentation?.deadlineAtMs).toBe(61_000);
   expect(ctrl.presentation?.actionTones).toMatchObject({ once: "primary", deny: "danger", never: "danger" });
   expect(ctrl.presentation?.actionShortcuts).toEqual({ once: "1", deny: "2", never: "3" });
-  expect(ctrl.presentation?.details?.path).toBe("src/agy.rs");
-  expect(ctrl.presentation?.details?.diffLines).toEqual([
-    { kind: "del", text: "- old()" },
-    { kind: "add", text: "+ new()" },
-  ]);
+  expect(ctrl.presentation?.details?.path).toBeUndefined();
+  expect(ctrl.presentation?.details?.diffLines).toBeUndefined();
+  expect(ctrl.presentation?.details?.previewLine).toBe("src/agy.rs  - old()");
+  expect(JSON.parse(ctrl.presentation!.details!.formattedArgs!)).toEqual({
+    path: "src/agy.rs",
+    old_string: "old()",
+    new_string: "new()",
+  });
   expect(mounted.result.current!.settledNotice).toBeNull();
 
   // Unknown settlement produces "Check the terminal" notice when no pending requests remain.
@@ -281,25 +284,22 @@ it("handles mixed structured diff, string patch, non-string oldText/newText, and
   const controls = mounted.result.current!.requests;
   expect(controls).toHaveLength(rows.length);
 
-  expect(controls[0].presentation?.details?.diffLines).toEqual([
-    { kind: "del", text: "- before()" },
-    { kind: "add", text: "+ after()" },
-  ]);
-  expect(controls[1].presentation?.details?.diffLines).toEqual([
-    { kind: "del", text: "- legacy()" },
-    { kind: "add", text: "+ modern()" },
-  ]);
-  expect(controls[2].presentation?.details?.path).toBe("src/c.ts");
-  expect(controls[2].presentation?.details?.diffLines).toEqual([
-    { kind: "del", text: "- one" },
-    { kind: "add", text: "+ two" },
-    { kind: "del", text: "- three" },
-    { kind: "add", text: "+ four" },
-  ]);
-  expect(controls[3].presentation?.details?.diffLines).toEqual([
-    { kind: "del", text: "- oldVal" },
-    { kind: "add", text: "+ newVal" },
-  ]);
+  expect(controls[0].presentation?.details?.diffLines).toBeUndefined();
+  expect(controls[0].presentation?.details?.previewLine).toBe("src/a.ts  - before()");
+  expect(controls[0].presentation?.details?.formattedArgs).toContain("after()");
+  expect(controls[1].presentation?.details?.diffLines).toBeUndefined();
+  expect(controls[1].presentation?.details?.formattedArgs).toContain("invalid");
+  expect(controls[1].presentation?.details?.formattedArgs).toContain("modern()");
+  expect(controls[2].presentation?.details?.path).toBeUndefined();
+  expect(controls[2].presentation?.details?.diffLines).toBeUndefined();
+  expect(controls[2].presentation?.details?.formattedArgs).toContain("src/c.ts");
+  expect(controls[2].presentation?.details?.formattedArgs).toContain("two");
+  expect(controls[2].presentation?.details?.formattedArgs).toContain("four");
+  expect(controls[2].presentation?.details?.formattedArgs).toContain("noDiffFields");
+  expect(controls[3].presentation?.details?.diffLines).toBeUndefined();
+  expect(controls[3].presentation?.details?.formattedArgs).toContain("oldVal");
+  expect(controls[3].presentation?.details?.formattedArgs).toContain("newVal");
+  expect(controls[3].presentation?.details?.formattedArgs).toContain("nested");
   expect(controls[4].presentation?.details?.diffLines).toBeUndefined();
   expect(controls[4].presentation?.details?.formattedArgs).toContain("nested");
   expect(controls[5].presentation?.details?.path).toBeUndefined();
@@ -460,13 +460,11 @@ it("falls back to faithful full arguments instead of misattributing multi-file o
   expect(ambiguous?.previewLine).not.toBe("src/a.ts");
 
   const singleFile = controls[5].presentation?.details;
-  expect(singleFile?.path).toBe("src/a.ts");
-  expect(singleFile?.diffLines).toEqual([
-    { kind: "del", text: "- a1" },
-    { kind: "add", text: "+ a2" },
-    { kind: "del", text: "- a3" },
-    { kind: "add", text: "+ a4" },
-  ]);
+  expect(singleFile?.path).toBeUndefined();
+  expect(singleFile?.diffLines).toBeUndefined();
+  expect(singleFile?.previewLine).toBe("src/a.ts  - a1");
+  expect(singleFile?.formattedArgs).toContain("a2");
+  expect(singleFile?.formattedArgs).toContain("a4");
 
   const sameFileDistinct = controls[10].presentation?.details;
   expect(sameFileDistinct?.path).toBeUndefined();
@@ -477,12 +475,11 @@ it("falls back to faithful full arguments instead of misattributing multi-file o
   expect(sameFileDistinct?.previewLine).toBe("src/a.ts (+other edits)");
 
   const identicalMirror = controls[11].presentation?.details;
-  expect(identicalMirror?.path).toBe("src/a.ts");
-  expect(identicalMirror?.diffLines).toEqual([
-    { kind: "del", text: "- a1" },
-    { kind: "add", text: "+ a2" },
-  ]);
-  expect(identicalMirror?.formattedArgs).toBeUndefined();
+  expect(identicalMirror?.path).toBeUndefined();
+  expect(identicalMirror?.diffLines).toBeUndefined();
+  expect(identicalMirror?.previewLine).toBe("src/a.ts  - a1");
+  expect(identicalMirror?.formattedArgs).toContain("src/a.ts");
+  expect(identicalMirror?.formattedArgs).toContain("a2");
   mounted.unmount();
 });
 
@@ -596,10 +593,9 @@ it("never hides extra content or depth-limited subtrees under command or single-
   expect(diffText?.formattedArgs).toContain("extra note B");
 
   const pureCmd = controls[5].presentation?.details;
-  expect(pureCmd).toEqual({
-    previewLine: "npm test",
-    command: "npm test",
-  });
+  expect(pureCmd?.command).toBeUndefined();
+  expect(pureCmd?.previewLine).toBe("npm test");
+  expect(JSON.parse(pureCmd!.formattedArgs!)).toEqual({ command: "npm test" });
   mounted.unmount();
 });
 
@@ -697,11 +693,129 @@ it("fails closed to combined details when unconsumed scalar fields accompany dif
   expect(cmdRecursive?.formattedArgs).toContain('"recursive": true');
 
   const pureEdit = controls[4].presentation?.details;
-  expect(pureEdit?.path).toBe("notes.md");
-  expect(pureEdit?.diffLines).toEqual([
-    { kind: "del", text: "- a" },
-    { kind: "add", text: "+ b" },
-  ]);
-  expect(pureEdit?.formattedArgs).toBeUndefined();
+  expect(pureEdit?.path).toBeUndefined();
+  expect(pureEdit?.diffLines).toBeUndefined();
+  expect(pureEdit?.previewLine).toBe("notes.md  - a");
+  expect(JSON.parse(pureEdit!.formattedArgs!)).toEqual({
+    path: "notes.md",
+    old_string: "a",
+    new_string: "b",
+  });
+  mounted.unmount();
+});
+
+it("fails closed to combined details for unconsumed positional array elements in rawInput or toolCall.content", () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a", sessionId: "s" };
+  const makePermission = (
+    requestId: string,
+    rawInput: unknown,
+    extraToolFields?: Record<string, unknown>,
+  ): LaneHookRequest => ({
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt",
+    requestId,
+    harness: "agy",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "session/request_permission",
+    toolCall: {
+      toolCallId: `call-${requestId}`,
+      kind: "Edit",
+      title: `Action ${requestId}`,
+      rawInput,
+      ...(extraToolFields ?? {}),
+    } as Extract<LaneHookRequest, { method: "session/request_permission" }>["toolCall"],
+    options: [
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "deny", kind: "reject_once", name: "Reject once" },
+    ],
+    state: "pending",
+  });
+
+  const rows: LaneHookRequest[] = [
+    makePermission(
+      "args-false",
+      { arguments: [false] },
+      { content: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }] },
+    ),
+    makePermission(
+      "args-zero",
+      { arguments: [0] },
+      { content: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }] },
+    ),
+    makePermission(
+      "args-seven",
+      { arguments: [7] },
+      { content: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }] },
+    ),
+    makePermission(
+      "extra-true",
+      { path: "notes.md", old_string: "a", new_string: "b" },
+      { content: [true] },
+    ),
+    makePermission(
+      "extra-zero",
+      { path: "notes.md", old_string: "a", new_string: "b" },
+      { content: [0] },
+    ),
+    makePermission(
+      "extra-false",
+      { path: "notes.md", old_string: "a", new_string: "b" },
+      { content: [false] },
+    ),
+    makePermission(
+      "extra-null",
+      { path: "notes.md", old_string: "a", new_string: "b" },
+      { content: [null] },
+    ),
+    makePermission(
+      "pure-edit-empty-content",
+      { path: "notes.md", old_string: "a", new_string: "b" },
+      { content: [] },
+    ),
+  ];
+
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn(),
+    alwaysAllow: vi.fn(),
+  };
+
+  const mounted = renderHook(() => usePermissionControls(store, lane, "Von", true));
+  const controls = mounted.result.current!.requests;
+  expect(controls).toHaveLength(rows.length);
+
+  for (const [idx, expected] of [
+    [0, "false"],
+    [1, "0"],
+    [2, "7"],
+    [3, "true"],
+    [4, "0"],
+    [5, "false"],
+    [6, "null"],
+  ] as const) {
+    const details = controls[idx].presentation?.details;
+    expect(details?.path).toBeUndefined();
+    expect(details?.diffLines).toBeUndefined();
+    expect(details?.command).toBeUndefined();
+    expect(details?.formattedArgs).toContain("notes.md");
+    expect(details?.formattedArgs).toContain(expected);
+  }
+
+  const pureEdit = controls[7].presentation?.details;
+  expect(pureEdit?.path).toBeUndefined();
+  expect(pureEdit?.diffLines).toBeUndefined();
+  expect(pureEdit?.previewLine).toBe("notes.md  - a");
+  expect(JSON.parse(pureEdit!.formattedArgs!)).toEqual({
+    path: "notes.md",
+    old_string: "a",
+    new_string: "b",
+  });
   mounted.unmount();
 });

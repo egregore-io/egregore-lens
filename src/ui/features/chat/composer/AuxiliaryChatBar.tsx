@@ -1232,7 +1232,7 @@ function ControlRequestRow({
         >
           <div className="lens-composer-auxbar-details-inner u-min-h-0">
             <div className="lens-composer-auxbar-perm-detail-body">
-              {details?.path && (
+              {details?.path && !details.formattedArgs && (
                 <div className="lens-composer-auxbar-perm-path u-row">
                   <FileText
                     className="lens-composer-icon-sm u-shrink-0"
@@ -1242,23 +1242,25 @@ function ControlRequestRow({
                 </div>
               )}
               <pre className="lens-composer-auxbar-perm-pre">
-                {details?.diffLines && details.diffLines.length > 0
-                  ? details.diffLines.map((line, index) => (
-                      <span
-                        key={index}
-                        className={
-                          line.kind === "add"
-                            ? "lens-composer-auxbar-diff-add"
-                            : line.kind === "del"
-                              ? "lens-composer-auxbar-diff-del"
-                              : undefined
-                        }
-                      >
-                        {line.text}
-                        {index < details.diffLines!.length - 1 ? "\n" : ""}
-                      </span>
-                    ))
-                  : (details?.command ?? details?.formattedArgs ?? "")}
+                {details?.formattedArgs
+                  ? details.formattedArgs
+                  : details?.diffLines && details.diffLines.length > 0
+                    ? details.diffLines.map((line, index) => (
+                        <span
+                          key={index}
+                          className={
+                            line.kind === "add"
+                              ? "lens-composer-auxbar-diff-add"
+                              : line.kind === "del"
+                                ? "lens-composer-auxbar-diff-del"
+                                : undefined
+                          }
+                        >
+                          {line.text}
+                          {index < details.diffLines!.length - 1 ? "\n" : ""}
+                        </span>
+                      ))
+                    : (details?.command ?? "")}
               </pre>
             </div>
           </div>

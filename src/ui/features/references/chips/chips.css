@@ -16,7 +16,8 @@
      text inline, with no line breaks around each chip */
   position: relative;
   display: inline-block;
-  max-width: 100%;
+  box-sizing: border-box;
+  max-width: min(100%, calc(24ch + var(--refchip-mark-w) + 12px));
   height: 1.3em;
   overflow: hidden;
   margin: -0.15em 0;
@@ -88,12 +89,12 @@ span.lens-refchip {
   flex: none;
 }
 
-/* A chip wraps to the next line whole; it shortens only when it is wider
-   than the whole line (the chip's max-width is the line): the label is
-   capped at the chip less its mark, exactly. */
+/* Wrap the chip as one word. Allow for the fractional pixel Chromium
+   rounds off the mark when resolving the percentage against a fitted chip:
+   even 1/64 px too little makes a three-letter name show an ellipsis. */
 .lens-refchip-label {
   display: inline-block;
-  max-width: calc(100% - var(--refchip-mark-w));
+  max-width: calc(100% - var(--refchip-mark-w) + 1px);
   /* What is shown is a picture of the written text: a selection takes the
      written text only, inline. */
   -webkit-user-select: none;

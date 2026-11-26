@@ -66,6 +66,7 @@ class QuotaReading(BaseModel):
     plan: str | None = None
     windows: list[QuotaWindow] = Field(default_factory=list)
     reset_credits: ResetCredits | None = None
+    retry_after: int | None = Field(default=None, exclude=True)
 
 
 class UsageSample(BaseModel):

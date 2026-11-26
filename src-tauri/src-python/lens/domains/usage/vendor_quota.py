@@ -185,29 +185,60 @@ def _google_buckets(payload, collected):
                                                    reset, weekly=period == "Weekly")
 
 
-def _google_windows(payload, headers, project_id):
+def _read_agy_quota(headers, project_id):
+    """Single bounded attempt plan across pinned Cloud Code hosts (each visited at most once)."""
     collected = {}
-    _google_buckets(payload, collected)
-    # The daily host sometimes returns only third-party models. Merge other pinned
-    # Google summaries until a Gemini pool appears; never forward a server URL.
-    for url in _AGY_PARTIAL_FALLBACKS:
-        if not any(group == "claude and gpt models" for group, _ in collected):
-            break
-        if any(isinstance(group, str) and group.startswith("gemini") for group, _ in collected):
-            break
+    visited = set()
+    last_status = None
+    last_backoff = None
+    for url in (_AGY, *_AGY_PARTIAL_FALLBACKS):
+        if url in visited:
+            continue
+        visited.add(url)
         try:
             status, backoff, data = _wire("POST", url, headers, {"project": project_id})
         except UsageUnavailable as exc:
             if exc.retry_after is not None:
                 raise
+            if not collected:
+                last_status = None
             continue
         if status == 429 or backoff is not None:
+            if status in (401, 403):
+                logger.warning("usage.vendor_quota[agy] auth_error status=%s retry_after=%s host=%s",
+                               status, backoff, urlsplit(url).hostname)
+                if not collected:
+                    return status, backoff, None
             raise UsageUnavailable(backoff)
         if status in (401, 403):
+            logger.warning("usage.vendor_quota[agy] auth_error status=%s host=%s", status, urlsplit(url).hostname)
+            if not collected:
+                return status, None, None
             break
         if status == 200:
             _google_buckets(data, collected)
-    return list(collected.values())
+            # The daily host sometimes returns only third-party models. Merge other pinned
+            # Google summaries until a Gemini pool appears; never revisit a host.
+            need_gemini = (
+                any(group == "claude and gpt models" for group, _ in collected)
+                and not any(isinstance(group, str) and group.startswith("gemini") for group, _ in collected)
+            )
+            if not need_gemini:
+                break
+            continue
+        logger.warning("usage.vendor_quota[agy] status=%s host=%s", status, urlsplit(url).hostname)
+        last_status, last_backoff = status, backoff
+        if status == 404 or 500 <= status < 600:
+            continue
+        # Unlisted client/redirect statuses (e.g. 302, 400): do not try secondary hosts.
+        if not collected:
+            raise UsageUnavailable(backoff)
+        break
+    if collected:
+        return 200, None, list(collected.values())
+    if last_status is None:
+        raise UsageUnavailable(last_backoff)
+    return last_status, last_backoff, None
 
 
 def _reset_bank(payload):
@@ -262,19 +293,16 @@ def read_quota(provider: str, credential: Credential | None) -> QuotaReading:
     headers = _headers(provider, credential)
     if headers is None or (provider == "agy" and not _header_safe(credential.project_id, 256)):
         return QuotaReading(auth_state="no_access")
+    agy_windows = None
     if provider == "agy":
-        status = backoff = payload = None
-        for agy_url in (_AGY, *_AGY_PARTIAL_FALLBACKS):
-            status, backoff, payload = _wire("POST", agy_url, headers, {"project": credential.project_id})
-            if status == 200 or status in (401, 429) or backoff is not None:
-                break
-            logger.warning("usage.vendor_quota[agy] status=%s host=%s", status, urlsplit(agy_url).hostname)
+        status, backoff, agy_windows = _read_agy_quota(headers, credential.project_id)
+        payload = None
     else:
         status, backoff, payload = _wire("GET", _URLS[provider], headers)
     now = int(time.time())
     if status in (401, 403):
         logger.warning("usage.vendor_quota[%s] auth_error status=%s", provider, status)
-        return QuotaReading(auth_state="expired" if status == 401 else "no_access", observed_at=now)
+        return QuotaReading(auth_state="expired" if status == 401 else "no_access", observed_at=now, retry_after=backoff)
     if status != 200:
         logger.warning("usage.vendor_quota[%s] unavailable status=%s", provider, status)
         raise UsageUnavailable(backoff)
@@ -282,7 +310,7 @@ def read_quota(provider: str, credential: Credential | None) -> QuotaReading:
     if provider == "claude":
         windows = _claude_windows(payload)
     elif provider == "agy":
-        windows = _google_windows(payload, headers, credential.project_id)
+        windows = agy_windows or []
     elif provider == "opencode-go":
         windows = readers._go_windows(payload)
     elif provider == "glm":

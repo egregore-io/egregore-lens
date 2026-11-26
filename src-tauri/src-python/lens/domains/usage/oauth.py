@@ -591,19 +591,15 @@ def discover_project(access):
 
 def fresh_credential(provider, slot):
     vault.check_slot(provider, slot)
-    # A write lock spans the vendor refresh so two bridge processes cannot
-    # rotate the same single-use refresh token, or publish it over a new login.
+    # Phase 1: A write lock spans ONLY token rotation so two bridge processes
+    # cannot rotate the same single-use refresh token, or publish over a new
+    # login. Commit rotated tokens before any optional project backfill so a
+    # later discovery failure can never roll back a committed refresh rotation.
     with vault.transaction() as db:
         old = vault._load(db, provider, slot)
         if old is None or provider in vault.KEYS:
             return old
         needs_refresh = old.expires_at is not None and old.expires_at <= time.time() + 60
-        needs_project = provider == "agy" and not old.project_id
-        if not needs_refresh and not needs_project:
-            return old
-        access, refresh, expires, project_id, native = (
-            old.access_token, old.refresh_token, old.expires_at, old.project_id, old.native,
-        )
         if needs_refresh:
             native = None
             if provider == "codex":
@@ -632,8 +628,25 @@ def fresh_credential(provider, slot):
                     fields["client_secret"] = secret
                 access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"),
                                                     old.refresh_token)
-        if needs_project:
-            project_id = discover_project(access)
-        db.execute("""UPDATE credentials SET access_token=?,refresh_token=?,expires_at=?,project_id=?,native=?
-            WHERE provider=? AND slot=?""", (access, refresh, expires, project_id, native, provider, slot))
-        return vault._load(db, provider, slot)
+            db.execute("""UPDATE credentials SET access_token=?,refresh_token=?,expires_at=?,native=?
+                WHERE provider=? AND slot=? AND generation=?""",
+                       (access, refresh, expires, native, provider, slot, old.generation))
+            current = vault._load(db, provider, slot)
+        else:
+            current = old
+
+    # Phase 2: Optional Antigravity project_id backfill runs OUTSIDE the vault
+    # writer lock so discovery/onboarding retries never block other slots, and
+    # writes back ONLY if the exact same generation is still installed.
+    if provider == "agy" and current is not None and not current.project_id:
+        project_id = discover_project(current.access_token)
+        with vault.transaction() as db:
+            updated = db.execute(
+                """UPDATE credentials SET project_id=?
+                   WHERE provider=? AND slot=? AND generation=? AND access_token IS NOT NULL""",
+                (project_id, provider, slot, current.generation),
+            )
+            if updated.rowcount != 1:
+                raise LoginError("Account changed during project discovery.")
+            return vault._load(db, provider, slot)
+    return current

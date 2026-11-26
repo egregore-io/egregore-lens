@@ -269,12 +269,12 @@ def test_partial_google_summary_stops_on_vendor_backoff(wire):
     assert error.value.retry_after == 510 and len(calls) == 2
 
 
-def test_agy_quota_sends_antigravity_user_agent_and_falls_back_on_primary_403(wire, caplog):
+def test_agy_quota_sends_antigravity_user_agent_and_falls_back_on_primary_404(wire, caplog):
     import logging
     caplog.set_level(logging.WARNING)
     calls, responses = wire
     responses.extend([
-        result({"error": "forbidden"}, 403),
+        result({"error": "not_found"}, 404),
         result({"groups": [{"displayName": "Gemini Models", "buckets": [{"window": "5h", "remainingFraction": 0.9}]}]}, 200),
     ])
     reading = vendor.read_quota("agy", credential("agy"))
@@ -284,4 +284,55 @@ def test_agy_quota_sends_antigravity_user_agent_and_falls_back_on_primary_403(wi
     assert calls[0][2]["User-Agent"].startswith("antigravity/hub/")
     assert calls[1][2]["User-Agent"].startswith("antigravity/hub/")
     assert calls[1][1] == "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary"
-    assert "403" in caplog.text and "test-token" not in caplog.text and "bound-project" not in caplog.text
+    assert "404" in caplog.text and "test-token" not in caplog.text and "bound-project" not in caplog.text
+
+
+@pytest.mark.parametrize("status", [302, 400])
+def test_no_secondary_attempt_for_unlisted_status(monkeypatch, status):
+    calls = []
+    def fake(method, url, *args):
+        calls.append(url)
+        return status, None, None
+    monkeypatch.setattr(vendor, "_wire", fake)
+    with pytest.raises(UsageUnavailable):
+        vendor.read_quota("agy", credential("agy"))
+    assert len(calls) == 1
+
+
+def test_each_host_visited_once_in_partial_result(monkeypatch):
+    calls = []
+    def fake(method, url, *args):
+        calls.append(url)
+        if url == vendor._AGY:
+            return 404, None, None
+        return 200, None, {"groups": [{"displayName": "Claude and GPT Models", "buckets": [
+            {"window": "weekly", "remainingFraction": 0.5}]}]}
+    monkeypatch.setattr(vendor, "_wire", fake)
+    assert vendor.read_quota("agy", credential("agy")).windows
+    assert len(calls) == len(set(calls))
+
+
+def test_denial_does_not_bypass_host_and_retains_long_vendor_embargo_end_to_end(monkeypatch, tmp_path):
+    from lens.domains.usage import credential_store as vault, monitor
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    vault.replace_oauth("agy", 1, "fake-access", "fake-refresh", 10**10, "fixture-proj")
+    calls = []
+    def fake(method, url, *args):
+        calls.append(url)
+        return 403, 1800, None
+    monkeypatch.setattr(vendor, "_wire", fake)
+    # 1. Single call on 403 (no fallback bypass) and retry_after=1800 preserved on QuotaReading
+    reading = vendor.read_quota("agy", credential("agy"))
+    assert reading.auth_state == "no_access" and reading.retry_after == 1800 and len(calls) == 1
+
+    # 2. End-to-end monitor enforces the 1800s embargo while preserving no_access display state
+    calls.clear()
+    store = monitor.UsageMonitor(tmp_path / "usage" / "subscriptions.sqlite3")
+    assert store.poll("agy", 1, now=10000) is True
+    assert len(calls) == 1
+    row = next(r for r in store.snapshot().accounts if r.provider == "agy" and r.slot == 1)
+    assert row.auth_state == "no_access"
+    assert row.next_check_at == 11800
+    # Subsequent poll before 11800 makes zero vendor calls
+    assert store.poll("agy", 1, now=11799) is False
+    assert len(calls) == 1

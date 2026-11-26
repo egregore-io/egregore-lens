@@ -14,7 +14,7 @@
 // conversation. Pure: no rendering, no storage.
 import type { NexusConversationRow } from "./chatContract";
 import type { ConversationMode } from "./runtime";
-import { nexusBlockAt, parseNexusSegments, type NexusBlock } from "./signalTile";
+import { NEXUS_BATCH_OPEN, nexusBlockAt, parseNexusSegments, type NexusBlock } from "./signalTile";
 import { unwrapPastedContent } from "./pastedContent";
 import { parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
@@ -110,7 +110,7 @@ function envelopeEnd(text: string): number {
   };
   /** One whole batch starting at `at`: where it ends, or -1. */
   const batchEnd = (at: number) => {
-    const opener = /^<nexus-batch(?![\w-])[^>]*>/.exec(text.slice(at, at + 4096));
+    const opener = NEXUS_BATCH_OPEN.exec(text.slice(at, at + 4096));
     if (!opener) return -1;
     let cursor = at + opener[0].length;
     let blocks = 0;
@@ -177,12 +177,16 @@ const DELIVERY_CACHE = new Map<string, { body: string; when: number; result: Ses
 function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
   const body = unwrapPastedContent(row.body);
   if (!body.includes("<nexus") || parseHarnessNotice(body)) return null;
-  let end = envelopeEnd(body);
+  const end = envelopeEnd(body);
   if (end < 0) {
     // Claude may append queued bus input to the operator's turn. Only
     // split a complete trailing batch, on its own line outside code.
     let fence: string | undefined;
+    const trimmed = body.trimEnd();
+    let checkedThrough = 0;
     for (const line of body.matchAll(/^ {0,3}(`{3,}|~{3,}|<nexus-batch(?=[\s>]))(.*)$/gm)) {
+      const start = line.index!;
+      if (start < checkedThrough) continue;
       const marker = line[1]!;
       if (marker !== "<nexus-batch") {
         if (!fence) fence = marker;
@@ -190,18 +194,21 @@ function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
         continue;
       }
       if (fence) continue;
-      const start = line.index!;
-      const suffix = body.slice(start).trimEnd();
-      end = envelopeEnd(suffix);
-      if (end !== suffix.length) return null;
-      return { body, envelope: suffix, typed: body.slice(0, start).trimEnd(), items: blockItems(row, suffix) };
+      const suffix = trimmed.slice(start);
+      const length = envelopeEnd(suffix);
+      if (length < 0) continue;
+      checkedThrough = start + length;
+      if (length !== suffix.length) continue;
+      const typed = body.slice(0, start).replace(/(?:\r?\n[ \t]*)+$/, "");
+      return { body, envelope: suffix, typed, items: blockItems(row, suffix) };
     }
     return null;
   }
   const rest = body.slice(end);
   if (rest.trim() && !/^[ \t]*\r?\n/.test(rest)) return null;
   const envelope = body.slice(0, end);
-  return { body, envelope, typed: rest.trim(), items: blockItems(row, envelope) };
+  const typed = rest.trim() ? rest.replace(/^(?:[ \t]*\r?\n)+/, "") : "";
+  return { body, envelope, typed, items: blockItems(row, envelope) };
 }
 
 /** A turn Nexus delivered into an agent's session (see sessionDelivery). */

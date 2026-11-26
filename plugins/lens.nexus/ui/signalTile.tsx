@@ -12,11 +12,15 @@ import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
 
-// (?![\w-]) so <nexus-batch> wrappers do NOT match — otherwise the batch
-// envelope swallows the first inner message and renders garbage attrs.
-// Match a JSON body with its quoted strings intact: a comment can itself
-// contain "</nexus>". Other bus messages end at the ordinary closing tag.
-const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
+// Daemon openers use quoted attributes on one line. A partial opener cannot
+// borrow the closing bracket of a later message.
+const ATTRIBUTES = String.raw`(?:[ \t]+[\w-]+="[^"<\r\n]*")*[ \t]*`;
+export const NEXUS_BATCH_OPEN = new RegExp(`^<nexus-batch${ATTRIBUTES}>`);
+const BATCH_TAG = new RegExp(`<nexus-batch${ATTRIBUTES}>|</nexus-batch>`, "g");
+// JSON discussion strings can quote literal tags. An ordinary body ends
+// before another Nexus tag, so a missing close cannot take the next child.
+const BODY = String.raw`\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|(?:[^<]|<(?!/?nexus(?:-batch)?(?=[\s>])))*`;
+const NEXUS_BLOCK = new RegExp(`<nexus(${ATTRIBUTES})>(${BODY})</nexus>`, "g");
 
 /** One bus block starting exactly at `at` (sticky), or null. */
 export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
@@ -54,7 +58,7 @@ function parseSegments(content: string): NexusSegment[] {
   // The paste envelope is removed before the row gets here (chatContract),
   // and only when well formed; anything left is the person's own text.
   const stripWrapper = (text: string) =>
-    text.replace(/<\/?nexus-batch[^>]*>/g, "").trim();
+    text.replace(BATCH_TAG, "").trim();
   for (const match of content.matchAll(NEXUS_BLOCK)) {
     const index = match.index ?? 0;
     const before = stripWrapper(content.slice(cursor, index));

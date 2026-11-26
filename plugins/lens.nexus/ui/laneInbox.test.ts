@@ -168,6 +168,34 @@ describe("only the daemon's envelope is a delivery", () => {
     expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["channel"]);
   });
 
+  it("preserves an unfinished opener and the words before a real trailing batch", () => {
+    const typed = "Is this valid?\n<nexus-batch\nPlease keep this line.";
+    const delivery = sessionDelivery(row(`${typed}\n${batch(DM)}`));
+    expect(delivery?.typed).toBe(typed);
+    expect(delivery?.items.map(item => item.id)).toEqual(["m_dm1"]);
+  });
+
+  it("keeps a batch with an unclosed child in the person's text", () => {
+    const broken = batch('<nexus from="first" scope="dm">unfinished', DM);
+    expect(sessionDelivery(row(broken))).toBeNull();
+    const delivery = sessionDelivery(row(`${broken}\n${batch(THREAD)}`));
+    expect(delivery?.typed).toBe(broken);
+    expect(delivery?.items.map(item => item.id)).toEqual(["m_thread1"]);
+  });
+
+  it("preserves Markdown indentation and trailing spaces after a leading batch", () => {
+    const typed = "    const x = 1  \r\n\tsecond line  ";
+    expect(sessionDelivery(row(`${batch(DM)}\r\n${typed}`))?.typed).toBe(typed);
+    expect(sessionDelivery(row(`${typed}\r\n\r\n${batch(DM)}`))?.typed).toBe(typed);
+  });
+
+  it("keeps an earlier batch example in the question and extracts the trailing delivery", () => {
+    const typed = `I saw this transcript\n${batch(THREAD)}\nWhy was it rendered?`;
+    const delivery = sessionDelivery(row(`${typed}\n${batch(DM)}`));
+    expect(delivery?.typed).toBe(typed);
+    expect(delivery?.items.map(item => item.id)).toEqual(["m_dm1"]);
+  });
+
   // Re-review L3b (6bf68973): only the first batch was taken.
   it("two batches on separate lines: both go to the inbox, nothing is left as typed text", () => {
     const delivery = sessionDelivery(row(`${batch(DM)}\n${batch(THREAD)}`))!;

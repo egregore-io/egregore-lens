@@ -986,17 +986,14 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   }, [title, contract.title, updateParams]);
   useTicketOpenCue();
   const panel = useRef<HTMLDivElement>(null);
-  // Pop out is the FRAME's control (surface header v2): the ticket supplies
-  // only what it does. The ticket leaves the rail for the pop-up over the
-  // board; closing the pop-up puts it back in this rail tab. Only where a
-  // board can draw it.
+  // Retain the originating tile and its draft while the modal is open.
   const surfaceId = contract.identity?.surfaceId ?? "";
-  const canPopOut = task !== null && hasTicketPopupHost();
+  const focus = contract.actions.focus;
+  const canPopOut = Boolean(surfaceId && task && hasTicketPopupHost());
   const popOut = useMemo(() => (canPopOut && task ? () => {
-    if (!openTicketPopup(task, "rail")) return;
+    if (!openTicketPopup(task, { surfaceId, threadRef, focus })) return;
     publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? null, target: "popup", from: panel.current, surfaceId: null });
-    close();
-  } : undefined), [canPopOut, task, close]);
+  } : undefined), [canPopOut, task, surfaceId, threadRef, focus]);
   const [kept, setKept] = useState(() => isTicketTabKept(surfaceId));
   const keepOpen = useMemo(() => (surfaceId ? {
     kept: kept && isTicketTabKept(surfaceId),
@@ -1059,8 +1056,9 @@ export function railTabTitle(task: Pick<ActionItem, "ref" | "title" | "descripti
  * selection and draft: the pop-up's content (v4: "both places use the same
  * ticket component; headers differ only in controls").
  */
-export function ActionBoardTicketDetail({ taskId, headerActions, showBack = true, onClose }: {
+export function ActionBoardTicketDetail({ taskId, initialThreadRef, headerActions, showBack = true, onClose }: {
   taskId: string;
+  initialThreadRef?: string;
   headerActions?: ReactNode;
   showBack?: boolean;
   onClose(): void;
@@ -1071,7 +1069,7 @@ export function ActionBoardTicketDetail({ taskId, headerActions, showBack = true
   if (!task) return <p role="status" className="lens-ticket-popup-status">This ticket is no longer on the board.</p>;
   return (
     <ActionBoardItemDetail selected={task} selectedId={task.id} selection={selection} onClose={onClose}
-      headerActions={headerActions} showBack={showBack} />
+      headerActions={headerActions} showBack={showBack} initialThreadRef={initialThreadRef} />
   );
 }
 

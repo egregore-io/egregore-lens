@@ -68,6 +68,9 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
     let armedUntil = 0;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
+      // A modal surface owns its shortcuts while the tiled surface behind it stays mounted.
+      const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"][aria-modal="true"]') : null;
+      if (dialog?.querySelector('[data-surface-frame="overlay"]')) return;
       const chordArmed = Date.now() < armedUntil;
       const wanted = frameActionForKey(event, chordArmed);
       if (wanted === null) {

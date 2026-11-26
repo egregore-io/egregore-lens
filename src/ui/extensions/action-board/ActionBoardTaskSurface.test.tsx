@@ -9,6 +9,8 @@ import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { CommentThreads, registerBundledExtension } from "@/ui/extensions/host";
+import { readSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { EMPTY_DRAFT } from "./actionBoardModel";
 import { readSelectedActionId, writeSelectedActionId } from "./actionBoardStore";
@@ -44,8 +46,9 @@ async function createThread(body: string) {
   return thread;
 }
 
-function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, framed = false) {
+function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, framed: false | true | "main" = false) {
   const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
+  const focus = vi.fn();
   const close = vi.fn();
   const updateParams = vi.fn();
   const target = bindingThreadRef ? { taskRef: task.ref, threadRef: bindingThreadRef } : { taskRef: task.ref };
@@ -53,18 +56,35 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, fr
   const props = {
     extension, surface, updateParams,
     pane: { chatBinding: { resolverId: "lens.comments.task-thread", target } },
-    contract: { params, title: task.ref, actions: { close, updateParams } },
+    contract: { identity: { surfaceId: "ticket-test" }, params, title: task.ref, actions: { close, focus, updateParams } },
   } as unknown as ExtensionSurfaceRenderProps;
   const Render = surface.Render;
   const body = <Render {...props} />;
+  const placement = framed === "main" ? "main" : "rail";
   render(framed ? (
-    <SurfaceFrame frameKey="ticket-test" placement="rail" title={task.ref}
-      policy={() => ({ placement: "rail", title: task.ref, handlers: {} })}>
+    <SurfaceFrame frameKey="ticket-test" placement={placement} title={task.ref}
+      policy={() => ({ placement, title: task.ref, handlers: {} })}>
       {body}
     </SurfaceFrame>
   ) : body);
-  return { close, updateParams };
+  return { close, focus, updateParams };
 }
+
+it("returns a popped-out ticket to its exact main pane and discussion", async () => {
+  render(<ActionBoardTicketPopupHost />);
+  await createThread("Other thread");
+  const thread = await createThread("Main thread");
+  const { close, focus } = taskTab(thread.ref, thread.ref, "main");
+  const discussion = await screen.findByRole("article", { name: "Comment thread " + thread.ref });
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  const dialog = await screen.findByRole("dialog", { name: task.ref });
+  expect(close).not.toHaveBeenCalled();
+  expect(await within(dialog).findByRole("textbox", { name: "Comment on " + thread.ref })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(focus).toHaveBeenCalledOnce();
+  expect(discussion.isConnected).toBe(true);
+});
 
 it("refuses restored params that point at a different discussion than the pane binding", async () => {
   taskTab("TH-1", "TH-2");

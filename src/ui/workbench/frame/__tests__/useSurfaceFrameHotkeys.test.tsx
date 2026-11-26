@@ -66,6 +66,19 @@ describe("runFrameActionOnActiveSurface", () => {
     expect(port.maximizeSurface).toHaveBeenCalled();
   });
 
+  it("leaves Close with the framed modal that has focus", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <div role="dialog" aria-modal="true" tabIndex={-1}><section data-surface-frame="overlay" /></div>;
+    }
+    const view = render(<Host />);
+    const dialog = view.getByRole("dialog");
+    dialog.focus();
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true }));
+    expect(port.closeSurface).not.toHaveBeenCalled();
+  });
+
   it("refuses an action the placement greys (no link to copy here)", () => {
     const port = railPort();
     expect(runFrameActionOnActiveSurface(port, "copy-link")).toBe(false);

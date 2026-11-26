@@ -157,8 +157,10 @@ held. The daemon's clear notice, disconnect or detach retires that observation.
 The header never attaches just to discover state.
 
 The ticket's pop-out keeps its approved look: the frame's Pop out calls
-the ticket's pop-up (`declaration.popOut`). Closing it (close, Esc, click
-outside) re-opens the ticket in the rail tab it came from.
+the ticket's pop-up (`declaration.popOut`). The exact source pane stays
+mounted with its draft, placement and discussion. Close, Ctrl+W, Esc or a
+click outside dismisses the modal and focuses that pane. A popup opened
+directly over a board dismisses in place.
 
 ## Out of scope (later steps)
 

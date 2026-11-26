@@ -3,7 +3,7 @@
 // reading width, the board dimmed behind. It wears the ONE surface frame
 // (surface header v2): the ticket's own row, and close only; "pop out just
 // pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
-// popped out of the rail back in the rail tab it came from. Below 760 px it
+// back in the pane it came from. Below 760 px it
 // is a sheet from the top edge down. One pop-up at a time, drawn by the
 // latest mounted host (a board instance, the Overview widget).
 import { useCallback, useEffect, useId, useRef } from "react";
@@ -12,7 +12,6 @@ import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import {
   closeTicketPopupToOrigin,
   registerTicketPopupHost,
-  useOpenTicket,
   useTicketPopup,
   type TicketPopupState,
 } from "./actionBoardTicketOpen";
@@ -33,10 +32,9 @@ export function ActionBoardTicketPopupHost() {
 
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const dialog = useRef<HTMLDivElement>(null);
-  const openTicket = useOpenTicket({ items: [{ id: popup.taskId, ref: popup.taskRef }] });
   const close = useCallback(
-    () => closeTicketPopupToOrigin(popup, openTicket, dialog.current),
-    [openTicket, popup],
+    () => closeTicketPopupToOrigin(popup, dialog.current),
+    [popup],
   );
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -45,7 +43,8 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
   }, [popup.taskId]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
+      if ((event.key !== "Escape" && !closeKey) || event.defaultPrevented) return;
       event.preventDefault();
       close();
     };
@@ -66,7 +65,7 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
           data-frame-owns-identity="true"
         >
           <TicketFrameControls.Provider value={{ taskId: popup.taskId }}>
-            <ActionBoardTicketDetail taskId={popup.taskId} showBack={false} onClose={close} />
+            <ActionBoardTicketDetail taskId={popup.taskId} initialThreadRef={popup.origin?.threadRef} showBack={false} onClose={close} />
           </TicketFrameControls.Provider>
         </SurfaceFrame>
       </div>

@@ -78,19 +78,18 @@ describe("the ticket's header items", () => {
 describe("closing the pop-out puts the ticket back where it came from", () => {
   it("from the rail: the rail tab opens again with the ticket", () => {
     registerTicketPopupHost("board");
-    openTicketPopup(ticket, "rail");
-    expect(readTicketPopup()).toMatchObject({ taskId: "t156", origin: "rail" });
-    const { result } = renderHookOpen();
-    act(() => closeTicketPopupToOrigin(readTicketPopup()!, result.current));
-    expect(openInRail).toHaveBeenCalledWith("T-156", null);
+    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+    openTicketPopup(ticket, origin);
+    expect(readTicketPopup()).toMatchObject({ taskId: "t156", origin });
+    act(() => closeTicketPopupToOrigin(readTicketPopup()!));
+    expect(origin.focus).toHaveBeenCalledOnce();
     expect(readTicketPopup()).toBeNull();
   });
 
   it("from the board (Ctrl+click): it just closes", () => {
     registerTicketPopupHost("board");
     openTicketPopup(ticket);
-    const { result } = renderHookOpen();
-    act(() => closeTicketPopupToOrigin(readTicketPopup()!, result.current));
+    act(() => closeTicketPopupToOrigin(readTicketPopup()!));
     expect(openInRail).not.toHaveBeenCalled();
     expect(readTicketPopup()).toBeNull();
   });
@@ -124,22 +123,24 @@ import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
 describe("the pop-up", () => {
   it("has the frame's close and no dock; close returns it to the rail it came from", async () => {
     render(<ActionBoardTicketPopupHost />);
-    act(() => void openTicketPopup(ticket, "rail"));
+    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+    act(() => void openTicketPopup(ticket, origin));
     const dialog = await screen.findByRole("dialog");
     const row = dialog.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
     expect(row).toBeTruthy();
     expect(within(row).getByText("T-156")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: /dock/i })).toBeNull();
     fireEvent.click(within(row).getByRole("button", { name: /close/i }));
-    expect(openInRail).toHaveBeenCalledWith("T-156", null);
+    expect(origin.focus).toHaveBeenCalledOnce();
     expect(readTicketPopup()).toBeNull();
   });
 
   it("Esc closes it back the same way", async () => {
     render(<ActionBoardTicketPopupHost />);
-    act(() => void openTicketPopup(ticket, "rail"));
+    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+    act(() => void openTicketPopup(ticket, origin));
     await screen.findByRole("dialog");
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(openInRail).toHaveBeenCalledWith("T-156", null);
+    expect(origin.focus).toHaveBeenCalledOnce();
   });
 });

@@ -2,6 +2,7 @@
 import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { getCM, Vim } from "@replit/codemirror-vim";
 import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
@@ -60,6 +61,44 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe("Vim file commands", () => {
+  afterEach(() => {
+    window.localStorage.removeItem("lens.experimental.v1");
+    Vim.resetVimGlobalState_();
+  });
+
+  it.each(["w", "wq", "x", "q!"])(":%s uses the open file's writer or explicitly discards", async command => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    const file = fileOf("/repo/app.ts", "before");
+    const save = vi.fn(async (_binding: FileEditBinding, contents: string) => ({ ...file, contents }));
+    const close = vi.fn();
+    const facts: UserActionFact[] = [];
+    const off = subscribeUserActions(fact => facts.push(fact));
+    try {
+      const { container } = render(<FileViewer {...baseProps} activePath={file.path} file={file}
+        openPaths={[file.path]} onOpenFileEdit={workspaceOpen} onSaveFile={save} onCloseFile={close} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+      await typeInEditor(container, "!");
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+      await waitFor(() => expect(getCM(view)).toBeTruthy());
+      await act(async () => { Vim.handleEx(getCM(view)! as never, command); });
+
+      if (command === "q!") {
+        expect(save).not.toHaveBeenCalled();
+        expect(facts.map(f => f.phase)).toContain("cancelled");
+      } else {
+        expect(save).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ path: file.path }), "before!", expect.any(String),
+        );
+        expect(facts.map(f => f.phase)).toContain("succeeded");
+      }
+      expect(close.mock.calls).toEqual(command === "w" ? [] : [[file.path]]);
+    } finally {
+      off();
+    }
+  });
 });
 
 describe("FileViewer visible Read | Edit switch", () => {

@@ -719,8 +719,20 @@ export function FileViewer({
             dirty={fileEditing.dirty}
             onChange={editorWritable ? fileEditing.setDraft : undefined}
             onClose={(force) => {
-              if (force) onCloseFile(displayedFile.path);
-              else handleCloseFile(displayedFile.path);
+              if (fileEditing.opening || fileEditing.savePending) return;
+              if (force) {
+                fileEditing.cancel("discarded");
+                onCloseFile(displayedFile.path);
+              } else handleCloseFile(displayedFile.path);
+            }}
+            onVimWrite={async (contents, closeAfter) => {
+              if (!editorWritable || fileEditing.opening) return;
+              if (!fileEditing.dirty && contents === fileEditing.draft) {
+                if (closeAfter) handleCloseFile(displayedFile.path);
+                return;
+              }
+              const outcome = await fileEditing.saveAndConfirm(contents);
+              if (outcome === "saved" && closeAfter) onCloseFile(displayedFile.path);
             }}
             onSave={editorWritable ? fileEditing.requestSave : undefined}
             path={displayedFile.path}

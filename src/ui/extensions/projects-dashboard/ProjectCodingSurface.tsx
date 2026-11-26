@@ -535,16 +535,16 @@ export function ProjectCodingSurface({
 
   const save = useCallback(
     async (nextContent = activeEditorContents) => {
-      if (!sessionId || saving) return;
+      if (!sessionId || saving) return false;
       if (activeTabKind === "file") {
         const fileTab = activeFileTab;
-        if (!fileTab) return;
-        if (editorReadOnly) return;
+        if (!fileTab) return false;
+        if (editorReadOnly) return false;
         // A preview-only buffer (truncated or binary read) must never be
         // written back: it would replace the full file with the preview.
         if (codingFileIsPreviewOnly(fileTab.file)) {
           setStatus(codingPreviewOnlyReason(fileTab.file));
-          return;
+          return false;
         }
         setSaving(true);
         setConflict("");
@@ -556,7 +556,7 @@ export function ProjectCodingSurface({
               "This file grew past the editor preview limit on disk. Reload before saving.",
             );
             setStatus("Save blocked: the buffer no longer holds the full file.");
-            return;
+            return false;
           }
           if (
             hasCodingTextSaveConflict({
@@ -568,7 +568,7 @@ export function ProjectCodingSurface({
               "This file changed on disk after you opened it. Reload before saving.",
             );
             setStatus("Save blocked by conflict.");
-            return;
+            return false;
           }
           setStatus("Saving through file_manager...");
           await invokeScaffold("file_manager", "write", {
@@ -597,15 +597,16 @@ export function ProjectCodingSurface({
             },
             codingScope,
           );
+          return true;
         } catch (error) {
           setStatus(errorMessage(error, "Save failed."));
+          return false;
         } finally {
           setSaving(false);
         }
-        return;
       }
 
-      await persistPlanContent(nextContent);
+      return Boolean(await persistPlanContent(nextContent));
     },
     [
       activeEditorContents,
@@ -892,7 +893,7 @@ export function ProjectCodingSurface({
                 <CodeMirrorViewer
                   key={activeEditorPath}
                   contents={activeEditorContents}
-                  editable={!activeEditorLocked}
+                  editable={!activeEditorLocked && !saving}
                   dirty={dirty}
                   path={activeEditorPath}
                   onChange={updateActiveDraft}

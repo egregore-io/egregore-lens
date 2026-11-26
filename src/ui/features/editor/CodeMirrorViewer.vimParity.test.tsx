@@ -5,7 +5,7 @@
 // in .superpowers/sdd/2026-11-21-editor-step1-plan/a3-wiring-evidence-2.md.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, type SelectionRange } from "@codemirror/state";
+import { EditorSelection, Transaction, type SelectionRange } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { openSearchPanel, searchPanelOpen } from "@codemirror/search";
 import { Vim, getCM } from "@replit/codemirror-vim";
@@ -259,6 +259,17 @@ describe("quote text objects (around-quote whitespace parity)", () => {
 });
 
 describe("registers", () => {
+  it("uses singular yank wording for one line, preserving the register and plural counts", async () => {
+    const { view, cm } = await editor("one\ntwo\nthree");
+    const message = () => view.dom.querySelector(".cm-vim-message")?.textContent;
+    press(cm, "yy");
+    expect(message()).toBe("1 line yanked");
+    act(() => Vim.handleEx(cm as never, "yank a"));
+    expect(message()).toBe('1 line yanked into "a');
+    press(cm, "2yy");
+    expect(message()).toBe("2 lines yanked");
+  });
+
   it('"" (unnamed): yy p', async () => {
     const { view, cm } = await editor("one");
     press(cm, "yyp");
@@ -291,6 +302,31 @@ describe("registers", () => {
 });
 
 describe("undo, repeat, macros", () => {
+  it.each([
+    ['ci"', '!"old" end', 1, '"new" end'],
+    ["cw", "!old end", 0, "new end"],
+    ["o", "!old", 0, "old\nnew"],
+  ] as const)("%s and its inserted text form one undo step", async (keys, original, column, edited) => {
+    const { view, cm } = await editor(original);
+    press(cm, "x");
+    act(() => cm.setCursor(0, column));
+    press(cm, keys);
+    // Real users can pause past CodeMirror's default history grouping delay.
+    act(() => view.dispatch({
+      ...view.state.replaceSelection("new"),
+      userEvent: "input.type",
+      annotations: Transaction.time.of(Date.now() + 2000),
+    }));
+    press(cm, "<Esc>");
+    expect(text(view)).toBe(edited);
+    press(cm, "u");
+    expect(text(view)).toBe(original.slice(1));
+    press(cm, "u");
+    expect(text(view)).toBe(original);
+    press(cm, "<C-r><C-r>");
+    expect(text(view)).toBe(edited);
+  });
+
   it("u and Ctrl-R; one Insert session is one undo step", async () => {
     const { view, cm } = await editor("abc");
     press(cm, "A");

@@ -13,6 +13,7 @@ import {
 import { EditorView, keymap, showPanel, type Command, type Panel } from "@codemirror/view";
 import { loadVimModule, type VimModule } from "../vim";
 import { composedTextStaysText } from "./composition";
+import { vimChanges } from "./vimChanges";
 
 // Vim for one Lens editor: loaded lazily on opt-in, applied through its own
 // compartment, and fenced so a late load or failure only ever reaches the
@@ -30,7 +31,7 @@ export type VimStatus =
   | { kind: "failed"; reason: string; recovery: VimRecovery };
 
 export type VimCallbacks = {
-  save: () => void | Promise<void>;
+  write: (closeAfter: boolean) => void | Promise<void>;
   close: (force?: boolean) => void;
   isDirty: () => boolean;
 };
@@ -649,12 +650,20 @@ type ExParams = { bang?: boolean; argString?: string };
 const callbacksFor = new WeakMap<EditorView, VimCallbacks>();
 const defined = new WeakSet<object>();
 
-function saveThenClose(cb: VimCallbacks) {
-  const result = cb.save();
-  if (result && typeof (result as Promise<void>).then === "function") {
-    void (result as Promise<void>).then(() => cb.close(false));
-  } else {
-    cb.close(false);
+function writeFromEx(cm: ExCm, closeAfter: boolean) {
+  const view = cm.cm6;
+  const callbacks = view && callbacksFor.get(view);
+  if (!view || !callbacks) return;
+  const showFailure = (error: unknown) => {
+    if (callbacksFor.get(view) !== callbacks) return;
+    const notice = document.createElement("span");
+    notice.textContent = error instanceof Error ? error.message : String(error);
+    cm.openNotification?.(notice, { bottom: true, duration: 4000 });
+  };
+  try {
+    callbacks.write(closeAfter)?.catch(showFailure);
+  } catch (error) {
+    showFailure(error);
   }
 }
 
@@ -664,8 +673,7 @@ function defineLensVimExtensions(module: VimModule) {
 
   // :w — saves the requesting editor through its own save path.
   module.Vim.defineEx("write", "w", (cm: ExCm) => {
-    const view = cm.cm6;
-    if (view) void callbacksFor.get(view)?.save();
+    writeFromEx(cm, false);
   });
 
   // :q / :q! — closes if clean, or refuses when dirty unless ! is given.
@@ -688,10 +696,7 @@ function defineLensVimExtensions(module: VimModule) {
 
   // :wq — saves and closes.
   module.Vim.defineEx("wq", "wq", (cm: ExCm) => {
-    const view = cm.cm6;
-    if (!view) return;
-    const cb = callbacksFor.get(view);
-    if (cb) saveThenClose(cb);
+    writeFromEx(cm, true);
   });
 
   // :x / :xit / :exit — saves only if dirty, then closes.
@@ -700,7 +705,7 @@ function defineLensVimExtensions(module: VimModule) {
     if (!view) return;
     const cb = callbacksFor.get(view);
     if (!cb) return;
-    if (cb.isDirty()) saveThenClose(cb);
+    if (cb.isDirty()) writeFromEx(cm, true);
     else cb.close(false);
   };
   module.Vim.defineEx("xit", "x", xit);
@@ -813,7 +818,7 @@ export class VimMode {
   constructor(callbacksOrSave: VimCallbacks | (() => void)) {
     this.callbacks =
       typeof callbacksOrSave === "function"
-        ? { save: callbacksOrSave, close: () => {}, isDirty: () => false }
+        ? { write: callbacksOrSave, close: () => {}, isDirty: () => false }
         : callbacksOrSave;
   }
 
@@ -892,6 +897,7 @@ export class VimMode {
             // this CodeMirror merges them into one. Only while vim is on.
             EditorState.allowMultipleSelections.of(true),
             module.vim({ status: true }),
+            vimChanges(module),
           ]),
         });
         this.setStatus({ kind: "on" });

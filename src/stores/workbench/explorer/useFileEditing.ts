@@ -348,7 +348,7 @@ export function useFileEditing({
   );
 
   const runSave = useCallback(
-    async (ensureIntent: boolean): Promise<FileSaveOutcome> => {
+    async (ensureIntent: boolean, contents = draft): Promise<FileSaveOutcome> => {
       if (
         !editingPath ||
         !binding ||
@@ -356,7 +356,7 @@ export function useFileEditing({
         staleRef.current || // a binding from another pane owner is never dispatched
         savePendingRef.current ||
         openingRef.current || // a writer choice is in flight: one attempt at a time
-        draft === baseContents
+        contents === baseContents
       ) {
         return "skipped";
       }
@@ -388,7 +388,7 @@ export function useFileEditing({
       // Always the binding chosen at begin: a failure keeps it, never switches it.
       const saved = await runTrackedUserAction(
         async () => {
-          const result = await saveFile(binding, draft, actionId);
+          const result = await saveFile(binding, contents, actionId);
           if (result.durability === "unknown") details.status = "durability-unknown";
           return result;
         },
@@ -430,7 +430,7 @@ export function useFileEditing({
     await runSave(false);
   }, [runSave]);
 
-  const saveAndConfirm = useCallback(() => runSave(true), [runSave]);
+  const saveAndConfirm = useCallback((contents?: string) => runSave(true, contents), [runSave]);
 
   // A session draft whose save failed may move to the workspace writer only by
   // this explicit user choice: it opens the named file afresh, requires its

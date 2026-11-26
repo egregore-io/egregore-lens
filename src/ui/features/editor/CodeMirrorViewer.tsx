@@ -47,6 +47,7 @@ export default function CodeMirrorViewer({
   onClose,
   onCursorChange,
   onSave,
+  onVimWrite,
   path,
   lineComments,
   onLineRangeComment,
@@ -57,7 +58,9 @@ export default function CodeMirrorViewer({
   onChange?: (contents: string) => void;
   onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
-  onSave?: (contents: string) => void | Promise<void>;
+  onSave?: (contents: string) => void | boolean | Promise<void | boolean>;
+  /** Hosts with a separate confirmed writer handle the whole Ex command. */
+  onVimWrite?: (contents: string, closeAfter: boolean) => void | Promise<void>;
   path: string;
   /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
   lineComments?: LineComments;
@@ -74,6 +77,8 @@ export default function CodeMirrorViewer({
   const onCloseRef = useRef(onClose);
   const onCursorChangeRef = useRef(onCursorChange);
   const onSaveRef = useRef(onSave);
+  const onVimWriteRef = useRef(onVimWrite);
+  onVimWriteRef.current = onVimWrite;
   const onLineRangeCommentRef = useRef(onLineRangeComment);
   onLineRangeCommentRef.current = onLineRangeComment;
   const applyingExternalContentRef = useRef(false);
@@ -87,9 +92,22 @@ export default function CodeMirrorViewer({
   const vimMode = useMemo(
     () =>
       new VimMode({
-        save: () => {
-          localDirtyRef.current = false;
-          return onSaveRef.current?.(docRef.current);
+        write: (closeAfter) => {
+          const text = docRef.current;
+          if (onVimWriteRef.current) {
+            return onVimWriteRef.current(text, closeAfter);
+          }
+          const save = onSaveRef.current;
+          if (!save) return;
+          const view = viewRef.current;
+          const finish = (saved: boolean | void) => {
+            if (saved === false || viewRef.current !== view || docRef.current !== text) return;
+            localDirtyRef.current = false;
+            if (closeAfter) onCloseRef.current?.(false);
+          };
+          const result = save(text);
+          if (typeof result === "object" && result !== null) return result.then(finish);
+          finish(result);
         },
         close: (force?: boolean) => {
           onCloseRef.current?.(force);

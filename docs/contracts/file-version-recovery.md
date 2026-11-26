@@ -49,7 +49,8 @@ checkpoint record id.
 6. Successful restore returns to current view, preserves every earlier
    checkpoint, and creates a new current checkpoint.
 7. Editing is opt-in. The user enters edit mode, keeps a local draft, requests
-   save, and confirms the named file. The writer is fixed when edit mode
+   save, and confirms the named file. An explicit Vim write command supplies
+   that confirmation itself. The writer is fixed when edit mode
    begins, against the backend's answer for the bound session (C30 "File
    editor application"). A session with a live native `file_manager` seals
    one exact-content `edit`, which is a version this recovery surface can show.

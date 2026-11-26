@@ -56,3 +56,14 @@ it("uses the main pane's projected counts and Fleet, with working projects first
   view.rerender(show("unpublished"));
   expect(screen.queryByRole("button", { name: /Chat with Ada/ })).toBeNull();
 });
+
+it("carries shared theme targets on rail search, counts, manager and project row", () => {
+  render(<><Pages /><ProjectHomeIndex homePaneId="main-home" groups={groups} error={null}
+    onCreateProject={() => {}} onOpenProjectDashboard={() => {}} /></>);
+  expect(screen.getByRole("searchbox").classList.contains("lens-input")).toBe(true);
+  expect(screen.getByRole("button", { name: "Busy" }).closest(".lens-row")).toBeTruthy();
+  expect(screen.getAllByLabelText("5 need you").every(node => node.classList.contains("lens-chip"))).toBe(true);
+  expect(screen.getByRole("button", { name: /Chat with Ada/ }).classList.contains("lens-icon-button")).toBe(true);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "no match" } });
+  expect(screen.getByText("No projects match.").closest(".lens-empty-state")).toBeTruthy();
+});

@@ -103,6 +103,26 @@ function makeSessionMember(overrides: Partial<ProjectFleetSessionMember> = {}): 
 }
 
 describe("ProjectActivityPanel (T-306)", () => {
+  it("uses shared panel, row, controls and event tones for the activity stream", async () => {
+    const kinds = ["sent_to_review", "passed", "held", "blocked", "note"];
+    const fetcher = async (): Promise<ProjectActivityListResult> => ({
+      items: kinds.map(kind => makeEntry({ id: kind, kind, summary: kind })),
+      actors: ["quill"], kinds, has_more: true, next_cursor: "older",
+    });
+    render(<ProjectActivityPanel projectId="proj-1" members={[makeSessionMember()]}
+      actions={[]} onOpenSession={vi.fn()} fetcher={fetcher} />);
+    const review = await screen.findByTitle("Sent to review");
+    expect(review.closest(".lens-panel-surface")).toBeTruthy();
+    expect(review.closest("button")?.dataset.density).toBe("compact");
+    expect(review.classList.contains("lens-status-badge")).toBe(true);
+    for (const [label, tone] of [["Sent to review", "accent"], ["Passed", "good"], ["Held", "warning"], ["Blocked", "danger"], ["Note", "neutral"]]) {
+      expect(screen.getByTitle(label).dataset.activityTone).toBe(tone);
+    }
+    expect(screen.getByRole("heading", { name: "Working now" }).closest(".lens-section-header-count")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Filter by agent" }).classList.contains("lens-select")).toBe(true);
+    expect(screen.getByRole("button", { name: "Load older" }).classList.contains("lens-button")).toBe(true);
+  });
+
   afterEach(() => {
     cleanup();
   });
@@ -157,7 +177,7 @@ describe("ProjectActivityPanel (T-306)", () => {
 
     // State labels
     expect(within(workingList).getAllByText("working").length).toBeGreaterThanOrEqual(2);
-    expect(within(workingList).getByText("waiting on Earl")).toBeTruthy();
+    expect(within(workingList).getByText("waiting on Earl").dataset.activityTone).toBe("danger");
 
     // Ticket chip for quill opens T-306 in right rail without triggering link open
     const ticketBtn = within(workingList).getByRole("button", { name: /Open T-306/i });

@@ -1,0 +1,22 @@
+@layer components {
+  [data-activity-tone] {
+    --activity-ink: var(--lens-text-muted);
+    --activity-wash: color-mix(in srgb, var(--activity-ink) 14%, transparent);
+  }
+  .lens-status-badge[data-activity-tone] {
+    color: var(--activity-ink);
+    background: var(--activity-wash);
+  }
+  [data-activity-tone="accent"] {
+    --activity-ink: var(--lens-accent);
+  }
+  [data-activity-tone="good"] {
+    --activity-ink: var(--lens-good);
+  }
+  [data-activity-tone="warning"] {
+    --activity-ink: var(--lens-warning);
+  }
+  [data-activity-tone="danger"] {
+    --activity-ink: var(--lens-danger);
+  }
+}

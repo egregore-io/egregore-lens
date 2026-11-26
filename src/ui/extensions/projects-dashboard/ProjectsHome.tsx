@@ -1,3 +1,5 @@
+import { Chip, SectionHeaderCount } from "@/ui/design/patterns";
+import { IconButton } from "@/ui/design/primitives";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Folder, MessageSquareWarning, PanelRight } from "lucide-react";
@@ -147,23 +149,21 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
     <ProjectsHomeNeedsProvider rows={rows} resetKey={activeCard}
       onExpand={scope => { if (scope === "queue") setExpandedId(null); }}
       onOpenItem={key => { const row = rows.find(r => r.key === key); if (row) onOpenItem(key, row.title); }}>
-      <header className="ph-header">
-        <h1>{PROJECTS_CENTER_TITLE}</h1>
-        <div className="ph-chips">
-          <span title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</span>
-          <span title="Projects with agents working" aria-label={`${working} projects with agents working`}>
-            <i data-working={working > 0} />{workingUnknown ? working ? `${working}+` : "–" : working}</span>
-          <span title="Needs you" data-needs={needsCount > 0}><MessageSquareWarning />{partial ? needsCount ? `${needsCount}+` : "–" : needsCount}</span>
-        </div>
+      <SectionHeaderCount as="header" className="ph-header" title={PROJECTS_CENTER_TITLE} titleAs="h1" countClassName="ph-chips" count={<>
+        <Chip title="Active projects" aria-label={`${active.length} active projects`}><Folder />{projectsLoaded ? active.length : "–"}</Chip>
+        <Chip title="Projects with agents working" aria-label={`${working} projects with agents working`}>
+          <i data-working={working > 0} />{workingUnknown ? working ? `${working}+` : "–" : working}</Chip>
+        <Chip title="Needs you" data-needs={needsCount > 0}><MessageSquareWarning />{partial ? needsCount ? `${needsCount}+` : "–" : needsCount}</Chip>
+      </>}>
         <ProjectsHomeCardStyles style={style} onChange={setStyle} />
-        <button type="button" className="ph-side-toggle" aria-label="Side panel" aria-pressed={sideOpen}
-          title={sideOpen ? "Close side panel" : "Open side panel"} onClick={toggleSide}><PanelRight size={14} /></button>
-      </header>
+        <IconButton size="icon-sm" variant="outline" className="ph-side-toggle" aria-label="Side panel" aria-pressed={sideOpen}
+          title={sideOpen ? "Close side panel" : "Open side panel"} onClick={toggleSide}><PanelRight size={14} /></IconButton>
+      </SectionHeaderCount>
       <ProjectsHomeNeeds scope="queue" unknown={partial} />
       <ProjectsHomeCards style={style} rows={cards} archived={archived} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} />} />
-      <section className="ph-usage" aria-label="Usage"><h2>Usage</h2><span>Harness quotas coming soon</span></section>
+      <SectionHeaderCount as="section" className="ph-usage" aria-label="Usage" titleAs="h2" title="Usage" count="Harness quotas coming soon" />
       <ProjectsHomeItemPortal homePaneId={homePaneId} renderItem={key => <ProjectsHomeNeedDetail itemKey={key} />} />
     </ProjectsHomeNeedsProvider>
   </div>;

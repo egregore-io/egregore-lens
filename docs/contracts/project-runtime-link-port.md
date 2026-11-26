@@ -1346,3 +1346,13 @@ assignment, schedule or install-window metadata, the displayed project’s id an
 The host checks that the captured contribution still owns the door before
 dispatch. The Action Board store sends the write and applies its result to
 its existing cache. The field is excluded from manifest plugin bindings.
+
+### Project presentation and themes
+
+Project widgets use `PanelSurface` and `SectionHeaderCount`. A ticket
+disclosure uses `TicketPresenter` and a native `StyledRow` button. Its
+project supplies the title, controls, selection and action handlers.
+Event badges use `activityTone` and the shared status badge paint so the
+same review or blocked event follows the current theme in both feeds.
+The decision popup uses the centered `DialogFrame`, names the decision,
+and returns keyboard focus to the surviving opener when dismissed.

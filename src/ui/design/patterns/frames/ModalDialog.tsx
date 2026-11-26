@@ -1,8 +1,10 @@
+import { FocusScope } from "@radix-ui/react-focus-scope";
 import { X } from "lucide-react";
 import type {
   FormHTMLAttributes,
   HTMLAttributes,
   ReactNode,
+  Ref,
 } from "react";
 import { useId } from "react";
 import { cn } from "@/lib/utils";
@@ -12,7 +14,7 @@ type DataAttributes = {
   [key: `data-${string}`]: string | number | boolean | undefined;
 };
 
-type ModalDialogProps = {
+export type ModalDialogProps = {
   open?: boolean;
   overlay?: boolean;
   overlayClassName?: string;
@@ -30,11 +32,13 @@ type ModalDialogProps = {
   onClose?: () => void;
   closeLabel?: string;
   closeDisabled?: boolean;
+  /** A dialog opened from a menu traps focus and returns it to the surviving trigger. */
+  returnFocusTo?: HTMLElement | null;
   closeButtonClassName?: string;
   closeIconClassName?: string;
   closeOnOverlayMouseDown?: boolean;
   overlayProps?: HTMLAttributes<HTMLDivElement> & DataAttributes;
-  panelProps?: HTMLAttributes<HTMLElement> & DataAttributes;
+  panelProps?: HTMLAttributes<HTMLElement> & DataAttributes & { ref?: Ref<HTMLElement> };
   formProps?: FormHTMLAttributes<HTMLFormElement>;
 };
 
@@ -56,13 +60,15 @@ export function ModalDialog({
   onClose,
   closeLabel = "Close",
   closeDisabled = false,
+  returnFocusTo,
   closeButtonClassName,
   closeIconClassName,
   closeOnOverlayMouseDown = false,
   overlayProps,
   panelProps,
   formProps,
-}: ModalDialogProps) {
+  placement,
+}: ModalDialogProps & { placement?: "center" | "sheet" }) {
   const generatedTitleId = useId();
   if (!open) return null;
 
@@ -106,7 +112,7 @@ export function ModalDialog({
   );
 
   const panelClass = cn(
-    "lens-modal-panel",
+    placement ? "lens-dialog-frame" : "lens-modal-panel",
     panelClassName,
     panelProps?.className,
     formProps?.className,
@@ -115,6 +121,7 @@ export function ModalDialog({
   const panel = formProps ? (
     <form
       {...formProps}
+      {...(placement && { "data-placement": placement })}
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}
@@ -126,6 +133,7 @@ export function ModalDialog({
   ) : (
     <section
       {...panelProps}
+      {...(placement && { "data-placement": placement })}
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}
@@ -136,12 +144,23 @@ export function ModalDialog({
     </section>
   );
 
-  if (!overlay) return panel;
+  const scopedPanel = returnFocusTo === undefined ? panel : (
+    <FocusScope asChild trapped loop onUnmountAutoFocus={(event) => {
+      if (returnFocusTo?.isConnected) {
+        event.preventDefault();
+        returnFocusTo.focus({ preventScroll: true });
+      }
+    }}>
+      {panel}
+    </FocusScope>
+  );
+  if (!overlay) return scopedPanel;
 
   return (
     <div
       {...overlayProps}
-      className={cn("lens-modal-overlay", overlayClassName, overlayProps?.className)}
+      {...(placement && { "data-placement": placement })}
+      className={cn(placement ? "lens-dialog-frame-overlay" : "lens-modal-overlay", overlayClassName, overlayProps?.className)}
       onMouseDown={(event) => {
         overlayProps?.onMouseDown?.(event);
         if (
@@ -153,7 +172,7 @@ export function ModalDialog({
         }
       }}
     >
-      {panel}
+      {scopedPanel}
     </div>
   );
 }

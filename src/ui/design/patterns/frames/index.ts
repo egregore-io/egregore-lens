@@ -1,3 +1,4 @@
+export { DialogFrame, type DialogFrameProps } from "./DialogFrame";
 export { ModalDialog } from "./ModalDialog";
 export { PopoverFrame } from "./PopoverFrame";
 export {

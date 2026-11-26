@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from "react";
+import { Chip, PanelSurface, SectionHeaderCount } from "@/ui/design/patterns";
 import type { ProjectOverviewWidgetId } from "./projectOverviewWidgets";
 
 type WidgetCount = Readonly<{ text: string; name: string }>;
@@ -24,29 +25,37 @@ export function OverviewWidgetFrame({
   const markId = useId();
   const mark = count ?? (emptyMessage ? { text: "0", name: emptyMessage } : null);
   return (
-    <section
+    <PanelSurface
+      role="region"
       className={`lens-projects-widget-frame${emptyMessage ? " lens-projects-widget-collapsed" : ""}`}
       data-widget={widgetId}
       aria-labelledby={headingId}
       aria-description={emptyMessage}
     >
       <header className="lens-projects-widget-head" title={emptyMessage}>
-        <h2 id={headingId} className="lens-projects-widget-title">{title}</h2>
-        {mark && (
-          <span
-            className="lens-projects-widget-count"
-            role="img"
-            aria-label={emptyMessage ? undefined : mark.name}
-            aria-labelledby={emptyMessage ? markId : undefined}
-          >
-            {mark.text}
-            {emptyMessage && <span className="lens-projects-visually-hidden" id={markId}>{mark.name}</span>}
-          </span>
-        )}
-        {adornment}
-        {controls && <div className="lens-projects-widget-controls">{controls}</div>}
+        <SectionHeaderCount
+          className="lens-projects-widget-heading"
+          titleAs="h2"
+          titleClassName="lens-projects-widget-title"
+          title={<span id={headingId}>{title}</span>}
+          count={mark && (
+            <Chip
+              className="lens-projects-widget-count"
+              role="img"
+              aria-label={emptyMessage ? undefined : mark.name}
+              aria-labelledby={emptyMessage ? markId : undefined}
+              title={emptyMessage}
+            >
+              {mark.text}
+              {emptyMessage && <span className="lens-projects-visually-hidden" id={markId}>{mark.name}</span>}
+            </Chip>
+          )}
+        >
+          {adornment}
+          {controls && <div className="lens-projects-widget-controls">{controls}</div>}
+        </SectionHeaderCount>
       </header>
       {!emptyMessage && <div className="lens-projects-widget-body">{children}</div>}
-    </section>
+    </PanelSurface>
   );
 }

@@ -30,6 +30,19 @@ beforeEach(() => { window.localStorage.clear(); vi.clearAllMocks(); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Projects Center cards", () => {
+  it("exposes shared theme targets for cards, counts, style choices and expanded controls", () => {
+    render(<Home />);
+    const styles = screen.getByRole("group", { name: "Card style" });
+    expect(styles.classList.contains("lens-pill-group")).toBe(true);
+    expect(within(styles).getByRole("button", { name: /Card style A/ }).closest('.lens-pill[data-active="true"]')).toBeTruthy();
+    const card = screen.getByRole("button", { name: "Aster" });
+    expect(card.closest(".lens-surface")).toBeTruthy();
+    expect(within(card).getByLabelText("1 blocked").classList.contains("lens-chip")).toBe(true);
+    fireEvent.click(card);
+    const detail = screen.getByRole("region", { name: "Aster details" });
+    expect(detail.classList.contains("lens-panel-surface")).toBe(true);
+    expect(within(detail).getByRole("button", { name: "Close" }).classList.contains("lens-icon-button")).toBe(true);
+  });
   it("defaults to A, remembers the choice and renders real C activity", () => {
     const { unmount } = render(<Home />);
     expect(screen.getByRole("button", { name: /Card style A/ }).getAttribute("aria-pressed")).toBe("true");

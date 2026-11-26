@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectManagerState, ProjectRuntimeLink } from "@/runtime/types/projects";
-import { Identicon } from "@/ui/design/primitives/display/Identicon";
+import { ProjectManagerAvatar } from "./ProjectIndicators";
 import { useProjectLinkedFleetAndLinks } from "./useProjectLinkedFleet";
-import "./ProjectsHomeFleet.css";
 
 /** A designation only identifies today's agent when every part of its link still matches. */
 export function useProjectsHomeFleet(projectId: string) {
@@ -52,19 +51,7 @@ export function ProjectsHomeManagerAvatar({ fleet, projectName, compact = false 
   const manager = fleet.manager;
   if (!manager) return null;
   const available = manager.openable && (manager.state === "online" || manager.state === "offline");
-  const label = `Chat with ${manager.label}, project manager of ${projectName}`;
-  return (
-    <button
-      type="button"
-      className="lens-projects-home-pm"
-      data-compact={compact}
-      disabled={!available}
-      title={available ? label : `${manager.label} · ${manager.statusLabel}`}
-      aria-label={label}
-      onClick={event => { event.stopPropagation(); fleet.open(manager); }}
-    >
-      <Identicon seed={manager.label} />
-      {!compact && <small aria-hidden="true">PM</small>}
-    </button>
-  );
+  return <ProjectManagerAvatar name={manager.label} projectName={projectName} compact={compact}
+    unavailableTitle={`${manager.label} · ${manager.statusLabel}`}
+    onOpen={available ? event => { event.stopPropagation(); fleet.open(manager); } : undefined} />;
 }

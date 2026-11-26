@@ -315,3 +315,21 @@ it.each(["Go", "Later"])("%s records an install-window decision while preserving
   expect(projectActionables({ now: deadline - 1, projectId: "p", tickets: [saved], discussions: [discussion], decisions: [] }))
     .toMatchObject([{ kind: "discussion", action: "answer" }]);
 });
+
+it("uses shared section, count, decision controls and empty state in the queue", () => {
+  const { unmount } = view();
+  const queue = screen.getByRole("region", { name: /Needs you/i });
+  expect(queue.querySelector(".lens-panel-surface")).toBeTruthy();
+  const ticketRow = within(queue).getByRole("button", {name: "Lens, Layouts"});
+  expect(ticketRow.classList.contains("lens-styled-row")).toBe(true);
+  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("data-variant")).toBe("row");
+  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("role")).toBeNull();
+  expect(queue.querySelector(".lens-section-header-count .lens-chip")?.textContent).toBe("2");
+  fireEvent.click(within(queue).getByRole("button", {name: "Lens, Choose a layout"}));
+  expect(within(queue).getByRole("button", {name: /Compact/}).classList.contains("lens-button")).toBe(true);
+  expect(within(queue).getByText("A").classList.contains("lens-keyboard-hint")).toBe(true);
+  expect(within(queue).getByRole("textbox", {name: "Answer"}).classList.contains("lens-input")).toBe(true);
+  unmount();
+  view([]);
+  expect(screen.getByText("Nothing needs you").closest(".lens-empty-state")).toBeTruthy();
+});

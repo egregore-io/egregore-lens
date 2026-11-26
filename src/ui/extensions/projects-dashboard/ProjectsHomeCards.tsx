@@ -2,11 +2,14 @@ import {
   useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
 import {
-  ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, Eye, RotateCcw, UserRound, UserRoundPlus, X, type LucideIcon,
+  ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, Eye, RotateCcw, UserRound, UserRoundPlus, X,
 } from "lucide-react";
 import {
   createExtensionStorage, flushExtensionStorage, projectIconForValue, surfaceUserActionError, type ProjectMeta,
 } from "@/ui/extensions/host";
+import { EmptyState, PanelSurface, Pill, PillGroup, Row, SectionHeader } from "@/ui/design/patterns";
+import { Button, IconButton, Surface } from "@/ui/design/primitives";
+import { ProjectCount } from "./ProjectIndicators";
 import "./ProjectsHomeCards.css";
 
 const STYLE_NAMES = { A: "flat tile", B: "compact row", C: "tall card with an activity line" } as const;
@@ -36,13 +39,15 @@ export function useProjectsHomeCardStyle() {
 }
 
 export function ProjectsHomeCardStyles({ style, onChange }: { style: CardStyle; onChange(value: CardStyle): void }) {
-  return <div className="ph-card-styles" role="group" aria-label="Card style">
+  return <PillGroup className="ph-card-styles" role="group" aria-label="Card style">
     {styles.map(value => {
       const label = `Card style ${value} · ${STYLE_NAMES[value]}`;
-      return <button key={value} type="button" aria-label={label} title={label} aria-pressed={style === value}
-        onClick={() => onChange(value)}>{value}</button>;
+      return <Pill key={value} active={style === value}>
+        <Button size="xs" variant="ghost" aria-label={label} title={label} aria-pressed={style === value}
+          onClick={() => onChange(value)}>{value}</Button>
+      </Pill>;
     })}
-  </div>;
+  </PillGroup>;
 }
 
 export type ProjectsHomeCardRow = {
@@ -63,15 +68,8 @@ export function ProjectsHomeProjectMark({ project, working }: { project: Project
   </span>;
 }
 
-function Metric({ count, label, Icon, tone }: { count: number | null; label: string; Icon: LucideIcon; tone: string }) {
-  const value = count === null ? `${label} unavailable` : `${count} ${label}`;
-  return <span className="ph-card-metric" data-tone={count ? tone : undefined} title={value} aria-label={value}>
-    <Icon aria-hidden="true" />{count ?? "–"}
-  </span>;
-}
-
 function ActivityLine({ times }: { times?: readonly number[] }) {
-  if (!times) return <span className="ph-card-no-activity">Activity unavailable</span>;
+  if (!times) return <EmptyState className="ph-card-no-activity">Activity unavailable</EmptyState>;
   const hour = 3_600_000;
   const latest = Math.floor(Date.now() / hour);
   const buckets = new Array<number>(24).fill(0);
@@ -103,29 +101,29 @@ function ProjectCard({ row, style, open, panelId, toggle, onGo, buttonRef }: {
   toggle(): void; onGo(): void; buttonRef(button: HTMLButtonElement | null): void;
 }) {
   const { project, working, needs, blocked, review, manager, activityTimes } = row;
-  return <article className="ph-project-card" data-open={open} data-quiet={working === 0}>
-    <button className="ph-card-toggle" type="button" ref={buttonRef}
+  return <Surface role="article" className="ph-project-card" data-open={open} data-quiet={working === 0}>
+    <Button className="ph-card-toggle" variant="ghost" ref={buttonRef}
       aria-label={project.name} aria-expanded={open} aria-controls={open ? panelId : undefined}
       onClick={toggle}>
       <ProjectsHomeProjectMark project={project} working={working} />
       <span className="ph-card-name" title={project.name}>{project.name}</span>
       {style === "C" && <ActivityLine times={activityTimes} />}
       <span className="ph-card-numbers">
-        <Metric count={working} label={working === 1 ? "agent working" : "agents working"} Icon={UserRound} tone="work" />
-        <Metric count={needs} label="need action" Icon={CircleAlert} tone="needs" />
-        <Metric count={blocked} label="blocked" Icon={Ban} tone="blocked" />
-        <Metric count={review} label="in review" Icon={Eye} tone="review" />
+        <ProjectCount className="ph-card-metric" value={working} label={working === 1 ? "agent working" : "agents working"} Icon={UserRound} tone="working" />
+        <ProjectCount className="ph-card-metric" value={needs} label="need action" Icon={CircleAlert} tone="needs" />
+        <ProjectCount className="ph-card-metric" value={blocked} label="blocked" Icon={Ban} tone="blocked" />
+        <ProjectCount className="ph-card-metric" value={review} label="in review" Icon={Eye} tone="review" />
       </span>
-    </button>
+    </Button>
     <div className="ph-card-actions">
-      {manager ?? <button type="button" className="ph-card-assign" onClick={onGo}
+      {manager ?? <IconButton size="icon-xs" variant="outline" className="ph-card-assign" onClick={onGo}
         aria-label={`Open ${project.name} to assign a project manager`} title="Open project to assign a project manager">
         <UserRoundPlus aria-hidden="true" />
-      </button>}
-      <button className="ph-card-icon" type="button" aria-label={`Go to ${project.name}`} title="Go to project"
-        onClick={onGo}><ArrowUpRight /></button>
+      </IconButton>}
+      <IconButton className="ph-card-icon" size="icon-sm" variant="ghost" aria-label={`Go to ${project.name}`} title="Go to project"
+        onClick={onGo}><ArrowUpRight /></IconButton>
     </div>
-  </article>;
+  </Surface>;
 }
 
 function Details({ id, row, open, pointer, onGo, close, renderNeeds }: {
@@ -145,15 +143,15 @@ function Details({ id, row, open, pointer, onGo, close, renderNeeds }: {
     ref={node => { if (node) node.inert = !open; }}
     style={{ "--ph-pointer": pointer } as CSSProperties}>
     <div className="ph-card-clip">
-      <section id={id} className="ph-card-panel" aria-label={`${row.project.name} details`}>
-        <div className="ph-card-panel-heading">
+      <PanelSurface role="region" id={id} className="ph-card-panel" aria-label={`${row.project.name} details`}>
+        <SectionHeader className="ph-card-panel-heading">
           <ProjectsHomeProjectMark project={row.project} /> <strong>{row.project.name}</strong>
-          {!!row.needs && <Metric count={row.needs} label="need action" Icon={CircleAlert} tone="needs" />}
-          <button type="button" onClick={onGo}><ArrowUpRight /> Go to project</button>
-          <button type="button" className="ph-card-icon" title="Close" aria-label="Close" onClick={close}><X /></button>
-        </div>
+          {!!row.needs && <ProjectCount className="ph-card-metric" value={row.needs} label="need action" Icon={CircleAlert} tone="needs" />}
+          <Button size="xs" variant="outline" onClick={onGo}><ArrowUpRight /> Go to project</Button>
+          <IconButton size="icon-sm" variant="ghost" className="ph-card-icon" title="Close" aria-label="Close" onClick={close}><X /></IconButton>
+        </SectionHeader>
         {renderNeeds(row.project.id)}
-      </section>
+      </PanelSurface>
     </div>
   </div>;
 }
@@ -171,14 +169,14 @@ function ArchivedProjects({ projects, restore }: {
     } finally { setSaving(null); }
   }
   return <div className="ph-card-archived">
-    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
       {open ? <ChevronDown /> : <ChevronRight />} Archived ({projects.length})
-    </button>
-    {open && projects.map(project => <div key={project.id}>
+    </Button>
+    {open && projects.map(project => <Row key={project.id}>
       <ProjectsHomeProjectMark project={project} /><span>{project.name}</span>
-      <button type="button" aria-label={`Restore ${project.name}`} disabled={saving !== null}
-        onClick={() => void restoreOne(project)}><RotateCcw /> Restore</button>
-    </div>)}
+      <Button size="xs" variant="outline" aria-label={`Restore ${project.name}`} disabled={saving !== null}
+        onClick={() => void restoreOne(project)}><RotateCcw /> Restore</Button>
+    </Row>)}
   </div>;
 }
 
@@ -222,7 +220,7 @@ export function ProjectsHomeCards({ rows, archived, style, expandedId, onExpand,
     });
   }
   return <section className="ph-cards-section" aria-label="Projects" ref={root}>
-    <h2>Projects</h2>
+    <SectionHeader><h2>Projects</h2></SectionHeader>
     <div className="ph-cards-grid" data-style={style} style={{ "--ph-columns": columns } as CSSProperties}
       onKeyDown={event => { if (expandedId && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}>
       {cells}

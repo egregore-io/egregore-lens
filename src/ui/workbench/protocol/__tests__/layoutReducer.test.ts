@@ -364,6 +364,16 @@ test("maximize snapshots the region and restore clears it", () => {
   assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), ["context", "files"]);
 });
 
+test("splitting an expanded surface reveals the newly focused sibling", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  const expanded = maximizeSurface(state, root);
+  const split = splitSurface(expanded, root, "row", { kind: "chat", sessionId: "s2" }, ids);
+  assert.equal(split.state.activeSurfaceId, split.surfaceId);
+  assert.equal(split.state.maximized, null);
+  assert.ok(findLeaf(split.state.regions.main.tree, split.surfaceId));
+});
+
 test("opening another surface reveals it from beneath a maximized region", () => {
   const { state, ids } = mkStateWithRight();
   const files = firstKind(state, "files");

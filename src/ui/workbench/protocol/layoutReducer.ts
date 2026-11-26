@@ -1328,6 +1328,7 @@ export function splitSurface(
     activeRegionId: regionId,
     activeSurfaceId: surface.id,
   };
+  if (next.maximized) next = restoreMaximizedSurface(next);
   next = ensureMainInvariant(next, ids);
   return { state: next, surfaceId: surface.id };
 }

@@ -20,6 +20,8 @@ export type NexusAvatar = {
 
 export type NexusSnapshot = {
   status: NexusStatus | null;
+  /** The proved viewer's last in-memory view during a scoped transport outage. */
+  gatewayOffline?: boolean;
   threads: readonly NexusThread[];
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
@@ -42,6 +44,8 @@ export type NexusSnapshot = {
    * still be shown, but proves no author for this source). */
   rosterEpoch?: number | null;
 };
+
+type RecoveryProbe = { sessionId: string; read: () => Promise<unknown> };
 
 export type ChannelMembershipSource = Readonly<{ gatewayUrl: string; sourceEpoch: number }>;
 
@@ -79,6 +83,8 @@ export function viewerAuthorityKey(gateway: string, authenticated: boolean, name
 export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
   private listeners = new Set<() => void>();
+  private offlineViewer: NexusStatus | null = null;
+  private recoveryProbe: RecoveryProbe | undefined;
   private refreshInFlight: Promise<void> | null = null;
   private fleetRevision = 0;
   private memberLivePatches = new Map<
@@ -126,7 +132,7 @@ export class NexusStore {
   get cacheAuthority(): string | null | undefined {
     if (this.announcedAuthority !== undefined) return this.announcedAuthority;
     if (!this.snapshot.status && !this.snapshot.sourceEpoch) return undefined;
-    return sourceAuthorityKey(this.snapshot.status);
+    return sourceAuthorityKey(this.offlineViewer ?? this.snapshot.status);
   }
 
   /** A published viewer has been retired while the next status awaits its roster. */
@@ -134,11 +140,53 @@ export class NexusStore {
     return this.snapshot.status !== null && this.announcedAuthority !== undefined;
   }
 
+  /** Only a previously proved viewer can retain their view. The exact URL
+   * must come from this read, and an obsolete request cannot start an outage. */
+  reportGatewayFailure(error: unknown, gateway: string | null | undefined,
+    epoch: number | undefined, probe?: RecoveryProbe): boolean {
+    if (!gateway || epoch !== this.snapshot.sourceEpoch) return false;
+    if (isGatewayTransportFailure(error, gateway)) return this.holdOffline(gateway, String(error), probe);
+    // The resolver and the history SDK can report a transport failure without
+    // its URL. Let status prove the unavailable source before retaining rows.
+    const diagnostic = gatewayDiagnostic(error);
+    if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl &&
+        (diagnostic.startsWith("no healthy nexus gateway — candidates tried: ") ||
+         diagnostic === "Gateway saved history unavailable: TransportError"))
+      void this.refresh();
+    return false;
+  }
+
+  private holdOffline(gateway: string, error: string, probe?: RecoveryProbe): boolean {
+    const viewer = this.offlineViewer ?? this.snapshot.status;
+    if (this.replacingPublishedAuthority || !viewer?.connected || !viewer.writeAuthenticated ||
+        !viewer.localOperatorName || !viewer.localOperatorProject || viewer.gatewayUrl !== gateway) return false;
+    if (!this.offlineViewer) {
+      if (this.snapshot.rosterEpoch !== this.snapshot.sourceEpoch) return false;
+      this.offlineViewer = viewer;
+      this.recoveryProbe = probe;
+      this.commit({ gatewayOffline: true, loading: false, errors: {},
+        status: { ...viewer, connected: false, writeAuthenticated: false, error } });
+    }
+    return true;
+  }
+
+  private revokeOfflineView(): void {
+    this.offlineViewer = null;
+    this.recoveryProbe = undefined;
+    this.commit({ gatewayOffline: false, status: { connected: false, configured: false, writeAuthenticated: false },
+      members: [], threads: [], avatars: new Map(),
+      conversationRevisions: {}, rosterEpoch: null, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1 });
+  }
+
   /** A status that names another source or authority begins a new source
    * epoch at once, retiring the old authority's answers, while the status
    * itself waits to be published with its own roster. */
   private announceAuthority(status: NexusStatus): void {
     const key = sourceAuthorityKey(status);
+    if (this.offlineViewer) {
+      if (key === sourceAuthorityKey(this.offlineViewer)) return;
+      this.revokeOfflineView();
+    }
     if (key === sourceAuthorityKey(this.snapshot.status) || key === this.announcedAuthority) return;
     this.announcedAuthority = key;
     this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
@@ -148,6 +196,10 @@ export class NexusStore {
   /** An operator identity change the owner knows of (sign-in as someone
    * else): a new source epoch, with no roster proved for it yet. */
   noteAuthorityChange(): void {
+    // A refresh requested for the new Gateway/credentials must not join the
+    // old authority's in-flight status or queue probe.
+    this.refreshInFlight = null;
+    if (this.offlineViewer) { this.revokeOfflineView(); return; }
     this.snapshot = { ...this.snapshot, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
     for (const listener of this.listeners) listener();
   }
@@ -167,6 +219,7 @@ export class NexusStore {
     dm?: string;
     data?: { presence?: string };
   }): void {
+    if (this.snapshot.gatewayOffline) return;
     if (event.kind === "message") {
       if (event.thread === "ticket-updates") return;
       const key = event.thread
@@ -271,10 +324,14 @@ export class NexusStore {
     // Only a cold store shows loading. Once a status is shown, a background
     // refresh keeps showing it until the answer arrives (no loading flash).
     if (this.snapshot.status === null) this.commit({ loading: true });
+    const requestEpoch = this.snapshot.sourceEpoch;
     let status: NexusStatus;
     try {
       status = await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
+      if (requestEpoch !== this.snapshot.sourceEpoch) return;
+      if (this.reportGatewayFailure(error, this.snapshot.status?.gatewayUrl, requestEpoch)) return;
+      if (this.offlineViewer) this.revokeOfflineView();
       this.ctx.fail("nexus.status", error);
       this.commit({
         loading: false,
@@ -286,7 +343,16 @@ export class NexusStore {
       });
       return;
     }
+    if (requestEpoch !== this.snapshot.sourceEpoch) return;
     if (!status.connected) {
+      const unavailable = status.offlineGatewayUrl ||
+        (status.gatewayUrl && isGatewayTransportFailure(status.error, status.gatewayUrl) ? status.gatewayUrl : null);
+      const previous = this.offlineViewer ?? this.snapshot.status;
+      const sameViewer = (!status.gatewayUrl || status.gatewayUrl === unavailable) &&
+        (!status.localOperatorName || status.localOperatorName === previous?.localOperatorName) &&
+        (!status.localOperatorProject || status.localOperatorProject === previous?.localOperatorProject);
+      if (unavailable && sameViewer && this.holdOffline(unavailable, status.error ?? "Gateway offline")) return;
+      if (this.offlineViewer) this.revokeOfflineView();
       this.commitChanged({ loading: false, status: sameValue(this.snapshot.status, status), errors: sameValue(this.snapshot.errors, {}) });
       return;
     }
@@ -305,7 +371,33 @@ export class NexusStore {
         status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
       this.read<{ members: NexusMember[] }>("members", errors),
     ]);
-    const stillCurrent = this.snapshot.sourceEpoch === startedUnder;
+    if (this.snapshot.sourceEpoch !== startedUnder) return;
+    const gateway = status.gatewayUrl;
+    const failures = Object.values(errors);
+    if (gateway && failures.length && failures.every(error => isGatewayTransportFailure(error, gateway)) &&
+        this.holdOffline(gateway, failures[0]!)) return;
+    if (this.offlineViewer) {
+      if (!threads || !members) {
+        this.revokeOfflineView();
+        this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: Object.values(errors)[0] }, errors });
+        return;
+      }
+      const probe = this.recoveryProbe;
+      if (probe && members.members.some(member => member.sessionId === probe.sessionId)) {
+        try {
+          await probe.read();
+        } catch (error) {
+          if (startedUnder !== this.snapshot.sourceEpoch) return;
+          if (gateway && isGatewayTransportFailure(error, gateway)) return;
+          this.revokeOfflineView();
+          this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: String(error) } });
+          return;
+        }
+        if (startedUnder !== this.snapshot.sourceEpoch) return;
+      }
+      this.offlineViewer = null;
+      this.recoveryProbe = undefined;
+    }
     const refreshedMembers = members?.members ?? this.snapshot.members;
     const reconciledMembers = refreshedMembers.map((member) => {
       const live = this.memberLivePatches.get(member.sessionId);
@@ -325,6 +417,7 @@ export class NexusStore {
     this.commitChanged(
       {
         loading: false,
+        gatewayOffline: false,
         status: sameValue(previous.status, status),
         threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
         members: nextMembers,
@@ -333,7 +426,7 @@ export class NexusStore {
       },
       // Only this refresh's own members read, under the authority still
       // current, proves its roster: a retired completion proves nothing.
-      { rosterRead: members !== null && stillCurrent },
+      { rosterRead: members !== null },
     );
   }
 
@@ -411,10 +504,30 @@ export class NexusStore {
       return await this.ctx.backend.invoke<T>(verb, args);
     } catch (error) {
       errors[verb] = String(error);
-      this.ctx.fail(`nexus.${verb}`, error);
+      const status = this.offlineViewer ?? this.snapshot.status;
+      if (!status?.gatewayUrl || !status.writeAuthenticated || !status.localOperatorName ||
+          !status.localOperatorProject || !isGatewayTransportFailure(error, status.gatewayUrl))
+        this.ctx.fail(`nexus.${verb}`, error);
       return null;
     }
   }
+}
+
+/** Recognize the bridge's transport diagnostics, never denial or stale-binding errors. */
+function gatewayDiagnostic(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  // Electron prepends its IPC method and the Python bridge prepends the wire
+  // command. Strip those exact envelopes before classifying the upstream error.
+  return message.replace(/^Error: /, "")
+    .replace(/^Error invoking remote method 'lens:invoke': Error: /, "")
+    .replace(/^nexus\.[a-z_]+: /, "");
+}
+
+function isGatewayTransportFailure(error: unknown, gateway: string): boolean {
+  const text = gatewayDiagnostic(error);
+  const unreachable = `nexus gateway unreachable at ${gateway}`;
+  return text === unreachable || text.startsWith(`${unreachable}:`) ||
+    /^nexus gateway (502|503|504) on \/[a-z]/i.test(text);
 }
 
 /** `previous` when `next` holds the same plain data, else `next`. Bridge

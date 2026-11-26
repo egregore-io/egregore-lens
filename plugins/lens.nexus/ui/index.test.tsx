@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
 import { ChannelMessageTurn } from "./channelMessage";
 import { makeConversation } from "./components/Conversation";
+import { makeDashboard } from "./components/Dashboard";
 import { NexusUi } from "./runtime";
 import type {
   PluginContext,
@@ -854,6 +855,38 @@ describe("dashboard", () => {
       }),
     );
     expect(kv.get("identity")).toEqual({ name: "Earl Tan", registered: true });
+  });
+
+  it("keeps the verified roster and channel navigation available while its Gateway is offline", async () => {
+    let online = true;
+    const { ctx } = fakeCtx({ responses: {
+      ...CONNECTED,
+      status: () => online
+        ? { ...CONNECTED.status, localOperatorName: "Earl Tan", localOperatorProject: "default" }
+        : { configured: false, connected: false, offlineGatewayUrl: "http://g", error: "no healthy nexus gateway" },
+    } });
+    const ui = new NexusUi(ctx);
+    const Dashboard = makeDashboard(ui);
+    const view = render(<Dashboard params={{}} updateParams={() => {}} active />);
+    try {
+      await screen.findByText("1 on the bus · 1 online");
+      online = false;
+      await act(async () => { await ui.store.refresh(); });
+      expect(screen.getByText("Gateway offline")).toBeTruthy();
+      expect(screen.getByText("1 on the bus")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByLabelText("Gateway URL")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Channels\s*1/ }));
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+        expect.objectContaining({ mode: "thread", target: "core-leads" }), expect.anything(), expect.anything());
+      online = true;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("1 on the bus · 1 online");
+      expect(screen.queryByText("Gateway offline")).toBeNull();
+    } finally {
+      view.unmount();
+      ui.dispose();
+    }
   });
 
   it("gateway down renders the loud banner, never a silent empty", async () => {

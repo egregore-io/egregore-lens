@@ -16,6 +16,7 @@ import {
   dedupeProjectThreadMessages,
   gatewaySourceProblem,
   projectNexusLinks,
+  openProjectNexusLink,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
 import nexusManifest from "../lens-plugin.json";
@@ -65,6 +66,21 @@ describe("Nexus project integration: threads", () => {
       ["link-elsewhere", "unavailable", "Linked on another Gateway"],
       ["link-legacy", "unresolved", null],
     ]);
+  });
+
+  it("opens the retained project's exact channel during a confirmed outage", () => {
+    const ui = fakeUi({ gatewayOffline: true, status: { configured: true, connected: false, gatewayUrl: GATEWAY } });
+    const link = runtimeLink("nexus-thread", "thread-one");
+    const onSelect = vi.fn();
+    render(view({ ui, onSelect, runtimeLinks: [link] }));
+    expect(screen.getByRole("status").textContent).toBe("Offline");
+    fireEvent.click(screen.getByRole("button", { name: "#thread-one, Gateway offline" }));
+    expect(onSelect).toHaveBeenCalledWith(link.id);
+    const input = { projectId: link.project_id, runtimeLinks: [link], selectedId: link.id };
+    const target = openProjectNexusLink(ui.store.getSnapshot(), input);
+    expect(target).toEqual(openProjectNexusLink(snapshotWith({}), input));
+    expect(target.surfaceId).not.toBe("nexus");
+    expect(ui.conversationRows).not.toHaveBeenCalled();
   });
 
   it("is unavailable while no Gateway is connected", () => {

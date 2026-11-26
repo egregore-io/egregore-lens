@@ -53,6 +53,9 @@ class NexusStatusResult(_Camel):
     configured: bool
     connected: bool
     gateway_url: str | None = Field(default=None, alias="gatewayUrl")
+    offline_gateway_url: str | None = Field(
+        default=None, alias="offlineGatewayUrl", exclude_if=lambda value: value is None
+    )
     capabilities_version: int | None = Field(
         default=None, alias="capabilitiesVersion"
     )

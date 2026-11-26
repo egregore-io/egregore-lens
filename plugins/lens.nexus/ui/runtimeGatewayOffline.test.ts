@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { NexusUi } from "./runtime";
+import type { PluginContext } from "./plugin-api";
+import type { NexusStatus } from "./model";
+
+const gateway = "http://127.0.0.1:4100";
+const lane = { agentId: "a_one", sessionId: "s_one", gatewayUrl: gateway };
+const member = { ...lane, name: "one", agent: "claude", presence: "online" };
+const viewer: NexusStatus = { configured: true, connected: true, gatewayUrl: gateway, recordingMode: "gateway",
+  localOperatorName: "earl", localOperatorProject: "default", writeAuthenticated: true };
+const outage = new Error(`Error invoking remote method 'lens:invoke': Error: nexus.queue_snapshot: nexus gateway unreachable at ${gateway}: timed out`);
+const row = (id: string) => ({ id, occurrenceId: id, role: "agent", text: id, when: 1 });
+const instances: NexusUi[] = [];
+afterEach(() => { instances.splice(0).forEach(ui => ui.dispose()); vi.useRealTimers(); });
+
+function setup() {
+  let status: NexusStatus = viewer;
+  let queueError: Error | null = null;
+  let historyError: Error | null = null;
+  let members: Promise<unknown> | null = null;
+  let changed = false;
+  const invoke = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
+    if (verb === "status") return status;
+    if (verb === "members") return members ?? { members: [member] };
+    if (verb === "threads") return { threads: [{ name: "general" }] };
+    if (verb === "queue_snapshot") {
+      if (queueError) throw queueError;
+      return { sessionId: lane.sessionId, commands: [] };
+    }
+    if (verb === "observe_tail") return { live: true, events: [] };
+    if (verb === "submission_recovery") return { sessionId: lane.sessionId, sourceGeneration: "gen", entries: [], dismissed: [] };
+    if (verb === "session_transcript_cached" || verb === "thread_history_cached") return null;
+    if (verb === "thread_history") return { entries: [changed ? { messageId: "new", body: "later" } : { messageId: "old", body: "earlier" }],
+      gatewayUrl: gateway, mode: args.anchor ? "append" : "replace" };
+    if (verb === "session_transcript" && historyError) throw historyError;
+    if (verb === "session_transcript") return { events: args.anchorRowId ? changed ? [row("new")] : [] : [row("old")],
+      mode: args.anchorRowId ? "append" : "replace", head: { root_id: "file", revision: changed ? 2 : 1 },
+      cursors: { after: { row_id: changed ? "cursor-2" : "cursor-1" } } };
+    return {};
+  });
+  const ui = new NexusUi({ backend: { invoke }, storage: { get: (_key: string, fallback: unknown) => fallback },
+    events: { on: () => () => {} }, fail: vi.fn() } as unknown as PluginContext);
+  instances.push(ui);
+  return { ui, invoke, status: (value: NexusStatus) => { status = value; }, queue: (value: Error | null) => { queueError = value; },
+    history: (value: Error | null) => { historyError = value; },
+    roster: (value: Promise<unknown>) => { members = value; }, advance: () => { changed = true; } };
+}
+
+it("retains the proved lane, channel and roster on queue failure, probes in the background and resumes both held cursors once", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  await h.ui.store.refresh();
+  await h.ui.bootstrapSession("one", lane.sessionId, true, lane);
+  await h.ui.syncChannel("general", gateway);
+  const held = h.ui.channelLanes.peek(gateway, "general")?.entries;
+  h.queue(outage);
+  await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow(/unreachable/);
+  expect(h.ui.store.getSnapshot()).toMatchObject({ gatewayOffline: true, status: { connected: false, writeAuthenticated: false },
+    members: [member], threads: [{ name: "general" }] });
+  expect(h.ui.sessionConversationRows("one", "earl", lane).map(r => r.body)).toEqual(["old"]);
+  expect(h.ui.channelLanes.peek(gateway, "general")?.entries).toBe(held);
+  await expect(h.ui.send("session", "one", "no", { sessionAuthority: lane })).rejects.toThrow(/read-only/);
+  await expect(h.ui.send("thread", "general", "no")).rejects.toThrow(/read-only/);
+  await expect(h.ui.send("dm", "one", "no")).rejects.toThrow(/read-only/);
+  expect(h.invoke.mock.calls.some(([verb]) => ["prompt", "post", "dm"].includes(verb))).toBe(false);
+  // Healthy status/roster alone cannot clear a continuing queue outage.
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  h.queue(null);
+  h.advance();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+  await h.ui.refreshSessionDelta("one", lane);
+  await h.ui.syncChannel("general", gateway);
+  expect(h.invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toMatchObject({ anchorRowId: "cursor-1" });
+  expect(h.ui.sessionConversationRows("one", "earl", lane).map(r => r.body)).toEqual(["old", "new"]);
+  expect(h.ui.channelLanes.peek(gateway, "general")?.entries.map(e => e.messageId)).toEqual(["old", "new"]);
+});
+
+it("a Gateway health outage can retain a proved view, then revokes it before a new viewer's slow roster returns", async () => {
+  const h = setup();
+  await h.ui.store.refresh();
+  await h.ui.bootstrapSession("one", lane.sessionId, true, lane);
+  await h.ui.syncChannel("general", gateway);
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway, error: "no healthy nexus gateway" });
+  await h.ui.store.refresh();
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  h.status({ ...viewer, localOperatorName: "other" });
+  let finish!: (value: unknown) => void;
+  h.roster(new Promise(resolve => { finish = resolve; }));
+  const pending = h.ui.store.refresh();
+  await vi.waitFor(() => expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false));
+  expect(h.ui.store.getSnapshot().members).toEqual([]);
+  expect(h.ui.sessionConversationRows("one", "earl", lane)).toEqual([]);
+  expect(h.ui.channelLanes.peek(gateway, "general")).toBeNull();
+  finish({ members: [] });
+  await pending;
+  expect(h.ui.store.getSnapshot().status?.localOperatorName).toBe("other");
+});
+
+it("never opens the offline view for cold startup, an ambiguous resolver failure, a foreign URL or an authorization refusal", async () => {
+  const h = setup();
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway });
+  await h.ui.store.refresh();
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+  h.status(viewer);
+  await h.ui.store.refresh();
+  for (const error of [new Error("nexus gateway 403 on /api/v1/queues: not allowed"),
+    new Error("nexus gateway unreachable at http://other: timed out")]) {
+    h.queue(error);
+    await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow();
+    expect(h.ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+  }
+  h.status({ configured: false, connected: false, error: "no healthy nexus gateway — candidates tried: several" });
+  await h.ui.store.refresh();
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBeFalsy();
+});
+
+it("an explicit credential or Gateway change cancels the old view and ignores its in-flight recovery", async () => {
+  const h = setup();
+  await h.ui.store.refresh();
+  h.queue(outage);
+  await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow();
+  h.queue(null);
+  let finish!: (value: unknown) => void;
+  h.roster(new Promise(resolve => { finish = resolve; }));
+  const pending = h.ui.store.refresh();
+  await vi.waitFor(() => expect(h.invoke.mock.calls.filter(([verb]) => verb === "members")).toHaveLength(2));
+  h.ui.store.noteAuthorityChange();
+  finish({ members: [member] });
+  await pending;
+  expect(h.ui.store.getSnapshot()).toMatchObject({ gatewayOffline: false, members: [], threads: [], status: { connected: false } });
+});
+
+it("confirms a resolver failure from the status endpoint's scoped outage result", async () => {
+  const h = setup();
+  await h.ui.store.refresh();
+  h.queue(new Error("Error invoking remote method 'lens:invoke': Error: nexus.queue_snapshot: no healthy nexus gateway — candidates tried: gateway health failed"));
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway });
+  await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow(/no healthy/);
+  await vi.waitFor(() => expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true));
+  expect(h.invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(2);
+});
+
+it("a mounted lane's first saved-history SDK transport failure confirms the outage and resumes from the held cursor", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  await h.ui.store.refresh();
+  const release = h.ui.retainSessionObserver("one", lane.sessionId, lane);
+  await h.ui.bootstrapSession("one", lane.sessionId, true, lane);
+  const statusReads = h.invoke.mock.calls.filter(([verb]) => verb === "status").length;
+  h.history(new Error("Error invoking remote method 'lens:invoke': Error: nexus.session_transcript: Gateway saved history unavailable: TransportError"));
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  expect(h.invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(statusReads + 1);
+  expect(h.ui.sessionConversationRows("one", "earl", lane).map(r => r.body)).toEqual(["old"]);
+  h.history(null);
+  h.status(viewer);
+  h.advance();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+  expect(h.ui.sessionConversationRows("one", "earl", lane).map(r => r.body)).toEqual(["old", "new"]);
+  expect(h.invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toMatchObject({ anchorRowId: "cursor-1" });
+  release();
+});

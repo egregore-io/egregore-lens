@@ -1,3 +1,4 @@
+import { GatewayOfflineMark } from "./StatusBanner";
 import { useEffect, useMemo, useState } from "react";
 import { Identicon } from "../identicon";
 import { useNexusSnapshot } from "../hooks";
@@ -51,6 +52,10 @@ export function makeNexusContextPane(ui: NexusUi) {
       if (!snapshot.status) void ui.store.refresh();
     }, [snapshot.status]);
 
+    useEffect(() => {
+      if (snapshot.gatewayOffline) setShowLaunch(false);
+    }, [snapshot.gatewayOffline]);
+
     if (selected) {
       return (
         <SideChat
@@ -89,6 +94,7 @@ export function makeNexusContextPane(ui: NexusUi) {
           </div>
         </header>
 
+        {snapshot.gatewayOffline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
         <div className="nx-chat-chooser-body">
           {props.params.mode === "session" || launched ? (
             <p role="status">Select the agent from the current Gateway to open its exact session.</p>
@@ -145,13 +151,14 @@ export function makeNexusContextPane(ui: NexusUi) {
               <button
                 type="button"
                 className="nx-ghostbtn nx-chat-chooser-launch-toggle"
-                aria-expanded={showLaunch}
+                disabled={snapshot.gatewayOffline}
+                aria-expanded={showLaunch && !snapshot.gatewayOffline}
                 onClick={() => setShowLaunch((open) => !open)}
               >
                 + Launch agent
               </button>
             </div>
-            {showLaunch ? (
+            {showLaunch && !snapshot.gatewayOffline ? (
               <LaunchAgentForm
                 ui={ui}
                 submitLabel="Launch"
@@ -190,11 +197,11 @@ export function makeNexusContextPane(ui: NexusUi) {
                     <span className="nx-chat-choice-main">
                       <span className="nx-chat-choice-title">
                         {member.name}
-                        <Presence on={isLivePresence(member.presence)} />
+                        {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
                       </span>
-                      <span className="nx-chat-choice-sub">
+                      {!snapshot.gatewayOffline && <span className="nx-chat-choice-sub">
                         {agentActivityLine(member)}
-                      </span>
+                      </span>}
                       <span className="nx-chat-choice-meta">
                         <code>{shortSession(member.sessionId)}</code>
                         <HarnessBadge kind={member.agent} />
@@ -204,6 +211,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                   <button
                     type="button"
                     className="nx-chat-choice-dm"
+                    disabled={snapshot.gatewayOffline}
                     aria-label={`DM ${member.name}`}
                     title={`Direct message ${member.name} on the bus`}
                     // The HUMAN DM entry (Paul, dm m_c85870f9): the signed-in

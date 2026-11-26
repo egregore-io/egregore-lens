@@ -3233,3 +3233,13 @@ button.nx-project-link-main:focus-visible {
   width: 13px;
   height: 13px;
 }
+
+.nx-offline-mark {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  align-self: flex-start;
+  padding: .25rem .5rem;
+  font-size: calc(var(--lens-font-ui-size) * 0.85);
+  color: var(--lens-text-secondary);
+}

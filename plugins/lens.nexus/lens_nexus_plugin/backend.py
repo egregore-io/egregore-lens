@@ -273,12 +273,21 @@ def _invalidate_gateway_health(url: str) -> None:
     _health_cache.pop(url, None)
 
 
+class _GatewayOffline(PluginCommandError):
+    """A failed transport or health check tied to a known candidate URL."""
+
+    def __init__(self, message: str, url: str, *, kind: str):
+        super().__init__(message, kind=kind)
+        self.offline_gateway_url = url
+
+
 async def resolve_gateway_url(
     *,
     env_url: str | None,
     stored_url: str | None,
     discovery: dict[str, Any],
     legacy_url: str | None,
+    previous_selection: tuple[str, str] | None = None,
     probe=_probe_gateway_health,
     pid_alive=_pid_alive,
 ) -> tuple[str, str]:
@@ -320,10 +329,15 @@ async def resolve_gateway_url(
             kind="config",
         )
     detail = "; ".join(f"{source}: {url} ({why})" for url, source, why in tried)
-    raise PluginCommandError(
-        f"no healthy nexus gateway — candidates tried: {detail}",
-        kind="config",
-    )
+    message = f"no healthy nexus gateway — candidates tried: {detail}"
+    # A dead fallback must not erase a warm viewer's known selection. The
+    # caller supplies it only for the same configuration and discovery record.
+    if previous_selection and (*previous_selection, "failed health") in tried:
+        raise _GatewayOffline(message, previous_selection[0], kind="config")
+    urls = {url for url, _, _ in tried}
+    if len(urls) == 1 and all(reason == "failed health" for _, _, reason in tried):
+        raise _GatewayOffline(message, urls.pop(), kind="config")
+    raise PluginCommandError(message, kind="config")
 
 
 def _legacy_config_path() -> Path:
@@ -811,6 +825,7 @@ class NexusBackend:
             self._control_auth_error = None
             self._control_auth_stopped = False
         if retire_control:
+            self._last_gateway_selection = None
             self._session_source_generation = uuid.uuid4().hex
         self._observers.invalidate_source(self._session_source_generation)
 
@@ -1091,12 +1106,20 @@ class NexusBackend:
                 logger.error(
                     "nexus.json unreadable at %s: %s", legacy_path, err
                 )
-        return await resolve_gateway_url(
-            env_url=os.environ.get("LENS_NEXUS_GATEWAY_URL"),
-            stored_url=storage.get("gatewayUrl"),
-            discovery=discovered,
-            legacy_url=legacy.get("gatewayUrl"),
+        env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+        stored_url = storage.get("gatewayUrl")
+        legacy_url = legacy.get("gatewayUrl")
+        config = (env_url, stored_url, discovered.get("url"), discovered.get("pid"),
+                  discovered.get("instanceId"), legacy_url)
+        prior = getattr(self, "_last_gateway_selection", None)
+        if prior and prior[0] != config:
+            self._last_gateway_selection = prior = None
+        resolved = await resolve_gateway_url(
+            env_url=env_url, stored_url=stored_url, discovery=discovered, legacy_url=legacy_url,
+            previous_selection=prior[1] if prior else None,
         )
+        self._last_gateway_selection = (config, resolved)
+        return resolved
 
     def _configured_bearer(self, url: str) -> str | None:
         """The bearer ONLY if its provenance binds it to the gateway at
@@ -1295,15 +1318,14 @@ class NexusBackend:
                     response = await client.get(path, params=params or {})
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
-            raise PluginCommandError(
-                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            raise _GatewayOffline(
+                f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
             ) from err
         if response.status_code >= 400:
-            raise PluginCommandError(
-                f"nexus gateway {response.status_code} on {path}:"
-                f" {response.text[:200]}",
-                kind="upstream",
-            )
+            message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
+            if response.status_code >= 500:
+                raise _GatewayOffline(message, url, kind="upstream")
+            raise PluginCommandError(message, kind="upstream")
         payload = response.json()
         # Centralized, allowlisted, lab-gated — the ONLY recorder call site.
         self._record_rest_provenance(path, payload, authenticated=authed)
@@ -1464,13 +1486,14 @@ class NexusBackend:
     ) -> NexusStatusResult:
         try:
             url, _source = await self._resolve_gateway()
+            portable = await (await self._nexus()).status()
         except PluginCommandError as err:
             return NexusStatusResult(
                 configured=False, connected=False,
                 error=str(err),
+                offlineGatewayUrl=err.offline_gateway_url if isinstance(err, _GatewayOffline) else None,
                 writeAuthenticated=False,
             )
-        portable = await (await self._nexus()).status()
         identity = (self._control_auth.identity(self._control_scope)
                     if portable.connected and self._control_scope and self._scoped_bearer(url) else None)
         return NexusStatusResult.model_validate(

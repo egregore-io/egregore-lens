@@ -92,8 +92,8 @@ export type ProjectNexusUi = {
 };
 
 export type NexusLinkResolution =
-  | { state: "resolved"; kind: "nexus-agent"; member: NexusMember; gatewayUrl: string }
-  | { state: "resolved"; kind: "nexus-thread"; thread: NexusThread; gatewayUrl: string }
+  | { state: "resolved"; cached?: true; kind: "nexus-agent"; member: NexusMember; gatewayUrl: string }
+  | { state: "resolved"; cached?: true; kind: "nexus-thread"; thread: NexusThread; gatewayUrl: string }
   | { state: "unavailable"; reason: string }
   | { state: "unresolved" };
 
@@ -115,11 +115,13 @@ function isNexusLinkKind(kind: string): boolean {
 export function resolveNexusLink(
   link: ProjectIntegrationRuntimeLink,
   snapshot: NexusSnapshot,
+  allowCachedDisplay = false,
 ): NexusLinkResolution {
   // `undefined` covers a host older than C35 that sends no source at all.
   if (link.source === null || link.source === undefined) return { state: "unresolved" };
   const status = snapshot.status;
-  const gatewayUrl = status?.connected ? status.gatewayUrl : null;
+  const cached = allowCachedDisplay && snapshot.gatewayOffline === true && !status?.connected;
+  const gatewayUrl = status?.connected || cached ? status?.gatewayUrl : null;
   if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) {
     return { state: "unavailable", reason: "Nexus is not connected" };
   }
@@ -138,13 +140,13 @@ export function resolveNexusLink(
     if (!member.sessionId?.trim() || !member.name.trim()) {
       return { state: "unavailable", reason: "No current session" };
     }
-    return { state: "resolved", kind: NEXUS_AGENT_LINK_KIND, member, gatewayUrl };
+    return { state: "resolved", ...(cached && { cached: true as const }), kind: NEXUS_AGENT_LINK_KIND, member, gatewayUrl };
   }
   if (link.kind === NEXUS_THREAD_LINK_KIND) {
     const matches = snapshot.threads.filter((thread) => thread.name === link.target_id);
     if (matches.length === 0) return { state: "unavailable", reason: "Not on this Gateway" };
     if (matches.length > 1) return { state: "unavailable", reason: "More than one channel of this name" };
-    return { state: "resolved", kind: NEXUS_THREAD_LINK_KIND, thread: matches[0]!, gatewayUrl };
+    return { state: "resolved", ...(cached && { cached: true as const }), kind: NEXUS_THREAD_LINK_KIND, thread: matches[0]!, gatewayUrl };
   }
   return { state: "unavailable", reason: "Not a Nexus link" };
 }
@@ -157,7 +159,7 @@ export function projectNexusLinks(
 ): { agents: ProjectNexusLinkEntry[]; threads: ProjectNexusLinkEntry[] } {
   const entries = runtimeLinks
     .filter((link) => link.project_id === projectId && isNexusLinkKind(link.kind))
-    .map((link) => ({ link, resolution: resolveNexusLink(link, snapshot) }));
+    .map((link) => ({ link, resolution: resolveNexusLink(link, snapshot, true) }));
   return {
     agents: entries.filter((entry) => entry.link.kind === NEXUS_AGENT_LINK_KIND),
     threads: entries.filter((entry) => entry.link.kind === NEXUS_THREAD_LINK_KIND),
@@ -169,7 +171,7 @@ export function projectNexusLinks(
 function railConversationOf(
   resolution: NexusLinkResolution,
 ): { gatewayUrl: string; conversation: RailConversation } | null {
-  if (resolution.state !== "resolved") return null;
+  if (resolution.state !== "resolved" || resolution.cached) return null;
   if (resolution.kind === NEXUS_THREAD_LINK_KIND) {
     return { gatewayUrl: resolution.gatewayUrl, conversation: { kind: "thread", name: resolution.thread.name } };
   }
@@ -220,7 +222,7 @@ export function openProjectNexusLink(
   if (!input.selectedId) return home;
   const link = (input.runtimeLinks ?? []).find((candidate) => candidate.id === input.selectedId);
   if (!link || link.project_id !== input.projectId || !isNexusLinkKind(link.kind)) return home;
-  const resolution = resolveNexusLink(link, snapshot);
+  const resolution = resolveNexusLink(link, snapshot, true);
   // Only an exactly resolved link opens.
   if (resolution.state !== "resolved") return home;
   // A thread opens as its own RIGHT-panel tab, one per exact Gateway + name;
@@ -546,7 +548,7 @@ export function ProjectNexusIntegrationView({
     const onlineAgents = agents.filter(
       ({ resolution }) =>
         resolution.state === "resolved" &&
-        resolution.kind === NEXUS_AGENT_LINK_KIND &&
+        !resolution.cached && resolution.kind === NEXUS_AGENT_LINK_KIND &&
         isLivePresence(resolution.member.presence),
     ).length;
 
@@ -566,10 +568,10 @@ export function ProjectNexusIntegrationView({
               <strong>{threads.length}</strong>{" "}
               <span>{threads.length === 1 ? "channel" : "channels"}</span>
             </span>
-            <span className="nx-project-hub-stat">
+            {connected && <span className="nx-project-hub-stat">
               <strong>{onlineAgents}/{agents.length}</strong>{" "}
               <span>online</span>
-            </span>
+            </span>}
           </div>
           {picker ? <div className="nx-project-hub-actions">{picker}</div> : null}
         </header>
@@ -629,6 +631,7 @@ export function ProjectNexusIntegrationView({
     <RowPeekScope.Provider value={peekScope}>
     <div className="nx-project" data-mode={mode}>
       {picker && <HeaderAction>{picker}</HeaderAction>}
+      {snapshot.gatewayOffline && <span className="nx-project-hub-status" role="status">Offline</span>}
       {/* Channels first, then the agents (chats), as a chat app lists them. */}
       <section className="nx-project-section" aria-label="Linked channels">
         {threads.length > 0 ? <>
@@ -664,6 +667,7 @@ export function ProjectNexusIntegrationView({
 function resolutionText(resolution: NexusLinkResolution): string {
   if (resolution.state === "unresolved") return UNRESOLVED_COPY;
   if (resolution.state === "unavailable") return resolution.reason;
+  if (resolution.cached) return "Gateway offline";
   if (resolution.kind === NEXUS_AGENT_LINK_KIND) return resolution.member.presence;
   const count = resolution.thread.members.length;
   return count === 1 ? "1 member" : `${count} members`;
@@ -702,9 +706,10 @@ function LinkedAgentRow({ isManager, menuItem, expanded, ...props }: LinkRowProp
   const member = resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
     ? resolution.member : null;
   const label = member?.name ?? storedLabel(link);
-  const presence = member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
+  const cached = resolution.state === "resolved" && resolution.cached;
+  const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
   const harness = expanded && member?.agent?.trim() ? harnessKind(member.agent) : null;
-  const work = expanded ? member?.currentWork?.trim() || null : null;
+  const work = expanded && !cached ? member?.currentWork?.trim() || null : null;
   return (
     <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager}>
       <Identicon name={label} className="nx-project-avatar" />

@@ -77,6 +77,7 @@ type DeleteState = {
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
+    const offline = Boolean(snapshot.gatewayOffline);
     // Rows peek at their agent or channel on the connected Gateway (Earl: every chip peeks).
     const peekGateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
     const peekScope = useMemo<ReferenceScopeValue | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
@@ -101,6 +102,18 @@ export function makeRailSection(ui: NexusUi) {
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
+
+    useEffect(() => {
+      if (!offline) return;
+      setModalOpen(false);
+      setLaunchOpen(false);
+      setChannelMenu(null);
+      setEditingChannel(null);
+      setRenaming(null);
+      setAgentRenaming(null);
+      setAgentLifecycle(null);
+      setDeleting(null);
+    }, [offline]);
 
     useEffect(
       () => ui.onArchiveChange(() => setArchiveRevision((value) => value + 1)),
@@ -141,7 +154,7 @@ export function makeRailSection(ui: NexusUi) {
       });
     };
     const commitRename = async () => {
-      if (!renaming || renaming.busy || renameDone.current) return;
+      if (offline || !renaming || renaming.busy || renameDone.current) return;
       renameDone.current = true;
       const next = renaming.value.trim().replace(/^#+\s*/, "") || renaming.name;
       if (next === renaming.name) {
@@ -163,7 +176,7 @@ export function makeRailSection(ui: NexusUi) {
       }
     };
     const commitAgentRename = async () => {
-      if (!agentRenaming || agentRenaming.busy || agentRenameDone.current) {
+      if (offline || !agentRenaming || agentRenaming.busy || agentRenameDone.current) {
         return;
       }
       agentRenameDone.current = true;
@@ -240,6 +253,7 @@ export function makeRailSection(ui: NexusUi) {
           type="button"
           className="nx-rail-newagent"
           data-testid="nexus-rail-new-agent"
+          disabled={offline}
           onClick={() => setLaunchOpen(true)}
         >
           <span className="nx-rail-newagent-plus" aria-hidden="true">
@@ -257,6 +271,7 @@ export function makeRailSection(ui: NexusUi) {
                 className="nx-rail-add"
                 title="New channel"
                 aria-label="New channel"
+                disabled={offline}
                 onClick={(event) => {
                   event.stopPropagation();
                   setModalOpen(true);
@@ -269,7 +284,7 @@ export function makeRailSection(ui: NexusUi) {
         />
         <NewChannelModal
           ui={ui}
-          open={modalOpen}
+          open={!offline && modalOpen}
           onClose={() => setModalOpen(false)}
           members={members}
         />
@@ -287,10 +302,11 @@ export function makeRailSection(ui: NexusUi) {
                     name={thread.name}
                     peekScope={peekScope}
                     memberCount={thread.members.length}
-                    renaming={renaming}
+                    renaming={offline ? null : renaming}
                     onOpen={() => ui.openConversation("thread", thread.name)}
                     onContextMenu={(event) => {
                       event.preventDefault();
+                      if (offline) return;
                       setFilterMenu(null);
                       setChannelMenu({
                         name: thread.name,
@@ -335,6 +351,7 @@ export function makeRailSection(ui: NexusUi) {
                 className="nx-rail-add"
                 title="New agent"
                 aria-label="New agent"
+                disabled={offline}
                 onClick={(event) => {
                   event.stopPropagation();
                   setLaunchOpen(true);
@@ -386,7 +403,8 @@ export function makeRailSection(ui: NexusUi) {
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
                 peekScope={peekScope}
-                renaming={agentRenaming}
+                readOnly={offline}
+                renaming={offline ? null : agentRenaming}
                 onOpen={() =>
                   ui.openAgentSession(member.name, {
                     agentId: member.agentId ?? "",
@@ -446,7 +464,7 @@ export function makeRailSection(ui: NexusUi) {
             ) : null}
           </div>
         </div>
-        {launchOpen ? (
+        {!offline && launchOpen ? (
           <NewAgentModal
             ui={ui}
             onClose={() => setLaunchOpen(false)}
@@ -456,7 +474,7 @@ export function makeRailSection(ui: NexusUi) {
             }}
           />
         ) : null}
-        {channelMenu ? (
+        {!offline && channelMenu ? (
           <ChannelContextMenu
             menu={channelMenu}
             onRename={() => {
@@ -488,7 +506,7 @@ export function makeRailSection(ui: NexusUi) {
             }}
           />
         ) : null}
-        {deleting ? (
+        {!offline && deleting ? (
           <DeleteChannelModal
             ui={ui}
             state={deleting}
@@ -497,7 +515,7 @@ export function makeRailSection(ui: NexusUi) {
           />
         ) : null}
         <AgentLifecycleDialog
-          state={agentLifecycle}
+          state={offline ? null : agentLifecycle}
           onCancel={() => {
             if (!agentLifecycle?.busy) {
               agentLifecycleBusy.current = false;
@@ -506,7 +524,7 @@ export function makeRailSection(ui: NexusUi) {
           }}
           onConfirm={() => void commitAgentLifecycle()}
         />
-        {editingChannel ? (
+        {!offline && editingChannel ? (
           <EditChannelModal
             ui={ui}
             name={editingChannel}
@@ -720,6 +738,7 @@ function EditChannelModal({
 
 function AgentRow({
   member,
+  readOnly,
   peekScope = null,
   renaming,
   onOpen,
@@ -731,6 +750,7 @@ function AgentRow({
   onRenameBlur,
 }: {
   member: NexusMember;
+  readOnly: boolean;
   /** The connected Gateway, so the row's peek reads this agent there. */
   peekScope?: ReferenceScopeValue | null;
   renaming: AgentRenameState;
@@ -788,12 +808,12 @@ function AgentRow({
             </span>
             <span className="nx-sess-stack">
               <span className="nx-sess-title">
-                {member.name} <Presence on={isLivePresence(member.presence)} />
+                {member.name} {!readOnly && <Presence on={isLivePresence(member.presence)} />}
               </span>
               <span className="nx-sess-sub">
                 {member.agent} / {shortSession(member.sessionId)}
               </span>
-              {member.currentWork?.trim() ? (
+              {!readOnly && member.currentWork?.trim() ? (
                 <span className="nx-sess-activity">
                   {agentActivityLine(member)}
                 </span>
@@ -802,14 +822,14 @@ function AgentRow({
           </button>
         </ContextMenuTrigger>
         </PeekFor>
-        <ContextMenuContent>
+        {!readOnly && <ContextMenuContent>
           <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
           <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" onSelect={onDelete}>
             Delete agent…
           </ContextMenuItem>
-        </ContextMenuContent>
+        </ContextMenuContent>}
       </ContextMenu>
     </div>
   );

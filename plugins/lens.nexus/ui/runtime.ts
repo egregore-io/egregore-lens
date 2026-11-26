@@ -8,6 +8,7 @@ import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
+import { HookRequestStore } from "./hookRequests";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -285,6 +286,7 @@ export class NexusUi {
   readonly unread: RailUnreadTracker;
   /** Read state of the lane inbox in agents' session lanes (T-248). */
   readonly inbox: LaneInboxReads;
+  readonly hookRequests: HookRequestStore;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -458,6 +460,7 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.hookRequests = new HookRequestStore(ctx, () => this.store.refresh());
     this.unread = new RailUnreadTracker({
       invoke: (command, args) => this.ctx.backend.invoke(command, args),
       store: this.store,
@@ -481,6 +484,7 @@ export class NexusUi {
     let recoveryConnected = false;
     let historySource = "";
     const unsubscribeStore = this.store.subscribe(() => {
+      this.hookRequests.reconcile(this.store.getSnapshot());
       const status = this.store.getSnapshot().status;
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
       if (nextHistorySource !== historySource) {
@@ -534,6 +538,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.hookRequests.dispose();
     this.unread.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;

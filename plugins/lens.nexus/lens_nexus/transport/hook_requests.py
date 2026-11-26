@@ -1,0 +1,127 @@
+"""Session-bound, receive-only ACP hook stream. Every reconnect starts at a snapshot."""
+from __future__ import annotations
+
+import asyncio
+import json
+from urllib.parse import quote
+
+import aiohttp
+import httpx
+
+from ..config import NexusAuth
+from ..errors import NexusProtocolError
+from ..models.hook_requests import HOOK_FRAMES, SNAPSHOT, HookReceipt, HookSnapshot, parse_frame, parse_snapshot
+from .websocket import SessionTarget
+
+
+async def read_hook_response(client, scope, reply=None):
+    path = f"/api/v1/sessions/{quote(scope.session_id, safe='')}/acp-requests"
+    method, options = "GET", {}
+    if reply is not None:
+        path += f"/{quote(reply.request_id, safe='')}/respond"
+        method, options = "POST", {"json": reply.payload()}
+    try:
+        async with client.stream(method, path, follow_redirects=False, **options) as response:
+            status = response.status_code
+            if status != 200 and not (reply is not None and status == 409):
+                raise NexusProtocolError(f"Gateway refused the hook request ({status})")
+            raw = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                if len(raw) + len(chunk) > 2**21:
+                    raise ValueError("oversized hook response")
+                raw.extend(chunk)
+            value = json.loads(raw)
+            if reply is None:
+                return HookSnapshot.model_validate(parse_snapshot(value, agent_id=scope.agent_id, session_id=scope.session_id))
+            receipt = HookReceipt.model_validate(value)
+            if (receipt.request_id != reply.request_id
+                    or (status == 409 and value.get("error") != "already_settled")
+                    or (status == 200 and receipt.resolved_by != "lens")):
+                raise ValueError("unrecognized hook receipt")
+            return receipt
+    except (httpx.HTTPError, ValueError, TypeError, RecursionError):
+        raise NexusProtocolError("Could not confirm the Gateway hook response") from None
+
+
+async def _reject_redirect(_session, _context, _params):
+    raise ValueError("hook watch Gateway redirected")
+
+
+class HookStream:
+    def __init__(self, target: SessionTarget, auth: NexusAuth):
+        if not auth.write_authenticated_for(target.gateway):
+            raise ValueError("hook requests require a signed-in Gateway")
+        self.target = target
+        self.auth = auth
+        self._owner = None
+        self._closed = False
+
+    def invalidate(self):
+        self._closed = True
+        if self._owner is not None:
+            loop = self._owner.get_loop()
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(self._owner.cancel)
+
+    async def run(self, emit):
+        self._owner = asyncio.current_task()
+        headers = self.auth.headers_for(self.target.gateway)
+        headers.pop("x-nexus-csrf", None)
+        protocols = ((f"nexus-csrf.{self.auth.csrf_token}",)
+                     if self.auth.human_cookie and self.auth.csrf_token else ())
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=10)
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(_reject_redirect)
+        async with aiohttp.ClientSession(timeout=timeout, trace_configs=[trace]) as client:
+            while not self._closed:
+                try:
+                    async with client.ws_connect(self.target.ws_url, headers=headers, protocols=protocols,
+                                                 heartbeat=20, max_msg_size=2**21) as ws:
+                        await self._read(ws, emit)
+                except (aiohttp.ClientError, OSError, TimeoutError, ValueError, TypeError, RecursionError):
+                    pass  # No upstream exception or request body is published.
+                if not self._closed:
+                    emit({"kind": "disconnected"})
+                    await asyncio.sleep(1)
+
+    async def _read(self, ws, emit):
+        target = self.target
+        bound = False
+        bound_runtime = None
+        incarnation, runtime, seq = None, None, -1
+        hydrate_by = asyncio.get_running_loop().time() + 10
+        while not self._closed:
+            timeout = max(0.001, hydrate_by - asyncio.get_running_loop().time()) if seq < 0 else None
+            message = await ws.receive(timeout=timeout)
+            if message.type != aiohttp.WSMsgType.TEXT:
+                if message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.ERROR):
+                    return
+                continue
+            value = json.loads(message.data)
+            if not isinstance(value, dict):
+                return
+            kind = value.get("t")
+            if kind == "error":
+                return
+            if kind == "session.bound":
+                if bound or (value.get("agentId"), value.get("sessionId")) != (target.agent_id, target.session_id):
+                    return
+                bound, bound_runtime = True, value.get("runtimeId")
+                continue
+            if value.get("type") == "CUSTOM" and value.get("name") == "nexus.session.resync":
+                return
+            if kind not in HOOK_FRAMES:
+                continue
+            if not bound:
+                return
+            frame = parse_frame(value, target.agent_id, target.session_id)
+            if bound_runtime is not None and frame["runtimeId"] != bound_runtime:
+                return
+            if kind == SNAPSHOT:
+                if frame["seq"] != 0 or frame["streamIncarnation"] == incarnation:
+                    return
+                incarnation, runtime = frame["streamIncarnation"], frame["runtimeId"]
+            elif (frame["streamIncarnation"], frame["runtimeId"], frame["seq"]) != (incarnation, runtime, seq + 1):
+                return
+            seq = frame["seq"]
+            emit({"kind": "frame", "frame": frame})

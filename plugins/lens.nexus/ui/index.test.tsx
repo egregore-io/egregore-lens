@@ -74,6 +74,7 @@ function fakeCtx(
     identity?: { name: string } | null;
     chatPlane?: PluginContext["chatPlane"] | null;
     runtimeListenerReady?: boolean;
+    hookListenerReady?: boolean;
   } = {},
 ) {
   const bound = {
@@ -140,7 +141,8 @@ function fakeCtx(
         eventHandlers.set(stream, handlers);
         const unsubscribe = vi.fn(() => handlers.delete(handler));
         eventUnsubscribers.push(unsubscribe);
-        if (stream === "runtime-snapshot" && overrides.runtimeListenerReady) {
+        if ((stream === "runtime-snapshot" && overrides.runtimeListenerReady) ||
+            (stream === "hook-requests" && overrides.hookListenerReady)) {
           Object.assign(unsubscribe, { ready: Promise.resolve() });
         }
         return unsubscribe;
@@ -299,18 +301,35 @@ function exactHugoStreamMutation<T extends Record<string, unknown>>(
 }
 
 describe("activate", () => {
-  it("disposes fleet and session-stream subscriptions on deactivate", () => {
+  it("disposes fleet, session and request subscriptions on deactivate", () => {
     const { ctx, eventUnsubscribers, eventStreams } = fakeCtx();
     plugin.activate(ctx);
 
-    expect(eventStreams()).toEqual(["fleet", "session-stream"]);
-    expect(eventUnsubscribers).toHaveLength(2);
+    expect(eventStreams().sort()).toEqual(["fleet", "hook-requests", "session-stream"]);
+    expect(eventUnsubscribers).toHaveLength(3);
     plugin.deactivate?.();
     expect(
       eventUnsubscribers.every(
         (unsubscribe) => unsubscribe.mock.calls.length === 1,
       ),
     ).toBe(true);
+  });
+
+  it("observes an active agy lane at startup before any Nexus surface opens", async () => {
+    const { ctx } = fakeCtx({
+      hookListenerReady: true,
+      responses: {
+        status: { configured: true, connected: true, gatewayUrl: "http://g", writeAuthenticated: true },
+        members: { members: [{ name: "one", presence: "busy", agent: "agy", agentId: "a1", sessionId: "s1" }] },
+        threads: { threads: [] },
+        hook_requests_watch: { ok: true },
+        hook_requests_unwatch: { ok: true },
+      },
+    });
+    await plugin.activate(ctx);
+    await waitFor(() => expect(ctx.backend.invoke).toHaveBeenCalledWith("hook_requests_watch", {
+      gatewayUrl: "http://g", agentId: "a1", sessionId: "s1", watchId: expect.any(String),
+    }));
   });
 
   it("requires the kernel:chat-plane capability before binding surfaces", () => {

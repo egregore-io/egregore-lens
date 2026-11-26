@@ -333,3 +333,9 @@ C32 is enforced by:
 - changing Gateway or daemon behavior;
 - model selection and command-affordance behavior;
 - changing PACTBIN2 or terminal semantics.
+
+## Terminal control requests
+
+The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes. The plugin owns watches and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
+
+A reply names the watch, Gateway, agent, session, runtime, request and method. The adapter checks the current offer before sending the structured reply to the Gateway. A terminal-first conflict supplies the winning receipt. Permission bodies and form answers stay out of transcript recording and persistent UI state.

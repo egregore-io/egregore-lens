@@ -2263,3 +2263,5 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   and `/home/user/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs`.
 
 - 2026-11-26 — [C13 chat pane binding](./chat-pane-binding.md) exposes lane-bound control requests and their responders to the shared composer row.
+
+- 2026-11-26 — [Nexus Python client boundary](./nexus-python-client-boundary.md) covers authenticated ACP request watches, reconnect snapshots, settlements and structured replies.

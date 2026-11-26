@@ -168,6 +168,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   });
   expect([...manifest.capabilities].sort()).toEqual([
     "events:fleet",
+    "events:hook-requests",
     "events:runtime-snapshot",
     "events:session-stream",
     "events:terminal",

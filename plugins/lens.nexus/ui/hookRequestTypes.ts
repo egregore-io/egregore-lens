@@ -1,0 +1,174 @@
+// Volatile, source-bound projection of the Gateway's T-118 ACP requests.
+import type { ExactAgentIdentity } from "./exactAgentSideChat";
+
+export type PermissionOption = {
+  optionId: string;
+  name: string;
+  kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
+};
+type Permission = {
+  method: "session/request_permission";
+  toolCall: { toolCallId: string; title: string; kind?: string; rawInput?: unknown };
+  options: readonly PermissionOption[];
+};
+type Elicitation = {
+  method: "elicitation/create";
+  mode: "form" | "url";
+  message: string;
+  requestedSchema?: Record<string, unknown>;
+  url?: string;
+  elicitationId?: string;
+};
+
+export type HookSettlement = {
+  requestId: string;
+  state: "settled" | "dismissed" | "expired" | "delivery_unknown";
+  resolvedBy: "tui" | "lens" | "policy" | "timeout" | "cancelled";
+  selectedOptionId?: string;
+  settledAtMs: number;
+};
+export type LaneHookRequest = ExactAgentIdentity &
+  (Permission | Elicitation) & {
+    requestId: string;
+    runtimeId: string;
+    harness: string;
+    createdAtMs: number;
+    deadlineMs: number;
+    deadlineAtMs: number;
+    state: "pending" | HookSettlement["state"];
+    resolvedBy?: HookSettlement["resolvedBy"];
+    selectedOptionId?: string;
+    submitting: boolean;
+  };
+export type HookRequestAnswer =
+  | { outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }
+  | { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
+
+export const object = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+export const nonempty = (v: unknown): v is string => typeof v === "string" && !!v.trim();
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+function permissionOption(v: unknown): v is PermissionOption {
+  return (
+    object(v) &&
+    nonempty(v.optionId) &&
+    nonempty(v.name) &&
+    ["allow_once", "allow_always", "reject_once", "reject_always"].some((kind) => kind === v.kind)
+  );
+}
+
+export function readHookRequest(
+  v: unknown,
+  lane: ExactAgentIdentity,
+  runtimeId: string,
+): LaneHookRequest | null {
+  if (
+    !object(v) ||
+    !nonempty(v.requestId) ||
+    !nonempty(v.harness) ||
+    v.agentId !== lane.agentId ||
+    v.sessionId !== lane.sessionId ||
+    v.runtimeId !== runtimeId ||
+    !finite(v.createdAtMs) ||
+    !finite(v.deadlineMs) ||
+    !finite(v.deadlineAtMs) ||
+    !object(v.params)
+  )
+    return null;
+  const p = v.params;
+  const base = {
+    ...lane,
+    runtimeId,
+    requestId: v.requestId,
+    harness: v.harness,
+    createdAtMs: v.createdAtMs,
+    deadlineMs: v.deadlineMs,
+    deadlineAtMs: v.deadlineAtMs,
+    state: "pending" as const,
+    submitting: false,
+  };
+  if (v.method === "session/request_permission") {
+    const tool = p.toolCall;
+    if (
+      p.sessionId !== lane.sessionId ||
+      !object(tool) ||
+      !nonempty(tool.title) ||
+      !nonempty(tool.toolCallId) ||
+      !Array.isArray(p.options) ||
+      !p.options.length ||
+      !p.options.every(permissionOption) ||
+      new Set(p.options.map((o) => o.optionId)).size !== p.options.length
+    )
+      return null;
+    return {
+      ...base,
+      method: v.method,
+      toolCall: {
+        toolCallId: tool.toolCallId,
+        title: tool.title,
+        kind: typeof tool.kind === "string" ? tool.kind : undefined,
+        rawInput: tool.rawInput,
+      },
+      options: p.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })),
+    };
+  }
+  if (v.method !== "elicitation/create" || (p.mode !== "url" && p.mode !== "form") || !nonempty(p.message))
+    return null;
+  if (p.mode === "url" ? !nonempty(p.url) : !object(p.requestedSchema)) return null;
+  return {
+    ...base,
+    method: v.method,
+    mode: p.mode,
+    message: p.message,
+    requestedSchema: object(p.requestedSchema) ? p.requestedSchema : undefined,
+    url: typeof p.url === "string" ? p.url : undefined,
+    elicitationId: typeof p.elicitationId === "string" ? p.elicitationId : undefined,
+  };
+}
+
+export function readSettlement(v: unknown): HookSettlement | null {
+  if (!object(v) || !nonempty(v.requestId) || !finite(v.settledAtMs)) return null;
+  const { state, resolvedBy } = v;
+  if (state !== "settled" && state !== "dismissed" && state !== "expired" && state !== "delivery_unknown")
+    return null;
+  if (
+    resolvedBy !== "tui" &&
+    resolvedBy !== "lens" &&
+    resolvedBy !== "policy" &&
+    resolvedBy !== "timeout" &&
+    resolvedBy !== "cancelled"
+  )
+    return null;
+  return {
+    requestId: v.requestId,
+    state,
+    resolvedBy,
+    settledAtMs: v.settledAtMs,
+    selectedOptionId: typeof v.selectedOptionId === "string" ? v.selectedOptionId : undefined,
+  };
+}
+
+/** The outcome survives the live card; commands, form schema, URLs and answers do not. */
+export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHookRequest {
+  const status = {
+    state: receipt.state,
+    resolvedBy: receipt.resolvedBy,
+    selectedOptionId: receipt.selectedOptionId,
+    submitting: false,
+  };
+  return row.method === "session/request_permission"
+    ? {
+        ...row,
+        ...status,
+        toolCall: { toolCallId: row.toolCall.toolCallId, title: "Tool approval" },
+        options: [],
+      }
+    : {
+        ...row,
+        ...status,
+        message: "Request",
+        url: undefined,
+        requestedSchema: undefined,
+        elicitationId: undefined,
+      };
+}

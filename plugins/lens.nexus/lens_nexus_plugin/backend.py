@@ -31,6 +31,9 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
+from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookScope, HookSnapshot, HookUnwatch, HookWatch
+from lens_nexus.transport.hook_requests import read_hook_response
+from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
@@ -768,6 +771,7 @@ class NexusBackend:
         # missing SDK/configuration never grants local storage authority.
         self._observers = ObserveRegistry()
         self._runtime_watches = RuntimeWatchRegistry()
+        self._hook_watches = HookWatchRegistry()
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -799,6 +803,8 @@ class NexusBackend:
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
         # incarnation must never acquire the replacement's authority.
+        if hasattr(self, "_hook_watches"):
+            self._hook_watches.invalidate_all()
         if hasattr(self, "_runtime_watches"):
             self._runtime_watches.invalidate_all()
         for client in getattr(self, "_portable_clients", {}).values():
@@ -1977,6 +1983,46 @@ class NexusBackend:
         return NexusRuntimesResult.model_validate(
             page.model_dump(by_alias=True)
         )
+
+    async def _hook_source(self, body):
+        self._host.require_capability("events:hook-requests")
+        _, gateway, auth = await self._captured_source(body.gateway_url, mismatch="Hook request Gateway changed")
+        if not auth.write_authenticated_for(gateway):
+            raise PluginCommandError("Sign in to see this lane's requests", kind="user")
+        return gateway, auth
+
+    async def hook_requests_watch(self, body: HookWatch, app_handle: "AppHandle") -> NexusOkResult:
+        gateway, auth = await self._hook_source(body)
+        self._hook_watches.start(body, gateway, auth, lambda event: app_handle.emit("nexus:hook-requests", event))
+        return NexusOkResult()
+
+    async def hook_requests_unwatch(self, body: HookUnwatch, app_handle: "AppHandle") -> NexusOkResult:
+        self._host.require_capability("events:hook-requests")
+        self._hook_watches.stop(body.watch_id)
+        return NexusOkResult()
+
+    async def _hook_http(self, body: HookScope, *, reply: HookReply | None = None):
+        gateway, auth = await self._hook_source(body)
+        client, url = await self._client()
+        async with client:
+            self._check_captured_http_auth(client, url, (gateway, auth))
+            if reply is not None:
+                self._require_portable_session_write_auth(gateway)
+                settled = self._hook_watches.require_offer(reply, gateway, auth)
+                if settled is not None:
+                    return settled
+            try:
+                result = await read_hook_response(client, body, reply)
+            except NexusProtocolError as error:
+                raise PluginCommandError(str(error), kind="upstream") from None
+        await self._check_captured_source(gateway, auth)
+        return result
+
+    async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
+        return await self._hook_http(body)
+
+    async def hook_request_reply(self, body: HookReply, app_handle: "AppHandle") -> HookReceipt:
+        return await self._hook_http(body, reply=body)
 
     async def runtime_watch(self, body: RuntimeWatchArgs, app_handle: "AppHandle") -> NexusOkResult:
         self._host.require_capability("events:runtime-snapshot")
@@ -3735,6 +3781,10 @@ def register(host: BackendHost) -> None:
     host.command(backend.channel_roster)
     host.command(backend.agent_show)
     host.command(backend.agent_runtimes)
+    host.command(backend.hook_requests_watch)
+    host.command(backend.hook_requests_unwatch)
+    host.command(backend.hook_requests_snapshot)
+    host.command(backend.hook_request_reply)
     host.command(backend.runtime_watch)
     host.command(backend.runtime_unwatch)
     host.command(backend.runtimes)

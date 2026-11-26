@@ -1,0 +1,193 @@
+"""Ephemeral ACP hook envelopes. Only the documented fields cross into Lens."""
+from __future__ import annotations
+
+import json
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, ConfigDict, Field, JsonValue, model_validator
+
+from .runtime_telemetry import Counter, Identity, Source, TelemetryWire
+
+PERMISSION = "session/request_permission"
+ELICITATION = "elicitation/create"
+SNAPSHOT = "acp.requests.snapshot"
+OPEN = "acp.request"
+SETTLED = "acp.request.settled"
+HOOK_FRAMES = (SNAPSHOT, OPEN, SETTLED)
+Method = Literal["session/request_permission", "elicitation/create"]
+Text = Annotated[str, Field(strict=True, min_length=1, max_length=8192)]
+
+
+def _segment(value: str) -> str:
+    if value in (".", ".."):
+        raise ValueError("invalid route identifier")
+    return value
+
+
+def _bounded_json(value):
+    if len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode()) > 32_768:
+        raise ValueError("hook field exceeds size limit")
+    return value
+
+
+Segment = Annotated[Identity, AfterValidator(_segment)]
+BoundedJson = Annotated[JsonValue, AfterValidator(_bounded_json)]
+BoundedMap = Annotated[dict[str, JsonValue], AfterValidator(_bounded_json)]
+
+
+class HookWire(TelemetryWire):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class HookArgs(HookWire):
+    model_config = ConfigDict(extra="forbid")
+
+
+class HookScope(HookArgs):
+    gateway_url: str
+    agent_id: Identity
+    session_id: Segment
+
+
+class HookWatch(HookScope):
+    watch_id: Source
+
+
+class HookUnwatch(HookArgs):
+    watch_id: Source
+
+
+class _Selected(HookArgs):
+    outcome: Literal["selected"]
+    option_id: Identity
+
+
+class _Cancelled(HookArgs):
+    outcome: Literal["cancelled"]
+
+
+class HookReply(HookWatch):
+    runtime_id: Identity
+    request_id: Segment
+    method: Method
+    outcome: _Selected | _Cancelled | None = None
+    action: Literal["accept", "decline", "cancel"] | None = None
+    content: BoundedMap | None = None
+
+    @model_validator(mode="after")
+    def check_answer(self):
+        if self.method == PERMISSION:
+            valid = self.outcome is not None and self.action is None and self.content is None
+        else:
+            valid = self.outcome is None and self.action is not None and (self.action == "accept" or self.content is None)
+        if not valid:
+            raise ValueError("invalid hook response for this method")
+        return self
+
+    def payload(self):
+        return self.model_dump(by_alias=True, exclude_none=True, include={"runtime_id", "method", "action", "content", "outcome"})
+
+
+class _Option(HookWire):
+    option_id: Identity
+    name: Text
+    kind: Literal["allow_once", "allow_always", "reject_once", "reject_always"]
+
+
+class _Tool(HookWire):
+    tool_call_id: Identity
+    title: Text
+    kind: Identity | None = None
+    raw_input: BoundedJson | None = None
+
+
+class _Permission(HookWire):
+    session_id: Segment
+    tool_call: _Tool
+    options: list[_Option] = Field(min_length=1, max_length=128)
+
+
+class _Elicitation(HookWire):
+    mode: Literal["url", "form"]
+    message: Text
+    requested_schema: BoundedMap | None = None
+    url: Text | None = None
+    elicitation_id: Identity | None = None
+
+
+class _Lane(HookWire):
+    agent_id: Identity
+    session_id: Segment
+    runtime_id: Identity
+
+
+class _Open(_Lane):
+    request_id: Segment
+    harness: Identity
+    method: Method
+    created_at_ms: Counter
+    deadline_at_ms: Counter
+    deadline_ms: Counter
+    params: _Permission | _Elicitation
+
+    @model_validator(mode="after")
+    def check_params(self):
+        if self.method == PERMISSION and isinstance(self.params, _Permission):
+            ids = [option.option_id for option in self.params.options]
+            if self.params.session_id == self.session_id and len(ids) == len(set(ids)):
+                return self
+        if self.method == ELICITATION and isinstance(self.params, _Elicitation):
+            if ((self.params.mode == "url" and self.params.url)
+                    or (self.params.mode == "form" and self.params.requested_schema is not None)):
+                return self
+        raise ValueError("invalid parameters for scoped hook method")
+
+
+class HookSnapshot(_Lane):
+    items: list[_Open] = Field(max_length=512)
+
+
+class HookReceipt(HookWire):
+    request_id: Segment
+    state: Literal["settled", "dismissed", "expired", "delivery_unknown"]
+    resolved_by: Literal["lens", "tui", "timeout", "policy", "cancelled"]
+    settled_at_ms: Counter
+    selected_option_id: Identity | None = None
+
+
+class _Cursor(_Lane):
+    stream_incarnation: Identity
+    seq: Counter
+
+
+def _dump(model):
+    return model.model_dump(by_alias=True, exclude_none=True)
+
+
+def parse_snapshot(value, *, agent_id: str, session_id: str):
+    snapshot = HookSnapshot.model_validate(value)
+    if (snapshot.agent_id, snapshot.session_id) != (agent_id, session_id):
+        raise ValueError("foreign hook snapshot")
+    ids = set()
+    for item in snapshot.items:
+        if ((item.agent_id, item.session_id, item.runtime_id) != (agent_id, session_id, snapshot.runtime_id)
+                or item.request_id in ids):
+            raise ValueError("foreign or duplicate hook in snapshot")
+        ids.add(item.request_id)
+    return _dump(snapshot)
+
+
+def parse_frame(value, agent_id: str, session_id: str):
+    kind = value.get("t")
+    cursor = _Cursor.model_validate(value)
+    if (cursor.agent_id, cursor.session_id) != (agent_id, session_id):
+        raise ValueError("foreign hook stream")
+    if kind == SNAPSHOT:
+        payload = parse_snapshot(value, agent_id=agent_id, session_id=session_id)
+    elif kind == OPEN:
+        payload = _dump(_Open.model_validate(value))
+    elif kind == SETTLED:
+        payload = _dump(HookReceipt.model_validate(value))
+    else:
+        raise ValueError("unexpected hook frame")
+    return {"t": kind, **_dump(cursor), **payload}

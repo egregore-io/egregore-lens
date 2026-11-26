@@ -43,6 +43,7 @@ export type Capability =
   | "events:pact"
   | "events:session-stream"
   | "events:runtime-snapshot"
+  | "events:hook-requests"
   | "network:localhost"
   | "network:internet"
   | "sidecar"
@@ -290,7 +291,7 @@ export type ProjectIntegrationBinding = {
 };
 
 export type EventStream =
-  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream" | "runtime-snapshot";
+  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream" | "runtime-snapshot" | "hook-requests";
 
 export interface PluginStorage {
   has(key: string): boolean;

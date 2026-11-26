@@ -6,11 +6,14 @@ import {
   isValidElement,
   lazy,
   Suspense,
+  useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactElement,
+  type SyntheticEvent,
 } from "react";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
 import type { Reference, ReferenceScope, ScopedReferenceEntry } from "../references";
@@ -50,6 +53,15 @@ export type PeekActions = {
   conversation?: () => void;
 };
 
+/** A wheel can originate on a different row of the same scrolling pane. */
+function wheelScroller(target: Element): Node {
+  for (let node: Element | null = target; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (/(auto|scroll|overlay)/.test(`${style.overflow} ${style.overflowY} ${style.overflowX}`)) return node;
+  }
+  return target.ownerDocument;
+}
+
 /**
  * Wraps ONE element (a chip, or a control such as an assignee menu button)
  * with the peek. The element keeps its own click; the peek only shows on
@@ -79,14 +91,39 @@ export function ReferencePeek({
   const [expanded, setExpanded] = useState(false);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    setExpanded(false);
+    setOpen(false);
+    setTrigger(null);
+  }, []);
+
+  // Listen only for the current hover/focus visit, including its open delay.
+  useEffect(() => {
+    const win = trigger?.ownerDocument.defaultView;
+    if (!trigger || !win) return;
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target === win || (target instanceof Node && target.contains(trigger))) close();
+    };
+    const onWheel = (event: WheelEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) { onScroll(event); return; }
+      if (!content.current?.parentElement?.contains(target) && wheelScroller(target).contains(trigger)) close();
+    };
+    const options = { capture: true, passive: true };
+    win.addEventListener("scroll", onScroll, options);
+    win.addEventListener("wheel", onWheel, options);
+    return () => {
+      win.removeEventListener("scroll", onScroll, true);
+      win.removeEventListener("wheel", onWheel, true);
+    };
+  }, [close, trigger]);
+
   if (inside) return children;
   const child = Children.only(children);
   if (!isValidElement(child)) return children;
-
-  const close = () => {
-    setExpanded(false);
-    setOpen(false);
-  };
+  const beginVisit = (event: SyntheticEvent<HTMLElement>) => setTrigger(event.currentTarget);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const own = anchor ? undefined : (child.props as { onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void }).onKeyDown;
     own?.(event);
@@ -109,15 +146,22 @@ export function ReferencePeek({
     <HoverCard
       open={open}
       onOpenChange={(next) => {
-        if (next) setOpen(true);
+        if (next) setOpen(Boolean(trigger));
         else close();
       }}
       openDelay={PEEK_OPEN_DELAY_MS}
       closeDelay={PEEK_CLOSE_DELAY_MS}
     >
-      <HoverCardTrigger asChild onBlur={(event) => {
-        if (content.current?.contains(event.relatedTarget as Node | null)) event.preventDefault();
-      }}>
+      <HoverCardTrigger
+        asChild
+        onPointerEnter={event => { if (event.pointerType !== "touch") beginVisit(event); }}
+        onPointerLeave={() => { if (!open) setTrigger(null); }}
+        onFocus={beginVisit}
+        onBlur={event => {
+          if (content.current?.contains(event.relatedTarget as Node | null)) event.preventDefault();
+          else if (!open) setTrigger(null);
+        }}
+      >
         {anchor ? (
           <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
         ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}

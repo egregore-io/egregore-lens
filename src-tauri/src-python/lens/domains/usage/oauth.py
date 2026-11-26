@@ -166,25 +166,39 @@ def _default_tier(reply):
     return "free-tier"
 
 
-def _onboard_project(access, tier_id):
+def _check_active(key, flow):
+    with _lock:
+        live = not flow.closed and _flows.get(key) is flow and time.monotonic() < flow.deadline
+    if not live or not vault.attempt_active(flow.provider, flow.slot, flow.attempt):
+        raise LoginError("Sign-in has been superseded.")
+
+
+def _onboard_project(access, tier_id, *, key, flow):
     body = {"tier_id": tier_id, "metadata": {"ide_type": "ANTIGRAVITY", "ide_name": "antigravity"}}
     for attempt in range(1, _ONBOARD_MAX_ATTEMPTS + 1):
+        _check_active(key, flow)
         reply = _request(_ONBOARD, body, json_body=True, token=access)
         if reply.get("done") is True:
             if reply.get("error"):
                 raise LoginError("Google could not complete Antigravity onboarding.")
             return _extract_project(reply.get("response"))
-        if attempt < _ONBOARD_MAX_ATTEMPTS and _ONBOARD_POLL_DELAY > 0:
-            time.sleep(_ONBOARD_POLL_DELAY)
+        if attempt < _ONBOARD_MAX_ATTEMPTS:
+            remaining = flow.deadline - time.monotonic()
+            if remaining <= 0:
+                raise LoginError("Sign-in has expired.")
+            wait = min(_ONBOARD_POLL_DELAY, remaining)
+            if wait > 0:
+                flow.retired.wait(wait)
     return None
 
 
-def _project(access):
+def _project(access, *, key, flow):
+    _check_active(key, flow)
     reply = _request(_PROJECT, {"metadata": {"ideType": "ANTIGRAVITY"}}, json_body=True, token=access)
     project = _extract_project(reply)
     if project is not None:
         return project
-    project = _onboard_project(access, _default_tier(reply))
+    project = _onboard_project(access, _default_tier(reply), key=key, flow=flow)
     if project is not None:
         return project
     raise LoginError("Google did not return an authorized Antigravity project.")
@@ -297,11 +311,13 @@ class _Flow:
         self.id = secrets.token_urlsafe(24)
         self.state, self.verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
         self.code, self.denied, self.closed, self.finishing = "", False, False, False
+        self.retired = threading.Event()
         self.deadline = time.monotonic() + _TTL
         self.server = self.folder = self.child = self.timer = None
 
     def close(self):
         self.closed = True
+        self.retired.set()
         if self.timer:
             self.timer.cancel()
         if self.server:
@@ -363,7 +379,7 @@ def start_login(provider, slot):
             # Even an abandoned UI must release the listener or native login.
             def expire():
                 with _lock:
-                    if _flows.get(key) is flow and not flow.finishing:
+                    if _flows.get(key) is flow:
                         _retire(key, flow)
             flow.timer = threading.Timer(_TTL, expire)
             flow.timer.daemon = True
@@ -412,8 +428,9 @@ def finish_login(provider, slot, login_id):
                           "redirect_uri": flow.redirect, "code_verifier": flow.verifier}
                 if secret:
                     fields["client_secret"] = secret
+            _check_active(key, flow)
             access, refresh, expires = _tokens(_request(_TOKEN[provider], fields, json_body=provider == "claude"))
-            project = _project(access) if provider == "agy" else None
+            project = _project(access, key=key, flow=flow) if provider == "agy" else None
             vault.replace_oauth(provider, slot, access, refresh, expires, project, attempt=flow.attempt)
         return {"status": "connected"}
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:

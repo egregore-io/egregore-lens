@@ -8,6 +8,7 @@ import logging
 import os
 import socket
 import stat
+import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -309,3 +310,144 @@ def test_negative_paths_bad_state_denied_exchange_failure_and_cancel(monkeypatch
     started3 = oauth.start_login(provider, 1)
     assert oauth.cancel_login(provider, 1, started3["login_id"]) == {"status": "cancelled"}
     assert oauth.finish_login(provider, 1, started3["login_id"]) == {"status": "expired"}
+
+
+def test_agy_cancel_during_load_code_assist_fences_onboard_and_allows_fresh_login(monkeypatch):
+    opened = []
+    calls = []
+    lookup_entered = threading.Event()
+    release_lookup = threading.Event()
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        calls.append((urlsplit(url).path, token))
+        if url.endswith("/token"):
+            code = fields["code"]
+            return {"access_token": f"access-{code}", "refresh_token": f"refresh-{code}", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            if token == "access-old-code":
+                lookup_entered.set()
+                assert release_lookup.wait(timeout=5)
+                return {"allowedTiers": [{"id": "g1-pro-tier", "isDefault": True}]}
+            return {"cloudaicompanionProject": {"id": "fresh-proj-1"}}
+        if url.endswith(":onboardUser"):
+            return {"done": True, "response": {"cloudaicompanionProject": {"id": "stale-onboarded-proj"}}}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    old = oauth.start_login("agy", 1)
+    old_params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(old_params, code="old-code") == 200
+
+    old_result = {}
+    worker = threading.Thread(
+        target=lambda: old_result.update(oauth.finish_login("agy", 1, old["login_id"])),
+        daemon=True,
+    )
+    worker.start()
+    assert lookup_entered.wait(timeout=5)
+
+    # Cancel while loadCodeAssist is in flight, then allow loadCodeAssist to return without a project.
+    assert oauth.cancel_login("agy", 1, old["login_id"]) == {"status": "cancelled"}
+    release_lookup.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+    assert old_result["status"] == "failed"
+    assert ("/v1internal:onboardUser", "access-old-code") not in calls
+    assert vault.load_credential("agy", 1) is None
+
+    # A fresh sign-in on the same slot still completes normally.
+    fresh = oauth.start_login("agy", 1)
+    fresh_params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(fresh_params, code="fresh-code") == 200
+    assert oauth.finish_login("agy", 1, fresh["login_id"]) == {"status": "connected"}
+    saved = vault.load_credential("agy", 1)
+    assert saved is not None and saved.access_token == "access-fresh-code" and saved.project_id == "fresh-proj-1"
+
+
+def test_agy_replacement_during_onboard_retry_wait_fences_next_poll_and_allows_fresh_login(monkeypatch):
+    opened = []
+    calls = []
+    first_onboard_done = threading.Event()
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+    # Non-zero wait so replacement happens while the old attempt is waiting between retries.
+    monkeypatch.setattr(oauth, "_ONBOARD_POLL_DELAY", 0.5)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        calls.append((urlsplit(url).path, token))
+        if url.endswith("/token"):
+            code = fields["code"]
+            return {"access_token": f"access-{code}", "refresh_token": f"refresh-{code}", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            if token == "access-old-code":
+                return {"allowedTiers": [{"id": "g1-pro-tier", "isDefault": True}]}
+            return {"cloudaicompanionProject": {"id": "fresh-proj-2"}}
+        if url.endswith(":onboardUser"):
+            if token == "access-old-code":
+                first_onboard_done.set()
+                return {"done": False}
+            return {"done": True, "response": {"cloudaicompanionProject": {"id": "fresh-onboarded-proj"}}}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    old = oauth.start_login("agy", 1)
+    old_params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(old_params, code="old-code") == 200
+
+    old_result = {}
+    worker = threading.Thread(
+        target=lambda: old_result.update(oauth.finish_login("agy", 1, old["login_id"])),
+        daemon=True,
+    )
+    worker.start()
+    assert first_onboard_done.wait(timeout=5)
+    # Give worker a moment to enter the retry wait, then supersede with a fresh sign-in.
+    time.sleep(0.05)
+    fresh = oauth.start_login("agy", 1)
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+    assert old_result["status"] == "failed"
+    assert calls.count(("/v1internal:onboardUser", "access-old-code")) == 1
+    assert vault.load_credential("agy", 1) is None
+
+    # Complete the fresh replacement sign-in normally.
+    fresh_params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(fresh_params, code="fresh-code") == 200
+    assert oauth.finish_login("agy", 1, fresh["login_id"]) == {"status": "connected"}
+    saved = vault.load_credential("agy", 1)
+    assert saved is not None and saved.access_token == "access-fresh-code" and saved.project_id == "fresh-proj-2"
+
+
+def test_agy_expiry_during_onboard_retry_wait_fences_next_poll(monkeypatch):
+    opened = []
+    calls = []
+    monkeypatch.setattr(oauth.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(oauth, "_ONBOARD_POLL_DELAY", 0.05)
+
+    def fake_oauth_request(url, fields, *, json_body=False, token=None):
+        calls.append(urlsplit(url).path)
+        if url.endswith("/token"):
+            return {"access_token": "access-exp", "refresh_token": "refresh-exp", "expires_in": 3600}
+        if url.endswith(":loadCodeAssist"):
+            return {"allowedTiers": [{"id": "free-tier", "isDefault": True}]}
+        if url.endswith(":onboardUser"):
+            # Expire the flow immediately after the first onboard poll.
+            for flow in oauth._flows.values():
+                flow.deadline = time.monotonic() - 1
+            return {"done": False}
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(oauth, "_request", fake_oauth_request)
+
+    started = oauth.start_login("agy", 1)
+    params = parse_qs(urlsplit(opened[-1]).query)
+    assert _send_callback(params, code="exp-code") == 200
+    result = oauth.finish_login("agy", 1, started["login_id"])
+    assert result["status"] == "failed"
+    assert calls == ["/token", "/v1internal:loadCodeAssist", "/v1internal:onboardUser"]
+    assert vault.load_credential("agy", 1) is None
+

@@ -152,6 +152,13 @@ def end_attempt(provider, slot, attempt):
                    (provider,slot,attempt))
 
 
+def attempt_active(provider, slot, attempt):
+    check_slot(provider, slot, OAUTH)
+    with transaction() as db:
+        return db.execute("SELECT 1 FROM credentials WHERE provider=? AND slot=? AND attempt=?",
+                          (provider, slot, attempt)).fetchone() is not None
+
+
 def disconnect(provider, slot):
     check_slot(provider, slot)
     with transaction() as db:

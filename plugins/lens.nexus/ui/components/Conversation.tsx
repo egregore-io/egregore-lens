@@ -19,6 +19,8 @@ import { conversationReferenceScope, loadedMessagesOf } from "../nexusReferences
 import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features/chat/askUser/AskUserElement";
 import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
+import { LaneQuestionStatus } from "../LaneQuestionStatus";
+import { agentTerminalEndpoint } from "../terminalEndpoint";
 import { projectNexusInteractive } from "../interactiveElements";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
@@ -1401,6 +1403,11 @@ export function makeConversation(
       });
     }, [contract, conversationIdentity, displayTarget, interactive, mode, sessionAuthority, status?.connected, writeAuthenticated]);
 
+    const questionEndpoint = mode === "session" && !linkedSourceBlocked && status?.connected &&
+      status.gatewayUrl && sessionAuthority && !viewAs
+      ? agentTerminalEndpoint(displayTarget, { ...sessionAuthority, gatewayUrl: status.gatewayUrl }).endpointId
+      : null;
+
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
         <div className="nx-main" data-testid="nexus-conversation">
@@ -1549,6 +1556,9 @@ export function makeConversation(
           ownerKey={conversationIdentity.chatId}
           elements={elements}
         >
+          {questionEndpoint && elements.map(question =>
+            <LaneQuestionStatus key={question.id} endpointId={questionEndpoint} question={question} />
+          )}
           <ReferenceScope value={referenceScope}>
             <ReferenceLanding landingKey={focusKey} rowKey={focusRowKey} container={mainRef} />
             <ReferenceLanding landingKey={inboxLanding?.key ?? null} rowKey={inboxLanding?.rowId ?? null} container={mainRef} />

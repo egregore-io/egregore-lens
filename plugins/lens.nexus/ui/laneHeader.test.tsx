@@ -6,7 +6,7 @@
  * existing openAgentTerminal endpoint. Disabled with a reason when offline.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { NexusMember, NexusRuntime } from "./model";
 import { buildLaneHeader, laneState, LaneDetailsCard } from "./laneHeader";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
@@ -103,6 +103,13 @@ describe("the lane's identity and state", () => {
     expect(laneState(member({ presence: "offline" }), false).label).toBe("offline");
   });
 
+  it("distinguishes an explicit hold or open question from generic blocked presence", () => {
+    expect(laneState(member({ presence: "held" }), true).id).toBe("held");
+    expect(laneState(member({ presence: "blocked" }), false).id).not.toBe("waiting");
+    expect(laneState(member(), true, "waiting").id).toBe("waiting");
+    expect(laneState(member({ presence: "offline" }), false, "waiting").id).toBe("offline");
+  });
+
   it("shows the working time and offers interrupt only while working", () => {
     expect(item(header(), "interrupt")).toBeUndefined();
     const working = header({ turnActive: true, workingSince: 0, now: 125_000 });
@@ -137,6 +144,9 @@ vi.mock("@/ui/terminal/TerminalPane", () => ({
   ),
 }));
 
+import { LaneQuestionStatus } from "./LaneQuestionStatus";
+import { askUserDraftKey, setAskUserOutcome } from "@/ui/features/chat/askUser/askUserDrafts";
+import type { ComponentProps } from "react";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { makeFramedConversation } from "./laneHeader";
@@ -224,6 +234,55 @@ describe("the lane in its frame", () => {
     renderLane(ui, { mode: "session", target: "trisha" });
     expect(ui.ctx.backend.invoke).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Interrupt trisha" })).toBeNull();
+  });
+
+  it("shows waiting only for the exact lane's live, answerable question", async () => {
+    renderLane(fakeUi("busy"), { mode: "session", target: "trisha" });
+    const endpoint = agentTerminalEndpoint("trisha", { gatewayUrl: "http://gw", agentId: "a_trisha", sessionId: "s_trisha" });
+    const props: ComponentProps<typeof LaneQuestionStatus> = {
+      endpointId: endpoint.endpointId,
+      question: {
+        id: "ask_1", type: "lens.ask_user", ownerKey: "lane-test", rowId: "question", mode: "interactive",
+        host: { ownerLabel: "trisha" }, payload: {
+          agentName: "trisha", resolution: null,
+          set: { mode: "interactive", setId: "ask_1", expiresAt: null, questions: [] },
+        },
+      },
+    };
+    const question = render(<LaneQuestionStatus {...props} endpointId="another session" />);
+    expect(screen.queryByText("waiting on you")).toBeNull();
+    question.rerender(<LaneQuestionStatus {...props} />);
+    expect(await screen.findByText("waiting on you")).toBeTruthy();
+    act(() => setAskUserOutcome(askUserDraftKey("lane-test", "ask_1"), { status: "decline", answers: {}, at: Date.now() }));
+    expect(screen.queryByText("waiting on you")).toBeNull();
+  });
+
+  it("follows the attached session's explicit delivery hold and clear notices", async () => {
+    const { createNexusTerminalProvider } = await import("./terminalProvider");
+    const endpoint = agentTerminalEndpoint("trisha", { gatewayUrl: "http://gw", agentId: "a_trisha", sessionId: "s_trisha" });
+    const notice = "\x1b]0;Nexus: bus message waiting: pausing while you type\x07\x1b]9;Nexus: bus message waiting: pausing while you type\x07";
+    let emit!: (event: unknown) => void;
+    const provider = createNexusTerminalProvider({
+      backend: { invoke: vi.fn(async (verb: string) => {
+        if (verb === "terminal_attach") emit?.({ attachId: "bound", kind: "output", chunk: btoa(notice) });
+        return { attachId: "bound" };
+      }) },
+      events: { on: (_stream, handler) => { emit = handler; return () => {}; } },
+    } as Parameters<typeof createNexusTerminalProvider>[0]);
+    renderLane(fakeUi("busy"), { mode: "session", target: "trisha" });
+    const connection = await act(() => provider.connect(endpoint));
+    expect(await screen.findByText("held")).toBeTruthy();
+    const title = (text: string, attachId = "bound") => act(() => emit({ attachId, seq: 1, kind: "output", chunk: btoa(text) }));
+    title("\x1b]0;Nexus\x07");
+    title(notice, "other");
+    expect(screen.queryByText("held")).toBeNull();
+    title(notice);
+    expect(await screen.findByText("held")).toBeTruthy();
+    title("\x1b]0;Nexus\x07");
+    expect(screen.getByText("working")).toBeTruthy();
+    title(notice);
+    act(() => { void connection.close(); });
+    expect(screen.queryByText("held")).toBeNull();
   });
 
   it("offers no terminal for an agent that is not headed", async () => {

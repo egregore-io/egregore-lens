@@ -2,13 +2,15 @@
  * Nexus terminal provider — bridges the plugin terminal plane to the local
  * daemon terminal socket via the backend verbs + the `events:terminal` stream.
  *
- * connect(): terminal_attach -> subscribe ctx.events.on("terminal") filtered by
+ * connect(): subscribe ctx.events.on("terminal") -> terminal_attach; filter by
  * attachId -> decode base64 raw PTY bytes to Uint8Array in onOutput. write/resize/
  * close route through terminal_input/resize/detach. The DECODE lives here (not the
  * renderer): TerminalPane feeds whatever bytes onOutput delivers straight to Ghostty.
  * No observe_tail, no AG-UI text, no raw runtime listen (uses the typed ctx.events).
  */
 
+import type { Unsubscribe } from "./plugin-api";
+import { reportLaneAttention } from "./laneAttention";
 import type {
   TerminalConnection,
   TerminalProvider,
@@ -17,7 +19,7 @@ import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBindin
 
 export type NexusTerminalDeps = {
   backend: { invoke<T = unknown>(verb: string, args?: object): Promise<T> };
-  events: { on(stream: "terminal", handler: (event: unknown) => void): () => void };
+  events: { on(stream: "terminal", handler: (event: unknown) => void): Unsubscribe };
 };
 
 type TerminalOutputEvent = {
@@ -30,6 +32,19 @@ type TerminalOutputEvent = {
   rows?: number;
 };
 
+/** The daemon's dedicated Output frame pairs an OSC title with the same OSC
+ * notification, or resets the title to Nexus when the hold clears. */
+function deliveryHold(event: TerminalOutputEvent): boolean | undefined {
+  if (event.kind === "exit" || event.kind === "error") return false;
+  const chunk = event.chunk;
+  // First six bytes of an OSC Nexus title are ESC ] 0 ; N e.
+  if (event.kind !== "output" || !chunk?.startsWith("G10wO05l") || chunk.length > 8192) return;
+  const notice = atob(chunk);
+  if (notice === "\x1b]0;Nexus\x07") return false;
+  const match = /^\x1b\]0;Nexus: ([^\x07\x1b]+)\x07\x1b\]9;Nexus: \1\x07$/.exec(notice);
+  return match ? match[1].startsWith("bus message waiting:") : undefined;
+}
+
 const ATTACH_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 2250];
 const ATTACH_RETRY_MAX_MS = 10_000;
 
@@ -39,16 +54,35 @@ export function createNexusTerminalProvider(
   return {
     async connect(endpoint: TerminalEndpointRef): Promise<TerminalConnection> {
       const args = attachArgs(endpoint.endpointId);
-      const { attachId } = await attachWithManifestRetry(deps, args);
+      let attachId: string | undefined;
+      // Notice frames can arrive before IPC returns the new attach id. Keep
+      // only the current boolean evidence, never another terminal's content.
+      const initialHolds = new Set<string>();
 
       const outputListeners = new Set<(data: Uint8Array) => void>();
       const sizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
       // The daemon declares the pty's authoritative size on attach (before the screen
       // snapshot). Buffer the latest so a listener subscribing after the frame still sees it.
       let declaredSize: { cols: number; rows: number } | null = null;
+      let releaseHold: (() => void) | undefined;
+      const setHeld = (held: boolean) => {
+        if (held) {
+          releaseHold ??= reportLaneAttention(endpoint.endpointId, "held");
+        } else {
+          releaseHold?.();
+          releaseHold = undefined;
+        }
+      };
       const off = deps.events.on("terminal", (raw) => {
         const event = raw as TerminalOutputEvent;
-        if (event.attachId !== attachId) return;
+        if (attachId !== undefined && event.attachId !== attachId) return;
+        const held = "sessionId" in args ? deliveryHold(event) : undefined;
+        if (attachId === undefined) {
+          if (held === true) initialHolds.add(event.attachId);
+          if (held === false) initialHolds.delete(event.attachId);
+          return;
+        }
+        if (held !== undefined) setHeld(held);
         if (event.kind === "output" && typeof event.chunk === "string") {
           const bytes = base64ToBytes(event.chunk);
           for (const listener of outputListeners) listener(bytes);
@@ -62,6 +96,15 @@ export function createNexusTerminalProvider(
         }
       });
 
+      try {
+        if (off?.ready) await off.ready;
+        ({ attachId } = await attachWithManifestRetry(deps, args));
+        setHeld(initialHolds.has(attachId));
+        initialHolds.clear();
+      } catch (error) {
+        off();
+        throw error;
+      }
       let closed = false;
       return {
         onOutput(listener) {
@@ -88,6 +131,7 @@ export function createNexusTerminalProvider(
         close() {
           if (closed) return;
           closed = true;
+          setHeld(false);
           off();
           void deps.backend.invoke("terminal_detach", { attachId });
         },

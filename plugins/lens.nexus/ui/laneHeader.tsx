@@ -45,6 +45,7 @@ import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusSnapshot } from "./hooks";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import { avatarForMember } from "./store";
+import { useLaneAttention, type LaneAttention } from "./laneAttention";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID, type ExactAgentIdentity } from "./exactAgentSideChat";
 import type { NexusUi } from "./runtime";
@@ -60,19 +61,20 @@ const TerminalPane = lazy(() =>
 );
 
 export type LaneState = Readonly<{
-  id: "working" | "idle" | "waiting" | "offline" | "unknown";
+  id: "working" | "idle" | "waiting" | "held" | "offline" | "unknown";
   label: string;
   tone: SurfaceHeaderTone;
 }>;
 
 /** Presence words the Gateway may use for "the agent is asking you". */
-const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input", "blocked"]);
+const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
 
 /** Colour and shape first; the word drops when the row is narrow. Unknown never reads as offline. */
-export function laneState(member: NexusMember | null, turnActive: boolean): LaneState {
+export function laneState(member: NexusMember | null, turnActive: boolean, attention: LaneAttention | null = null): LaneState {
   const presence = member?.presence ?? null;
   if (presence === "offline") return { id: "offline", label: "offline", tone: "neutral" };
-  if (presence && WAITING_PRESENCE.has(presence)) return { id: "waiting", label: "waiting on you", tone: "warning" };
+  if (attention === "waiting" || (presence && WAITING_PRESENCE.has(presence))) return { id: "waiting", label: "waiting on you", tone: "warning" };
+  if (attention === "held" || presence === "held") return { id: "held", label: "held", tone: "warning" };
   if (turnActive || presence === "busy") return { id: "working", label: "working", tone: "positive" };
   if (isLivePresence(presence)) return { id: "idle", label: "idle", tone: "neutral" };
   return { id: "unknown", label: "status unknown", tone: "neutral" };
@@ -106,6 +108,7 @@ export function buildLaneHeader({
   member,
   runtime,
   turnActive,
+  attention,
   workingSince,
   now,
   face,
@@ -117,6 +120,7 @@ export function buildLaneHeader({
   member: NexusMember | null;
   runtime: NexusRuntime | null;
   turnActive: boolean;
+  attention?: LaneAttention | null;
   workingSince: number | null;
   now: number;
   face: LaneFace;
@@ -128,7 +132,7 @@ export function buildLaneHeader({
   card?: ReactNode;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
-  const state = laneState(member, turnActive);
+  const state = laneState(member, turnActive, attention);
   const harness = harnessLabel(member);
   const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const offline = state.id === "offline" || runtime?.presence === "offline";
@@ -150,7 +154,7 @@ export function buildLaneHeader({
     label: state.label,
     display: "chip",
     tone: state.tone,
-    icon: <StateDot />,
+    icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
     ...(state.id === "working" ? { state: minutesSince(workingSince, now) } : {}),
   });
   if (state.id === "working") {
@@ -335,7 +339,10 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),
     () => false,
   );
-  const working = laneState(member, turnActive).id === "working";
+  const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority]);
+  const attention = useLaneAttention(endpoint?.endpointId);
+  const state = laneState(member, turnActive, attention);
+  const working = state.id === "working";
   const since = useRef<number | null>(null);
   if (working && since.current === null) since.current = Date.now();
   if (!working) since.current = null;
@@ -343,7 +350,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const model = agentModel(ui, member, runtime);
   const avatarSeed = member ? avatarForMember(member, snapshot.avatars).seed : target;
   const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
-  const state = laneState(member, turnActive);
+
   const onInterrupt = useCallback(() => {
     if (!authority) return;
     void ui.interruptSession(target, undefined, authority).catch((error) => ui.ctx.fail("nexus.interrupt", error));
@@ -365,6 +372,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         member,
         runtime,
         turnActive,
+        attention,
         workingSince: since.current,
         now,
         face: terminalOpen ? "terminal" : "chat",
@@ -375,7 +383,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         card,
       })
     : null;
-  const terminal = terminalOpen && member ? agentTerminalEndpoint(member.name, authority) : null;
+  const terminal = terminalOpen ? endpoint : null;
   return { decl, terminal, detach: () => setAttached(undefined) };
 }
 

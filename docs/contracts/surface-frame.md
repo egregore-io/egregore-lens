@@ -138,7 +138,7 @@ useSurfaceHeader({
 
 | Surface | Identity | Items | Removed bespoke chrome |
 | --- | --- | --- | --- |
-| Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
+| Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, held, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
 | File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
 | Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
@@ -150,6 +150,11 @@ chat stays mounted behind it. The header captures the connected Gateway,
 agent ID and runtime session ID for both Terminal and Interrupt. Incomplete
 or conflicting bindings have no controls. The backend verifies this tuple
 before attaching to the session's PTY (Codex uses session-only `pty-attach`).
+An explicitly reported waiting presence or pending interactive question takes
+precedence over working until answered, dismissed or expired. An explicit held
+presence or the daemon's delivery-wait notice on an attached terminal shows
+held. The daemon's clear notice, disconnect or detach retires that observation.
+The header never attaches just to discover state.
 
 The ticket's pop-out keeps its approved look: the frame's Pop out calls
 the ticket's pop-up (`declaration.popOut`). Closing it (close, Esc, click

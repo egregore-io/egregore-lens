@@ -1,0 +1,388 @@
+/*
+ * The surface frame (docs/contracts/surface-frame.md): one 36 px row for every
+ * surface except the left rail. Identity left; the surface's own items muted,
+ * always shown; the general controls (expand, more, close) at the right end,
+ * shown on hover or keyboard focus only. Opacity only, so nothing jumps.
+ * Colors come from Lens design tokens.
+ */
+
+.lens-surface-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lens-surface-frame-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  min-width: 0;
+  padding: 0 6px 0 10px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--color-border, var(--lens-border-subtle));
+  color: var(--color-foreground, var(--lens-text-primary));
+  font-size: var(--lens-text-xs, 13px);
+  overflow: hidden;
+}
+
+/* Seated in the app header's title slot: no rule, the header draws its own. */
+.lens-surface-frame-row[data-seat="header"] {
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  border-bottom: 0;
+  pointer-events: auto;
+}
+
+/* Identity shortens last (mock-up screen 5): items give way first. */
+.lens-surface-frame-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.lens-surface-frame-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+}
+
+.lens-surface-frame-mark > svg,
+.lens-surface-frame-mark > img {
+  width: 16px;
+  height: 16px;
+}
+
+.lens-surface-frame-crumb {
+  min-width: 0;
+  max-width: 40%;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+}
+
+.lens-surface-frame-title {
+  min-width: 2.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+.lens-surface-frame-title-button {
+  border: 0;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lens-surface-frame-title-button:hover,
+.lens-surface-frame-title-button[data-state="open"] {
+  background: var(--color-secondary, var(--lens-bg-hover));
+}
+
+.lens-surface-frame-items {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 0 auto;
+  overflow: hidden;
+}
+
+/* A row whose items hold a growing one (a ticket's title) gives that room
+   up first; otherwise the title (identity) shortens. */
+.lens-surface-frame-items:has(> [data-grow="true"]) {
+  flex: 0 1000 auto;
+}
+
+.lens-surface-frame-row:has([data-grow="true"]) > .lens-surface-frame-identity {
+  flex-shrink: 0;
+}
+
+.lens-surface-frame-tools {
+  flex: 0 0 auto;
+}
+
+.lens-surface-frame-spacer {
+  flex: 1 1 auto;
+  min-width: 4px;
+}
+
+/* An item: muted, always shown (Earl 2026-11-25: "always shown, muted"). */
+.lens-surface-frame-item {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+  font: inherit;
+  white-space: nowrap;
+}
+
+/* The one item that takes what is left and truncates (a ticket's title). */
+.lens-surface-frame-item[data-grow="true"] {
+  flex: 0 1 auto;
+}
+
+.lens-surface-frame-item[data-display="chip"] {
+  padding: 0 6px;
+  border-color: var(--color-border, var(--lens-border-subtle));
+  border-radius: 999px;
+}
+
+.lens-surface-frame-item-button {
+  cursor: pointer;
+}
+
+.lens-surface-frame-item-button:hover {
+  background: var(--color-secondary, var(--lens-bg-hover));
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+.lens-surface-frame-item[aria-disabled="true"],
+.lens-surface-frame-switch-option[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lens-surface-frame-item[aria-pressed="true"] {
+  background: var(--color-secondary, var(--lens-bg-hover));
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+.lens-surface-frame-item-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.lens-surface-frame-item-icon > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-surface-frame-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lens-surface-frame-item-state {
+  flex: 0 0 auto;
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.lens-surface-frame-item[data-tone="positive"] .lens-surface-frame-item-icon {
+  color: var(--lens-good);
+}
+
+.lens-surface-frame-item[data-tone="warning"] {
+  color: var(--lens-warning);
+}
+
+.lens-surface-frame-item[data-tone="warning"][data-display="chip"] {
+  border-color: color-mix(in srgb, var(--lens-warning) 55%, transparent);
+}
+
+.lens-surface-frame-item[data-tone="danger"] {
+  color: var(--lens-danger);
+}
+
+/* A segmented switch (Chat | Terminal, Read | Edit). */
+.lens-surface-frame-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  height: 24px;
+  padding: 1px;
+  border: 1px solid var(--color-border, var(--lens-border-subtle));
+  border-radius: var(--lens-radius-xs, 6px);
+}
+
+.lens-surface-frame-switch-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: calc(var(--lens-radius-xs, 6px) - 2px);
+  background: none;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+  font: inherit;
+  cursor: pointer;
+}
+
+.lens-surface-frame-switch-option > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-surface-frame-switch-option:hover {
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+.lens-surface-frame-switch-option[aria-pressed="true"] {
+  background: var(--color-secondary, var(--lens-bg-hover));
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+/* The general controls: hidden at rest, shown on hover or keyboard focus. */
+.lens-surface-frame-general {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding-left: 6px;
+  border-left: 1px solid var(--color-border, var(--lens-border-subtle));
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.lens-surface-frame:hover > .lens-surface-frame-row > .lens-surface-frame-general,
+.lens-surface-frame-row:hover > .lens-surface-frame-general,
+.lens-surface-frame-row[data-pane-hover="true"] > .lens-surface-frame-general,
+.lens-surface-frame-row:has(:focus-visible) > .lens-surface-frame-general,
+.lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general,
+.lens-surface-frame-general[data-menu-open="true"] {
+  opacity: 1;
+}
+
+/* Touch has no hover: keep the controls visible. */
+@media (hover: none), (pointer: coarse) {
+  .lens-surface-frame-general {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-surface-frame-general {
+    transition: none;
+  }
+}
+
+.lens-surface-frame-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.lens-surface-frame-action:hover,
+.lens-surface-frame-action[data-state="open"] {
+  background: var(--color-secondary, var(--lens-bg-hover));
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+.lens-surface-frame-action-close:hover {
+  background: color-mix(in srgb, var(--color-destructive, var(--lens-danger)) 15%, transparent);
+  color: var(--color-destructive, var(--lens-danger));
+}
+
+.lens-surface-frame-action-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-surface-frame-body {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Menus */
+.lens-surface-frame-menu {
+  min-width: 15rem;
+  max-width: min(22rem, calc(100vw - 16px));
+}
+
+.lens-surface-frame-menu-label {
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lens-surface-frame-menu-icon {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.lens-surface-frame-menu-icon > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-surface-frame-menu-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-surface-frame-menu-key {
+  flex: 0 0 auto;
+  margin-left: 12px;
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 11px;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+}
+
+.lens-surface-frame-menu-reason {
+  font-family: inherit;
+  font-style: italic;
+}
+
+/* Details card */
+.lens-surface-frame-card {
+  width: min(22rem, calc(100vw - 16px));
+  max-height: min(28rem, calc(100vh - 80px));
+  overflow: auto;
+}

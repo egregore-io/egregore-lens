@@ -2,7 +2,7 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
-import { NexusStore } from "./store";
+import { NexusStore, membershipThread, type ChannelMembershipSource } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
@@ -50,6 +50,8 @@ const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Earl, 2026-07-05). */
+type ChannelRosterMember = Omit<NexusMember, "agent"> & { agent?: string | null };
+
 export type ConversationMode = "thread" | "session" | "dm";
 
 export type NexusSessionLaneAuthority = Readonly<{
@@ -2919,18 +2921,25 @@ export class NexusUi {
     }
   }
 
-  async addThreadMember(name: string, member: string): Promise<void> {
+  private membershipTarget(name: string, source?: ChannelMembershipSource) {
+    const snapshot = this.store.getSnapshot();
+    if (!source) return snapshot.threads.find(thread => thread.name === name);
+    const thread = membershipThread(snapshot, name, source);
+    if (!thread) throw new Error("Channel membership source has changed. Reopen Members.");
+    return thread;
+  }
+
+  async addThreadMember(name: string, member: string, source?: ChannelMembershipSource): Promise<void> {
     const clean = name.trim().replace(/^#+\s*/, "");
     const cleanMember = member.trim();
     if (!clean || !cleanMember) return;
-    const thread = this.store
-      .getSnapshot()
-      .threads.find((candidate) => candidate.name === clean);
+    const thread = this.membershipTarget(clean, source);
     if (thread?.members.includes(cleanMember)) return;
     try {
       await this.ctx.backend.invoke("add_thread_member", {
         name: clean,
         member: cleanMember,
+        ...(source && { expectedGatewayUrl: source.gatewayUrl }),
       });
       await this.store.refresh();
     } catch (error) {
@@ -2939,18 +2948,17 @@ export class NexusUi {
     }
   }
 
-  async removeThreadMember(name: string, member: string): Promise<void> {
+  async removeThreadMember(name: string, member: string, source?: ChannelMembershipSource): Promise<void> {
     const clean = name.trim().replace(/^#+\s*/, "");
     const cleanMember = member.trim();
     if (!clean || !cleanMember) return;
-    const thread = this.store
-      .getSnapshot()
-      .threads.find((candidate) => candidate.name === clean);
+    const thread = this.membershipTarget(clean, source);
     if (!thread?.members.includes(cleanMember)) return;
     try {
       await this.ctx.backend.invoke("remove_thread_member", {
         name: clean,
         member: cleanMember,
+        ...(source && { expectedGatewayUrl: source.gatewayUrl }),
       });
       await this.store.refresh();
     } catch (error) {
@@ -2962,13 +2970,13 @@ export class NexusUi {
   /**
    * The roster of ONE Gateway, read only from that Gateway (`channel_roster`:
    * the backend's captured client; another connection reads nothing and
-   * throws). For proving a channel sender, never for the ordinary roster.
+   * throws). Used by channel sender verification and the membership dialog.
    */
   async channelRoster(
     gatewayUrl: string,
-  ): Promise<readonly { name: string; kind?: string | null; agent?: string | null }[]> {
+  ): Promise<readonly ChannelRosterMember[]> {
     const result = await this.ctx.backend.invoke<{
-      members?: readonly { name: string; kind?: string | null; agent?: string | null }[];
+      members?: readonly ChannelRosterMember[];
     }>("channel_roster", { expectedGatewayUrl: gatewayUrl });
     return Array.isArray(result?.members) ? result.members : [];
   }

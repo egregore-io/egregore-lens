@@ -1,0 +1,205 @@
+/**
+ * The INDIVIDUAL part of the surface header (docs/contracts/surface-frame.md).
+ *
+ * The frame (SurfaceFrame) owns the GENERAL header of every surface except the
+ * left rail: identity on the left, and expand, "more" and close on hover or
+ * keyboard focus. A surface supplies only what is its own, as data, by calling
+ * `useSurfaceHeader(...)` from inside its render: identity overrides (mark,
+ * title, crumb, a details card) and a list of items (icon, label, state,
+ * action, optional toggle). The frame draws them, muted, in the same row, in
+ * every placement (main tile, split pane, right rail tab, overlay, window).
+ * A surface never draws expand, split, pop out, dock or close.
+ *
+ * Declarations are kept in a small keyed store (the key is the surface id)
+ * so the app header can draw the active main surface's row from the same
+ * declaration the tile would draw.
+ */
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+
+export type SurfacePlacement = "main" | "split" | "rail" | "overlay" | "window";
+
+export type SurfaceHeaderTone = "neutral" | "positive" | "warning" | "danger";
+
+export type SurfaceHeaderOption = Readonly<{
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  selected: boolean;
+  onSelect: () => void;
+  /** Disabled, with the reason shown as its tooltip. */
+  disabled?: string | null;
+}>;
+
+/** One thing a surface shows in its header row. All but `id` and `label` are optional. */
+export type SurfaceHeaderItem = Readonly<{
+  id: string;
+  /** Accessible name and tooltip; the visible text unless `display` is "icon". */
+  label: string;
+  icon?: ReactNode;
+  /** Short secondary text after the label ("2m", "edited"). */
+  state?: string;
+  tone?: SurfaceHeaderTone;
+  /** "item" sits beside identity; "tool" sits at the right end. Both are muted. */
+  kind?: "item" | "tool";
+  /** "chip" (bordered), "text" (plain) or "icon" (the label is only the name). */
+  display?: "chip" | "text" | "icon";
+  /** The action; absent means the item only informs. */
+  onSelect?: () => void;
+  /** A two-state toggle's state (drawn pressed). */
+  pressed?: boolean;
+  /** A segmented switch (Chat | Terminal, Read | Edit): one option is selected. */
+  options?: readonly SurfaceHeaderOption[];
+  /** Disabled, with the reason shown as its tooltip. */
+  disabled?: string | null;
+  /**
+   * The fold level at which the item leaves the row for the top of the "more"
+   * menu: 1 (row ≤520 px), 2 (≤440), 3 (≤400), 4 (≤330). 0 or absent: never.
+   */
+  fold?: number;
+  /** Drawn in place of icon + label (an avatar stack, a member menu). */
+  content?: ReactNode;
+  /** Dropdown menu rows for this item's submenu when it folds into More. */
+  menuContent?: ReactNode;
+  /** Takes the room left in the row and truncates first (a ticket's title). */
+  grow?: boolean;
+}>;
+
+export type SurfaceHeaderIdentity = Readonly<{
+  /** The leading mark (an avatar, a file glyph); the frame's default otherwise. */
+  mark?: ReactNode;
+  title?: string;
+  /** A short path or parent shown before the title; leaves first when narrow. */
+  crumb?: string;
+  /** A details card opened by hovering, focusing or clicking the title. */
+  card?: ReactNode;
+}>;
+
+export type SurfaceHeaderDeclaration = Readonly<{
+  identity?: SurfaceHeaderIdentity;
+  items?: readonly SurfaceHeaderItem[];
+  /** What "Copy link" copies; the menu row is greyed without it. */
+  link?: string;
+  /**
+   * The surface's own pop-out (the ticket's approved pop-up). The frame still
+   * draws the control and the menu row; only what happens is supplied.
+   */
+  popOut?: () => void;
+  /** "Keep tab open" for a tab the next open would otherwise replace. */
+  keepOpen?: Readonly<{ kept: boolean; onToggle: () => void }>;
+}>;
+
+// --- The keyed store -------------------------------------------------------
+
+type Publication = { token: number; decl: SurfaceHeaderDeclaration };
+
+const publications = new Map<string, Publication[]>();
+const listeners = new Set<() => void>();
+let nextToken = 0;
+let version = 0;
+
+function notify(): void {
+  version += 1;
+  for (const listener of [...listeners]) listener();
+}
+
+/** Publish a declaration under a key; the latest publication of a key wins. */
+export function publishSurfaceHeader(
+  key: string,
+  decl: SurfaceHeaderDeclaration,
+): { update(next: SurfaceHeaderDeclaration): void; retire(): void } {
+  const publication: Publication = { token: (nextToken += 1), decl };
+  const stack = publications.get(key) ?? [];
+  stack.push(publication);
+  publications.set(key, stack);
+  notify();
+  return {
+    update(next) {
+      if (publication.decl === next) return;
+      publication.decl = next;
+      notify();
+    },
+    retire() {
+      const current = publications.get(key);
+      if (!current) return;
+      const index = current.indexOf(publication);
+      if (index < 0) return;
+      current.splice(index, 1);
+      if (current.length === 0) publications.delete(key);
+      notify();
+    },
+  };
+}
+
+export function readSurfaceHeader(key: string | null | undefined): SurfaceHeaderDeclaration | null {
+  if (!key) return null;
+  const stack = publications.get(key);
+  return stack?.[stack.length - 1]?.decl ?? null;
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+/** The declaration published under `key`, live. */
+export function useSurfaceHeaderDeclaration(
+  key: string | null | undefined,
+): SurfaceHeaderDeclaration | null {
+  useSyncExternalStore(subscribe, () => version, () => version);
+  return readSurfaceHeader(key);
+}
+
+/** Tests only. */
+export function resetSurfaceHeadersForTest(): void {
+  publications.clear();
+  notify();
+}
+
+// --- The frame context -----------------------------------------------------
+
+export type SurfaceFrameContextValue = Readonly<{
+  /** The store key the frame reads (the surface id, or a frame-local id). */
+  key: string;
+  placement: SurfacePlacement;
+}>;
+
+export const SurfaceFrameContext = createContext<SurfaceFrameContextValue | null>(null);
+
+/** Where the surface is drawn now, or null outside any frame. */
+export function useSurfaceFramePlacement(): SurfacePlacement | null {
+  return useContext(SurfaceFrameContext)?.placement ?? null;
+}
+
+/**
+ * Declare this surface's header. Call it from the surface's render with a
+ * memoised declaration; outside a frame (a test, a standalone embed) it does
+ * nothing, so the surface can keep its own bar there.
+ * Returns true when a frame draws the declaration.
+ */
+export function useSurfaceHeader(decl: SurfaceHeaderDeclaration | null): boolean {
+  const frame = useContext(SurfaceFrameContext);
+  const key = frame?.key ?? null;
+  const handle = useRef<ReturnType<typeof publishSurfaceHeader> | null>(null);
+  const latest = useRef(decl);
+  latest.current = decl;
+  useLayoutEffect(() => {
+    if (!key || !latest.current) return undefined;
+    const published = publishSurfaceHeader(key, latest.current);
+    handle.current = published;
+    return () => {
+      published.retire();
+      if (handle.current === published) handle.current = null;
+    };
+  }, [key, decl === null]);
+  useLayoutEffect(() => {
+    if (decl) handle.current?.update(decl);
+  }, [decl]);
+  return key !== null && decl !== null;
+}

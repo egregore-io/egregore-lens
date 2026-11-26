@@ -27,10 +27,10 @@ export function ticketTargetOf(event: Pick<ReactMouseEvent, "ctrlKey" | "metaKey
 export type TicketOpenCue = {
   taskId: string;
   taskRef: string | null;
-  target: TicketTarget;
+  target: TicketTarget | "origin";
   /** The row or card clicked (or the rail or pop-up the ticket left), when known. */
   from: Element | null;
-  /** The rail's task tab, when the ticket went to the rail. */
+  /** The destination pane for opens and returns. */
   surfaceId: string | null;
 };
 
@@ -64,7 +64,18 @@ function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Eleme
 
 // --- The pop-up -------------------------------------------------------------
 
-export type TicketPopupState = Readonly<{ taskId: string; taskRef: string | null; host: string }>;
+type TicketPopupOrigin = {
+  surfaceId: string;
+  threadRef?: string;
+  focus(): void;
+};
+
+export type TicketPopupState = Readonly<{
+  taskId: string;
+  taskRef: string | null;
+  host: string;
+  origin?: TicketPopupOrigin;
+}>;
 
 let popup: TicketPopupState | null = null;
 const popupListeners = new Set<() => void>();
@@ -103,11 +114,34 @@ export function hasTicketPopupHost(except?: string): boolean {
   return hosts.some((host) => host !== except);
 }
 
-export function openTicketPopup(ticket: Pick<ActionItem, "id" | "ref">): boolean {
+export function openTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, origin?: TicketPopupOrigin): boolean {
   const host = hosts[hosts.length - 1];
   if (!host) return false;
-  setPopup({ taskId: ticket.id, taskRef: ticket.ref ?? null, host });
+  setPopup({ taskId: ticket.id, taskRef: ticket.ref ?? null, host, ...(origin ? { origin } : {}) });
   return true;
+}
+
+/** A surface-launched popup keeps its pane mounted and returns focus to it. */
+export function closeTicketPopupToOrigin(current: TicketPopupState, from: Element | null = null): void {
+  if (popup !== current) return;
+  closeTicketPopup();
+  if (current.origin) {
+    current.origin.focus();
+    publishTicketOpenCue({
+      taskId: current.taskId, taskRef: current.taskRef,
+      target: "origin", from, surfaceId: current.origin.surfaceId,
+    });
+  }
+}
+
+/** "Keep tab open" (the frame's menu, or double-click the tab): the next ticket opens a new tab. */
+export function keepTicketTabOpen(surfaceId: string): void {
+  if (railTab === surfaceId) railTab = null;
+}
+
+/** False only for the one rail tab the next ticket click would replace. */
+export function isTicketTabKept(surfaceId: string): boolean {
+  return railTab !== surfaceId;
 }
 
 export function closeTicketPopup(): void {

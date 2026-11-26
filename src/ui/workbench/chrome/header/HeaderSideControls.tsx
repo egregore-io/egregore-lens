@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
 import { HeaderIcon, RightPanelToggleIcon } from "./HeaderIcons";
 
 type HeaderSideControlsProps = {
@@ -7,10 +6,8 @@ type HeaderSideControlsProps = {
   freezeSideHeader: boolean;
   isSideHeaderClosing: boolean;
   onToggleSide: () => void;
-  onToggleSideMaximized: () => void;
   sideHeaderMinWidth: string;
   sideHeaderWidth: string;
-  sideIsMaximized: boolean;
   sideOpen: boolean;
 };
 
@@ -19,10 +16,8 @@ export function HeaderSideControls({
   freezeSideHeader,
   isSideHeaderClosing,
   onToggleSide,
-  onToggleSideMaximized,
   sideHeaderMinWidth,
   sideHeaderWidth,
-  sideIsMaximized,
   sideOpen,
 }: HeaderSideControlsProps) {
   return (
@@ -45,18 +40,8 @@ export function HeaderSideControls({
         </div>
         {sideOpen || freezeSideHeader ? (
           <div className="lens-header-pill-group lens-header-side-actions">
-            <HeaderIcon
-              title={
-                sideIsMaximized ? "Restore side panel" : "Maximize side panel"
-              }
-              onClick={onToggleSideMaximized}
-            >
-              {sideIsMaximized ? (
-                <Minimize2 className="lens-shell-glyph-sm" />
-              ) : (
-                <Maximize2 className="lens-shell-glyph-sm" />
-              )}
-            </HeaderIcon>
+            {/* One expand per pane: the frame row's expand (Earl 2026-11-25,
+                surface header notes 7); the panel-wide maximize is gone. */}
             <HeaderIcon title="Hide side panel" onClick={onToggleSide}>
               <RightPanelToggleIcon open={sideOpen} />
             </HeaderIcon>

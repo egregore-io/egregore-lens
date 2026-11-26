@@ -4,6 +4,7 @@ import {
   Save,
   X,
 } from "lucide-react";
+import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { ExtensionHeaderControlsProps } from "@/ports";
 import {
   useCallback,
@@ -774,11 +775,15 @@ export function ProjectCodingSurface({
     <div className="lens-project-coding">
       <main className="lens-project-coding-grid">
         <section className="lens-project-coding-pane" data-pane="editor">
-          <div className="lens-project-coding-tabs">
+          <div
+            className="lens-project-coding-tabs"
+            {...paneTabStripShortcuts(activeTabKind === "file" ? activeFilePath : null, closeFileTab)}
+          >
             {plans.length ? (
               plans.slice(0, 6).map((plan) => (
                 <button
                   key={plan.slug}
+                  {...paneTabShortcutTarget(null)}
                   className="lens-project-coding-tab"
                   data-active={
                     activeTabKind === "plan" && plan.slug === activeSlug
@@ -806,6 +811,7 @@ export function ProjectCodingSurface({
             {openFileTabs.map((tab) => (
               <div
                 key={tab.file.path}
+                {...paneTabShortcutTarget(tab.file.path)}
                 className="lens-project-coding-tab lens-project-coding-file-tab"
                 data-active={
                   activeTabKind === "file" && tab.file.path === activeFilePath

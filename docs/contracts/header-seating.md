@@ -185,3 +185,15 @@ explicit `HeaderControls` and a descriptor (registration error).
 
 Any AppHeader visual redesign; the wire (wire v2 renders the real AppHeader and
 inherits this contract for free).
+
+## Amendment (2026-11-25): the surface frame's row in the title seat
+
+The title seat now holds the surface frame's row
+([surface-frame.md](./surface-frame.md), C46) for a surface alone in main:
+identity, the surface's own items, and expand, ⋯ and close on hover or
+keyboard focus. While main is split each pane draws its own row under the
+header and the title seat is empty. The side cluster's "Maximize side
+panel" is removed (one expand per pane: the frame's). Right-region tabs
+carry the frame's right-click menu. The `assertHeaderRightControlsMainSurface`
+gate is replaced by `assertSurfaceHeaderControlsDrawable`, which no longer
+refuses controls outside main.

@@ -312,6 +312,10 @@ class _GatewaySelectorArgs(_Camel):
         return value
 
 
+class NexusAgentRuntimesArgs(NexusAgentArgs, _GatewaySelectorArgs):
+    pass
+
+
 class _ExactSessionMutationArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     pass
 
@@ -791,10 +795,21 @@ class NexusAgentLaunchResult(_Camel):
     session_id: str = Field(alias="sessionId")
 
 
-class NexusTerminalAttachArgs(_Camel):
-    """Attach a live terminal to an agent's PTY-backed runtime by name."""
+class NexusTerminalAttachArgs(_GatewaySelectorArgs):
+    """Exact lane identity, or a legacy name-only terminal endpoint."""
 
-    name: str
+    name: StrictStr | None = Field(default=None, min_length=1)
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1)
+    session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1)
+
+    @model_validator(mode="after")
+    def _complete_binding(self):
+        if self.model_fields_set.intersection({"agent_id", "session_id", "expected_gateway_url"}):
+            if not all(value and value.strip() for value in (self.agent_id, self.session_id, self.expected_gateway_url)):
+                raise ValueError("terminal binding requires Gateway, agentId and sessionId")
+        elif not self.name or not self.name.strip():
+            raise ValueError("legacy terminal requires a name")
+        return self
 
 
 class NexusTerminalInputArgs(_Camel):

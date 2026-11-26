@@ -6107,3 +6107,23 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     });
   });
 });
+
+it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale membership confirmation before %s dispatch", async (method) => {
+  const responses = { ...CONNECTED, threads: { threads: [{ name: "shared", members: ["hugo"], lastAt: null }] },
+    add_thread_member: {}, remove_thread_member: {} };
+  const { ctx, invoke } = fakeCtx(responses);
+  const ui = new NexusUi(ctx);
+  try {
+    await ui.store.refresh();
+    const source = { gatewayUrl: CONNECTED.status.gatewayUrl, sourceEpoch: ui.store.getSnapshot().sourceEpoch! };
+    expect(invoke).toHaveBeenCalledWith("threads", { expectedGatewayUrl: source.gatewayUrl });
+    responses.status = { ...CONNECTED.status, gatewayUrl: "http://elsewhere" };
+    await ui.store.refresh();
+    responses.status = CONNECTED.status;
+    await ui.store.refresh();
+    await expect(ui[method]("shared", method === "addThreadMember" ? "liv" : "hugo", source)).rejects.toThrow(/source/i);
+    expect(invoke.mock.calls.some(([verb]) => ["add_thread_member", "remove_thread_member"].includes(verb))).toBe(false);
+  } finally {
+    ui.dispose();
+  }
+});

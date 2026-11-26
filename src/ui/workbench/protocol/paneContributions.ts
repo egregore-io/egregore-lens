@@ -4,7 +4,7 @@ import type {
   SurfaceContract,
 } from "@/ui/workbench/contracts";
 import {
-  assertHeaderRightControlsMainSurface,
+  assertSurfaceHeaderControlsDrawable,
   assertSurfaceDeclaresHeaderInset,
 } from "@/ui/workbench/contracts/conformanceGate";
 import { mergeSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
@@ -88,7 +88,7 @@ const resolvers: Array<(pane: WorkbenchPane) => PaneContribution | null> = [];
 
 export function registerPaneContribution(contribution: PaneContribution): void {
   assertSurfaceDeclaresHeaderInset(contribution);
-  assertHeaderRightControlsMainSurface(contribution);
+  assertSurfaceHeaderControlsDrawable(contribution);
   registry.set(contribution.id, contribution);
 }
 

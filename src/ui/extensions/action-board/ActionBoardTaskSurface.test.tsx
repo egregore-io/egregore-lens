@@ -9,6 +9,9 @@ import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { CommentThreads, registerBundledExtension } from "@/ui/extensions/host";
+import { readSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { EMPTY_DRAFT } from "./actionBoardModel";
 import { readSelectedActionId, writeSelectedActionId } from "./actionBoardStore";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "./register";
@@ -43,8 +46,9 @@ async function createThread(body: string) {
   return thread;
 }
 
-function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef) {
+function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, framed: false | true | "main" = false) {
   const surface = extension.surfaces.find((entry) => entry.id === "action-board-task")!;
+  const focus = vi.fn();
   const close = vi.fn();
   const updateParams = vi.fn();
   const target = bindingThreadRef ? { taskRef: task.ref, threadRef: bindingThreadRef } : { taskRef: task.ref };
@@ -52,12 +56,35 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef) {
   const props = {
     extension, surface, updateParams,
     pane: { chatBinding: { resolverId: "lens.comments.task-thread", target } },
-    contract: { params, title: task.ref, actions: { close, updateParams } },
+    contract: { identity: { surfaceId: "ticket-test" }, params, title: task.ref, actions: { close, focus, updateParams } },
   } as unknown as ExtensionSurfaceRenderProps;
   const Render = surface.Render;
-  render(<Render {...props} />);
-  return { close, updateParams };
+  const body = <Render {...props} />;
+  const placement = framed === "main" ? "main" : "rail";
+  render(framed ? (
+    <SurfaceFrame frameKey="ticket-test" placement={placement} title={task.ref}
+      policy={() => ({ placement, title: task.ref, handlers: {} })}>
+      {body}
+    </SurfaceFrame>
+  ) : body);
+  return { close, focus, updateParams };
 }
+
+it("returns a popped-out ticket to its exact main pane and discussion", async () => {
+  render(<ActionBoardTicketPopupHost />);
+  await createThread("Other thread");
+  const thread = await createThread("Main thread");
+  const { close, focus } = taskTab(thread.ref, thread.ref, "main");
+  const discussion = await screen.findByRole("article", { name: "Comment thread " + thread.ref });
+  act(() => readSurfaceHeader("ticket-test")!.popOut!());
+  const dialog = await screen.findByRole("dialog", { name: task.ref });
+  expect(close).not.toHaveBeenCalled();
+  expect(await within(dialog).findByRole("textbox", { name: "Comment on " + thread.ref })).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(focus).toHaveBeenCalledOnce();
+  expect(discussion.isConnected).toBe(true);
+});
 
 it("refuses restored params that point at a different discussion than the pane binding", async () => {
   taskTab("TH-1", "TH-2");
@@ -140,4 +167,24 @@ it("a tab that shows another ticket than its title names is re-titled to that ti
     expect(updateParams.mock.calls.every((call) => !String(call[1]?.title ?? "").startsWith("T-31"))).toBe(true);
     view.unmount();
   }
+});
+
+it("keeps the owner picker, priority, age and Edit in the frame and status and type on the ticket", async () => {
+  backend.table.set(task.id, { ...task, priority: "urgent", assignee: { type: "user", id: "neon" }, labels: ["type:bug"] });
+  taskTab(undefined, undefined, true);
+  await screen.findByRole("heading", { name: task.title });
+  const row = within(document.querySelector<HTMLElement>("[data-surface-frame-row]")!);
+  const body = within(screen.getByRole("group", { name: "Task details" }));
+  expect(body.queryByText("neon")).toBeNull();
+  expect(body.queryByText("Urgent")).toBeNull();
+  expect(body.queryByTitle(/Updated/)).toBeNull();
+  expect(body.getByText("Bug")).toBeTruthy();
+  expect(body.getByRole("button", { name: /Change status/ })).toBeTruthy();
+  expect(row.getByText("urgent")).toBeTruthy();
+  expect(row.getByTitle(/Updated/)).toBeTruthy();
+  fireEvent.keyDown(row.getByRole("button", { name: "Change owner: neon" }), { key: "ArrowDown" });
+  expect(await screen.findByRole("menuitem", { name: "No owner" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.click(row.getByRole("button", { name: "Edit ticket" }));
+  expect(screen.getByRole("button", { name: "More fields" })).toBeTruthy();
 });

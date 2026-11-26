@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  assertHeaderRightControlsMainSurface,
+  assertSurfaceHeaderControlsDrawable,
   assertSurfaceDeclaresHeaderInset,
 } from "./conformanceGate";
 import type { ExtensionSurfaceContribution } from "@/ports/extensions/ExtensionPort";
@@ -130,21 +130,18 @@ describe("assertSurfaceDeclaresHeaderInset — native PaneContribution", () => {
   });
 });
 
-describe("assertHeaderRightControlsMainSurface — extension surface", () => {
-  it("throws when a non-main extension surface declares HeaderRightControls", () => {
+describe("assertSurfaceHeaderControlsDrawable — the main-only refusal is lifted", () => {
+  it("allows HeaderRightControls on a right-rail extension surface (every placement draws them)", () => {
     const surface: ExtensionSurfaceContribution = {
       id: "right-seat",
       label: "Right Seat",
-      description: "Invalid right-zone seat",
+      description: "Right-zone seat in the rail",
       preferredChrome: "inspector",
       preferredSlot: "right",
       HeaderRightControls,
       Render: () => null,
     };
-
-    expect(() => assertHeaderRightControlsMainSurface(surface)).toThrow(
-      /surface "right-seat" declares HeaderRightControls but does not occupy main/,
-    );
+    expect(() => assertSurfaceHeaderControlsDrawable(surface)).not.toThrow();
   });
 
   it("allows HeaderRightControls on a main extension surface", () => {
@@ -158,42 +155,38 @@ describe("assertHeaderRightControlsMainSurface — extension surface", () => {
       HeaderRightControls,
       Render: () => null,
     };
-
-    expect(() => assertHeaderRightControlsMainSurface(surface)).not.toThrow();
+    expect(() => assertSurfaceHeaderControlsDrawable(surface)).not.toThrow();
   });
-});
 
-describe("assertHeaderRightControlsMainSurface — native PaneContribution", () => {
-  it("throws when a non-main native pane declares HeaderRightControls", () => {
-    const contribution: PaneContribution = {
-      id: "right-native-seat",
+  it("allows HeaderRightControls on non-main native panes (right and bottom)", () => {
+    for (const slot of ["right", "bottom"] as const) {
+      const contribution: PaneContribution = {
+        id: `${slot}-native-seat`,
+        kind: "native",
+        title: "Seat",
+        defaultPane: { slot },
+        HeaderRightControls,
+        Render: () => null,
+      };
+      expect(() => assertSurfaceHeaderControlsDrawable(contribution)).not.toThrow();
+    }
+  });
+
+  it("still refuses a seat that is not a component", () => {
+    const contribution = {
+      id: "broken-seat",
       kind: "native",
-      title: "Right Seat",
+      title: "Broken",
       defaultPane: { slot: "right" },
-      HeaderRightControls,
+      HeaderRightControls: "not a component",
       Render: () => null,
-    };
-
-    expect(() => assertHeaderRightControlsMainSurface(contribution)).toThrow(
-      /surface "right-native-seat" declares HeaderRightControls but does not occupy main/,
+    } as unknown as PaneContribution;
+    expect(() => assertSurfaceHeaderControlsDrawable(contribution)).toThrow(
+      /surface "broken-seat" declares HeaderRightControls that is not a component/,
     );
   });
 
-  it("allows HeaderRightControls on a main native pane", () => {
-    const contribution: PaneContribution = {
-      id: "main-native-seat",
-      kind: "native",
-      title: "Main Seat",
-      defaultPane: { slot: "main" },
-      headerInset: "offset",
-      HeaderRightControls,
-      Render: () => null,
-    };
-
-    expect(() => assertHeaderRightControlsMainSurface(contribution)).not.toThrow();
-  });
-
-  it("allows non-main panes that do not declare HeaderRightControls", () => {
+  it("allows panes that declare no HeaderRightControls", () => {
     const contribution: PaneContribution = {
       id: "right-native",
       kind: "native",
@@ -201,7 +194,6 @@ describe("assertHeaderRightControlsMainSurface — native PaneContribution", () 
       defaultPane: { slot: "right" },
       Render: () => null,
     };
-
-    expect(() => assertHeaderRightControlsMainSurface(contribution)).not.toThrow();
+    expect(() => assertSurfaceHeaderControlsDrawable(contribution)).not.toThrow();
   });
 });

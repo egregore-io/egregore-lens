@@ -114,7 +114,7 @@ async function openInPanel(title: string) {
 }
 
 describe("the open task card", () => {
-  it("shows the whole title in its row and one meta line: status, type, priority, owner, age and Edit", async () => {
+  it("shows status and type below the title and priority, owner, age and Edit in the ticket frame", async () => {
     const region = await openInPanel(TITLE);
     // The row stays a row, outlined as the open one; the whole title heads the ticket.
     expect(screen.getByRole("button", { name: opener(TITLE) }).getAttribute("data-selected")).toBe("true");
@@ -122,10 +122,11 @@ describe("the open task card", () => {
     const meta = within(within(region).getAllByRole("group", { name: "Task details" })[0]);
     expect(meta.getByRole("button", { name: "Change status: Todo" })).toBeTruthy();
     expect(meta.getByTitle("Type: Feature").textContent).toContain("Feature");
-    expect(meta.getByTitle("High priority")).toBeTruthy();
-    expect(meta.getByTitle("Owner: neon").textContent).toContain("neon");
-    expect(meta.getByTitle(/^Updated /)).toBeTruthy();
-    expect(meta.getByRole("button", { name: "Edit" })).toBeTruthy();
+    const header = within(region.querySelector<HTMLElement>("[data-surface-frame-row]")!);
+    expect(header.getByTitle("high")).toBeTruthy();
+    expect(header.getByTitle("Owner: neon").textContent).toContain("neon");
+    expect(header.getByTitle(/^Updated /)).toBeTruthy();
+    expect(header.getByRole("button", { name: "Edit ticket" })).toBeTruthy();
   });
 
   it("sets the description as paragraphs, one per authored line, and the criteria as a checklist", async () => {
@@ -323,7 +324,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
   async function editStory() {
     const region = await openInPanel(TITLE);
     const open = card(region);
-    fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
+    fireEvent.click(within(region).getByRole("button", { name: "Edit ticket" }));
     return { region, open };
   }
 
@@ -377,7 +378,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     expect(within(open).queryByRole("textbox", { name: "Description" })).toBeNull();
     expect([...open.querySelectorAll(".lens-board-detail-description p")].map((p) => p.textContent))
       .toEqual(["Hard rule: Nexus is a broker.", "Design: specs/design.md"]);
-    fireEvent.click(within(open).getAllByRole("button", { name: "Edit" })[0]!);
+    fireEvent.click(within(region).getByRole("button", { name: "Edit ticket" }));
     fireEvent.change(within(open).getByRole("textbox", { name: "Title" }), { target: { value: "Also thrown away" } });
     fireEvent.keyDown(within(open).getByRole("textbox", { name: "Title" }), { key: "Escape" });
     // Unsaved text: Escape asks; Keep editing keeps it, Discard throws it away.

@@ -119,7 +119,7 @@ describe("P1-9 — direct extension registration gate", () => {
     ]);
   });
 
-  it("rejects HeaderRightControls on non-main extension surfaces at registration", () => {
+  it("accepts HeaderRightControls on non-main extension surfaces at registration (lifted 2026-11-25)", () => {
     const install = (host: ExtensionHost) => {
       host.surfaces.register({
         id: "side-seat",
@@ -133,8 +133,6 @@ describe("P1-9 — direct extension registration gate", () => {
     };
 
     expect(() => registerBundledExtension(meta("lens.header-right-side"), install))
-      .toThrow(
-        /surface "side-seat" declares HeaderRightControls but does not occupy main/,
-      );
+      .not.toThrow();
   });
 });

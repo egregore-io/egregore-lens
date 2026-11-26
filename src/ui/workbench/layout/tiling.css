@@ -98,109 +98,7 @@
   border-color: var(--lens-tile-active-border);
 }
 
-.lens-tile-frame-chrome {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 28px;
-  padding: 0 6px 0 10px;
-  flex: 0 0 auto;
-  border-bottom: 1px solid var(--color-border, var(--lens-border-subtle));
-  color: var(--color-muted-foreground, var(--lens-text-muted));
-}
-
-.lens-tile-frame-active .lens-tile-frame-chrome {
-  color: var(--color-foreground, var(--lens-text-primary));
-}
-
-.lens-tile-frame-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--lens-text-xs, 13px);
-  font-weight: 600;
-}
-
-.lens-tile-frame-title-spacer {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-/* Pane control row: hidden at rest, the active pane included (Earl
-   2026-11-25: "should only be seen on hover"). Opacity only, so the row keeps
-   its space (no jump) and stays in the tab order. Shown while the pointer is
-   anywhere over the pane (header strip included), while one of its controls
-   has keyboard focus, and while one of its menus is open. A mouse click does
-   not match :focus-visible, so the row does not stick after a click. */
-.lens-tile-frame-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.lens-tile-frame:hover > .lens-tile-frame-chrome > .lens-tile-frame-actions,
-.lens-tile-frame-actions:has(:focus-visible),
-.lens-tile-frame-actions:has([aria-expanded="true"], [data-state="open"]) {
-  opacity: 1;
-}
-
-/* Touch has no hover: keep the row visible. */
-@media (hover: none), (pointer: coarse) {
-  .lens-tile-frame-actions {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lens-tile-frame-actions {
-    transition: none;
-  }
-}
-
-.lens-tile-frame-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: var(--lens-radius-xs, 6px);
-  background: none;
-  color: var(--color-muted-foreground, var(--lens-text-muted));
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.lens-tile-frame-action:hover {
-  background: var(--color-secondary, var(--lens-bg-hover));
-  color: var(--color-foreground, var(--lens-text-primary));
-}
-
-.lens-tile-frame-action-close:hover {
-  background: color-mix(
-    in srgb,
-    var(--color-destructive, var(--lens-danger)) 15%,
-    transparent
-  );
-  color: var(--color-destructive, var(--lens-danger));
-}
-
-.lens-tile-frame-lock {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  color: var(--color-muted-foreground, var(--lens-text-muted));
-  opacity: 0.55;
-}
+/* The tile's header row is the surface frame's row (frame/surfaceFrame.css). */
 
 .lens-tile-frame-body {
   flex: 1 1 0%;
@@ -487,33 +385,10 @@
   overflow: hidden;
 }
 
+/* The popped-out surface's row is the frame row; it is also the drag handle. */
 .lens-floating-surface-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 28px;
-  padding: 0 6px 0 10px;
-  flex: 0 0 auto;
-  border-bottom: 1px solid var(--color-border, var(--lens-border-subtle));
-  color: var(--color-foreground, var(--lens-text-primary));
   cursor: move;
   user-select: none;
-}
-
-.lens-floating-surface-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--lens-text-xs, 13px);
-  font-weight: 600;
-}
-
-.lens-floating-surface-actions {
-  display: inline-flex;
-  gap: 2px;
-  flex: 0 0 auto;
 }
 
 .lens-floating-surface-body {
@@ -524,8 +399,7 @@
 }
 
 /* Tile chrome glyph sizes (rehomed from the deleted slot-renderer layout.css):
-   action = 14px (size-3.5), control = 12px (size-3). Used live by TileFrame +
-   FloatingSurfaceLayer, which render under this tiling renderer. */
+   action = 14px (size-3.5), control = 12px (size-3). */
 .lens-layout-action-icon {
   width: 0.875rem;
   height: 0.875rem;

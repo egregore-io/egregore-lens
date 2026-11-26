@@ -3070,3 +3070,166 @@ button.nx-project-link-main:focus-visible {
   padding-inline: var(--lens-space-1);
   font-size: var(--lens-text-xs);
 }
+
+/* Surface frame: the lane's header items and in-place terminal face
+   (laneHeader.tsx, docs/contracts/surface-frame.md). */
+.nx-lane-face {
+  display: contents;
+}
+
+.nx-lane-face[hidden] {
+  display: none;
+}
+
+.nx-lane-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+
+.nx-lane-state-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+[data-frame-item="state"][data-tone="neutral"] .nx-lane-state-dot {
+  background: var(--lens-text-muted);
+}
+
+.nx-lane-harness-text {
+  font-size: 11px;
+}
+
+.nx-lane-terminal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.nx-lane-terminal-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-muted);
+  font-size: 12px;
+}
+
+.nx-lane-terminal-strip strong {
+  color: var(--lens-text-primary);
+  font-weight: 600;
+}
+
+.nx-lane-terminal-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.nx-lane-terminal-spacer {
+  flex: 1 1 auto;
+}
+
+.nx-lane-terminal-detach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nx-lane-terminal-detach svg {
+  width: 13px;
+  height: 13px;
+}
+
+.nx-lane-terminal > .terminal-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.nx-lane-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-lane-details-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nx-lane-details-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.nx-lane-details-who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nx-lane-details-name {
+  font-weight: 600;
+  color: var(--lens-text-primary);
+}
+
+.nx-lane-details-sub {
+  color: var(--lens-text-muted);
+  font-size: 12px;
+}
+
+.nx-lane-details-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.nx-lane-details-key {
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lens-text-muted);
+}
+
+.nx-lane-details-value {
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--lens-text-primary);
+}
+
+.nx-lane-details-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+}
+
+.nx-lane-details-copy svg {
+  width: 13px;
+  height: 13px;
+}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
+import { openSearchPanel } from "@codemirror/search";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   EditorView,
@@ -59,6 +60,7 @@ export default function CodeMirrorViewer({
   onChange,
   onClose,
   onCursorChange,
+  onFindReady,
   onSave,
   onVimWrite,
   path,
@@ -72,6 +74,7 @@ export default function CodeMirrorViewer({
   onChange?: (contents: string) => void;
   onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
+  onFindReady?: (find: (() => void) | null) => void;
   onSave?: (contents: string) => void | boolean | Promise<void | boolean>;
   /** Hosts with a separate confirmed writer handle the whole Ex command. */
   onVimWrite?: (contents: string, closeAfter: boolean) => void | Promise<void>;
@@ -219,14 +222,16 @@ export default function CodeMirrorViewer({
     docRef.current = contents;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
     vimMode.attach(view);
+    if (editorFindEnabled) onFindReady?.(() => { openSearchPanel(view); });
 
     return () => {
+      onFindReady?.(null);
       host.removeEventListener("keydown", handleKeyDown);
       vimMode.detach(view);
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language, path, vimMode]);
+  }, [appearanceCompartment, editableCompartment, language, onFindReady, path, vimMode]);
 
   useEffect(() => {
     vimMode.setEditable(editable);

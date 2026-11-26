@@ -60,7 +60,7 @@ function useNow(deadline: number | null): number {
 }
 
 /** One place that decides the set's phase and the user's current answers. */
-function useAskUserState(instance: AskUserInstance) {
+export function useAskUserState(instance: AskUserInstance) {
   const { set, resolution } = instance.payload;
   const key = askUserDraftKey(instance.ownerKey, set.setId);
   const record = useAskUserDraft(key);

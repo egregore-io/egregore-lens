@@ -632,7 +632,7 @@ describe("AgentBrief", () => {
       {
         endpoint: {
           providerId: "lens.plugins.nexus.terminal",
-          endpointId: "hugo",
+          endpointId: 'session:["http://nexus","a_hugo","s_hugo"]',
           title: "hugo",
           writable: true,
           resizePty: true,

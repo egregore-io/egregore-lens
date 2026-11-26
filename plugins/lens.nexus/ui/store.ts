@@ -43,6 +43,15 @@ export type NexusSnapshot = {
   rosterEpoch?: number | null;
 };
 
+export type ChannelMembershipSource = Readonly<{ gatewayUrl: string; sourceEpoch: number }>;
+
+export function membershipThread(snapshot: NexusSnapshot, name: string, source: ChannelMembershipSource) {
+  if (!snapshot.status?.connected || snapshot.status.gatewayUrl !== source.gatewayUrl ||
+      (snapshot.sourceEpoch ?? 0) !== source.sourceEpoch || snapshot.rosterEpoch !== snapshot.sourceEpoch ||
+      snapshot.errors.threads !== undefined) return undefined;
+  return snapshot.threads.find(thread => thread.name === name);
+}
+
 const EMPTY: NexusSnapshot = {
   status: null,
   threads: [],
@@ -279,7 +288,8 @@ export class NexusStore {
     // from members (each member row IS an agent session lane).
     const errors: Record<string, string> = {};
     const [threads, members] = await Promise.all([
-      this.read<{ threads: NexusThread[] }>("threads", errors),
+      this.read<{ threads: NexusThread[] }>("threads", errors,
+        status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
       this.read<{ members: NexusMember[] }>("members", errors),
     ]);
     const stillCurrent = this.snapshot.sourceEpoch === startedUnder;
@@ -382,9 +392,10 @@ export class NexusStore {
   private async read<T>(
     verb: string,
     errors: Record<string, string>,
+    args?: object,
   ): Promise<T | null> {
     try {
-      return await this.ctx.backend.invoke<T>(verb);
+      return await this.ctx.backend.invoke<T>(verb, args);
     } catch (error) {
       errors[verb] = String(error);
       this.ctx.fail(`nexus.${verb}`, error);

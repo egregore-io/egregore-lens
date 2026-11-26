@@ -389,6 +389,21 @@ beside the unchanged `HeaderRightControls` (`ui/conversationHeader.ts`).
   `invalid-surface-header-controls-field.json` pins that a manifest surface
   cannot declare an explicit `HeaderControls` title seat.
 
+## Amendment 2: drawn by the surface frame (C46)
+
+- The surface frame ([surface-frame.md](./surface-frame.md)) draws every
+  surface's header row in every placement. For a surface alone in main the
+  row is seated in this H0 title seat; when the surface declares no frame
+  identity, the seat chosen here (explicit `HeaderControls`, else the
+  descriptor, else the generated chip) is drawn as the frame's identity,
+  and `HeaderRightControls` among the frame's tools.
+- A surface that declares its header through `useSurfaceHeader` (the Nexus
+  conversation does, since 2026-11-25) replaces the descriptor title and
+  the right-zone controls in that row; the descriptor stays its fallback.
+- The registration refusal of `HeaderRightControls` outside main is lifted
+  (`assertSurfaceHeaderControlsDrawable`); header items work in every
+  placement.
+
 ## Out of scope
 
 - Header actions or menus from descriptors, images, or any markup.

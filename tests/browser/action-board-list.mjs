@@ -225,6 +225,26 @@ try {
       if (shots) await page.screenshot({ path: join(shots, `chromium-tab-${width}.png`), fullPage: false });
 
       if (width === 1400) {
+        await page.getByRole("combobox", { name: "Group by" }).selectOption("priority");
+        const row = page.locator('.lens-abl[data-grouping="priority"] .lens-abl-row')
+          .filter({ has: page.getByRole("button", { name: /^Mark .+ done$/ }) }).first();
+        await row.locator(".lens-abl-tt").click();
+        const mark = row.getByRole("button", { name: /^Mark .+ done$/ });
+        await mark.focus();
+        const indicator = node => {
+          const style = getComputedStyle(node);
+          return [style.outlineStyle, style.outlineWidth, style.outlineColor, style.boxShadow].join(" ");
+        };
+        const selected = await row.evaluate(indicator);
+        await page.keyboard.press("Shift+Tab");
+        const keyboardFocus = await row.evaluate(node =>
+          node.dataset.selected === "true" && node === document.activeElement && node.matches(":focus-visible"));
+        const focused = await row.evaluate(indicator);
+        check("Shift+Tab from Mark done visibly focuses the selected priority row", () => {
+          assert.ok(keyboardFocus);
+          assert.notEqual(focused, selected, `same indicator in both states: ${focused}`);
+        });
+
         // 300 tickets with every group open.
         await page.goto(`${ORIGIN}/index.html?surface=tab&count=300`);
         await page.locator(".lens-abl-row").first().waitFor();

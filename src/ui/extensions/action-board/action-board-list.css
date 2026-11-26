@@ -80,7 +80,7 @@
   /* A long list (300 rows): rows out of view skip their rendering work. */
   .lens-abl-row { content-visibility: auto; contain-intrinsic-size: auto var(--rowh); }
   .lens-abl-row:hover { --rowbg: var(--lens-bg-hover); background: var(--lens-bg-hover); }
-  .lens-abl-row:focus-visible { box-shadow: inset 0 0 0 1px var(--lens-border-focus); }
+  .lens-abl-row:focus-visible { outline: 1px solid var(--lens-text-faint); outline-offset: -1px; }
   .lens-abl-st { display: grid; place-items: center; }
   .lens-abl-st > * { grid-area: 1 / 1; }
   .lens-abl-st[data-status-group] > :not(.lens-abl-block) { opacity: 0; }

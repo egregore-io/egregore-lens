@@ -72,7 +72,7 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("carries a composer click to Gatewa
   try {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     const gatewayUrl = await host.call<string>("fixture.gateway");
-    window.lensElectron = { on: host.on } as typeof window.lensElectron;
+    window.lensElectron = { invoke: host.call, on: host.on } as unknown as typeof window.lensElectron;
     const invoke = vi.fn(async (verb: string, args?: unknown) => {
       if (verb.startsWith("hook_request")) return host.call("nexus." + verb, args);
       switch (verb) {

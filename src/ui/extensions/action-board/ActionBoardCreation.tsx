@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Bug, ListTodo, Plus, Sparkles } from "lucide-react";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
@@ -102,7 +103,8 @@ function TicketForm({ scope, project, initialTrack, close }: {
       });
       if (mounted.current && boardIntentCurrent(intent)) {
         projectTabBoardScope(scope).selection.write(ticket.id);
-        close();
+        // Finish removing the form before opening another surface in the same rail.
+        flushSync(close);
         if (openTicket(ticket.id, "rail") === "fallback" && ticket.ref) open?.(ticket.ref);
       }
     } catch (reason) {

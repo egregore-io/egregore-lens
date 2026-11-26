@@ -3,6 +3,7 @@ from threading import Event
 
 import pytest
 
+from lens.domains.usage import credential_store
 from lens.domains.usage.monitor import UsageMonitor
 from lens.domains.usage.readers import UsageUnavailable
 
@@ -53,7 +54,7 @@ def test_profile_lifecycle_and_settings(tmp_path):
     assert store.add_profile("claude") > slot  # old capture commands must stay retired
 
 
-def test_legacy_pending_spend_stays_inert_and_old_reset_wire_is_unavailable(tmp_path, monkeypatch):
+def test_legacy_pending_spend_stays_inert_without_confirmed_login(tmp_path, monkeypatch):
     import asyncio
     import sqlite3
     from uuid import uuid4
@@ -70,11 +71,14 @@ def test_legacy_pending_spend_stays_inert_and_old_reset_wire_is_unavailable(tmp_
     monkeypatch.setattr(codex, "_rpc", lambda *args: pytest.fail("A legacy operation invoked the native CLI"))
     service.UsageService()
     assert len(asyncio.run(dispatch("usage.dashboard", {}, None)).accounts) == 5
-    with pytest.raises(KeyError, match="unknown command"):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="account_version"):
         asyncio.run(dispatch("usage.redeem_reset", {"request_id": request_id, "confirmed": True}, None))
 
 
-def test_weekly_alerts_strict_boundaries_and_durable_retry(tmp_path):
+def test_weekly_alerts_strict_boundaries_and_durable_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    credential_store.replace_oauth("claude", 1, "fixture-access", None, None, None)
     store = UsageMonitor(tmp_path / "usage.db")
     def poll(now, left, reset=188200):
         store.poll("claude", 1, lambda *_: observation(now, left, reset), now)
@@ -118,13 +122,14 @@ def test_auth_check_time_does_not_replace_last_quota_observation(tmp_path):
     assert account.auth_state == "expired" and not account.windows
 
 
-def test_retired_capture_commands_cannot_exhaust_subscription_monitor(tmp_path):
+def test_repeated_retirements_leave_new_slots_available_for_login(tmp_path):
     store = UsageMonitor(tmp_path / "usage.db")
     for _ in range(33):
         slot = store.add_profile("claude")
         store.remove_profile("claude", slot)
     slot = store.add_profile("claude")
-    assert next(r for r in store.snapshot().accounts if r.slot == slot).capture_command
+    row = next(r for r in store.snapshot().accounts if r.slot == slot)
+    assert slot == 35 and row.enabled and not row.connected and row.capture_command is None
 
 
 def test_real_refresh_command_notifies_only_once_across_instances(tmp_path, monkeypatch):
@@ -137,6 +142,7 @@ def test_real_refresh_command_notifies_only_once_across_instances(tmp_path, monk
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
     now = int(time.time())
     store = service._monitor()
+    credential_store.replace_oauth("claude", 1, "fixture-access", None, None, None)
     for row in store.snapshot().accounts:
         if row.provider != "claude":
             store.set_enabled(row.provider, row.slot, False)

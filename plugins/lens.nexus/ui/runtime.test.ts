@@ -3033,8 +3033,9 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.sessionRecordingWarning("hugo")).toBe("recording stopped");
     expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({
       name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g",
-      direction: "before", limit: 80,
-      ...(direction === "before" ? { anchorRowId: "m2", anchorSeq: 2 } : {}),
+      direction: direction === "before" ? "before" : "after", limit: 80,
+      anchorRowId: "m2", anchorSeq: direction === "before" ? 2 : 1,
+      ...(direction === "latest" ? { syncLatest: true } : {}),
     });
     expect(ctx.fail).not.toHaveBeenCalled();
     ui.dispose();
@@ -3223,7 +3224,7 @@ describe("NexusUi session runtime contract", () => {
             invoke.mock.calls
               .filter(([verb]) => verb === "session_transcript")
               .map(([, args]) => (args as { direction: string }).direction),
-          ).toEqual(["before", "before"]);
+          ).toEqual(["before", "after"]);
 
           responses.session_transcript = page([saved], 3);
           ui.sessionStream.invalidatePactCursors("hugo");
@@ -3301,7 +3302,7 @@ describe("NexusUi session runtime contract", () => {
             invoke.mock.calls
               .filter(([verb]) => verb === "session_transcript")
               .map(([, args]) => (args as { direction: string }).direction),
-          ).toEqual(["before", "before"]);
+          ).toEqual(["before", "after"]);
           expect(ctx.fail).not.toHaveBeenCalled();
         } finally {
           ui.dispose();
@@ -3378,7 +3379,7 @@ describe("NexusUi session runtime contract", () => {
           expect(ui.sessionConversationRows("hugo").at(-1)?.body)
             .toBe(all[199].text);
           expect(invoke.mock.calls.every(([verb]) =>
-            ["observe_tail", "session_transcript"].includes(verb))).toBe(true);
+            ["observe_tail", "session_transcript", "session_transcript_cached"].includes(verb))).toBe(true);
           responses.session_transcript = page([], 201, 1);
           await ui.refreshSessionDelta("hugo");
           expect(ui.sessionConversationRows("hugo").map((r) => r.key))
@@ -3538,7 +3539,7 @@ describe("NexusUi session runtime contract", () => {
           expect(invoke).toHaveBeenCalledWith("session_transcript", {
             name: "hugo",
             agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g",
-            direction: "before",
+            direction: "before", syncLatest: true,
             limit: 80,
           });
 
@@ -3576,7 +3577,7 @@ describe("NexusUi session runtime contract", () => {
               .at(-1),
           ).toEqual([
             "session_transcript",
-            { name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g", direction: "before", limit: 80 },
+            { name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g", direction: "before", limit: 80, syncLatest: true },
           ]);
         } finally {
           reopened.dispose();
@@ -3585,7 +3586,7 @@ describe("NexusUi session runtime contract", () => {
     );
   });
 
-  it("reuses cached Gateway rows and revalidates with cursorless latest reads", async () => {
+  it("reuses cached Gateway rows and requests changes from the retained cursor", async () => {
     const responses: Record<string, unknown> = {
       ...CONNECTED,
       session_transcript: {
@@ -3609,6 +3610,7 @@ describe("NexusUi session runtime contract", () => {
 
     await ui.bootstrapSession("hugo");
     responses.session_transcript = {
+      mode: "append",
       total: 1,
       events: [],
       has_before: false,
@@ -3629,7 +3631,7 @@ describe("NexusUi session runtime contract", () => {
       {
         name: "hugo",
         agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g",
-        direction: "before",
+        direction: "after", syncLatest: true, anchorRowId: "turn-1", anchorSeq: 1,
         limit: 80,
       },
     ]);
@@ -3666,7 +3668,7 @@ describe("NexusUi session runtime contract", () => {
       invoke.mock.calls
         .filter(([verb]) => verb === "session_transcript")
         .map(([, args]) => (args as { direction?: string }).direction),
-    ).toEqual(["before", "before", "before", "before"]);
+    ).toEqual(["before", "after", "after", "after"]);
     expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
       "one",
       "two",
@@ -3746,8 +3748,8 @@ describe("NexusUi session runtime contract", () => {
         ]),
     ).toEqual([
       ["before", null],
-      ["before", null],
-      ["before", null],
+      ["after", "turn-1"],
+      ["after", "turn-1"],
     ]);
     expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
       "one",
@@ -3817,7 +3819,7 @@ describe("NexusUi session runtime contract", () => {
       invoke.mock.calls
         .filter(([verb]) => verb === "session_transcript")
         .map(([, args]) => (args as { direction?: string }).direction),
-    ).toEqual(["before", "before", "before"]);
+    ).toEqual(["before", "before", "after"]);
     expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
       "three",
     ]);

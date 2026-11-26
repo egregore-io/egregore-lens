@@ -154,23 +154,21 @@ export class NexusStore {
     if (!gateway || (epoch !== this.snapshot.sourceEpoch &&
         !(this.offlineViewer && epoch === this.offlineReadEpoch))) return false;
     if (isGatewayTransportFailure(error, gateway)) return this.holdOffline(gateway, String(error), probe);
-    // The resolver and the history SDK can report a transport failure without
-    // its URL. Let status prove the unavailable source before retaining rows.
+    // These two diagnostics omit the URL. An exact queue/history request
+    // still names its intended Gateway. Keep that read gated while status
+    // confirms the source; a different viewer or ambiguous outage revokes it.
     const diagnostic = gatewayDiagnostic(error);
-    if (this.offlineViewer && probe && (noHealthyGateway(diagnostic) ||
-        diagnostic === "Gateway saved history unavailable: TransportError"))
-      return this.holdOffline(gateway, diagnostic, probe);
-    if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl &&
-        (noHealthyGateway(diagnostic) || diagnostic === "Gateway saved history unavailable: TransportError")) {
-      // The history SDK reports only its exception type. The exact history
-      // request already identified this Gateway. Check its status as well.
-      if (probe && diagnostic === "Gateway saved history unavailable: TransportError" &&
-          this.holdOffline(gateway, diagnostic, probe)) {
-        void this.refresh();
+    if (!noHealthyGateway(diagnostic) && diagnostic !== "Gateway saved history unavailable: TransportError")
+      return false;
+    if (probe) {
+      const alreadyHeld = this.offlineViewer !== null;
+      if (this.holdOffline(gateway, diagnostic, probe)) {
+        if (!alreadyHeld) void this.refresh();
         return true;
       }
-      void this.refresh();
     }
+    if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl)
+      void this.refresh();
     return false;
   }
 

@@ -146,6 +146,32 @@ it("confirms a resolver failure from the status endpoint's scoped outage result"
   expect(h.invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(2);
 });
 
+it.each(["same", "other"])("preserves the original queue check only for the confirmed recovery viewer (%s)", async identity => {
+  const h = setup();
+  await h.ui.store.refresh();
+  await h.ui.bootstrapSession("one", lane.sessionId, true, lane);
+  h.queue(new Error("no healthy nexus gateway — candidates tried: health failed"));
+  h.status({ configured: false, connected: false, offlineGatewayUrl: gateway });
+  await expect(h.ui.refreshQueueProjection("one", lane)).rejects.toThrow(/no healthy/);
+  await vi.waitFor(() => expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true));
+  h.queue(outage);
+  h.status(identity === "same" ? viewer : { ...viewer, localOperatorName: "other" });
+  const reads = () => h.invoke.mock.calls.filter(([verb]) => verb === "queue_snapshot").length;
+  const before = reads();
+  await h.ui.store.refresh();
+  if (identity === "other") {
+    expect(reads()).toBe(before);
+    expect(h.ui.store.getSnapshot().status?.localOperatorName).toBe("other");
+    return;
+  }
+  expect(reads()).toBeGreaterThan(before);
+  await expect(h.ui.send("thread", "general", "unsent")).rejects.toThrow(/read-only/);
+  expect(h.invoke.mock.calls.some(([verb]) => verb === "post")).toBe(false);
+  h.queue(null);
+  await h.ui.store.refresh();
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+});
+
 it("a mounted lane's first saved-history SDK transport failure confirms the outage and resumes from the held cursor", async () => {
   vi.useFakeTimers();
   const h = setup();

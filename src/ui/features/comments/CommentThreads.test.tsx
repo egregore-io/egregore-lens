@@ -587,7 +587,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
     }
   });
 
-  it("a selected recipient opens only while the exact saved link matches", () => {
+  it("a reference plugin cannot open a selected project recipient without an official Fleet seat", () => {
     const open = vi.fn((_params: Readonly<Record<string, unknown>>) => true);
     const dispose = registerScopedReferenceKind({
       id: "test/agent", grammar: { type: "sigil-name", sigil: "@" },
@@ -612,7 +612,7 @@ describe("CommentThreads: provenance, recipients and receipts", () => {
       fireEvent.click(screen.getByTitle("a_old"));
       expect(open).not.toHaveBeenCalled();
       fireEvent.click(screen.getByTitle("a_new"));
-      expect(open.mock.calls.map(([params]) => params)).toEqual([{ agentId: "a_new" }]);
+      expect(open).not.toHaveBeenCalled();
     } finally {
       dispose();
     }

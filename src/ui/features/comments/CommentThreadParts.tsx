@@ -85,8 +85,8 @@ import {
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
 import { ProjectReferenceScope, ReferenceText, useReferenceScope } from "@/ui/features/references/ReferenceLink";
-import { ProjectAuthorLanes, StoredAuthorPeek } from "@/ui/features/references/ProjectAuthorLane";
-import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import { ProjectFleetLanes } from "@/ui/features/references/ProjectFleetLanes";
+import { PeekFor, ProjectPersonPeek } from "@/ui/features/references/chips/kindChips";
 
 /**
  * Marks density (a narrow side panel): words that repeat what an icon,
@@ -389,9 +389,10 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
 /** Stored threads keep their original project even when the selected workspace changes. */
 export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
   const inherited = useReferenceScope();
-  const authors = <ProjectAuthorLanes projectId={thread.projectId ?? null}>{children}</ProjectAuthorLanes>;
-  if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) return authors;
-  return <ProjectReferenceScope projectId={thread.projectId}>{authors}</ProjectReferenceScope>;
+  if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) {
+    return <ProjectFleetLanes projectId={thread.projectId ?? null}>{children}</ProjectFleetLanes>;
+  }
+  return <ProjectReferenceScope projectId={thread.projectId}>{children}</ProjectReferenceScope>;
 }
 
 type AuthorEvidence = Pick<CommentEntryView, "createdAt" | "provenance">;
@@ -403,10 +404,11 @@ function CommentAuthorPeek({ author, evidence, openOnClick, children }: {
 }) {
   if (author.kind !== "agent" || !author.label) return children;
   return (
-    <StoredAuthorPeek actor={{ ...author, createdAt: evidence?.createdAt ?? 0, namedByScript: evidence?.provenance === "script" }}
+    <ProjectPersonPeek name={author.label} role="Wrote this comment"
+      identity={{ author: { ...author, createdAt: evidence?.createdAt ?? 0, namedByScript: evidence?.provenance === "script" } }}
       openOnClick={openOnClick && Boolean(evidence)}>
       {children}
-    </StoredAuthorPeek>
+    </ProjectPersonPeek>
   );
 }
 

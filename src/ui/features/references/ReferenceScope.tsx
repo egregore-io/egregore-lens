@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { ProjectFleetLanes } from "./ProjectFleetLanes";
 import { useProjectReferenceScope } from "./useProjectReferenceScope";
 import type { ReferenceScope as ReferenceScopeValue } from "./references";
 
@@ -23,7 +24,7 @@ export function ReferenceScope({ value, children }: { value: ReferenceScopeValue
  */
 export function ProjectReferenceScope({ projectId, children }: { projectId: string | null; children: ReactNode }) {
   const value = useProjectReferenceScope(projectId);
-  return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
+  return <ScopeContext.Provider value={value}><ProjectFleetLanes projectId={projectId}>{children}</ProjectFleetLanes></ScopeContext.Provider>;
 }
 
 export function useReferenceScope(): ReferenceScopeValue | null {

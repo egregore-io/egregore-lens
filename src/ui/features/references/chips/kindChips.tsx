@@ -4,7 +4,7 @@
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { AgentLaneOpened, useReferenceScope } from "../ReferenceScope";
-import { useProjectReferenceScope } from "../useProjectReferenceScope";
+import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
@@ -62,8 +62,9 @@ function clickOnly(open: () => void) {
  * The menu key and Shift+F10 open it from the keyboard (the platform's
  * context-menu event on the focused chip).
  */
-function ReferenceMenu({ source, overlay, rail, link, id, idLabel = "Copy id", children }: {
+function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
   source: SourceTarget | null;
+  openChat?: () => void;
   overlay?: OverlayTarget;
   rail?: string;
   link: string;
@@ -81,6 +82,7 @@ function ReferenceMenu({ source, overlay, rail, link, id, idLabel = "Copy id", c
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent>
+        {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
         {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>{sourceLabel(source)}</ContextMenuItem> : null}
         {overlay ? <ContextMenuItem onSelect={() => void openReferenceOverlay(overlay)}>Open in overlay</ContextMenuItem> : null}
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
@@ -288,25 +290,58 @@ export function ScopedChip({
  * (its peek, its lane on click); otherwise an avatar chip whose peek says
  * who it is here.
  */
-function usePersonReference(name: string, projectId?: string | null, supplied?: ReferenceScope | null) {
-  const ambient = useReferenceScope();
-  const inherited = supplied ?? (projectId && ambient?.projectId !== projectId ? null : ambient);
-  const project = useProjectReferenceScope(inherited ? null : projectId ?? null);
-  const scope = inherited ?? project;
+export function ProjectPersonPeek({ identity, name, role, openOnClick, anchor, chip, children }: {
+  identity: FleetIdentity; name: string; role?: string; openOnClick: boolean;
+  anchor?: "inline" | "row"; chip?: boolean; children: ReactElement;
+}) {
+  const laneOpened = useContext(AgentLaneOpened);
+  const lane = useFleetLane(identity);
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
-  return { known: resolveScopedName("agent", name, scope), scope };
+  const preview = lane?.preview;
+  const known = preview && resolveScopedName("agent", lane.name, preview.scope, preview.provider);
+  const open = lane ? () => { if (lane.open()) laneOpened?.(); } : undefined;
+  let trigger = children;
+  if (open && chip) {
+    trigger = (
+      <ReferenceMenu source={null} openChat={open} link={`@${name}`} id={name}>
+        <ReferenceChip kind="agent" written={`@${name}`} label={name} mark={<AgentMark name={name} />}
+          referenceKind={known?.reference.kind} className="lens-ref-link" onClick={clickOnly(open)} />
+      </ReferenceMenu>
+    );
+  } else if (open && openOnClick) {
+    trigger = <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`}
+      onClick={clickOnly(open)}>{children}</button>;
+  }
+  return (
+    <ReferencePeek anchor={chip && open ? "text" : anchor}
+      target={known && preview ? { kind: "scoped", style: "agent", ...known, scope: preview.scope } : { kind: "person", name, role }}
+      actions={open ? { label: "Open chat", open } : {}} label={`${name} preview`}>
+      {trigger}
+    </ReferencePeek>
+  );
+}
+
+function usePersonScope(projectId?: string | null, supplied?: ReferenceScope | null) {
+  const ambient = useReferenceScope();
+  if (supplied) return supplied;
+  if (projectId && (ambient?.projectId !== projectId || ambient.gateway)) return { projectId };
+  return ambient;
 }
 
 export function PersonChip({ name, scope: supplied, role, projectId, agent = true }: {
   name: string; scope?: ReferenceScope | null; role?: string; projectId?: string | null; agent?: boolean;
 }) {
-  const { known, scope } = usePersonReference(name, agent ? projectId : null, supplied);
-  if (agent && known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
-  return (
-    <ReferencePeek target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>
-      <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />
-    </ReferencePeek>
-  );
+  const scope = usePersonScope(projectId, supplied);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const chip = <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />;
+  if (agent && scope?.projectId && !scope.gateway) {
+    return <ProjectFleetLanes projectId={scope.projectId}>
+      <ProjectPersonPeek name={name} role={role} identity={{ name, links: scope.links }} openOnClick chip>{chip}</ProjectPersonPeek>
+    </ProjectFleetLanes>;
+  }
+  const known = agent && resolveScopedName("agent", name, scope);
+  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
+  return <ReferencePeek target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>{chip}</ReferencePeek>;
 }
 
 type NamedPerson = { name: string; role?: string; projectId?: string | null };
@@ -315,8 +350,16 @@ function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, chi
   person: NamedPerson; scope?: ReferenceScope | null; openOnClick: boolean; anchor?: "inline" | "row"; children: ReactElement;
 }) {
   const { name, role, projectId } = person;
-  const { known, scope } = usePersonReference(name, projectId, supplied);
+  const scope = usePersonScope(projectId, supplied);
   const laneOpened = useContext(AgentLaneOpened);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  if (scope?.projectId && !scope.gateway) {
+    return <ProjectFleetLanes projectId={scope.projectId}>
+      <ProjectPersonPeek name={name} role={role} identity={{ name, links: scope.links }}
+        openOnClick={openOnClick} anchor={anchor}>{children}</ProjectPersonPeek>
+    </ProjectFleetLanes>;
+  }
+  const known = resolveScopedName("agent", name, scope);
   if (!known) return (
     <ReferencePeek anchor={anchor} target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>
       {children}

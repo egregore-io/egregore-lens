@@ -374,6 +374,13 @@ it in the right panel itself and acknowledges; nothing else is admitted.
   surface. The host applies the same target admission and tab lookup as
   this open seat. A Nexus agent chip and its Fleet row therefore focus
   the same tab for the same Gateway, agent and session.
+- Project-bound Board owners, Activity actors and named agent chips open a
+  unique live Fleet member through the official integration. The host reads
+  trusted Projects links, including unstamped ones, without giving a
+  reference-kind plugin access to them. A stamped member’s owner can provide
+  a rich preview for its exact link. The chip, preview and context menu
+  all open through Fleet. A saved recipient restricts the
+  match to its stored project, link kind, source and target.
 - Stored comment authors resolve through the host's official Fleet integration
   and its current link ID. This path accepts trusted Projects links with no
   provider stamp and rejects mismatched ownership stamps. The scoped-reference

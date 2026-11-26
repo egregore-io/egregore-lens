@@ -474,10 +474,12 @@ export function resolveScopedName(
   style: "agent" | "channel",
   name: string,
   scope: ReferenceScope | null,
+  provider?: string,
 ): { reference: Reference; entry: ScopedReferenceEntry } | null {
   const token = name.trim();
   if (!token || !scope) return null;
   for (const [kind, behaviour] of scoped) {
+    if (provider && !kind.startsWith(`${provider}/`)) continue;
     if (behaviour.grammar.type !== "sigil-name") continue;
     if ((behaviour.grammar.sigil === "@") !== (style === "agent")) continue;
     const reference: Reference = { kind, text: `${style === "agent" ? "@" : "&"}${token}`, value: token };

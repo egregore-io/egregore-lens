@@ -183,4 +183,3 @@ function readRows(entry: FleetEntry): readonly ProjectFleetLinkRow[] | null {
     return null;
   }
 }
-

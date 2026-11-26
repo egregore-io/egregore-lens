@@ -31,6 +31,11 @@ import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
+import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
+import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
+import { ProjectReferenceScope } from "@/ui/features/references/ReferenceScope";
+import { PersonChip } from "@/ui/features/references/chips/kindChips";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
 import { openScopedReference, referenceFor, resolveScopedReference } from "@/ui/features/references/references";
 import {
@@ -45,7 +50,7 @@ import {
 } from "@/plugin/registerManifestPlugins";
 import type { LensPlugin } from "@/plugin/plugin";
 import type { CommentEntryView, CommentThreadView } from "@/ports/comments/CommentsPort";
-import { CommentCardEntry, CommentEntryRow, CommentThreadScope } from "@/ui/features/comments/CommentThreadParts";
+import { CommentCardEntry, CommentEntryRow, CommentRecipientSelection, CommentThreadScope } from "@/ui/features/comments/CommentThreadParts";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import manifest from "../lens-plugin.json";
 import nexus from "./index";
@@ -349,6 +354,91 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(rightSideChats(current)).toEqual([]);
     },
   );
+
+  it("the Board owner, Activity actor and project person chip open the same trusted Fleet lane", async () => {
+    withTrisha(trisha.target_id);
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockResolvedValue({
+      project: { id: PROJECT }, runtime_links: [trisha],
+    } as Awaited<ReturnType<typeof runtime.projects.get>>);
+    const task = normalizeActionItem({
+      id: "ticket", title: "Review the report", ref: "T-294", egregoreProjectId: PROJECT,
+      assignee: { type: "profile", id: "trisha" },
+    })!;
+    const openTask = vi.fn();
+    const { current, dashboardId, spies } = await mountOnDashboard(<>
+      <section aria-label="Board owner"><Owner item={task} reviewing={false} /></section>
+      <section aria-label="Project Activity"><ProjectActivityPanel projectId={PROJECT} members={[]} actions={[]}
+        onOpenSession={vi.fn()} onOpenTask={openTask}
+        fetcher={async () => ({ actors: [], kinds: [], has_more: false, next_cursor: null, items: [{
+          id: "update", source_kind: "action_item_update", kind: "started", auto: false,
+          actor: "trisha", summary: "Started work on the report", created_at: entry.createdAt,
+          target_kind: "ticket", target_id: task.id, target_ref: "T-294", ticket_id: task.id, ticket_ref: "T-294",
+        }] })} /></section>
+      <section aria-label="Project person chip"><PersonChip name="trisha" projectId={PROJECT} /></section>
+    </>, [trisha]);
+    const member = current().fleet.members.find((candidate) => candidate.linkId === trisha.id)!;
+    act(() => current().fleet.open(member));
+    const [tab] = rightSideChats(current);
+    expect(tab).toBeTruthy();
+    for (const region of ["Board owner", "Project Activity", "Project person chip"]) {
+      const trigger = await within(screen.getByRole("region", { name: region })).findByRole("button", { name: /trisha/i });
+      act(() => current().layout.focusSurface(dashboardId));
+      fireEvent.click(trigger);
+      expect(current().layout.state.activeSurfaceId).toBe(tab);
+      expect(rightSideChats(current)).toEqual([tab]);
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(openTask).not.toHaveBeenCalled();
+    }
+    expect(spies.to).not.toHaveBeenCalled();
+    expect(spies.record).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Started work on the report"));
+    expect(openTask).toHaveBeenCalledOnce();
+  });
+
+  it("requires a saved recipient’s exact project, source and target even when another Fleet link has its name", async () => {
+    withTrisha(trisha.target_id);
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockImplementation(async (projectId) => ({
+      project: { id: projectId }, runtime_links: projectId === PROJECT ? [trisha] : [],
+    } as Awaited<ReturnType<typeof runtime.projects.get>>));
+    const recipient = { id: "r1", kind: trisha.kind, projectId: PROJECT, source: A, targetId: trisha.target_id,
+      label: "trisha", removed: false };
+    const { current } = await mountOnDashboard(<ProjectReferenceScope projectId={PROJECT}>
+      <CommentRecipientSelection error={null} recipients={[
+        recipient, { ...recipient, id: "r2", targetId: "old" }, { ...recipient, id: "r3", source: "other" },
+        { ...recipient, id: "r4", projectId: "other" },
+      ]} />
+    </ProjectReferenceScope>, [trisha]);
+    await waitFor(() => expect(laneButtons()).toHaveLength(1));
+    const marks = screen.getAllByTitle(trisha.target_id);
+    for (const mark of [screen.getByTitle("old"), ...marks.slice(1)]) {
+      fireEvent.click(mark);
+      expect(rightSideChats(current)).toEqual([]);
+    }
+    fireEvent.click(marks[0]!);
+    expect(rightSideChats(current)).toHaveLength(1);
+  });
+
+  it("keeps the stamped project chip's provider preview and context menu while opening through Fleet", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockResolvedValue({ project: { id: PROJECT }, runtime_links: [LINK] } as Awaited<ReturnType<typeof runtime.projects.get>>);
+    const { current } = await mountOnDashboard(<PersonChip name="ada" projectId={PROJECT} />);
+    const chip = await screen.findByRole("button", { name: /ada/i });
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(await within(peek).findByText("Online", {}, { timeout: 2000 })).toBeTruthy();
+    fireEvent.pointerLeave(chip);
+    fireEvent.contextMenu(chip);
+    expect(await screen.findByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy id" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open chat" }));
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+  });
 
   it("an agent chip opens the Fleet's exact chat tab and refocuses it from either entry point", async () => {
     await registerAndActivateNexus();

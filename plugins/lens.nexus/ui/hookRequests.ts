@@ -289,14 +289,10 @@ export class HookRequestStore {
 
   async reply(row: LaneHookRequest, answer: HookRequestAnswer): Promise<void> {
     const watch = this.watches.get(keyOf(row));
-    if (
-      !watch ||
-      row.state !== "pending" ||
-      row.submitting ||
-      !watch.rows.includes(row) ||
-      row.deadlineAtMs <= Date.now()
-    )
+    // Gateway receipts and stream events determine expiry even when the Lens clock differs.
+    if (!watch || row.state !== "pending" || row.submitting || !watch.rows.includes(row)) {
       throw new Error("This request is no longer answerable.");
+    }
     let body: HookRequestAnswer;
     if (row.method === "session/request_permission") {
       if (!("outcome" in answer)) throw new Error("Choose an offered permission option.");

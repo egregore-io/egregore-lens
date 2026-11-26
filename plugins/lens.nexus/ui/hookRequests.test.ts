@@ -177,6 +177,26 @@ describe("hook request ownership", () => {
     expect(f.store.forLane(lane)[0]).toMatchObject({ state: "settled", resolvedBy: "tui" });
     f.store.dispose();
   });
+  it("defers expiry to the Gateway when the Lens wall clock runs ahead", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      const gatewayNow = Date.now() - 60_000;
+      const open = { ...item("skew"), createdAtMs: gatewayNow, deadlineAtMs: gatewayNow + 25_000 };
+      f.emit(watch, snap([open]));
+      const [pending] = f.store.forLane(lane);
+      f.invoke.mockResolvedValue({
+        requestId: "skew", state: "expired", resolvedBy: "timeout", settledAtMs: open.deadlineAtMs,
+      });
+      await f.store.reply(pending, selected);
+      expect(f.invoke).toHaveBeenCalledWith("hook_request_reply", expect.objectContaining({ requestId: "skew" }));
+      expect(f.store.forLane(lane)[0]).toMatchObject({ state: "expired", resolvedBy: "timeout" });
+      await expect(f.store.reply(pending, selected)).rejects.toThrow();
+    } finally {
+      f.store.dispose();
+    }
+  });
   it("hydrates on reconnect, rejects wrong scope, old sockets and out-of-order deltas", async () => {
     const f = fixture();
     await f.start();

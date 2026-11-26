@@ -580,6 +580,83 @@ it("renders two-file permission diffs as faithful full arguments without showing
   expect(mirrorView.container.querySelector(".lens-composer-auxbar-perm-path")?.textContent).toBe("src/a.ts");
   expect(screen.getByText(/- a1/)).toBeTruthy();
   expect(screen.getByText(/\+ a2/)).toBeTruthy();
+  mirrorView.unmount();
+
+  // Fail-closed expanded invariant: command + content[B], shallow A + depth-limited B, diff A + text B.
+  const failClosedCases = [
+    {
+      id: "cmd-plus-diff-content",
+      details: extractControlRequestDetails(
+        { command: "npm test" },
+        [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      ),
+      mustContain: ["npm test", "src/b.ts", "b2"],
+    },
+    {
+      id: "cmd-plus-text-content",
+      details: extractControlRequestDetails(
+        { command: "npm test" },
+        [{ type: "text", text: "extra B" }],
+      ),
+      mustContain: ["npm test", "extra B"],
+    },
+    {
+      id: "shallow-plus-deep-input",
+      details: extractControlRequestDetails({
+        edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        nested: { l1: { l2: { l3: { l4: { l5: { path: "src/b.ts", oldText: "b1", newText: "b2" } } } } } },
+      }),
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "shallow-plus-deep-content",
+      details: extractControlRequestDetails(
+        { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+        [[[[[{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }]]]]],
+      ),
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "diff-plus-text-content",
+      details: extractControlRequestDetails(
+        { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+        [{ type: "text", text: "extra note B" }],
+      ),
+      mustContain: ["src/a.ts", "a2", "extra note B"],
+    },
+  ];
+  for (const item of failClosedCases) {
+    const req: ControlRequestContract = {
+      ...multiFileReq,
+      id: item.id,
+      key: `lane:${item.id}`,
+      presentation: { ...multiFileReq.presentation!, details: item.details },
+    };
+    const failView = render(chat([req]));
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(failView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+    const preEl = failView.container.querySelector(".lens-composer-auxbar-perm-pre");
+    for (const expectedText of item.mustContain) {
+      expect(preEl?.textContent).toContain(expectedText);
+    }
+    failView.unmount();
+  }
+
+  // Positive control: pure command keeps crisp command rendering.
+  const pureCmdReq: ControlRequestContract = {
+    ...multiFileReq,
+    id: "pure-cmd",
+    key: "lane:pure-cmd",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: extractControlRequestDetails({ command: "npm test" }),
+    },
+  };
+  const pureCmdView = render(chat([pureCmdReq]));
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  expect(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  expect(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-pre")?.textContent).toBe("npm test");
+  pureCmdView.unmount();
 });
 
 it("shows quiet settled feedback for lens, terminal, expired, and unknown outcomes and auto-retires", () => {

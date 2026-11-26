@@ -535,6 +535,151 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     ]);
     expect(singleEditsMultiHunk?.formattedArgs).toBeUndefined();
   });
+
+  it("fails closed when command or shallow diff is paired with extra content, depth-limited subtrees, or unrendered fields", () => {
+    // 1a. command + diff extraContent must never hide B under command-only view
+    const commandPlusDiffContent = extractControlRequestDetails(
+      { command: "npm test" },
+      [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    );
+    expect(commandPlusDiffContent?.command).toBeUndefined();
+    expect(commandPlusDiffContent?.path).toBeUndefined();
+    expect(commandPlusDiffContent?.diffLines).toBeUndefined();
+    expect(commandPlusDiffContent?.formattedArgs).toContain("npm test");
+    expect(commandPlusDiffContent?.formattedArgs).toContain("src/b.ts");
+    expect(commandPlusDiffContent?.formattedArgs).toContain("b2");
+    expect(commandPlusDiffContent?.previewLine).toBe("npm test (+details)");
+
+    // 1b. command + text extraContent must never hide extra text under command-only view
+    const commandPlusTextContent = extractControlRequestDetails(
+      { command: "npm test" },
+      [{ type: "text", text: "extra B" }],
+    );
+    expect(commandPlusTextContent?.command).toBeUndefined();
+    expect(commandPlusTextContent?.path).toBeUndefined();
+    expect(commandPlusTextContent?.diffLines).toBeUndefined();
+    expect(commandPlusTextContent?.formattedArgs).toContain("npm test");
+    expect(commandPlusTextContent?.formattedArgs).toContain("extra B");
+    expect(commandPlusTextContent?.previewLine).toBe("npm test (+details)");
+
+    // 1c. command + sibling diff/extra field in rawInput must never hide B
+    const commandPlusSiblingEdits = extractControlRequestDetails({
+      command: "npm test",
+      edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    });
+    expect(commandPlusSiblingEdits?.command).toBeUndefined();
+    expect(commandPlusSiblingEdits?.path).toBeUndefined();
+    expect(commandPlusSiblingEdits?.diffLines).toBeUndefined();
+    expect(commandPlusSiblingEdits?.formattedArgs).toContain("npm test");
+    expect(commandPlusSiblingEdits?.formattedArgs).toContain("src/b.ts");
+    expect(commandPlusSiblingEdits?.formattedArgs).toContain("b2");
+
+    // 2a. Shallow diff A + deeply nested / depth-limited B in rawInput
+    const shallowPlusDeepInput = extractControlRequestDetails({
+      edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      nested: {
+        l1: {
+          l2: {
+            l3: {
+              l4: {
+                l5: { path: "src/b.ts", oldText: "b1", newText: "b2" },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(shallowPlusDeepInput?.path).toBeUndefined();
+    expect(shallowPlusDeepInput?.diffLines).toBeUndefined();
+    expect(shallowPlusDeepInput?.command).toBeUndefined();
+    expect(shallowPlusDeepInput?.formattedArgs).toContain("src/a.ts");
+    expect(shallowPlusDeepInput?.formattedArgs).toContain("a2");
+    expect(shallowPlusDeepInput?.formattedArgs).toContain("src/b.ts");
+    expect(shallowPlusDeepInput?.formattedArgs).toContain("b2");
+
+    // 2b. Shallow diff A + deeply nested / depth-limited B inside known diff/edits container
+    const shallowPlusDeepKnownContainer = extractControlRequestDetails({
+      edits: [
+        { path: "src/a.ts", oldText: "a1", newText: "a2" },
+        {
+          diff: {
+            diff: {
+              diff: {
+                diff: { path: "src/b.ts", oldText: "b1", newText: "b2" },
+              },
+            },
+          },
+        },
+      ],
+    });
+    expect(shallowPlusDeepKnownContainer?.path).toBeUndefined();
+    expect(shallowPlusDeepKnownContainer?.diffLines).toBeUndefined();
+    expect(shallowPlusDeepKnownContainer?.formattedArgs).toContain("src/a.ts");
+    expect(shallowPlusDeepKnownContainer?.formattedArgs).toContain("src/b.ts");
+    expect(shallowPlusDeepKnownContainer?.formattedArgs).toContain("b2");
+
+    // 2c. Shallow diff A + deeply nested / depth-limited B in extraContent
+    const shallowPlusDeepExtra = extractControlRequestDetails(
+      { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      [[[[[{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }]]]]],
+    );
+    expect(shallowPlusDeepExtra?.path).toBeUndefined();
+    expect(shallowPlusDeepExtra?.diffLines).toBeUndefined();
+    expect(shallowPlusDeepExtra?.command).toBeUndefined();
+    expect(shallowPlusDeepExtra?.formattedArgs).toContain("src/a.ts");
+    expect(shallowPlusDeepExtra?.formattedArgs).toContain("a2");
+    expect(shallowPlusDeepExtra?.formattedArgs).toContain("src/b.ts");
+    expect(shallowPlusDeepExtra?.formattedArgs).toContain("b2");
+
+    // 3. Single-file diff A + non-diff extraContent must never hide extra text
+    const diffPlusTextExtra = extractControlRequestDetails(
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      [{ type: "text", text: "extra note B" }],
+    );
+    expect(diffPlusTextExtra?.path).toBeUndefined();
+    expect(diffPlusTextExtra?.diffLines).toBeUndefined();
+    expect(diffPlusTextExtra?.command).toBeUndefined();
+    expect(diffPlusTextExtra?.formattedArgs).toContain("src/a.ts");
+    expect(diffPlusTextExtra?.formattedArgs).toContain("a2");
+    expect(diffPlusTextExtra?.formattedArgs).toContain("extra note B");
+
+    // 3b. normalizeControlRequestDetails never lets command shadow formattedArgs or ambiguous diffLines
+    const normalizedCmdAndMulti = normalizeControlRequestDetails({
+      command: "npm test",
+      diffLines: [
+        { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+      ],
+    });
+    expect(normalizedCmdAndMulti?.command).toBeUndefined();
+    expect(normalizedCmdAndMulti?.diffLines).toBeUndefined();
+    expect(normalizedCmdAndMulti?.formattedArgs).toContain("npm test");
+    expect(normalizedCmdAndMulti?.formattedArgs).toContain("src/b.ts");
+
+    // 4. Positive controls: pure command and pure single-file diff / identical echo stay specialized
+    const pureCommand = extractControlRequestDetails({ command: "npm test" });
+    expect(pureCommand).toEqual({
+      previewLine: "npm test",
+      command: "npm test",
+    });
+
+    const pureCommandEmptyExtra = extractControlRequestDetails({ command: "npm test" }, []);
+    expect(pureCommandEmptyExtra).toEqual({
+      previewLine: "npm test",
+      command: "npm test",
+    });
+
+    const pureSingleDiff = extractControlRequestDetails(
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+    );
+    expect(pureSingleDiff?.path).toBe("src/a.ts");
+    expect(pureSingleDiff?.diffLines).toEqual([
+      { kind: "del", text: "- a1" },
+      { kind: "add", text: "+ a2" },
+    ]);
+    expect(pureSingleDiff?.formattedArgs).toBeUndefined();
+  });
 });
 
 function request(

@@ -485,3 +485,120 @@ it("falls back to faithful full arguments instead of misattributing multi-file o
   expect(identicalMirror?.formattedArgs).toBeUndefined();
   mounted.unmount();
 });
+
+it("never hides extra content or depth-limited subtrees under command or single-file diff views", () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a", sessionId: "s" };
+  const makePermission = (
+    requestId: string,
+    rawInput: unknown,
+    extraToolFields?: Record<string, unknown>,
+  ): LaneHookRequest => ({
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt",
+    requestId,
+    harness: "agy",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "session/request_permission",
+    toolCall: {
+      toolCallId: `call-${requestId}`,
+      kind: "Bash",
+      title: `Action ${requestId}`,
+      rawInput,
+      ...(extraToolFields ?? {}),
+    } as Extract<LaneHookRequest, { method: "session/request_permission" }>["toolCall"],
+    options: [
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "deny", kind: "reject_once", name: "Reject once" },
+    ],
+    state: "pending",
+  });
+
+  const rows: LaneHookRequest[] = [
+    // 1a. command + diff toolCall.content
+    makePermission(
+      "command-plus-diff-content",
+      { command: "npm test" },
+      { content: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }] },
+    ),
+    // 1b. command + text toolCall.content
+    makePermission(
+      "command-plus-text-content",
+      { command: "npm test" },
+      { content: [{ type: "text", text: "extra B" }] },
+    ),
+    // 2a. shallow diff A + depth-limited B in rawInput
+    makePermission("shallow-plus-deep-raw", {
+      edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      nested: { l1: { l2: { l3: { l4: { l5: { path: "src/b.ts", oldText: "b1", newText: "b2" } } } } } },
+    }),
+    // 2b. shallow diff A + depth-limited B in toolCall.content
+    makePermission(
+      "shallow-plus-deep-content",
+      { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      { content: [[[[[{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }]]]]] },
+    ),
+    // 3. single-file diff A + non-diff toolCall.content
+    makePermission(
+      "diff-plus-text-content",
+      { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      { content: [{ type: "text", text: "extra note B" }] },
+    ),
+    // 4. positive control: pure command
+    makePermission("pure-command", { command: "npm test" }),
+  ];
+
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn(),
+    alwaysAllow: vi.fn(),
+  };
+
+  const mounted = renderHook(() => usePermissionControls(store, lane, "Von", true));
+  const controls = mounted.result.current!.requests;
+  expect(controls).toHaveLength(rows.length);
+
+  const cmdDiff = controls[0].presentation?.details;
+  expect(cmdDiff?.command).toBeUndefined();
+  expect(cmdDiff?.path).toBeUndefined();
+  expect(cmdDiff?.diffLines).toBeUndefined();
+  expect(cmdDiff?.formattedArgs).toContain("npm test");
+  expect(cmdDiff?.formattedArgs).toContain("src/b.ts");
+  expect(cmdDiff?.formattedArgs).toContain("b2");
+
+  const cmdText = controls[1].presentation?.details;
+  expect(cmdText?.command).toBeUndefined();
+  expect(cmdText?.formattedArgs).toContain("npm test");
+  expect(cmdText?.formattedArgs).toContain("extra B");
+
+  for (const idx of [2, 3]) {
+    const deep = controls[idx].presentation?.details;
+    expect(deep?.path).toBeUndefined();
+    expect(deep?.diffLines).toBeUndefined();
+    expect(deep?.command).toBeUndefined();
+    expect(deep?.formattedArgs).toContain("src/a.ts");
+    expect(deep?.formattedArgs).toContain("a2");
+    expect(deep?.formattedArgs).toContain("src/b.ts");
+    expect(deep?.formattedArgs).toContain("b2");
+  }
+
+  const diffText = controls[4].presentation?.details;
+  expect(diffText?.path).toBeUndefined();
+  expect(diffText?.diffLines).toBeUndefined();
+  expect(diffText?.formattedArgs).toContain("src/a.ts");
+  expect(diffText?.formattedArgs).toContain("a2");
+  expect(diffText?.formattedArgs).toContain("extra note B");
+
+  const pureCmd = controls[5].presentation?.details;
+  expect(pureCmd).toEqual({
+    previewLine: "npm test",
+    command: "npm test",
+  });
+  mounted.unmount();
+});

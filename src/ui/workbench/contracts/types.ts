@@ -937,6 +937,13 @@ export type ControlRequestContract = {
   metadata: Record<string, unknown>;
   placement: "dock" | "overlay" | "modal";
   resolution: ControlRequestResolution | null;
+  answering?: boolean;
+  presentation?: {
+    kicker: string;
+    title: string;
+    detail?: string;
+    actionLabels: Record<string, string>;
+  };
   respond(action: string): Promise<unknown>;
 };
 

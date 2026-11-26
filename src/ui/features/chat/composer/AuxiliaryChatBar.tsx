@@ -18,6 +18,7 @@ import { Button, IconButton, Spinner } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
+import type { ControlRequestContract } from "@/ui/workbench/contracts";
 import { useChatContract } from "../chatContractContext";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { fireUserAction, runUserAction } from "@/stores/userActions";
@@ -64,8 +65,21 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
     contract.addOns.queue.available &&
     contract.addOns.queue.authority !== "runtime";
   if (!sessionBacked) {
+    const controls = contract.addOns.controlRequests;
+    const request = controls.available
+      ? selectVisibleControlRequestForSession(controls.requests, contract.core.identity.sessionId ?? null)
+      : null;
     return (
       <div className={cn("lens-composer-auxbar", props.className)}>
+        {request && (
+          <ControlRequestRow
+            entry={{ ...request, requestId: request.id }}
+            presentation={request.presentation}
+            respond={request.respond}
+            onToggleTranscript={props.onToggleTranscript}
+            transcriptOpen={props.transcriptOpen ?? false}
+          />
+        )}
         {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
         {props.children}
         {contract.core.composer.workingDirectory ? (
@@ -163,7 +177,7 @@ function SessionAuxiliaryChatBar({
               entry={activeControlRequest}
               onToggleTranscript={onToggleTranscript}
               transcriptOpen={transcriptOpen}
-              runtime={runtime}
+              respond={(action) => respondToControlRequest(runtime, activeControlRequest, action)}
             />
           ) : pending.length > 0 ? (
             <div className="lens-composer-auxbar-queue u-stack">
@@ -616,16 +630,18 @@ function ControlRequestRow({
   entry,
   onToggleTranscript,
   transcriptOpen,
-  runtime,
+  presentation,
+  respond,
 }: {
-  entry: ControlRequestEntry;
+  entry: Pick<ControlRequestEntry, "requestId" | "purpose" | "metadata" | "audience" | "allowedActions" | "sessionId"> & { answering?: boolean };
+  presentation?: ControlRequestContract["presentation"];
+  respond(action: string): Promise<unknown>;
   onToggleTranscript?: () => void;
   transcriptOpen: boolean;
-  runtime: ReturnType<typeof useLensRuntime>;
 }) {
-  const kicker = controlRequestKicker(entry);
-  const title = controlRequestTitle(entry);
-  const detail = controlRequestDetail(entry);
+  const kicker = presentation?.kicker ?? controlRequestKicker(entry);
+  const title = presentation?.title ?? controlRequestTitle(entry);
+  const detail = presentation ? presentation.detail : controlRequestDetail(entry);
   const userMayAnswer = userMayAnswerControlRequest(entry);
   return (
     <div className="lens-composer-auxbar-primary u-row u-gap-2">
@@ -641,7 +657,9 @@ function ControlRequestRow({
       <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
         {userMayAnswer ? (
           entry.allowedActions.map((action) => {
-            const fmt = controlActionFormat(entry, action);
+            const fmt = presentation
+              ? { label: Object.hasOwn(presentation.actionLabels, action) ? presentation.actionLabels[action] : action }
+              : controlActionFormat(entry, action);
             return (
               <Button
                 key={action}
@@ -656,16 +674,16 @@ function ControlRequestRow({
                 )}
                 onClick={() => {
                   fireUserAction(
-                    () => respondToControlRequest(runtime, entry, action),
+                    () => respond(action),
                     {
                       area: "control",
                       action: "respond",
                       details: {
-                        controlAction: action,
+                        ...(presentation ? {} : { controlAction: action }),
                         requestId: entry.requestId,
                         sessionId: entry.sessionId,
                       },
-                      message: `Could not answer control request (${fmt.label}).`,
+                      message: presentation ? "Could not answer control request." : `Could not answer control request (${fmt.label}).`,
                     },
                   );
                 }}

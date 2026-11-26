@@ -8,6 +8,8 @@
 
 import type { ControlRequestEntry } from "@/stores/controlRequests/controlRequests";
 
+type ControlPresentation = Pick<ControlRequestEntry, "purpose" | "metadata">;
+
 type ControlActionFormat = {
   label: string;
   tone?: "default" | "danger";
@@ -15,12 +17,12 @@ type ControlActionFormat = {
 
 type ControlPurposeFormat = {
   kicker: string;
-  title: (entry: ControlRequestEntry) => string;
-  detail?: (entry: ControlRequestEntry) => string | null;
+  title: (entry: ControlPresentation) => string;
+  detail?: (entry: ControlPresentation) => string | null;
   actions: Record<string, ControlActionFormat>;
 };
 
-function meta(entry: ControlRequestEntry, key: string): string | null {
+function meta(entry: ControlPresentation, key: string): string | null {
   const value = entry.metadata[key];
   if (typeof value === "string" && value.trim()) return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
@@ -48,7 +50,7 @@ export function controlRequestVisibleForSession(
   return !resolution && activeSessionId !== null && sessionId === activeSessionId;
 }
 
-export function selectVisibleControlRequestForSession<T extends ControlRequestEntry>(
+export function selectVisibleControlRequestForSession<T extends Pick<ControlRequestEntry, "resolution" | "sessionId" | "audience">>(
   entries: readonly T[],
   activeSessionId: string | null,
 ): T | null {
@@ -144,11 +146,11 @@ const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {
   },
 };
 
-export function controlRequestKicker(entry: ControlRequestEntry): string {
+export function controlRequestKicker(entry: ControlPresentation): string {
   return PURPOSE_FORMATS[entry.purpose]?.kicker ?? "decision needed";
 }
 
-export function controlRequestTitle(entry: ControlRequestEntry): string {
+export function controlRequestTitle(entry: ControlPresentation): string {
   const format = PURPOSE_FORMATS[entry.purpose];
   if (format) return format.title(entry);
   const purpose = entry.purpose.replace(/_/g, " ");
@@ -157,13 +159,13 @@ export function controlRequestTitle(entry: ControlRequestEntry): string {
 }
 
 export function controlRequestDetail(
-  entry: ControlRequestEntry,
+  entry: ControlPresentation,
 ): string | null {
   return PURPOSE_FORMATS[entry.purpose]?.detail?.(entry) ?? null;
 }
 
 export function controlActionFormat(
-  entry: ControlRequestEntry,
+  entry: ControlPresentation,
   action: string,
 ): ControlActionFormat {
   return (

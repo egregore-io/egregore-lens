@@ -219,3 +219,7 @@ its Gateway and exact name: `{resolverId: "lens.nexus.conversation", target:
 ## 6. Out of scope
 
 This contract does not define Nexus thread target fields beyond the exact project form in §5, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.
+
+## Lane control requests
+
+A plugin conversation can supply `addOns.controlRequests.requests` through its chat plane. The composer shows an unresolved entry for its bound session. The entry owns its action labels, submission state and responder. A click passes the offered action ID to that responder. The provider must verify that the captured request, lane and source still match before delivering the answer. Native sessions continue to consume the session control store.

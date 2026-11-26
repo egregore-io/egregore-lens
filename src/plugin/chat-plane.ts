@@ -1,6 +1,7 @@
 import type {
   ChatAddOnsContract,
   ChatContract,
+  ChatControlRequestsAddOnCapability,
   ChatCustomAddOnContract,
   ChatIdentityContract,
   ChatProfileAddOnCapability,
@@ -66,6 +67,7 @@ export type ChatPlaneBuildConversationInput = {
     profile?: ChatProfileAddOnCapability;
     telemetry?: ChatAddOnsContract["telemetry"];
     queue?: ChatQueueAddOnCapability;
+    controlRequests?: ChatControlRequestsAddOnCapability;
   };
 };
 
@@ -181,6 +183,9 @@ export function createChatPlaneContract(
           ...(input.addOns?.telemetry ? { telemetry: input.addOns.telemetry } : {}),
           ...(input.addOns?.profile
             ? { profile: { available: true, ...input.addOns.profile } }
+            : {}),
+          ...(input.addOns?.controlRequests
+            ? { controlRequests: { available: true, ...input.addOns.controlRequests } }
             : {}),
           ...(input.addOns?.queue
             ? { queue: { available: true, ...input.addOns.queue } }

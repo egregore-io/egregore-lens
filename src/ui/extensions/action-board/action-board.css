@@ -3796,7 +3796,21 @@
   border-radius: var(--lens-radius-xs, 6px);
 }
 
-.lens-ticket-popup-frame {
-  height: 100%;
+.lens-ticket-popup-frame,
+.lens-ticket-popup-frame > .lens-surface-frame-body,
+.lens-ticket-popup-frame .lens-board-detail-companion,
+.lens-ticket-popup-frame .lens-board-detail-companion > .u-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  height: auto;
   min-height: 0;
+}
+
+.lens-ticket-popup-frame > .lens-surface-frame-body {
+  overflow: hidden;
+}
+
+.lens-ticket-popup-frame .lens-board-detail-body {
+  flex: 0 1 auto;
 }

@@ -235,15 +235,16 @@
   .lens-board-detail-head-actions { flex: 0 0 auto; align-items: center; gap: 2px; margin-inline-start: auto; align-self: flex-start; }
 
   /* ---------- the pop-up (v4 screens 18 to 24) ---------- */
-  .lens-ticket-popup-layer { position: fixed; z-index: 60; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding: 44px 16px 24px; background: rgba(0, 0, 0, .58); }
-  .lens-ticket-popup { container: rt / inline-size; display: flex; flex-direction: column; inline-size: min(860px, 100%); max-block-size: calc(100vh - 68px); overflow: auto; border: 1px solid var(--lens-border-strong); border-radius: 14px; background: var(--lens-bg-secondary); box-shadow: var(--lens-shadow-popover); outline: none; }
-  .lens-ticket-popup > .lens-board-detail-aside { min-block-size: 0; }
-  .lens-ticket-popup-status { padding: 24px; color: var(--lens-text-muted); }
-  @media (max-width: 759px) {
-    /* Narrow: a sheet from the top edge down. */
-    .lens-ticket-popup-layer { padding: 40px 8px 0; align-items: stretch; }
-    .lens-ticket-popup { inline-size: 100%; max-block-size: none; border-radius: 14px 14px 0 0; }
+  .lens-ticket-popup-layer {
+    position: fixed; z-index: 60; inset: 0; display: flex; justify-content: center; align-items: center;
+    padding: min(24px, 3vh) clamp(8px, 2vw, 24px); background: rgba(0, 0, 0, .6);
   }
+  .lens-ticket-popup {
+    container: rt / inline-size; display: flex; flex-direction: column; inline-size: min(620px, 100%);
+    max-block-size: min(78dvh, 720px); overflow: hidden; border: 1px solid var(--lens-border-default);
+    border-radius: 12px; background: var(--lens-bg-secondary); box-shadow: var(--lens-shadow-popover); outline: none;
+  }
+  .lens-ticket-popup-status { padding: 24px; color: var(--lens-text-muted); }
 
   /* ---------- the cue: the travelling outline ---------- */
   /* Composited: only transform and opacity animate (see actionBoardTicketCue.ts). */

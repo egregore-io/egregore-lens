@@ -146,7 +146,7 @@ describe("a task card's discussion", () => {
       await appendComment(thread.id, { kind: "note", body });
     }
     render(<Bridge><CommentThreads subject={subject} delivery={delivery()} presentation="card"
-      initialThreadRef="TH-1" threadOpenRequest="open-thread" /></Bridge>);
+      initialThreadRef="TH-1" /></Bridge>);
     expect(await screen.findByText("First entry")).toBeTruthy();
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
   });

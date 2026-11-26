@@ -942,7 +942,7 @@ function CommentThreadsPanel({
         : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
       const open = thread.state === "open";
       const canAct = canWrite && open && members !== null;
-      const addressed = Boolean(threadOpenRequest && initial?.thread.id === thread.id);
+      const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
       const all = addressed || earlierShown[thread.id] === true;
       const latest = all ? entry.entries : entry.entries.slice(-2);
       const earlierCount = Math.max(0, thread.entryCount - latest.length);

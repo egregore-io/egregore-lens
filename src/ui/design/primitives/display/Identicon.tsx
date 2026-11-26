@@ -65,7 +65,7 @@ export function identiconMark(seed: string): IdenticonMark {
  * The mark as a decorative SVG (always `aria-hidden`); sized by its parent or
  * the caller's class. `className` is applied as given; the kernel adds none.
  */
-export function Identicon({ seed, className }: { seed: string; className?: string }) {
+export function Identicon({ seed, className, tone = "identity" }: { seed: string; className?: string; tone?: "identity" | "neutral" }) {
   const mark = identiconMark(seed);
   return (
     <svg
@@ -74,8 +74,8 @@ export function Identicon({ seed, className }: { seed: string; className?: strin
       shapeRendering="crispEdges"
       aria-hidden="true"
     >
-      <rect x="-0.6" y="-0.6" width="6.2" height="6.2" rx="1.1" fill={mark.bg} />
-      <g fill={mark.color}>
+      <rect x="-0.6" y="-0.6" width="6.2" height="6.2" rx="1.1" fill={tone === "neutral" ? "var(--lens-surface-muted)" : mark.bg} />
+      <g fill={tone === "neutral" ? "var(--lens-text-secondary)" : mark.color}>
         {mark.cells.map(([cx, cy]) => (
           <rect key={`${cx}-${cy}`} x={cx} y={cy} width="1" height="1" />
         ))}

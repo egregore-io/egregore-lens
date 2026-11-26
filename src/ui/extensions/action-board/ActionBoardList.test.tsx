@@ -120,6 +120,31 @@ describe("a click on a row", () => {
 });
 
 describe("the summary strip and groups", () => {
+  it("returns a deferred install to Needs you when its saved window arrives while the board stays open", async () => {
+    vi.useFakeTimers();
+    try {
+      const windowStart = "2030-06-08T11:01";
+      const startsAt = new Date(windowStart).getTime();
+      vi.setSystemTime(startsAt - 60_000);
+      const install = ticket("todo", {
+        assignee: { type: "user", id: "earl" },
+        description: "**Now:** Install the package.",
+        scheduledStart: windowStart,
+        metadata: {
+          installWindowDecision: "deferred", installWindowRequest: "Install the package.",
+          installWindowStart: windowStart, installWindowEnd: "", installWindowDeferredUntil: startsAt,
+        },
+      });
+      render(<Tab items={[install]} />);
+      const count = () => screen.getByRole("button", { name: /need you/i }).textContent;
+      expect(count()).toContain("0need you");
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(count()).toContain("1need you");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("filters by ticket tags together with a quick chip and clears both", () => {
     render(<Tab items={[
       ticket("in_review", { labels: ["type:bug", "gateway"] }),

@@ -65,7 +65,6 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
     ``runtime_registry.active_task`` (the runtime owns turn liveness).
     """
     import lens.appspace as appspace
-    from lens.runtime.egregore_adapter import runtime_registry
 
     project_id = _validate_project_id(project_id)
     sessions: list[SessionMeta] = []
@@ -83,12 +82,7 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
         if meta is None or not meta.get("provider"):
             continue
         model = _meta_to_model(child.name, meta, session_ui_by_id)
-        task = runtime_registry.active_task(child.name)
-        if task is not None:
-            model = model.model_copy(
-                update={"is_running": True, "active_task_id": task.get_name()}
-            )
-        sessions.append(model)
+        sessions.append(session_admin.with_live_turn(model))
     sessions.sort(key=lambda item: item.updated_at, reverse=True)
     return sessions
 

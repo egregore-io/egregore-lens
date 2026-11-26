@@ -45,7 +45,7 @@
   .lens-styled-row[data-selected],
   .lens-ticket-presenter[data-selected] {
     --row-surface: var(--lens-row-selected);
-    box-shadow: inset 0 0 0 1px var(--lens-border-strong);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
   }
   .lens-styled-row:focus-visible,
   .lens-ticket-presenter:focus-visible {

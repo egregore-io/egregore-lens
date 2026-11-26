@@ -139,11 +139,11 @@ it.each(["button", "a"] as const)(
 it.each([
   ["review", "accent"],
   ["verdict", "good"],
-  ["column_waiting", "danger"],
+  ["column_waiting", "warning"],
   ["column_done", "good"],
   ["ready", "good"],
   ["column_review", "accent"],
-  ["waiting", "danger"],
+  ["waiting", "warning"],
   ["working", "accent"],
   ["active", "warning"],
   ["urgent", "warning"],

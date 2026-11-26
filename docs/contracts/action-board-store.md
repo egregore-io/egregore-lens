@@ -844,7 +844,7 @@ track adds `trackId`, and an update that changes the track adds
 commit. Failed writes, refused track deletes and decision conflicts emit
 nothing.
 
-### Projects Center review actions
+### Project Overview and Projects Center review actions
 
 The existing `projects.action_item_update` command accepts two optional fields.
 A caller can supply `expected_updated_at` from the displayed ticket to refuse
@@ -854,7 +854,7 @@ to record a manual Updates entry with the same transaction as the status,
 assignment or schedule change. A version conflict or invalid note rolls back
 the entire change. The existing project precondition still applies.
 
-Projects Center gives the person five seconds to undo a pending ticket action
+Project Overview and Projects Center give the person five seconds to undo a pending ticket action
 before dispatch. At dispatch it rechecks that the captured Done or active destination
 is still the board’s current destination of that kind; a changed destination
 refuses the write and asks for a fresh click. This preserves open discussions when a completion is

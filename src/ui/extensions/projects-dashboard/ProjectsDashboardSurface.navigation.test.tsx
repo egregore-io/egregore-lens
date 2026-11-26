@@ -138,12 +138,14 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
     useOpenTaskTabReplacing: () => mockOpenTaskRail,
+    ticketWaitsOnPerson: original.ticketWaitsOnPerson,
+    entryAsksPerson: original.entryAsksPerson,
     projectActionables: original.projectActionables,
+    currentActionItemsVisit: original.currentActionItemsVisit,
+    projectIconForValue: original.projectIconForValue,
     formatWaited: original.formatWaited,
     isPersonAssignee: original.isPersonAssignee,
     PERSON_ASSIGNEES: original.PERSON_ASSIGNEES,
-    ticketWaitsOnPerson: original.ticketWaitsOnPerson,
-    entryAsksPerson: original.entryAsksPerson,
     openTicketAnywhere: original.openTicketAnywhere,
     registerTicketOpener: original.registerTicketOpener,
     useTaskDiscussionSummaryMap: original.useTaskDiscussionSummaryMap,
@@ -299,6 +301,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     extensionRegistry.revision = 0;
     extensionRegistry.listeners.clear();
     storageState.clear();
+    storageState.set("overview:layout:v1", "widgets");
     seedAgentsWidgetAdded();
     projectIntegrations.splice(0);
     decisionsReader.current = null;
@@ -1394,6 +1397,92 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
+    it("opens the project at a glance with one header, four metrics and five scoped sections", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      const hero = within(heading.closest("section")!);
+      const metrics = hero.getByRole("group", { name: "Project counts" });
+      expect(metrics.classList.contains("lens-cluster")).toBe(true);
+      expect(metrics.querySelectorAll(".lens-chip")).toHaveLength(4);
+      for (const label of ["Needs you", "Activity", "Working now", "Tracks", "Trackers"]) {
+        expect(screen.getByRole("region", { name: label })).toBeTruthy();
+      }
+      expect(screen.getByRole("button", { name: "Key" }).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(hero.getByRole("button", { name: "Action Board" }));
+      expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("uses the live local turn in both counts, retires it on refresh and rejects earlier project visits", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockImplementation(async (id: string) => ({ project: { ...project, id }, resources: [], runtime_links: [], sessions: [] }));
+      const local = session("local", { agent_name: "Ada", is_running: true, active_task_id: "send:current", awaiting_assistant: true });
+      mockListSessions.mockResolvedValueOnce({ sessions: [local, { ...local, id: "archived", archived_at: 9 }, { ...local, id: "other", project_id: "project-2" }] });
+      const view = renderProject();
+      const counts = () => within(screen.getByRole("group", { name: "Project counts" }));
+      const workers = () => within(screen.getByRole("region", { name: "Working now" }));
+      expect(await counts().findByLabelText("1 agents working")).toBeTruthy();
+      fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
+      expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
+      expect(mockListSessions).toHaveBeenCalledWith({ fallback: false });
+      const rosterReads = mockListSessions.mock.calls.length;
+      const detailReads = mockGetProject.mock.calls.length;
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "other", turn_changed: true } })));
+      expect(mockListSessions).toHaveBeenCalledTimes(rosterReads);
+      expect(counts().getByLabelText("1 agents working")).toBeTruthy();
+
+      let finish!: (rows: unknown) => void;
+      mockListSessions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "local", turn_changed: true } })));
+      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
+      expect(mockGetProject).toHaveBeenCalledTimes(detailReads);
+
+      mockListSessions.mockResolvedValueOnce({ sessions: [] }).mockRejectedValueOnce(new Error("lost runtime"));
+      view.rerender(projectSurface("project-2"));
+      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      view.rerender(projectSurface("project-1"));
+      await act(async () => finish({ sessions: [local] }));
+      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
+      mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
+      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      expect(workers().getByText("No agents working.")).toBeTruthy();
+    });
+
+    it("retires the Overview's ticket counts when its board snapshot becomes stale", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      const actions = [{ id: "ticket", title: "Investigate", status: "blocked", description: "", egregoreProjectId: project.id,
+        assignee: { id: "", type: "user" }, metadata: {}, updatedAt: 1 }];
+      let stale = false;
+      let notify: (() => void) | undefined;
+      projectIntegrations.push(actionBoardIntegration({
+        getSnapshot: () => actions, refresh: async () => actions,
+        subscribe: (listener: () => void) => { notify = listener; return () => {}; },
+        readStatus: () => stale ? { state: "stale", error: "Failed" } : { state: "current" },
+      }));
+      renderProject();
+      const counts = within(await screen.findByRole("group", { name: "Project counts" }));
+      expect(await counts.findByLabelText("1 blocked")).toBeTruthy();
+      act(() => { stale = true; notify?.(); });
+      expect(counts.getByLabelText("blocked unavailable")).toBeTruthy();
+    });
+
+    it("retains the editable widget layout and can return to At a glance", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      fireEvent.click(await screen.findByRole("button", { name: "Widget layout" }));
+      expect(await screen.findByRole("button", { name: "Edit widgets" })).toBeTruthy();
+      expect(storageState.get("overview:layout:v1")).toBe("widgets");
+      fireEvent.click(screen.getByRole("button", { name: "At a glance" }));
+      expect(await screen.findByRole("group", { name: "Project counts" })).toBeTruthy();
+      expect(storageState.get("overview:layout:v1")).toBe("glance");
+    });
+
     it("uses the sidebar session roster for Metrics and Activity even when project detail omits sessions", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       mockListSessions.mockResolvedValue({ sessions: [
@@ -1450,12 +1539,12 @@ describe("ProjectsDashboardSurface navigation", () => {
       await waitFor(() => expect(statPairs(stats)[0]).toEqual(["0", "Running sessions"]));
     });
 
-    it("keeps New session primary and puts project administration in one named menu", async () => {
+    it("uses the shared quiet New session action and puts project administration in one named menu", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
       renderProject();
       const hero = (await screen.findByRole("heading", { name: "Nexus" })).closest("section")!;
       const actions = within(hero);
-      expect([...hero.querySelectorAll('[data-lens-variant="primary"]')]).toEqual([
+      expect([...hero.querySelectorAll('[data-lens-variant="quiet"]')]).toEqual([
         actions.getByRole("button", { name: "New session" }),
       ]);
       expect(actions.getByRole("button", { name: "Documents" })).toBeTruthy();
@@ -1533,7 +1622,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("keeps the rail resizable when storage is inaccessible", async () => {
       const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
         if (key === railWidthKey) throw new Error("Storage denied");
-        return false;
+        return key === "overview:layout:v1";
       });
       const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
       try {
@@ -1783,6 +1872,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     it("leaves Agents and channels off the Overview by default, in the tray, and remembers adding it back", async () => {
       storageState.clear();
+      storageState.set("overview:layout:v1", "widgets");
       // An Overview layout saved before the move (Folders removed) keeps that choice.
       storageState.set("overview:hidden:v1:project-1", ["repos"]);
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
@@ -1811,6 +1901,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     it("keeps Agents and channels for a narrow page, where the Projects bar is squeezed, without a Remove control", async () => {
       storageState.clear();
+      storageState.set("overview:layout:v1", "widgets");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
@@ -1935,7 +2026,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("renders the default widgets and allows editing when storage reads and writes fail", async () => {
       const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
         if (key.startsWith("overview:hidden:")) throw new Error("Storage denied");
-        return false;
+        return key === "overview:layout:v1";
       });
       const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
       try {
@@ -2502,6 +2593,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     manager.set.mockReset();
     manager.clear.mockReset();
     storageState.clear();
+    storageState.set("overview:layout:v1", "widgets");
     seedAgentsWidgetAdded();
     projectIntegrations.splice(0);
     seen.nexus.length = 0;

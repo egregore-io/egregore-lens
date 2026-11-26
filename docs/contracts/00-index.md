@@ -89,6 +89,14 @@ Reference implementation of the pattern: the **header contract**
 
 Frame shortcuts follow keyboard focus across panes and menus. Ctrl+W in a tab strip uses the focused tab or, from a strip control, its selected tab. Holding Ctrl+W closes at most one tab or pane per press. Session targets its open Brief inspector. Closing a background tab preserves the selected tab and its displayed body. Chords keep their originating pane when the palette opens and require Ctrl/Cmd on both strokes. Dialogs keep frame shortcuts from acting on background panes, and a focused terminal receives its control bytes. Hovering a frame details card preserves the focused input (C46). Pop out and return move keyboard focus with the surface.
 
+Project Overview at a glance (T-348) shares project-scoped Action Board and Fleet
+evidence across its header and panels, including bounded Fleet current-work text
+and the Action Board’s read-only track contribution. Its Activity feed groups stored events before
+paging. Ticket-thread PASS, HOLD and READY reports appear in Key. The working
+count follows registered local turns. Track progress stays partial while a
+custom column kind is unknown. The previous editable widget layout remains
+available in the tab row.
+See [the Overview contract](./project-runtime-link-port.md#project-overview-at-a-glance).
 T-314 updates the C35 project view and C37 board instance contracts. Project
 ticket landings and board selections open in the right rail, carrying the
 selected discussion when present. A successful rail open also dismisses the source
@@ -184,6 +192,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-27 — T-348 review fix: creation batches use exact typed origin identity, preserving user/agent namespaces, identifier case and missing-identity singleton events.
+
+- 2026-11-26 — T-348 catch-up includes candidate v6 Board and Projects Center. Both Overview Activity projections collapse to six rows and expand in place. Shared widget headers, flush panels, quiet actions and metrics typography follow T-360; embedded Board counts retain their grid track.
+
+- 2026-11-26 — T-360. Project Overview uses the shared ticket presentation, Activity tone mapping, widget headers and decision dialog frame. See [the project surface contract](./project-runtime-link-port.md#project-presentation-and-themes).
 - 2026-11-26 — T-337 catch-up: Projects Center preserves candidate v6 ticket/reference routing and live Usage, plus install deferrals, archive revision checks and Fleet retirement.
 
 - 2026-11-26 — T-360. Projects Center uses the shared ticket presentation, Activity tone mapping, widget headers and decision dialog frame. See [the project surface contract](./project-runtime-link-port.md#project-presentation-and-themes).

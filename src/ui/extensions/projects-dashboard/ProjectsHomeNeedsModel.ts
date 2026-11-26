@@ -20,7 +20,9 @@ import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { officialProjectIntegration } from "./projectDependencyState";
 import type { ProjectsHomeArchivePrompt } from "./ProjectsHomeCardsModel";
 
-type Undo = () => Promise<void>;
+type ScopedProject = Pick<ProjectMeta, "id" | "name" | "icon" | "color">;
+
+type Undo = (current?: ProjectOpenDecisions) => Promise<void>;
 const ticketReview = () => {
   const board = officialProjectIntegration(listRegisteredProjectIntegrations(), "action-board")?.integration;
   if (board?.contract !== "lens.project-action-board" || board.version !== 1) return undefined;
@@ -36,7 +38,7 @@ type NeedBody =
 export type ProjectsHomeNeed = {
   key: string;
   intent: BoardIntent;
-  project: ProjectMeta;
+  project: ScopedProject;
   since: number;
   title: string;
   ref: string | null;
@@ -52,7 +54,7 @@ export function buildProjectsHomeNeeds({
   decisions,
   archive,
 }: {
-  project: ProjectMeta;
+  project: ScopedProject;
   items: readonly Actionable[];
   tickets: readonly PersistedActionItem[];
   decisions: ProjectOpenDecisions;
@@ -102,7 +104,7 @@ export function buildProjectsHomeNeeds({
 /** Transient Undo receipts, shared by the global queue, project cards and the right rail.
  * A deferred write survives leaving the page. Its captured runtime, row and version still
  * have to match before dispatch. Nothing here is a second copy of Action Board state. */
-type Receipt = { row: ProjectsHomeNeed; visit: number; label: string; undo?: () => Promise<void> };
+type Receipt = { row: ProjectsHomeNeed; visit: number; label: string; undo?: Undo };
 let receipts: readonly Receipt[] = [];
 const listeners = new Set<() => void>();
 export const readNeedReceipts = () => receipts;
@@ -166,12 +168,12 @@ export async function recordNeed(row: ProjectsHomeNeed, label: string, write: ()
     }
     const receipt = {
       ...initial,
-      undo: async () => {
+      undo: async (current?: ProjectOpenDecisions) => {
         if (!receipts.includes(receipt) || !boardIntentCurrent(row.intent)) return;
         clearTimeout(timer);
         replace(receipt, initial);
         try {
-          await undo();
+          await undo(current);
         } catch (error) {
           report(error, row);
         } finally {
@@ -187,6 +189,11 @@ export async function recordNeed(row: ProjectsHomeNeed, label: string, write: ()
   }
 }
 
+export function canUndoDecision(original: ProjectOpenDecisions, current: ProjectOpenDecisions) {
+  const binding = original.undoScope ?? original.reopen;
+  return !!binding && binding === (current.undoScope ?? current.reopen) && !!current.reopen;
+}
+
 export async function recordDecision(
   body: Extract<NeedBody, { kind: "decision" }>,
   answer: DecisionAnswer,
@@ -194,11 +201,12 @@ export async function recordDecision(
   if (!body.source.answer) throw new Error("This window cannot record an answer.");
   const result = await body.source.answer(body.decision, answer);
   if (!result.ok) throw new Error(result.message);
-  const reopen = body.source.reopen;
   const revision = result.revision;
-  if (!reopen || revision === undefined) return;
-  return async () => {
-    const result = await reopen({ id: body.decision.id, ref: body.decision.ref, revision });
+  if (!body.source.reopen || revision === undefined) return;
+  return async (current = body.source) => {
+    if (!current.reopen || !canUndoDecision(body.source, current))
+      throw new Error("Decisions changed in this window. Nothing was recorded.");
+    const result = await current.reopen({ id: body.decision.id, ref: body.decision.ref, revision });
     if (!result.ok) throw new Error(result.message);
   };
 }

@@ -46,8 +46,8 @@ export function ActionablesBlock({ items, onOpen, unknown = false }: {
 }) {
   const headingId = useId();
   return (
-    <PanelSurface role="region" className="lens-actionables" aria-labelledby={headingId} data-empty={items.length === 0 || undefined}>
-      <SectionHeaderCount as="header" className="lens-actionables-head" titleAs="h3"
+    <PanelSurface variant="flush" role="region" className="lens-actionables" aria-labelledby={headingId} data-empty={items.length === 0 || undefined}>
+      <SectionHeaderCount variant="widget" as="header" className="lens-actionables-head" titleAs="h3"
         titleClassName="lens-actionables-title" title={<span id={headingId}>Actionables</span>}
         count={<Chip title={unknown ? "Some sources could not be read: at least this many" : undefined}>
           {items.length}{unknown ? "+" : ""}

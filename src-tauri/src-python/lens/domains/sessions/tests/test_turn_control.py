@@ -6,6 +6,9 @@ task and clears it. No live agent needed.
 import asyncio
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
+
+import pytest
 
 from lens.domains.sessions.service import SessionsService
 from lens.runtime.egregore_adapter import agent_factory
@@ -410,7 +413,8 @@ def test_enqueue_runtime_message_materializes_runtime_session_from_cached_agent(
             assert session_id == "s3"
             return None
 
-        def get_or_create(self, *, session_id, agent, storage_root=None):
+        def get_or_create(self, *, session_id, agent, storage_root=None, file_versioning=False):
+            assert file_versioning is True
             self.created.append((session_id, agent, storage_root))
             return _Session()
 
@@ -476,7 +480,8 @@ def test_notify_runtime_session_materializes_runtime_session_from_cached_agent(m
             assert session_id == "s5"
             return None
 
-        def get_or_create(self, *, session_id, agent, storage_root=None):
+        def get_or_create(self, *, session_id, agent, storage_root=None, file_versioning=False):
+            assert file_versioning is True
             self.created.append((session_id, agent, storage_root))
             return _Session()
 
@@ -547,3 +552,41 @@ def test_notify_runtime_session_attaches_stream_bridge_when_app_handle_present(m
     assert [(session_id, handle) for _agent, session_id, handle in attached] == [
         ("s6", app_handle)
     ]
+
+
+@pytest.mark.parametrize("terminal", ["finish", "error", "stop"])
+def test_turn_changes_refresh_the_catalog_after_its_registry_changes(monkeypatch, terminal):
+    rr.reset()
+    observed = []
+    release = asyncio.Event()
+
+    def on_change(_handle, kind, payload):
+        if kind == "sessions_changed":
+            observed.append((payload["id"], rr.active_task(payload["id"]) is not None))
+
+    class Turns:
+        async def run(self, *args, **kwargs):
+            await release.wait()
+            if terminal == "error":
+                raise RuntimeError("provider failed")
+
+    class Agent:
+        turns = Turns()
+
+    monkeypatch.setattr("lens.domains.sessions.service.emit_change", on_change)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *_: None)
+    monkeypatch.setattr("lens.domains.sessions.agent_boot.ensure_session_agent", lambda *_: Agent())
+    monkeypatch.setattr("lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge", lambda *_: Mock())
+
+    async def scenario():
+        service = SessionsService()
+        await service.send_message(SendArgs(session_id="s1", content="work"), object())
+        task = rr.active_task("s1")
+        await asyncio.sleep(0)
+        if terminal == "stop":
+            await service.stop_send(StopSendArgs(session_id="s1"), object())
+        else:
+            release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    _run(scenario())
+    assert observed == [("s1", True), ("s1", False)]

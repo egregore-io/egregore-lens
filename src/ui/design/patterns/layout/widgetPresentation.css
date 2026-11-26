@@ -1,0 +1,61 @@
+@layer components {
+  .lens-section-header-count[data-variant="widget"] {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+    min-block-size: 2rem;
+    font: 500 var(--lens-text-sm) / var(--lens-line-tight) var(--lens-font-ui);
+    color: var(--lens-text-secondary);
+  }
+  .lens-section-header-count[data-variant="widget"] > .lens-section-header-count-title {
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    min-inline-size: 0;
+  }
+  .lens-section-header-count[data-variant="widget"] > .lens-section-header-count-value {
+    font: 400 var(--lens-text-xs) / var(--lens-line-tight) var(--lens-font-mono);
+    color: var(--lens-text-muted);
+  }
+  .lens-panel-surface[data-variant="flush"] {
+    height: auto;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--lens-text-secondary);
+  }
+  .lens-metrics-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-4);
+    font: 400 var(--lens-text-sm) / var(--lens-line-normal) var(--lens-font-ui);
+    color: var(--lens-text-muted);
+  }
+  .lens-metrics-row > span { display: inline-flex; align-items: baseline; gap: var(--lens-space-1); }
+  .lens-metrics-row strong {
+    font: 500 var(--lens-text-sm) / var(--lens-line-normal) var(--lens-font-ui);
+    font-variant-numeric: tabular-nums;
+    color: var(--lens-text-secondary);
+  }
+  .lens-identity-signal { background: var(--lens-surface-muted); color: var(--lens-text-secondary); }
+  .lens-metadata-signal {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    white-space: nowrap;
+    font: 400 var(--lens-text-micro) / var(--lens-line-tight) var(--lens-font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--lens-text-muted);
+  }
+  .lens-metadata-signal[data-unread] { color: var(--lens-text-primary); font-weight: 500; }
+  .lens-metadata-signal[data-stale]::before {
+    content: "";
+    inline-size: .25rem;
+    block-size: .25rem;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-warning);
+  }
+}

@@ -1,3 +1,5 @@
+import { Button, IconButton } from "@/ui/design/primitives";
+import { TicketPresenter } from "@/ui/design/patterns";
 // Each ticket occupies its own row in the current project grouping.
 import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
@@ -260,16 +262,16 @@ function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
 function GroupHeader({ group, folded, scope, onToggle, quickAdd }: { quickAdd?: ReactNode; group: ListGroup; folded: boolean; scope: string | null; onToggle(): void }) {
   const lead = group.status ? <StatusRing status={group.status} scope={scope ?? ""} />
     : group.priority ? <PriorityGlyph quiet priority={group.priority} />
-    : group.assignee ? <Identicon seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
+    : group.assignee ? <Identicon tone="neutral" seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
     : <span className="lens-abl-av lens-abl-av-none" aria-hidden="true" />;
   const label = <span className="lens-abl-gn" title={group.label}>{group.label}</span>;
   return (
     <header className="lens-abl-gh" onClick={onToggle}>
-      <button type="button" className="lens-abl-gcar" aria-expanded={!folded}
+      <Button variant="quiet" size="xs" type="button" className="lens-abl-gcar" aria-expanded={!folded}
         aria-label={`${folded ? "Unfold" : "Fold"} ${group.label}`}
         onClick={(event) => { event.stopPropagation(); onToggle(); }}>
         <ChevronRight aria-hidden="true" />
-      </button>
+      </Button>
       {scope && group.kind === "assignee" && group.assignee && !isPersonAssignee(group.assignee) ? (
         <PeekFor openOnClick person={{ name: group.assignee, role: "Task owner", projectId: scope }}>
           <span className="lens-abl-own">{lead}{label}</span>
@@ -282,7 +284,7 @@ function GroupHeader({ group, folded, scope, onToggle, quickAdd }: { quickAdd?: 
 }
 
 function MoreLine({ label, onClick }: { label: string; onClick(): void }) {
-  return <button type="button" className="lens-abl-kline" onClick={onClick}><ChevronDown aria-hidden="true" className="lens-abl-i" />{label}</button>;
+  return <Button variant="quiet" size="xs" type="button" className="lens-abl-kline" onClick={onClick}><ChevronDown aria-hidden="true" className="lens-abl-i" />{label}</Button>;
 }
 
 export function Pie({ done, total }: { done: number; total: number }) {
@@ -306,10 +308,10 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
   variant: "tab" | "widget";
 }) {
   const chip = (key: SummaryFilter, lead: ReactNode, n: number, word: string, extra?: string) => (
-    <button type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} aria-label={`${n} ${word}`} title={filter.summary === key ? "Click again to clear" : `Show only: ${n} ${word}`}
+    <Button variant="quiet" size="xs" type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} aria-label={`${n} ${word}`} title={filter.summary === key ? "Click again to clear" : `Show only: ${n} ${word}`}
       onClick={() => setFilter({ ...filter, summary: filter.summary === key ? null : key })}>
       {lead}<b>{n}</b><span className="lens-abl-w">{word}</span>
-    </button>
+    </Button>
   );
   const options = useMemo(() => filterOptions(items), [items]);
   return (
@@ -339,9 +341,9 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
           </>
         ) : null}
         {listFilterActive(filter) && (
-          <button type="button" className="lens-abl-clear" aria-label="Clear filters" onClick={() => setFilter(EMPTY_LIST_FILTER)}>
+          <Button variant="quiet" size="xs" type="button" className="lens-abl-clear" aria-label="Clear filters" onClick={() => setFilter(EMPTY_LIST_FILTER)}>
             <X className="lens-abl-i" aria-hidden="true" />Clear
-          </button>
+          </Button>
         )}
       </div>
     </div>
@@ -388,29 +390,29 @@ function FilterMenu(props: FilterMenuProps) {
           ref.current?.querySelector("button")?.focus();
         }
       }}>
-      <button type="button" className="lens-abl-fl" data-set={count > 0 || undefined} aria-expanded={open} aria-haspopup="menu"
+      <Button variant="quiet" size="xs" type="button" className="lens-abl-fl" data-set={count > 0 || undefined} aria-expanded={open} aria-haspopup="menu"
         title={props.all ? "Filters: type, assignee, priority, tags" : `Filter by ${props.label.toLowerCase()}`}
         onClick={() => setOpen(!open)}>
         {props.icon}{!props.all && count === 1 ? props.name([...props.chosen][0]!) : props.label}
         {count > 1 || (props.all && count > 0) ? <b>{count}</b> : null}
         {!count && !props.all ? <ChevronDown className="lens-abl-i" aria-hidden="true" /> : null}
-      </button>
+      </Button>
       {open ? (
         <div className="lens-abl-menu" role="menu" aria-label={`${props.label} filter`}>
           {sections.map((section) => (
             <div key={section.label} role="group" aria-label={section.label}>
               {props.all ? <div className="lens-abl-menu-h">{section.label}</div> : null}
               {section.values.map((value) => (
-                <button key={value || "none"} type="button" role="menuitemcheckbox" aria-checked={section.chosen.has(value)}
+                <Button variant="quiet" size="xs" key={value || "none"} type="button" role="menuitemcheckbox" aria-checked={section.chosen.has(value)}
                   className="lens-abl-menu-item" onClick={() => section.set(toggled(section.chosen, value))}>
                   <span className="lens-abl-check" aria-hidden="true">{section.chosen.has(value) ? "✓" : ""}</span>
                   {section.name(value)}
-                </button>
+                </Button>
               ))}
             </div>
           ))}
-          {count ? <button type="button" className="lens-abl-menu-item lens-abl-menu-clear"
-            onClick={() => props.all ? props.setFilter(EMPTY_LIST_FILTER) : props.onChange(new Set())}>Clear</button> : null}
+          {count ? <Button variant="quiet" size="xs" type="button" className="lens-abl-menu-item lens-abl-menu-clear"
+            onClick={() => props.all ? props.setFilter(EMPTY_LIST_FILTER) : props.onChange(new Set())}>Clear</Button> : null}
         </div>
       ) : null}
     </div>
@@ -423,11 +425,11 @@ export function ParentCrumb({ parent, onOpen }: { parent?: ActionItem; onOpen: R
   if (!parent) return null;
   const ref = parent.ref || actionDisplayTitle(parent);
   return (
-    <button type="button" className="lens-abl-crumb" aria-label={`Open parent ${ref}`}
+    <Button variant="quiet" size="xs" type="button" className="lens-abl-crumb" aria-label={`Open parent ${ref}`}
       title={`Part of ${ref} · ${actionDisplayTitle(parent)} (${statusLabel(parent.status, parent)})`}
       {...linkActivation((alternate, from) => onOpen(parent.id, alternate ? "popup" : "rail", from))}>
       {ref}<ChevronRight aria-hidden="true" />
-    </button>
+    </Button>
   );
 }
 
@@ -469,13 +471,14 @@ const ListRow = memo(function ListRow({
     onOpen(item.id, ticketTargetOf(event), event.currentTarget);
   };
   return (
-    <div
+    <TicketPresenter
+      variant="row"
       className="lens-abl-row"
       role="button"
       tabIndex={0}
       aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`}
       data-ticket={item.id}
-      data-selected={selected || undefined}
+      selected={selected}
       data-you={reason ? "true" : undefined}
       data-kind={kind}
       data-level="0"
@@ -490,11 +493,11 @@ const ListRow = memo(function ListRow({
     >
       <span className="lens-abl-st" data-status-group={groupedByStatus || undefined}>
         {onMove ? (
-          <button type="button" title={blocked ? blocker : done ? "Reopen" : "Mark done"} data-blocked={blocked || undefined}
+          <IconButton type="button" title={blocked ? blocker : done ? "Reopen" : "Mark done"} data-blocked={blocked || undefined}
             aria-description={blocked ? blocker : undefined} aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
             onClick={() => onMove(item)}>
             {statusMark}
-          </button>
+          </IconButton>
         ) : statusMark}
       </span>
       <span className="lens-abl-ref">{item.ref ?? ""}</span>
@@ -518,9 +521,9 @@ const ListRow = memo(function ListRow({
         {item.priority !== "none" ? <span role="img" title={`${PRIORITY_LABEL[item.priority]} priority`} aria-label={`${PRIORITY_LABEL[item.priority]} priority`}><PriorityGlyph quiet priority={item.priority} /></span> : null}
       </span>
       <Owner item={item} reviewing={kind === "review"} />
-      <span className="lens-abl-age" data-stale={stale || undefined}
+      <span className="lens-abl-age lens-metadata-signal" data-stale={stale || undefined}
         title={`${KIND_WORD[kind] ?? statusLabel(item.status, item)} for ${formatAge(age)}${stale ? " · stale" : ""}`}>{formatAge(age)}</span>
-    </div>
+    </TicketPresenter>
   );
 
 });
@@ -532,7 +535,7 @@ export function Talk({ taskId, discussion }: { taskId: string; discussion: Discu
   if (unread) words.push("new since you looked");
   if (discussion.waitingOnYou) words.push("waiting on you");
   return (
-    <span className="lens-abl-disc" data-unread={unread || undefined} role="img" aria-label={words.join(", ")} title={words.join(" · ")}>
+    <span className="lens-abl-disc lens-metadata-signal" data-unread={unread || undefined} role="img" aria-label={words.join(", ")} title={words.join(" · ")}>
       <MessageCircle aria-hidden="true" />{discussion.count}
     </span>
   );
@@ -555,8 +558,8 @@ export function Owner({ item, reviewing }: { item: ActionItem; reviewing: boolea
   const face = (
     <span className="lens-abl-own" title={eye ? `In review with ${name}` : `Owner: ${name}`}>
       <span className="lens-abl-oav">
-        <Identicon seed={you ? "You" : id} className="lens-abl-av" />
-        {eye ? <i className="lens-abl-rv" aria-hidden="true"><Eye /></i> : null}
+        <Identicon tone="neutral" seed={you ? "You" : id} className="lens-abl-av" />
+        {eye ? <i className="lens-abl-rv lens-identity-signal" aria-hidden="true"><Eye /></i> : null}
       </span>
       <span className="lens-abl-nm">{name}</span>
     </span>

@@ -1,0 +1,275 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { installLensRuntime } from "@/runtime";
+import { TaskDescription } from "../action-board/ActionBoardTaskOpen";
+import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
+import type { PersistedActionItem, ProjectDetail } from "@/ui/extensions/host";
+import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
+import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
+
+const save = vi.hoisted(() => vi.fn());
+const official = vi.hoisted(() => vi.fn());
+const comments = vi.hoisted(() => ({ listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
+vi.mock("@/ui/extensions/host", async (original) => ({
+  ...(await original<object>()),
+  listRegisteredProjectIntegrations: official,
+  doneColumnOf: () => "finished",
+  firstActionColumnOfKind: () => ({ id: "building" }),
+  dispatchBoardGesture: (_: unknown, dispatch: () => unknown) => dispatch(),
+}));
+vi.mock("@/ports/comments/runtimeCommentsPort", async (original) => ({
+  ...(await original<object>()),
+  useRuntimeCommentsPort: () => comments,
+}));
+const ticket = {
+  id: "one",
+  ref: "T-1",
+  title: "Review package",
+  description: "**Now:** Check the release.",
+  egregoreProjectId: "p",
+  status: "in_review",
+  createdAt: 1000,
+  updatedAt: 2000,
+  assignee: { type: "user", id: "earl" },
+  origin: { type: "agent", id: "trisha" },
+} as PersistedActionItem;
+const decision = {
+  id: "which",
+  ref: "D-2",
+  title: "Choose a window",
+  projectId: "p",
+  context: "When should we run?",
+  options: [{ key: "A", label: "Tonight", description: "After hours" }],
+  askedBy: { type: "agent", id: "worker", label: "Worker" },
+  createdAt: 1000,
+  revision: 1,
+};
+const answer = vi.fn(),
+  reopen = vi.fn();
+const choices = {
+  view: { state: "current", openTotal: 1, decisions: [decision] },
+  answer,
+  reopen,
+} as unknown as ProjectOpenDecisions;
+const base = {
+  projectId: "p",
+  detail: { project: { id: "p", name: "Nexus" } } as ProjectDetail,
+  actions: [ticket],
+  decisions: choices,
+  actionsUnavailable: false,
+  discussionThreads: [] as ProjectTaskCommentThread[],
+};
+function Panel(props: Parameters<typeof useOverviewNeeds>[0]) {
+  const needs = useOverviewNeeds(props);
+  return (
+    <>
+      <span data-testid="header-count">
+        {needs.count}
+        {needs.unknown && "+"}
+      </span>
+      <OverviewNeeds needs={needs} />
+    </>
+  );
+}
+beforeEach(() => {
+  installLensRuntime(createTestRuntime());
+  official.mockReturnValue([
+    {
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        contract: "lens.project-action-board",
+        version: 1,
+        ticketReview: { Description: TaskDescription, save },
+      },
+    },
+  ]);
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+it("lists only the project's genuine asks with a single inline expansion, renders the description, and returns focus on Escape", async () => {
+  render(
+    <Panel
+      {...base}
+      actions={[ticket, { ...ticket, id: "else", title: "Other project", egregoreProjectId: "else" }]}
+    />,
+  );
+  const list = within(screen.getByRole("region", { name: "Needs you" }));
+  expect(screen.getByTestId("header-count").textContent).toBe("2");
+  expect(list.queryByText("Other project")).toBeNull();
+  const row = list.getByRole("button", { name: /T-1 Review package/ });
+  fireEvent.click(row);
+  expect((await list.findByText("Now:")).tagName).toBe("STRONG");
+  fireEvent.click(list.getByRole("button", { name: /D-2 Choose a window/ }));
+  expect(list.queryByText("Accept")).toBeNull();
+  expect(list.getByText("After hours")).toBeTruthy();
+  fireEvent.keyDown(list.getByText("Tonight"), { key: "Escape" });
+  expect(document.activeElement).toBe(list.getByRole("button", { name: /D-2 Choose a window/ }));
+});
+
+it("updates the queue and header together; Undo cancels the ticket action and a subsequent approval commits once after leaving", async () => {
+  vi.useFakeTimers();
+  const { unmount } = render(<Panel {...base} />);
+  const open = () => fireEvent.click(screen.getByRole("button", { name: /T-1 Review package/ }));
+  open();
+  fireEvent.click(screen.getByText("Accept"));
+  expect(screen.getByTestId("header-count").textContent).toBe("1");
+  fireEvent.click(screen.getByText("Undo"));
+  expect(screen.getByTestId("header-count").textContent).toBe("2");
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.queryByText("Accept")).toBeNull();
+  open();
+  fireEvent.click(screen.getByText("Accept"));
+  unmount();
+  await vi.advanceTimersByTimeAsync(5001);
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    "one",
+    { status: "finished" },
+    { expectedProjectId: "p", expectedUpdatedAt: 2000 },
+    expect.any(Number),
+  );
+});
+
+it("answers and undoes a stored decision at its confirmed revision even when the store removes its open row", async () => {
+  answer.mockResolvedValue({ ok: true, revision: 2 });
+  reopen.mockResolvedValue({ ok: true });
+  const { rerender } = render(<Panel {...base} />);
+  fireEvent.click(screen.getByRole("button", { name: /D-2 Choose a window/ }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /Tonight/ }));
+  });
+  expect(answer).toHaveBeenCalledWith(decision, { kind: "option", key: "A" });
+  rerender(
+    <Panel
+      {...base}
+      decisions={{ ...choices, view: { state: "current", decisions: [], openTotal: 0, readAt: 2000 } }}
+    />,
+  );
+  expect(screen.getByTestId("header-count").textContent).toBe("1");
+  await act(async () => {
+    fireEvent.click(screen.getByText("Undo"));
+  });
+  expect(reopen).toHaveBeenCalledWith({ id: "which", ref: "D-2", revision: 2 });
+});
+
+it("shows install scheduling only for an actual install request", async () => {
+  vi.useFakeTimers();
+  render(
+    <Panel {...base} actions={[{ ...ticket, status: "todo", description: "**Now:** Install this package" }]} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /T-1 Review package/ }));
+  expect(screen.getByText("Go")).toBeTruthy();
+  fireEvent.click(screen.getByText("Later"));
+  fireEvent.change(screen.getByLabelText("Next install window"), { target: { value: "2099-03-02T17:20" } });
+  fireEvent.click(screen.getByText("Save window"));
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(save).toHaveBeenCalledWith(
+    "one",
+    expect.objectContaining({ scheduledStart: "2099-03-02T17:20" }),
+    expect.objectContaining({ expectedUpdatedAt: 2000 }),
+    expect.any(Number),
+  );
+});
+
+it("renders a real thread and sends its reply with an Undo interval", async () => {
+  const task = { ...ticket, assignee: { type: "user", id: "trisha" } } as PersistedActionItem;
+  const thread = {
+    taskId: "one",
+    threadId: "thread",
+    state: "open",
+    latest: {
+      id: "entry",
+      createdAt: 2000,
+      author: { kind: "agent", label: "Worker" },
+      preview: "Window?",
+      addressedToPerson: true,
+    },
+  } as ProjectTaskCommentThread;
+  comments.listEntries.mockResolvedValue({
+    entries: [{ id: "entry", author: { kind: "agent", label: "Worker" }, body: "Which window?", createdAt: 2000 }],
+  });
+  render(<Panel {...base} actions={[task]} discussionThreads={[thread]} />);
+  fireEvent.click(screen.getByRole("button", { name: /T-1 Review package/ }));
+  expect(await screen.findByText("Which window?")).toBeTruthy();
+  vi.useFakeTimers();
+  fireEvent.change(screen.getByRole("textbox", { name: /Reply/ }), { target: { value: "Tonight" } });
+  fireEvent.click(screen.getByRole("button", { name: /submit reply/i }));
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(comments.appendComment).toHaveBeenCalledWith("thread", "Tonight");
+});
+
+it("keeps an unread or stale source distinct from a clear project", () => {
+  const { rerender } = render(
+    <Panel {...base} actions={[]} decisions={{ ...choices, view: { state: "loading" } }} />,
+  );
+  expect(screen.getByTestId("header-count").textContent).toBe("0+");
+  expect(screen.queryByText(/Nothing needs you/)).toBeNull();
+  rerender(
+    <Panel
+      {...base}
+      actions={[]}
+      decisions={{ ...choices, view: { state: "stale", decisions: [], openTotal: 0, readAt: 1 } }}
+    />,
+  );
+  expect(screen.getByTestId("header-count").textContent).toBe("0+");
+  rerender(
+    <Panel
+      {...base}
+      actions={[]}
+      decisions={{ ...choices, view: { state: "current", decisions: [], openTotal: 0, readAt: 1 } }}
+    />,
+  );
+  expect(screen.getByText("Nothing needs you in Nexus")).toBeTruthy();
+});
+
+it.each(["Go", "Later"])("%s persists the install disposition and keeps the header aligned with the read-back request", async action => {
+  vi.useFakeTimers();
+  const start = "2099-06-30T20:00";
+  const later = "2099-07-02T09:00";
+  const install = { ...ticket, status: "todo", description: "**Now:** Install the package.", scheduledStart: start,
+    scheduledEnd: "2099-06-30T20:30", metadata: {keep: true} };
+  vi.setSystemTime(new Date(later).getTime() - 60_000);
+  const view = render(<Panel {...base} actions={[install]} />);
+  fireEvent.click(screen.getByRole("button", {name: "T-1 Review package"}));
+  fireEvent.click(screen.getByRole("button", {name: action}));
+  if (action === "Later") {
+    fireEvent.change(screen.getByLabelText("Next install window"), {target: {value: later}});
+    fireEvent.click(screen.getByRole("button", {name: "Save window"}));
+  }
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  const [, patch, options] = save.mock.calls[0];
+  const saved = {...install, ...patch};
+  expect(saved.status).toBe("todo");
+  expect(saved.metadata.keep).toBe(true);
+  expect(saved.scheduledEnd).toBe(action === "Later" ? "2099-07-02T09:30" : install.scheduledEnd);
+  expect(options).toMatchObject({expectedUpdatedAt: ticket.updatedAt, expectedProjectId: "p", updateNote: expect.any(String)});
+  view.rerender(<Panel {...base} actions={[saved]} />);
+  expect(screen.queryByRole("button", {name: "T-1 Review package"})).toBeNull();
+  expect(screen.getByTestId("header-count").textContent).toBe("1");
+  await act(() => vi.advanceTimersByTimeAsync(55_000));
+  expect(screen.getByTestId("header-count").textContent).toBe(action === "Later" ? "2" : "1");
+});
+
+it("uses the shared Needs you frame, count, answer controls and empty state", () => {
+  const page = render(<Panel {...base} />);
+  const panel = screen.getByRole("region", {name: "Needs you"});
+  expect(panel.classList.contains("lens-panel-surface")).toBe(true);
+  const ticketRow = within(panel).getByRole("button", {name: "T-1 Review package"});
+  expect(ticketRow.classList.contains("lens-styled-row")).toBe(true);
+  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("data-variant")).toBe("row");
+  expect(ticketRow.closest(".lens-ticket-presenter")?.getAttribute("role")).toBeNull();
+  expect(panel.querySelector(".lens-section-header-count .lens-chip")?.textContent).toBe("2");
+  fireEvent.click(within(panel).getByRole("button", {name: "D-2 Choose a window"}));
+  expect(within(panel).getByRole("button", {name: /Tonight/}).classList.contains("lens-button")).toBe(true);
+  expect(within(panel).getByText("A").classList.contains("lens-keyboard-hint")).toBe(true);
+  expect(within(panel).getByRole("textbox", {name: "Answer"}).classList.contains("lens-input")).toBe(true);
+  page.rerender(<Panel {...base} actions={[]} decisions={{ ...choices, view: {state: "current", decisions: [], openTotal: 0, readAt: 1} }}/>);
+  expect(screen.getByText("Nothing needs you in Nexus").closest(".lens-empty-state")).toBeTruthy();
+});

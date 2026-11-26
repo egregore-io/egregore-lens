@@ -1,3 +1,5 @@
+import { projectTrackers } from "./overviewTrackers";
+export { projectTrackers, type ProjectTracker } from "./overviewTrackers";
 import {
   Fragment,
   useEffect,
@@ -476,8 +478,8 @@ function StatsWidget({
     { label: "need you", value: needYou.unknown && needYou.items.length === 0 ? null : needYou.items.length },
   ];
   return (
-    <PanelSurface role="region" className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
-      <ul className="lens-projects-stats">
+    <PanelSurface variant="flush" role="region" className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
+      <ul className="lens-projects-stats lens-metrics-row">
         {cells.map((cell) => (
           <li key={cell.label} data-zero={cell.value === 0 || undefined} data-unknown={cell.value === null || undefined}>
             <strong title={cell.value === null ? "Not available" : undefined}>{cell.value ?? "—"}</strong>{" "}
@@ -598,43 +600,6 @@ function MetricsWidget({ control }: { control: ReactNode }) {
   );
 }
 
-export type ProjectTracker = Readonly<{
-  slug: string;
-  title: string;
-  status: string;
-  openComments: number;
-  /** Ticked of total task boxes, when the plan has any. */
-  progress: { done: number; total: number } | null;
-}>;
-
-/**
- * The project's trackers: its plans, as the status digest already reads
- * them (kind `plans`: slug, title, status, open comment count; at most
- * eight). Rows that are not well formed are dropped.
- */
-export function projectTrackers(digest: ProjectStatusDigestResult | null): ProjectTracker[] {
-  const docs = Array.isArray(digest?.docs) ? digest.docs : [];
-  const trackers: ProjectTracker[] = [];
-  for (const doc of docs) {
-    if (!doc || typeof doc !== "object") continue;
-    const {
-      kind, slug, title, status, open_comments: openComments,
-      checklist_done: done, checklist_total: total,
-    } = doc as Record<string, unknown>;
-    if (kind !== "plans" || typeof slug !== "string" || !slug.trim()) continue;
-    trackers.push({
-      slug,
-      title: typeof title === "string" && title.trim() ? title : slug,
-      status: typeof status === "string" ? status : "",
-      openComments: typeof openComments === "number" && openComments > 0 ? Math.floor(openComments) : 0,
-      progress: typeof total === "number" && total > 0
-        ? { done: typeof done === "number" ? Math.min(Math.max(0, done), total) : 0, total }
-        : null,
-    });
-  }
-  return trackers;
-}
-
 function TrackersWidget({
   statusDigest,
   onOpenPlan,
@@ -719,7 +684,7 @@ function ActivityWidget({
       title="Activity"
       controls={control}
     >
-      <ProjectActivityPanel
+      <ProjectActivityPanel collapsedRows={6}
         projectId={projectId}
         members={members}
         actions={actions}

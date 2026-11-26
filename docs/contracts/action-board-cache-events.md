@@ -269,7 +269,7 @@ explicit and never inferred from equal values.
   getSnapshot, refresh, readStatus, cleanup): a throwing source is reported
   in the Tasks pane as "Action Board tickets are unavailable" and never
   reaches the rest of the panel.
-- Projects Center sends ticket review gestures through the bundled official
+- Project Overview and Projects Center send ticket review gestures through the bundled official
   contribution's host-only `ticketReview.save` (C35). This goes through
   `updateActionBoardItem` with the displayed visit, project, version and
   optional Updates note, so an accepted reply updates this same cache.

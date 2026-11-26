@@ -60,7 +60,7 @@ export type ProjectsHomeCardRow = {
   activityTimes?: readonly number[];
 };
 
-export function ProjectsHomeProjectMark({ project, working }: { project: ProjectMeta; working?: number | null }) {
+export function ProjectsHomeProjectMark({ project, working }: { project: Pick<ProjectMeta, "id" | "name" | "icon" | "color">; working?: number | null }) {
   const Icon = project.icon ? projectIconForValue(project.icon) : null;
   return <span className="ph-card-mark" aria-hidden="true" style={{ color: project.color || undefined }}>
     {Icon ? <Icon /> : Array.from(project.name.trim()).slice(0, 2).join("").toUpperCase()}

@@ -29,8 +29,8 @@ const tones = new Map<string, ActivityTone>([
   ["decision_answered", "good"],
   ["blocked", "danger"],
   ["decision_withdrawn", "danger"],
-  ["column_waiting", "danger"],
-  ["waiting", "danger"],
+  ["column_waiting", "warning"],
+  ["waiting", "warning"],
 ]);
 
 /** Routine activity, unstarted stages and unknown future kinds use neutral ink. */

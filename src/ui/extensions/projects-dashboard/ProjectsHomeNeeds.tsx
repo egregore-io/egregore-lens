@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Archive, ChevronDown, Clock3, PanelRightOpen } from "lucide-react";
-import { Chip, PanelSurface, TicketPresenter } from "@/ui/design/patterns";
+import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { currentActionItemsVisit } from "@/ui/extensions/host";
 import { ProjectNeedActions } from "./ProjectNeedActions";
@@ -103,7 +103,7 @@ function ProjectMark({ row }: { row: ProjectsHomeNeed }) {
 }
 function NeedReceipt({ receipt }: { receipt: NeedsContext["receipts"][number] }) {
   return <ProjectNeedReceipt projectMark={<ProjectMark row={receipt.row}/>}
-    label={`${receipt.row.ref || receipt.row.title} · ${receipt.label}`} undo={receipt.undo}/>;
+    label={`${receipt.row.ref || receipt.row.title} · ${receipt.label}`} undo={receipt.undo ? () => void receipt.undo?.() : undefined}/>;
 }
 function NeedRow({ row, scope }: { row: ProjectsHomeNeed; scope: Scope }) {
   const ctx = useNeeds();
@@ -188,7 +188,7 @@ export function ProjectsHomeNeedDetail({ itemKey }: { itemKey: string }) {
   if (!row) return <ProjectNeedEmpty>This item no longer needs you.</ProjectNeedEmpty>;
   const content = (
     <article className="ph-need-inspector">
-      <header>
+      <SectionHeader as="header">
         <span className="ph-need-inspector-meta">
           <ProjectMark row={row} />
           <span>{row.project.name}</span>
@@ -201,7 +201,7 @@ export function ProjectsHomeNeedDetail({ itemKey }: { itemKey: string }) {
             <span>{row.askedBy}</span>
           </span>
         )}
-      </header>
+      </SectionHeader>
       <Detail key={row.key} row={row} />
     </article>
   );

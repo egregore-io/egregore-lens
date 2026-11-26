@@ -253,6 +253,7 @@ export type ProjectActivityPanelProps = {
   onOpenTask?(taskRef: string): void;
   fetcher?: ProjectActivityFetcher;
   nowMs?: number;
+  collapsedRows?: number;
 };
 
 export function ProjectActivityPanel({
@@ -266,12 +267,16 @@ export function ProjectActivityPanel({
   onOpenTask,
   fetcher,
   nowMs,
+  collapsedRows,
 }: ProjectActivityPanelProps) {
   const openTaskTabFromHost = useOpenTaskTabOptional();
   const openTask = onOpenTask ?? openTaskTabFromHost;
 
   const [actorFilter, setActorFilter] = useState("");
   const [kindFilter, setKindFilter] = useState("");
+  const [expandedScope, setExpandedScope] = useState<string | null>(null);
+  const scope = JSON.stringify([projectId, actorFilter, kindFilter]);
+  const expanded = collapsedRows === undefined || expandedScope === scope;
 
   const { items, actors, kinds, hasMore, loading, loadingMore, error, loadOlder } =
     useProjectActivity(projectId, {
@@ -287,7 +292,7 @@ export function ProjectActivityPanel({
 
   const grouped = useMemo(() => {
     const groups: Array<{ label: string; entries: ProjectActivityEntry[] }> = [];
-    for (const entry of items) {
+    for (const entry of expanded ? items : items.slice(0, collapsedRows)) {
       const label = formatActivityDayLabel(entry.created_at, nowMs);
       const current = groups[groups.length - 1];
       if (current && current.label === label) {
@@ -297,7 +302,7 @@ export function ProjectActivityPanel({
       }
     }
     return groups;
-  }, [items, nowMs]);
+  }, [items, nowMs, expanded, collapsedRows]);
 
   const handleEntryClick = (entry: ProjectActivityEntry) => {
     if (entry.target_kind === "ticket" || entry.ticket_ref) {
@@ -335,38 +340,40 @@ export function ProjectActivityPanel({
                 .join(", ");
               return (
                 <li key={member.key} className="lens-act-working-item">
-                  <StyledRow
-                    as="button"
-                    density="compact"
-                    className="lens-act-working-main"
-                    aria-label={ariaName}
-                    disabled={!member.openable}
-                    onClick={() => {
-                      if (member.sessionMember) {
-                        onOpenSession(member.sessionMember.id);
-                      } else if (member.linkMember) {
-                        onOpenLinkMember?.(member.linkMember);
-                      }
-                    }}
-                  >
-                    <Identicon seed={member.name} className="lens-projects-avatar" />
-                    <span className="lens-projects-activity-name">{member.name}</span>
-                    {member.subagent ? (
-                      <GitBranch aria-hidden="true" className="lens-projects-row-glyph" />
-                    ) : null}
-                    <StatusBadge className="lens-act-state" data-activity-tone={activityTone(member.state)}>
-                      {member.stateLabel}
-                    </StatusBadge>
-                    <span className="lens-act-working-what" title={member.what}>
-                      {member.what}
-                    </span>
-                    {age ? (
-                      <span className="lens-projects-row-age">
-                        <Clock aria-hidden="true" className="lens-projects-row-glyph" />
-                        {age}
+                  <PeekFor anchor="row" person={member.linkMember ? { name: member.name, role: member.linkMember.kindLabel, projectId } : undefined}>
+                    <StyledRow
+                      as="button"
+                      density="compact"
+                      className="lens-act-working-main"
+                      aria-label={ariaName}
+                      disabled={!member.openable}
+                      onClick={() => {
+                        if (member.sessionMember) {
+                          onOpenSession(member.sessionMember.id);
+                        } else if (member.linkMember) {
+                          onOpenLinkMember?.(member.linkMember);
+                        }
+                      }}
+                    >
+                      <Identicon tone="neutral" seed={member.name} className="lens-projects-avatar" />
+                      <span className="lens-projects-activity-name">{member.name}</span>
+                      {member.subagent ? (
+                        <GitBranch aria-hidden="true" className="lens-projects-row-glyph" />
+                      ) : null}
+                      <StatusBadge className="lens-act-state" data-activity-tone={activityTone(member.state)}>
+                        {member.stateLabel}
+                      </StatusBadge>
+                      <span className="lens-act-working-what" title={member.what}>
+                        {member.what}
                       </span>
-                    ) : null}
-                  </StyledRow>
+                      {age ? (
+                        <span className="lens-projects-row-age">
+                          <Clock aria-hidden="true" className="lens-projects-row-glyph" />
+                          {age}
+                        </span>
+                      ) : null}
+                    </StyledRow>
+                  </PeekFor>
                   {member.ticketRef ? (
                     <Chip asChild className="lens-act-ref">
                       <Button
@@ -453,7 +460,7 @@ export function ProjectActivityPanel({
                       >
                         <PeekFor openOnClick person={entry.actor ? { name: entry.actor, role: "Activity author", projectId } : undefined}>
                           <span className="lens-act-avatar" title={entry.actor}>
-                            <Identicon seed={entry.actor} className="lens-act-avatar-svg" />
+                            <Identicon tone="neutral" seed={entry.actor} className="lens-act-avatar-svg" />
                           </span>
                         </PeekFor>
                         <StyledRow
@@ -487,7 +494,13 @@ export function ProjectActivityPanel({
           </div>
         )}
 
-        {hasMore ? (
+        {collapsedRows !== undefined && (items.length > collapsedRows || hasMore) ? (
+          <Button variant="quiet" size="xs" className="lens-act-more" aria-expanded={expanded}
+            onClick={() => setExpandedScope(expanded ? null : scope)}>
+            {expanded ? "Show less activity" : "See all activity"}
+          </Button>
+        ) : null}
+        {hasMore && expanded ? (
           <Button
             variant="outline"
             size="xs"

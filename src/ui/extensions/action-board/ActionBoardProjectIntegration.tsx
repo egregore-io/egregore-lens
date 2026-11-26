@@ -1,3 +1,4 @@
+import { Button } from "@/ui/design/primitives";
 import { Plus } from "lucide-react";
 import {
   BoardGestureRefused,
@@ -26,6 +27,7 @@ import {
 import type { ActionItem, ActionStatus } from "./actionBoardModel";
 import {
   gestureVisit,
+  useActionBoardTracks,
   readActionBoardItems,
   readActionBoardReadStatus,
   readDashboardDecisions,
@@ -62,6 +64,10 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     // The mock-ups' words for the link (screen 17); the long label stays its name and hover.
     goToShortLabel: "Open board",
     taskDiscussionSurfaceId: "action-board-task",
+    TrackData: function ProjectTrackData({ children }) {
+      const { tracks, status } = useActionBoardTracks();
+      return <>{children({ tracks, status })}</>;
+    },
     actionItems: {
       getSnapshot: readActionBoardItems,
       subscribe: subscribeActionBoardItems,
@@ -98,12 +104,12 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
 function ActionBoardPanelHeaderControls({ projectId, projectName }: { projectId: string; projectName?: string }) {
   const openSurface = useOpenTiledExtensionSurface();
   return (
-    <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+    <Button variant="quiet" size="xs" type="button" title="New ticket" aria-label="New ticket"
       disabled={!openSurface}
       onClick={() => openSurface?.("lens.action-board", "action-board-new", { projectId, project: projectName ?? "" })}>
       <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
       <span>New</span>
-    </button>
+    </Button>
   );
 }
 

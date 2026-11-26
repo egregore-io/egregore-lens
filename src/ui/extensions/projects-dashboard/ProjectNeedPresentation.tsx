@@ -28,14 +28,16 @@ export function ProjectNeedHeading({
   partial,
   id,
   leading,
+  variant,
 }: {
   count: number;
   partial: boolean;
   id?: string;
   leading?: ReactNode;
+  variant?: "widget";
 }) {
   return (
-    <SectionHeaderCount
+    <SectionHeaderCount variant={variant}
       as="header"
       id={id}
       title="Needs you"

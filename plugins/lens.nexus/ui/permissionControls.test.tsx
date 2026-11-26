@@ -234,6 +234,7 @@ it("handles mixed structured diff, string patch, non-string oldText/newText, and
     }),
     // Diff array with mixed structured entries, raw strings, null, numbers, and malformed objects
     makePermission("mixed-diff-array", {
+      path: "src/c.ts",
       diff: [
         { type: "diff", path: "src/c.ts", oldText: "one", newText: "two" },
         "- three\n+ four",
@@ -304,6 +305,132 @@ it("handles mixed structured diff, string patch, non-string oldText/newText, and
   expect(controls[5].presentation?.details?.diffLines).toEqual([
     { kind: "del", text: "- rawOld" },
     { kind: "add", text: "+ rawNew" },
+  ]);
+  mounted.unmount();
+});
+
+it("falls back to faithful full arguments instead of misattributing multi-file or ambiguous diffs to the first filename", () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a", sessionId: "s" };
+  const makePermission = (
+    requestId: string,
+    rawInput: unknown,
+    extraToolFields?: Record<string, unknown>,
+  ): LaneHookRequest => ({
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt",
+    requestId,
+    harness: "agy",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "session/request_permission",
+    toolCall: {
+      toolCallId: `call-${requestId}`,
+      kind: "Edit",
+      title: `Patch ${requestId}`,
+      rawInput,
+      ...(extraToolFields ?? {}),
+    } as Extract<LaneHookRequest, { method: "session/request_permission" }>["toolCall"],
+    options: [
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "deny", kind: "reject_once", name: "Reject once" },
+    ],
+    state: "pending",
+  });
+
+  const rows: LaneHookRequest[] = [
+    // Two-file diff in toolCall.content
+    makePermission("two-file-content", undefined, {
+      content: [
+        { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+      ],
+    }),
+    // Two-file diff in rawInput.edits
+    makePermission("two-file-edits", {
+      edits: [
+        { path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { path: "src/b.ts", oldText: "b1", newText: "b2" },
+      ],
+    }),
+    // Mixed top-level rawInput.path + diff entry targeting a different file
+    makePermission("mixed-top-and-entry-path", {
+      path: "src/a.ts",
+      diff: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+    }),
+    // Two-file unified patch string
+    makePermission("two-file-unified-patch", {
+      patch: [
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -1 +1 @@",
+        "-a1",
+        "+a2",
+        "diff --git a/src/b.ts b/src/b.ts",
+        "--- a/src/b.ts",
+        "+++ b/src/b.ts",
+        "@@ -1 +1 @@",
+        "-b1",
+        "+b2",
+      ].join("\n"),
+    }),
+    // Ambiguous ownership: one entry has path, another omits path
+    makePermission("ambiguous-missing-path", {
+      diff: [
+        { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { type: "diff", oldText: "b1", newText: "b2" },
+      ],
+    }),
+    // Genuine single-file multi-hunk diff keeps crisp single-file rendering
+    makePermission("single-file-multi-hunk", undefined, {
+      content: [
+        { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { type: "diff", path: "src/a.ts", oldText: "a3", newText: "a4" },
+      ],
+    }),
+  ];
+
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn(),
+    alwaysAllow: vi.fn(),
+  };
+
+  const mounted = renderHook(() => usePermissionControls(store, lane, "Von", true));
+  const controls = mounted.result.current!.requests;
+  expect(controls).toHaveLength(rows.length);
+
+  for (const idx of [0, 1, 2, 3]) {
+    const details = controls[idx].presentation?.details;
+    expect(details?.path).toBeUndefined();
+    expect(details?.diffLines).toBeUndefined();
+    expect(details?.formattedArgs).toContain("src/a.ts");
+    expect(details?.formattedArgs).toContain("src/b.ts");
+    expect(details?.formattedArgs).toContain("b2");
+    expect(details?.previewLine).toBe("src/a.ts (+1 file)");
+  }
+
+  const ambiguous = controls[4].presentation?.details;
+  expect(ambiguous?.path).toBeUndefined();
+  expect(ambiguous?.diffLines).toBeUndefined();
+  expect(ambiguous?.formattedArgs).toContain("src/a.ts");
+  expect(ambiguous?.formattedArgs).toContain("a2");
+  expect(ambiguous?.formattedArgs).toContain("b2");
+  expect(ambiguous?.previewLine).not.toBe("src/a.ts");
+
+  const singleFile = controls[5].presentation?.details;
+  expect(singleFile?.path).toBe("src/a.ts");
+  expect(singleFile?.diffLines).toEqual([
+    { kind: "del", text: "- a1" },
+    { kind: "add", text: "+ a2" },
+    { kind: "del", text: "- a3" },
+    { kind: "add", text: "+ a4" },
   ]);
   mounted.unmount();
 });

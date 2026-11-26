@@ -5,6 +5,7 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ingestControlRequest } from "@/stores/controlRequests/controlRequests";
 import { ChatContractProvider } from "./chatContractContext";
 import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
+import { extractControlRequestDetails } from "./controlRequestFormat";
 import type {
   ControlRequestContract,
   ControlRequestDiffLine,
@@ -439,6 +440,70 @@ it("renders malformed or mixed control request details without crashing", () => 
   expect(screen.getByText(/- old/)).toBeTruthy();
   expect(screen.getByText(/\+ raw add/)).toBeTruthy();
   expect(screen.getByText(/\+ after/)).toBeTruthy();
+});
+
+it("renders two-file permission diffs as faithful full arguments without showing only the first filename", () => {
+  const twoFileDetails = extractControlRequestDetails(undefined, [
+    { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+    { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+  ]);
+  const multiFileReq: ControlRequestContract = {
+    ...request("plugin"),
+    id: "two-file",
+    key: "lane:two-file",
+    allowedActions: ["once", "deny"],
+    presentation: {
+      kicker: "Von · agy",
+      title: "Edit: Update two files",
+      actionLabels: { once: "Allow once", deny: "Reject once" },
+      actionTones: { once: "primary", deny: "danger" },
+      details: twoFileDetails,
+    },
+  };
+
+  const view = render(chat([multiFileReq]));
+  // Collapsed preview must not claim only src/a.ts.
+  const previewBtn = screen.getByRole("button", { name: "src/a.ts (+1 file)" });
+  expect(previewBtn).toBeTruthy();
+  fireEvent.click(previewBtn);
+  // Expanded view must NOT render a single-file path banner claiming only src/a.ts.
+  expect(view.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const pre = view.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(pre?.textContent).toContain("src/a.ts");
+  expect(pre?.textContent).toContain("src/b.ts");
+  expect(pre?.textContent).toContain("a2");
+  expect(pre?.textContent).toContain("b2");
+  view.unmount();
+
+  // Direct pre-built multi-file diffLines passed through normalizeControlRequestDetails also falls back safely.
+  const directMulti: ControlRequestContract = {
+    ...multiFileReq,
+    id: "two-file-direct",
+    key: "lane:two-file-direct",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: {
+        path: "src/a.ts",
+        previewLine: "src/a.ts  + a2",
+        diffLines: [
+          { kind: "ctx", text: "diff --git a/src/a.ts b/src/a.ts" },
+          { kind: "del", text: "-a1" },
+          { kind: "add", text: "+a2" },
+          { kind: "ctx", text: "diff --git a/src/b.ts b/src/b.ts" },
+          { kind: "del", text: "-b1" },
+          { kind: "add", text: "+b2" },
+        ],
+      },
+    },
+  };
+  const directView = render(chat([directMulti]));
+  fireEvent.click(screen.getByRole("button", { name: "src/a.ts (+1 file)" }));
+  expect(directView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const directPre = directView.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(directPre?.textContent).toContain("src/a.ts");
+  expect(directPre?.textContent).toContain("src/b.ts");
+  expect(directPre?.textContent).toContain("+a2");
+  expect(directPre?.textContent).toContain("+b2");
 });
 
 it("shows quiet settled feedback for lens, terminal, expired, and unknown outcomes and auto-retires", () => {

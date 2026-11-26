@@ -2,13 +2,11 @@
  * The frame row of the surface that stands alone in main, seated in the app
  * header's title slot (approved: "the main lane's row seated in the app
  * header slot"). Same row, same action list, same declaration as the tile;
- * its general controls show while the pointer is over the main pane or the
- * row, or while one of them has keyboard focus.
+ * the row owns control visibility in either seat.
  */
 import type { ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
-import { useSurfacePaneHovered } from "./SurfaceFrame";
 import { SurfaceFrameRow } from "./SurfaceFrameRow";
 import { SurfaceMark } from "./SurfaceMark";
 import { surfaceFrameActions, surfaceFrameMenuActions } from "./surfaceFrameActions";
@@ -29,7 +27,6 @@ export function SurfaceFrameHeaderSeat({
   extraTools?: ReactNode;
 }) {
   const decl = useSurfaceHeaderDeclaration(surface.id);
-  const hovered = useSurfacePaneHovered(surface.id);
   const input = surfaceFramePolicyFor({ port, surface, placement: "main", decl });
   const actions = surfaceFrameActions(input);
   const menuActions = surfaceFrameMenuActions(input);
@@ -38,7 +35,6 @@ export function SurfaceFrameHeaderSeat({
     <SurfaceFrameRow
       surfaceId={surface.id}
       data-seat="header"
-      data-pane-hover={hovered ? "true" : undefined}
       data-surface-id-seated={surface.id}
       placement="main"
       title={surface.title}

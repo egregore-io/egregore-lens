@@ -403,14 +403,13 @@ describe("general controls: hidden at rest, shown on hover or keyboard focus", (
     }
   });
 
-  it("revealed on hover over the pane or the row, and on keyboard focus inside the row", () => {
+  it("uses the header row as the only hover target for revealing its controls", () => {
     const selectors = reveal();
-    expect(selectors).toContain(".lens-surface-frame:hover > .lens-surface-frame-row > .lens-surface-frame-general");
-    expect(selectors).toContain(".lens-surface-frame-row:hover > .lens-surface-frame-general");
+    expect(selectors.filter((selector) => selector.includes("hover"))).toEqual([
+      ".lens-surface-frame-row:hover > .lens-surface-frame-general",
+    ]);
     expect(selectors).toContain(".lens-surface-frame-row:has(:focus-visible) > .lens-surface-frame-general");
     expect(selectors).toContain('.lens-surface-frame-general[data-menu-open="true"]');
-    // The seat in the app header follows the main pane's hover.
-    expect(selectors).toContain('.lens-surface-frame-row[data-pane-hover="true"] > .lens-surface-frame-general');
   });
 
   it("never revealed just because the pane is active", () => {

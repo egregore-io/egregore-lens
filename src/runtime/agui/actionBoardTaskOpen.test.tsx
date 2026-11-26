@@ -5,6 +5,7 @@
 // subtasks when present, then the discussion. A subtask is a full card: it
 // opens in place with the same component, and its own subtasks open in turn.
 // Store, decoder and bridge are real; the fake backend is behind lensElectron.
+import { expectDiscussionMarkdown, markdownFollowup, neonVerification } from "@/runtime/agui/__tests__/discussionMarkdown";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,6 +115,13 @@ async function openInPanel(title: string) {
 }
 
 describe("the open task card", () => {
+  it("renders the Neon verification table and referenced follow-up in the open card discussion", async () => {
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "s" });
+    for (const body of [neonVerification, markdownFollowup]) await domain.appendComment(thread.id, { kind: "note", body });
+    const region = await openInPanel(TITLE);
+    await expectDiscussionMarkdown(within(region).getByRole("region", { name: "Task comments" }));
+  });
+
   it("shows the whole title in its row and one meta line: status, type, priority, owner, age and Edit", async () => {
     const region = await openInPanel(TITLE);
     // The row stays a row, outlined as the open one; the whole title heads the ticket.

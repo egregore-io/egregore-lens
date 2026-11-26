@@ -1,4 +1,6 @@
 import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
+import type { Root } from "mdast";
+import { visit } from "unist-util-visit";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
@@ -87,8 +89,8 @@ export type StreamdownMarkdownProps = {
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
   /** Kept for callers; a code span that is exactly a path links everywhere now. */
   referencePathsInCode?: boolean;
-  /** Raw HTML in the source is shown as its text, never parsed (task descriptions). */
-  htmlAsText?: boolean;
+  /** Display raw HTML literally. Discussions can also admit a plain <br> as a line break. */
+  htmlAsText?: boolean | "allow-br";
 };
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
@@ -103,6 +105,28 @@ const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
 // A stable list, so Streamdown's per-block memo holds. The cap is not here:
 // it is the row's budget, at the output (ReferenceBudget).
 const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
+
+function remarkBreakTags(this: { parse(source: string): unknown }) {
+  return (tree: Root) => {
+    visit(tree, "html", (node, index, parent) => {
+      if (!parent || index === undefined) return;
+      const tag = /^[ \t]*<br[ \t]*\/?>[ \t]*(?:\r?\n|$)/i.exec(node.value);
+      if (!tag) return;
+      const rest = node.value.slice(tag[0].length);
+      if (!rest) {
+        parent.children[index] = { type: "break", position: node.position };
+        return;
+      }
+      // A standalone tag starts an HTML block in CommonMark. Reparse it with
+      // a Markdown hard break so the following lines keep their formatting.
+      const parsed = this.parse("\\\n" + rest) as Root;
+      parent.children.splice(index, 1, ...parsed.children);
+      return index;
+    });
+  };
+}
+
+const DISCUSSION_PLUGINS: RemarkPlugins = [remarkBreakTags, ...REMARK_PLUGINS];
 
 // While a message streams, the repair step closes an open inline code span,
 // so a half-written `T-242 r4` is drawn as the code span `T-24`. Around its
@@ -179,7 +203,7 @@ export default function StreamdownMarkdown({
         components={merged}
         controls={false}
         plugins={plugins}
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={htmlAsText === "allow-br" ? DISCUSSION_PLUGINS : REMARK_PLUGINS}
         remend={REMEND_OPTIONS}
         {...(htmlAsText ? { rehypePlugins: HTML_AS_TEXT_REHYPE } : {})}
         {...(mode === undefined ? {} : { mode })}

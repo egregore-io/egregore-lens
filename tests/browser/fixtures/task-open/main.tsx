@@ -21,6 +21,7 @@ import { ActionBoardProjectIntegrationView } from "@/ui/extensions/action-board/
 import { ActionBoardDetailSurface, ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { globalActionBoardSelection, projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
+import neonVerification from "@/runtime/agui/__tests__/fixtures/t245-th128-3.md?raw";
 
 const PROJECT = "p1";
 const PANEL_VIEW_KEY = "lens:extension:action-board:overview-panel:view:v1";
@@ -117,7 +118,10 @@ if (view === "kanban") projectTabBoardScope(PROJECT).writeParams({ view: "kanban
 async function seedThread() {
   if (query.get("thread") === "0") return;
   const thread = await comments.openThread({ kind: "task", v: 1, taskId: "t209" } as never);
-  await comments.append(thread.id, { kind: "note", body: "Is 4 GB per agent or for the whole daemon? It changes the eviction order." } as never);
+  const body = query.get("markdown") === "1"
+    ? neonVerification
+    : "Is 4 GB per agent or for the whole daemon? It changes the eviction order.";
+  await comments.append(thread.id, { kind: "note", body } as never);
   // `?closed=1`: a second discussion, then the ticket moved to Done, which
   // closes both (the discussion lifecycle): the closed look, the disabled
   // new-discussion control and the closed-thread row.

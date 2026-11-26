@@ -84,7 +84,8 @@ import {
   targetStateWord,
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
-import { ProjectReferenceScope, ReferenceText, useReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
+import { ProjectReferenceScope, useReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { ProjectFleetLanes } from "@/ui/features/references/ProjectFleetLanes";
 import { PeekFor, ProjectPersonPeek } from "@/ui/features/references/chips/kindChips";
 
@@ -553,7 +554,9 @@ export function CommentEntryRow({
           </span>
         </span>
       </div>
-      <p className="lens-comments-body"><ReferenceText text={entry.body} code /></p>
+      <div className="lens-comments-body lens-comments-markdown markdown-body">
+        <AuthoredMarkdown content={entry.body} allowBreakTags />
+      </div>
       {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
   );
@@ -1240,7 +1243,8 @@ export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerPr
  */
 export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView; delivery?: ReactNode }) {
   const { author } = entry;
-  const text = useRef<HTMLParagraphElement>(null);
+  const text = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
   const [all, setAll] = useState(false);
   useEffect(() => {
@@ -1251,6 +1255,8 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
+    // The Markdown chunk or a web font can change the content inside an already clamped box.
+    if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
   }, [entry.body, all]);
   const name = author.kind === "user" ? "You" : authorName(author);
@@ -1267,11 +1273,27 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
             {formatRelativeTime(entry.createdAt)}
           </time>
         </div>
-        <p ref={text} className="lens-comments-card-text" data-cut={all ? undefined : "true"}>
-          <ReferenceText text={entry.body} code />
-        </p>
+        <div
+          ref={text}
+          className="lens-comments-card-text lens-comments-markdown markdown-body"
+          data-cut={all ? undefined : "true"}
+          tabIndex={-1}
+          onFocus={(event) => {
+            // Tabbing to a link or table control should reveal the content it acts on.
+            if (long && !all && event.target !== event.currentTarget && event.target.matches(":focus-visible")) {
+              setAll(true);
+            }
+          }}
+        >
+          <div ref={content}>
+            <AuthoredMarkdown content={entry.body} allowBreakTags />
+          </div>
+        </div>
         {long && !all ? (
-          <button type="button" className="lens-comments-card-link" onClick={() => setAll(true)}>Show all</button>
+          <button type="button" className="lens-comments-card-link" onClick={() => {
+            setAll(true);
+            text.current?.focus({ preventScroll: true });
+          }}>Show all</button>
         ) : null}
         {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
       </div>

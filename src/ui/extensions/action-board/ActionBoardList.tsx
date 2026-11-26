@@ -10,7 +10,7 @@
 import { ActionItemLatestUpdateMark } from "./ActionBoardLatestUpdateMark";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Tag, User,
+  Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Tag, User, UserRound,
 } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
@@ -390,8 +390,7 @@ function SummaryAndFilters({ counts, filter, setFilter, items, variant }: {
   variant: "tab" | "widget";
 }) {
   const chip = (key: SummaryFilter, lead: ReactNode, n: number, word: string, extra?: string) => (
-    <button type="button" className={cn("lens-abl-smc", extra)} data-on={filter.summary === key || undefined}
-      aria-pressed={filter.summary === key} title={`Show only: ${n} ${word}`}
+    <button type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} title={`Show only: ${n} ${word}`}
       onClick={() => setFilter({ ...filter, summary: filter.summary === key ? null : key })}>
       {lead}<b>{n}</b><span className="lens-abl-w">{word}</span>
     </button>
@@ -400,7 +399,7 @@ function SummaryAndFilters({ counts, filter, setFilter, items, variant }: {
   return (
     <div className="lens-abl-tb2" role="toolbar" aria-label="Summary and filters">
       <div className="lens-abl-sum">
-        {chip("you", <span className="lens-abl-you" aria-hidden="true">YOU</span>, counts.needYou, "need you", "lens-abl-s-you")}
+        {chip("you", <UserRound className="lens-abl-human-avatar" aria-hidden="true" />, counts.needYou, "need you")}
         {chip("review", <StatusRing status="in_review" />, counts.inReview, "in review")}
         {chip("blocked", <Ban aria-hidden="true" className="lens-abl-i" />, counts.blocked, "blocked", "lens-abl-s-blk")}
         {chip("stale", <Clock aria-hidden="true" className="lens-abl-i" />, counts.stale, "stale", "lens-abl-s-stale")}

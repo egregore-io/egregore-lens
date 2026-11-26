@@ -139,6 +139,21 @@ describe("a story's subtasks", () => {
 });
 
 describe("the summary strip and groups", () => {
+  it("highlights only the selected quick filter and clears it on a second click", () => {
+    render(<Tab items={[ticket("todo"), ticket("blocked")]} />);
+    const toolbar = within(screen.getByRole("toolbar", { name: "Summary and filters" }));
+    const needYou = toolbar.getByRole("button", { name: /need you/ });
+    expect(needYou.querySelector(".lens-abl-human-avatar")).toBeTruthy();
+    for (const name of [/need you/, /in review/, /blocked/, /stale/]) {
+      const chip = toolbar.getByRole("button", { name });
+      fireEvent.click(chip);
+      expect(toolbar.queryAllByRole("button", { pressed: true })).toEqual([chip]);
+    }
+    fireEvent.click(toolbar.getByRole("button", { name: /stale/ }));
+    expect(toolbar.queryAllByRole("button", { pressed: true })).toHaveLength(0);
+    expect(screen.getByText("Ticket 1")).toBeTruthy();
+  });
+
   it("counts from the data, filters on a chip, and pins Needs you with its second line", () => {
     const items = [
       ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install r9d: passed paul",
@@ -150,7 +165,7 @@ describe("the summary strip and groups", () => {
     render(<Tab items={items} />);
     const strip = screen.getByRole("toolbar", { name: "Summary and filters" });
     const chip = (word: string) => within(strip).getByRole("button", { name: new RegExp(`${word}`) });
-    expect(chip("need you").textContent).toBe("YOU1need you");
+    expect(chip("need you").textContent).toContain("1need you");
     expect(chip("in review").textContent).toContain("2");
     expect(chip("blocked").textContent).toContain("1");
     expect(chip("stale").textContent).toContain("1");

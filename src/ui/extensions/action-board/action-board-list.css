@@ -36,8 +36,8 @@
   .lens-abl .lens-abl-smc { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; block-size: 26px; padding: 0 8px; border: 1px solid var(--lens-border-default); border-radius: 999px; color: var(--lens-text-secondary); font-size: 13px; white-space: nowrap; }
   .lens-abl-smc b { font-family: var(--lens-font-mono); font-weight: 600; color: var(--lens-text-primary); font-variant-numeric: tabular-nums; }
   .lens-abl-smc .lens-abl-w { color: var(--lens-text-muted); }
-  .lens-abl .lens-abl-smc[data-on] { border-color: var(--lens-text-primary); background: var(--lens-bg-active); }
-  .lens-abl .lens-abl-smc.lens-abl-s-you { border-color: color-mix(in srgb, var(--lens-text-primary) 45%, transparent); }
+  .lens-abl .lens-abl-smc[aria-pressed="true"] { border-color: var(--lens-text-primary); background: var(--lens-bg-active); }
+  .lens-abl-human-avatar { inline-size: 16px; block-size: 16px; padding: 1px; border-radius: 50%; background: var(--lens-bg-tertiary); color: var(--lens-text-secondary); }
   .lens-abl-s-blk .lens-abl-i { color: var(--lens-danger); }
   .lens-abl-s-stale .lens-abl-i { color: var(--lens-warning); }
   .lens-abl-smc .lens-board-status-ring { inline-size: 13px; block-size: 13px; }

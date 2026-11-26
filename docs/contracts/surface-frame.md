@@ -138,7 +138,10 @@ useSurfaceHeader({
 The lane's Terminal face is the agent's daemon pty, the same endpoint as
 the brief's "Open terminal" (`agentTerminalEndpoint`): "it is just a facet
 of the terminal, like if I did nexus attach trisha inside a terminal". The
-chat stays mounted behind it.
+chat stays mounted behind it. The header captures the connected Gateway,
+agent ID and runtime session ID for both Terminal and Interrupt. Incomplete
+or conflicting bindings have no controls. The backend verifies this tuple
+before attaching to the session's PTY (Codex uses session-only `pty-attach`).
 
 The ticket's pop-out keeps its approved look: the frame's Pop out calls
 the ticket's pop-up (`declaration.popOut`). Closing it (close, Esc, click

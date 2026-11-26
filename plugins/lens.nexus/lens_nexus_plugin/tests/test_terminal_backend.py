@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -57,6 +59,45 @@ def _run(coro):
         return loop.run_until_complete(coro)
     finally:
         loop.close()
+
+
+def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_tuple(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from lens_nexus.models import Member
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    discovery = tmp_path / "gateway.json"
+    discovery.write_text(json.dumps({"url": "http://gw", "pid": os.getpid()}))
+    backend = NexusBackend(_Host())
+    rows = [Member(name="hugo", sessionId=session, agentId=agent, presence="online", agent="codex")
+            for session, agent in (("s_wrong", "a_wrong"), ("s_right", "a_right"))]
+    client = SimpleNamespace(members=SimpleNamespace(list=AsyncMock(return_value=SimpleNamespace(members=rows))))
+    source = AsyncMock(return_value=(client, "http://gw", None))
+    monkeypatch.setattr(backend, "_captured_source", source)
+    spawn = AsyncMock(return_value=_FakeAttach())
+    monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
+    args = dict(expectedGatewayUrl="http://gw", agentId="a_right", sessionId="s_right")
+    _run(backend.terminal_attach(NexusTerminalAttachArgs(**args), _AppHandle()))
+    assert source.await_args.args == ("http://gw",)
+    assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_right"]
+
+    for changes in ({"sessionId": "s_wrong"}, {"agentId": "a_wrong"}):
+        with pytest.raises(PluginCommandError, match="session"):
+            _run(backend.terminal_attach(NexusTerminalAttachArgs(name="hugo", **{**args, **changes}), _AppHandle()))
+    assert spawn.await_count == 1
+    # The same stable IDs can exist in a second local or port-forwarded Gateway.
+    # Its valid roster cannot authorize access to the local daemon's PTY.
+    discovery.write_text(json.dumps({"url": "http://other", "pid": os.getpid()}))
+    with pytest.raises(PluginCommandError, match="local"):
+        _run(backend.terminal_attach(NexusTerminalAttachArgs(**args), _AppHandle()))
+    discovery.unlink()
+    with pytest.raises(PluginCommandError, match="local"):
+        _run(backend.terminal_attach(NexusTerminalAttachArgs(**args), _AppHandle()))
+    assert spawn.await_count == 1
+    for key in args:
+        with pytest.raises(ValidationError):
+            NexusTerminalAttachArgs(name="hugo", **{k: v for k, v in args.items() if k != key})
 
 
 def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):

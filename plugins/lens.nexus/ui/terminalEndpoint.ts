@@ -2,10 +2,14 @@
 // "Open terminal" (openAgentTerminal) and by the lane's Chat | Terminal flip,
 // so both are "a facet of the terminal, like nexus attach <name>" (Earl
 // 2026-11-25) on the same daemon pty.
-export function agentTerminalEndpoint(name: string) {
+import type { ExactAgentIdentity } from "./exactAgentSideChat";
+
+export function agentTerminalEndpoint(name: string, identity?: ExactAgentIdentity) {
   return {
     providerId: "lens.plugins.nexus.terminal",
-    endpointId: name,
+    endpointId: identity
+      ? `session:${JSON.stringify([identity.gatewayUrl, identity.agentId, identity.sessionId])}`
+      : name,
     title: name,
     writable: true,
     // tmux-client semantics (Earl 2026-07-10): the pane being resized drives the

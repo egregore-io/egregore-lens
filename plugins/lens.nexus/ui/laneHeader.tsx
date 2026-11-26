@@ -40,13 +40,14 @@ import {
   type NexusMember,
   type NexusRuntime,
 } from "./model";
-import { memberPresenceMark } from "./conversationHeader";
+import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusSnapshot } from "./hooks";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
 import { avatarForMember } from "./store";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
-import type { NexusSessionLaneAuthority, NexusUi } from "./runtime";
+import { classifySideChatBinding, exactAgentParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID, type ExactAgentIdentity } from "./exactAgentSideChat";
+import type { NexusUi } from "./runtime";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "./plugin-api";
 
 export type LaneFace = "chat" | "terminal";
@@ -270,47 +271,64 @@ function stringParam(params: LaneParams, key: string): string {
 }
 
 /** The session lane's live header: member, runtime, turn and face. */
-function useAgentLaneHeader(ui: NexusUi, params: LaneParams, face: LaneFace, setFace: (face: LaneFace) => void) {
+function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRenderProps["chatBinding"]) {
   const snapshot = useNexusSnapshot(ui.store);
   const target = stringParam(params, "target");
   const agentId = stringParam(params, "agentId");
   const sessionId = stringParam(params, "sessionId");
   const gatewayUrl = stringParam(params, "gatewayUrl");
-  const authority = useMemo<NexusSessionLaneAuthority | undefined>(
-    () => (agentId && sessionId ? { agentId, sessionId, ...(gatewayUrl ? { gatewayUrl } : {}) } : undefined),
-    [agentId, sessionId, gatewayUrl],
-  );
-  const sourceCurrent = ui.laneSourceCurrent(authority);
-  const member = sourceCurrent && target ? ui.memberForAgent(target, authority) : null;
-  const status = snapshot.status;
-  const runtimeSnapshot = useRuntimeSnapshot(
-    ui.ctx,
-    status?.connected && status.gatewayUrl && member?.agentId && member.sessionId
-      ? { gatewayUrl: status.gatewayUrl, agentId: member.agentId, runtimeId: member.sessionId }
-      : undefined,
-  );
-  // Older hosts have no runtime stream: one REST read, as the brief does.
-  const [restRuntimes, setRestRuntimes] = useState<readonly NexusRuntime[] | null>(null);
-  const memberAgentId = member?.agentId ?? null;
-  const memberSessionId = member?.sessionId ?? null;
+  const connectedGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
+  const bound = classifySideChatBinding(binding);
+  const selectors = ["gatewayUrl", "agentId", "sessionId"] as const;
+  const hasSelector = (key: string) => Object.prototype.hasOwnProperty.call(params, key);
+  const hasSelectors = selectors.some(hasSelector);
+  const complete = !hasSelectors ||
+    (agentId && sessionId && (!hasSelector("gatewayUrl") || gatewayUrl === connectedGateway));
+  // Older side chats carry a display name alongside any captured selectors.
+  // They may resolve a legacy name only when the binding and params agree.
+  const legacy = binding?.resolverId === NEXUS_CONVERSATION_RESOLVER_ID && bound.kind === "other" ? binding.target : null;
+  const agrees = bound.kind === "exact" ? exactAgentParamsAgree(bound.identity, params)
+    : bound.kind === "other" && (!legacy || (
+        legacy.mode === "session" && legacy.target === target && !legacy.me &&
+        selectors.every(key => legacy[key] === params[key])
+      ));
+  const member = target && connectedGateway && complete && agrees &&
+    (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
+    ? ui.memberForAgent(target, hasSelectors ? { gatewayUrl: connectedGateway, agentId, sessionId } : undefined)
+    : null;
+  const memberAgentId = member?.agentId;
+  const memberSessionId = member?.sessionId;
+  const authority = useMemo<ExactAgentIdentity | undefined>(() =>
+    connectedGateway && memberAgentId && memberSessionId
+      ? { gatewayUrl: connectedGateway, agentId: memberAgentId, sessionId: memberSessionId }
+      : undefined, [connectedGateway, memberAgentId, memberSessionId]);
+  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, authority
+    ? { gatewayUrl: authority.gatewayUrl, agentId: authority.agentId, runtimeId: authority.sessionId }
+    : undefined);
+  // Older hosts have no runtime stream. Accept REST evidence only for the
+  // exact owner of this read, including when the pane is retargeted in place.
+  const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
+  const hasWatch = runtimeSnapshot !== undefined;
   useEffect(() => {
-    if (runtimeSnapshot || !memberAgentId) return undefined;
+    if (hasWatch || !authority) return;
     let cancelled = false;
-    void ui.ctx.backend
-      .invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", { agentId: memberAgentId })
-      .then((result) => {
-        if (cancelled) return;
-        setRestRuntimes(result.runtimes.filter((row) => row.agentId === memberAgentId && (!memberSessionId || row.runtimeId === memberSessionId)));
-      })
-      .catch(() => {
-        if (!cancelled) setRestRuntimes(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [memberAgentId, memberSessionId, runtimeSnapshot, ui]);
-  const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(restRuntimes);
-  const laneKey = member ? ui.sessionLaneKey(target, authority) : null;
+    void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
+      agentId: authority.agentId, expectedGatewayUrl: authority.gatewayUrl,
+    }).then(result => {
+      if (cancelled) return;
+      const rows = result.runtimes.filter(row => row.agentId === authority.agentId && row.runtimeId === authority.sessionId);
+      setRestRead({ owner: authority, runtime: selectRuntime(rows) });
+    }).catch(() => { if (!cancelled) setRestRead(undefined); });
+    return () => { cancelled = true; };
+  }, [authority, hasWatch, ui]);
+  const runtime = runtimeSnapshot
+    ? runtimeSnapshot.phase === "ready" ? runtimeSnapshot.runtime ?? null : null
+    : restRead && restRead.owner === authority ? restRead.runtime : null;
+  const laneKey = authority ? ui.sessionLaneKey(target, authority) : null;
+  const [attached, setAttached] = useState<ExactAgentIdentity>();
+  const terminalOpen = !!authority && attached === authority && !!runtime && runtime.presence !== "offline" &&
+    member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
+  const setFace = (next: LaneFace) => setAttached(next === "terminal" ? authority : undefined);
   const turnActive = useSyncExternalStore(
     ui.sessionStream.subscribe,
     () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),
@@ -326,6 +344,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, face: LaneFace, set
   const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const state = laneState(member, turnActive);
   const onInterrupt = useCallback(() => {
+    if (!authority) return;
     void ui.interruptSession(target, undefined, authority).catch((error) => ui.ctx.fail("nexus.interrupt", error));
   }, [authority, target, ui]);
   const card = member ? (
@@ -340,14 +359,14 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, face: LaneFace, set
       session={member.sessionId || null}
     />
   ) : undefined;
-  const decl = member
+  const decl = member && authority
     ? buildLaneHeader({
         member,
         runtime,
         turnActive,
         workingSince: since.current,
         now,
-        face,
+        face: terminalOpen ? "terminal" : "chat",
         setFace,
         onInterrupt,
         avatarSeed,
@@ -355,23 +374,26 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, face: LaneFace, set
         card,
       })
     : null;
-  const offline = state.id === "offline" || runtime?.presence === "offline";
-  return { decl, headed: headed && !offline, terminalName: member ? (authority?.agentId ?? member.name) : null };
+  const terminal = terminalOpen && member ? agentTerminalEndpoint(member.name, authority) : null;
+  return { decl, terminal, detach: () => setAttached(undefined) };
 }
 
-function LaneTerminal({ name, onDetach }: { name: string; onDetach: () => void }) {
+function LaneTerminal({ endpoint, onDetach }: {
+  endpoint: ReturnType<typeof agentTerminalEndpoint>; onDetach: () => void;
+}) {
+  const { title: name, endpointId } = endpoint;
   const pane = useMemo(
     () =>
       ({
-        id: `nexus-lane-terminal:${name}`,
+        id: `nexus-lane-terminal:${endpointId}`,
         kind: "terminal",
         slot: "main",
         chrome: "tile",
         title: name,
         active: true,
-        terminalBinding: { endpoint: { ...agentTerminalEndpoint(name) } },
+        terminalBinding: { endpoint },
       }) as unknown as WorkbenchPane,
-    [name],
+    [endpoint, endpointId, name],
   );
   return (
     <div className="nx-lane-terminal" data-testid="nexus-lane-terminal">
@@ -406,9 +428,7 @@ export function makeFramedConversation(
     const params = props.params;
     const mode = params.mode === "session" ? "session" : params.mode === "dm" ? "dm" : "thread";
     const target = typeof params.target === "string" ? params.target : "";
-    const [face, setFace] = useState<LaneFace>("chat");
-    const lane = useAgentLaneHeader(ui, mode === "session" ? params : {}, face, setFace);
-    const shownFace: LaneFace = mode === "session" && lane.headed && face === "terminal" ? "terminal" : "chat";
+    const lane = useAgentLaneHeader(ui, mode === "session" ? params : {}, props.chatBinding);
     const channelDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
       if (mode === "session" || !target) return null;
       if (mode === "dm") return { identity: { title: target }, link: `@${target}` };
@@ -429,11 +449,11 @@ export function makeFramedConversation(
     useSurfaceHeader(mode === "session" ? lane.decl : channelDecl);
     return (
       <>
-        <div className="nx-lane-face" data-face="chat" hidden={shownFace !== "chat"}>
+        <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
           <Inner {...props} />
         </div>
-        {shownFace === "terminal" && lane.terminalName ? (
-          <LaneTerminal name={lane.terminalName} onDetach={() => setFace("chat")} />
+        {lane.terminal ? (
+          <LaneTerminal endpoint={lane.terminal} onDetach={lane.detach} />
         ) : null}
       </>
     );

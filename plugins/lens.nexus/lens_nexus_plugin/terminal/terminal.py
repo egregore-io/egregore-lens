@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from lens_nexus.config import nexus_home
+
 # Frame kinds — must match terminal_socket.rs.
 FRAME_AUTH = 0x01
 FRAME_INPUT = 0x02
@@ -81,8 +83,7 @@ def terminal_endpoint_manifest_dir() -> Path:
     override = os.environ.get("NEXUS_TERMINAL_MANIFEST_DIR", "").strip()
     if override:
         return Path(override)
-    home = os.environ.get("HOME", "/tmp")
-    return Path(home) / ".nexus" / "terminal-endpoints"
+    return nexus_home() / "terminal-endpoints"
 
 
 @dataclass(frozen=True)

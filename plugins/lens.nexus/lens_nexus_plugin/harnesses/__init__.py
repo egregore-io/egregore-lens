@@ -23,7 +23,7 @@ _MODULES = {
 }
 
 
-def terminal_attach_command(kind: str | None, name: str) -> list[str] | None:
+def terminal_attach_command(kind: str | None, name: str, *, session_id: str | None = None) -> list[str] | None:
     """The local command hosting this harness's terminal, or None (daemon pty)."""
     module = _MODULES.get(kind or "")
     if module is None:
@@ -31,7 +31,7 @@ def terminal_attach_command(kind: str | None, name: str) -> list[str] | None:
     builder = getattr(module, "terminal_attach_command", None)
     if builder is None:
         return None
-    return builder(name)
+    return builder(name, session_id=session_id)
 
 
 def steers_via_pty(kind: str | None) -> bool:

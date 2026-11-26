@@ -169,11 +169,11 @@ function Chat() {
   return <div data-testid="chat-face">chat</div>;
 }
 
-function renderLane(ui: NexusUi, params: Record<string, unknown>) {
+function renderLane(ui: NexusUi, params: Record<string, unknown>, chatBinding?: SurfaceRenderProps["chatBinding"]) {
   const Framed = makeFramedConversation(ui, Chat as never);
   return render(
     <SurfaceFrame frameKey="lane-1" placement="rail" title="trisha" policy={() => ({ placement: "rail", title: "trisha", handlers: {} })}>
-      <Framed {...({ params, active: true, updateParams: () => {} } as unknown as SurfaceRenderProps)} />
+      <Framed {...({ params, chatBinding, active: true, updateParams: () => {} } as unknown as SurfaceRenderProps)} />
     </SurfaceFrame>,
   );
 }
@@ -185,11 +185,45 @@ describe("the lane in its frame", () => {
     renderLane(fakeUi(), { mode: "session", target: "trisha" });
     const switcher = await screen.findByRole("group", { name: "Chat | Terminal" });
     fireEvent.click(within(switcher).getByRole("button", { name: /^Terminal/ }));
-    expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe("trisha");
+    expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe('session:["http://gw","a_trisha","s_trisha"]');
     expect(screen.getByTestId("chat-face").closest("[hidden]")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /detach/i }));
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
     expect(screen.getByTestId("chat-face").closest("[hidden]")).toBeNull();
+  });
+
+  it("pins an unlinked pane's Interrupt to the displayed Gateway, agent and session", async () => {
+    const ui = fakeUi("busy");
+    renderLane(ui, { mode: "session", target: "trisha" });
+    fireEvent.click(await screen.findByRole("button", { name: "Interrupt trisha" }));
+    expect(ui.interruptSession).toHaveBeenCalledWith("trisha", undefined, {
+      gatewayUrl: "http://gw", agentId: "a_trisha", sessionId: "s_trisha",
+    });
+  });
+
+  it.each([
+    [{ gatewayUrl: "http://gw" }, undefined],
+    [{ agentId: "a_trisha" }, undefined],
+    [{ me: "other" }, undefined],
+    [{ gatewayUrl: "http://gw", agentId: "a_trisha", sessionId: "s_trisha" },
+      { resolverId: "lens.nexus.conversation", target: { mode: "session", target: "trisha", gatewayUrl: "http://other", agentId: "a_trisha", sessionId: "s_trisha" } }],
+    [{}, { resolverId: "lens.nexus.conversation", target: { mode: "session", target: "trisha", agentId: "a_other" } }],
+    [{ gatewayUrl: "http://other", agentId: "a_trisha", sessionId: "s_trisha" }, undefined],
+    [{}, { resolverId: "lens.nexus.conversation", target: { mode: "session", gatewayUrl: "http://gw", agentId: "a_other", sessionId: "s_other" } }],
+  ] as const)("refuses pane controls on incomplete or conflicting bindings %j", async (params, binding) => {
+    const ui = fakeUi("busy");
+    renderLane(ui, { mode: "session", target: "trisha", ...params }, binding);
+    expect(ui.ctx.backend.invoke).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Interrupt trisha" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Chat | Terminal" })).toBeNull();
+  });
+
+  it("withholds controls when a failed roster read retains the previous Gateway's members", () => {
+    const ui = fakeUi("busy");
+    Object.assign(ui.store.getSnapshot().errors, { members: "read failed" });
+    renderLane(ui, { mode: "session", target: "trisha" });
+    expect(ui.ctx.backend.invoke).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Interrupt trisha" })).toBeNull();
   });
 
   it("offers no terminal for an agent that is not headed", async () => {

@@ -56,6 +56,21 @@ describe("createNexusTerminalProvider", () => {
     expect(invoke).toHaveBeenCalledWith("terminal_detach", { attachId: "a1" });
   });
 
+  it("sends only exact selectors for a lane endpoint, even after an agent rename", async () => {
+    const invoke = vi.fn(async () => ({ attachId: "bound" }));
+    const provider = createNexusTerminalProvider({ backend: { invoke }, events: { on: vi.fn() } } as unknown as NexusTerminalDeps);
+    await provider.connect({
+      providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_hugo","s_hugo"]', title: "old name",
+    });
+    expect(invoke).toHaveBeenCalledWith("terminal_attach", {
+      expectedGatewayUrl: "http://gw", agentId: "a_hugo", sessionId: "s_hugo",
+    });
+    await expect(provider.connect({
+      providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_hugo"]',
+    })).rejects.toThrow();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("surfaces the daemon-declared pty size via onSize, buffered for late subscribers", async () => {
     const invoke = vi.fn(async (verb: string) =>
       verb === "terminal_attach" ? { attachId: "a1" } : {},

@@ -38,8 +38,8 @@ export function createNexusTerminalProvider(
 ): TerminalProvider {
   return {
     async connect(endpoint: TerminalEndpointRef): Promise<TerminalConnection> {
-      const name = agentFromEndpoint(endpoint.endpointId);
-      const { attachId } = await attachWithManifestRetry(deps, name);
+      const args = attachArgs(endpoint.endpointId);
+      const { attachId } = await attachWithManifestRetry(deps, args);
 
       const outputListeners = new Set<(data: Uint8Array) => void>();
       const sizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
@@ -98,15 +98,13 @@ export function createNexusTerminalProvider(
 
 async function attachWithManifestRetry(
   deps: NexusTerminalDeps,
-  name: string,
+  args: ReturnType<typeof attachArgs>,
 ): Promise<{ attachId: string }> {
   let elapsed = 0;
   let attempt = 0;
   for (;;) {
     try {
-      return await deps.backend.invoke<{ attachId: string }>("terminal_attach", {
-        name,
-      });
+      return await deps.backend.invoke<{ attachId: string }>("terminal_attach", args);
     } catch (error) {
       if (!isMissingManifestError(error) || elapsed >= ATTACH_RETRY_MAX_MS) {
         throw error;
@@ -133,8 +131,16 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
-/** Endpoint ids are `<agent>` or `agent:<agent>`; resolve the agent name loudly. */
-function agentFromEndpoint(endpointId: string): string {
+function attachArgs(endpointId: string): { name: string } | { expectedGatewayUrl: string; agentId: string; sessionId: string } {
+  if (endpointId.startsWith("session:")) {
+    const tuple: unknown = JSON.parse(endpointId.slice("session:".length));
+    if (!Array.isArray(tuple) || tuple.length !== 3 || !tuple.every(value => typeof value === "string" && value.trim())) {
+      throw new Error("Nexus terminal requires a Gateway, agent ID and session ID");
+    }
+    const [expectedGatewayUrl, agentId, sessionId] = tuple;
+    return { expectedGatewayUrl, agentId, sessionId };
+  }
+  // Persisted legacy endpoints contain a name (with or without the agent: prefix).
   const name = endpointId.startsWith("agent:")
     ? endpointId.slice("agent:".length)
     : endpointId;
@@ -142,7 +148,7 @@ function agentFromEndpoint(endpointId: string): string {
   if (!clean) {
     throw new Error(`Nexus terminal requires an agent endpoint: ${endpointId}`);
   }
-  return clean;
+  return { name: clean };
 }
 
 function base64ToBytes(b64: string): Uint8Array {

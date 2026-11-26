@@ -76,6 +76,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentRuntimesArgs,
     NexusAgentShowResult,
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
@@ -191,6 +192,18 @@ def _assert_loopback(url: str) -> None:
 def _gateway_discovery_path() -> Path:
     """The canonical discovery record in the active Nexus home."""
     return _nexus_home() / "gateway.json"
+
+
+def _gateway_discovery() -> dict[str, Any]:
+    path = _gateway_discovery_path()
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as err:
+        logger.error("gateway.json unreadable at %s: %s", path, err)
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 # -- gateway resolution contract (C6, ratified 2026-07-05) --------------------
@@ -1067,15 +1080,7 @@ class NexusBackend:
     async def _resolve_gateway(self) -> tuple[str, str]:
         """Contract C6: read every configured candidate, then resolve."""
         storage = self._host.storage
-        discovered: dict[str, Any] = {}
-        discovery_path = _gateway_discovery_path()
-        if discovery_path.is_file():
-            try:
-                discovered = json.loads(discovery_path.read_text())
-            except (OSError, json.JSONDecodeError) as err:
-                logger.error(
-                    "gateway.json unreadable at %s: %s", discovery_path, err
-                )
+        discovered = _gateway_discovery()
         legacy: dict[str, Any] = {}
         legacy_path = _legacy_config_path()
         if legacy_path.is_file():
@@ -1926,9 +1931,15 @@ class NexusBackend:
         )
 
     async def agent_runtimes(
-        self, body: NexusAgentArgs, app_handle: "AppHandle"
+        self, body: NexusAgentRuntimesArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
-        # Live route (re-pinned): /api/v1/runtimes?name=<agent name>
+        if body.expected_gateway_url:
+            client = await self._source_client(body.expected_gateway_url)
+            agent = await client.agents.show(body.agent_id)
+            return NexusRuntimesResult(runtimes=[
+                NexusRuntime.model_validate(row.model_dump(by_alias=True)) for row in agent.runtimes
+            ])
+        # Legacy route takes a name hint.
         page = await (await self._nexus()).agents.runtimes(body.agent_id)
         return NexusRuntimesResult.model_validate(
             page.model_dump(by_alias=True)
@@ -3557,7 +3568,27 @@ class NexusBackend:
         Strict: no manifest (no PTY-backed runtime) -> loud error, never a
         blank pane. Attaches Lens to the REAL PTY, never observe_tail.
         """
-        member = await self._member_for_agent(body.name)
+        if body.expected_gateway_url is not None:
+            client, _, _ = await self._captured_source(
+                body.expected_gateway_url, mismatch="terminal Gateway no longer matches the pane"
+            )
+            roster = await client.members.list()
+            matches = [row for row in roster.members
+                       if row.agent_id == body.agent_id and row.session_id == body.session_id]
+            if len(matches) != 1 or matches[0].presence == "offline":
+                raise PluginCommandError("terminal agent session is unavailable", kind="not_found")
+            # A verified roster on a second (even loopback) Gateway is not
+            # authority for the manifest or CLI in the local Nexus home.
+            local = _gateway_discovery()
+            local_url = local.get("url")
+            if (not isinstance(local_url, str)
+                    or local_url.rstrip("/") != body.expected_gateway_url.rstrip("/")
+                    or (local.get("pid") is not None and not _pid_alive(local["pid"]))):
+                raise PluginCommandError("terminal Gateway does not match the live local Nexus home", kind="user")
+            member = matches[0]
+        else:
+            assert body.name is not None  # validated name-only legacy endpoint
+            member = await self._member_for_agent(body.name)
         attach_id = uuid.uuid4().hex
 
         def emit(payload: dict) -> None:
@@ -3567,7 +3598,9 @@ class NexusBackend:
         # terminal as a local CLI instead of a daemon pty — codex has no pty
         # (app-server transport), so its pane runs `nexus attach <name>` and
         # nexus itself owns the per-transport capability.
-        command = harness_policies.terminal_attach_command(member.agent, body.name)
+        command = harness_policies.terminal_attach_command(
+            member.agent, member.name, session_id=body.session_id
+        )
         if command is not None:
             attach = await SubprocessTerminalAttach.spawn(command, emit, attach_id)
             self._terminals[attach_id] = attach
@@ -3576,7 +3609,7 @@ class NexusBackend:
         endpoint = read_terminal_endpoint_manifest(member.session_id)
         if endpoint is None:
             raise PluginCommandError(
-                f"{body.name} has no live terminal (no PTY-backed runtime).",
+                f"{member.name} has no live terminal (no PTY-backed runtime).",
                 kind="not_found",
             )
         attach = await TerminalAttach.open(endpoint, emit, attach_id)

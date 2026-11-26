@@ -79,6 +79,23 @@ describe("runFrameActionOnActiveSurface", () => {
     expect(port.closeSurface).not.toHaveBeenCalled();
   });
 
+  it("leaves foreground modal keys alone while focus enters or leaves a portal", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <><button>Background</button><div role="dialog" aria-modal="true"><button>Confirm</button></div></>;
+    }
+    const view = render(<Host />);
+    for (const button of view.getAllByRole("button")) {
+      button.focus();
+      fireEvent.keyDown(button, { key: "w", ctrlKey: true });
+      fireEvent.keyDown(button, { key: "k", ctrlKey: true });
+      fireEvent.keyDown(button, { key: "f", ctrlKey: true });
+    }
+    expect(port.closeSurface).not.toHaveBeenCalled();
+    expect(port.floatSurface).not.toHaveBeenCalled();
+  });
+
   it("refuses an action the placement greys (no link to copy here)", () => {
     const port = railPort();
     expect(runFrameActionOnActiveSurface(port, "copy-link")).toBe(false);

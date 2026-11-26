@@ -144,19 +144,32 @@ describe("channel header", () => {
       fireEvent.keyDown(members, { key: "ArrowRight" });
     };
     openRoster();
+    const add = screen.getByRole("menuitem", { name: "Add member" });
+    add.focus();
+    fireEvent.keyDown(add, { key: "Enter" });
+    const addDialog = await screen.findByRole("dialog", { name: "Add members" });
+    await waitFor(() => expect(addDialog.contains(document.activeElement)).toBe(true));
+    const more = document.querySelector<HTMLButtonElement>('[data-frame-action="more"]')!;
+    more.focus();
+    expect(addDialog.contains(document.activeElement)).toBe(true);
+    fireEvent.click(within(addDialog).getByRole("option", { name: "liv" }));
+    const confirm = within(addDialog).getByRole("button", { name: "Add members" });
+    confirm.focus();
+    fireEvent.keyDown(confirm, { key: "Tab" });
+    expect(document.activeElement).toBe(within(addDialog).getByRole("button", { name: "Close" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.click(within(addDialog).getByRole("button", { name: "Add members" }));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", { gatewayUrl: "http://g", sourceEpoch: 1 }));
+    await waitFor(() => expect(document.activeElement).toBe(more));
+
+    openRoster();
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove hugo" }));
     const removeDialog = await screen.findByRole("dialog", { name: "Remove members" });
     expect(within(removeDialog).getByRole("option", { name: "hugo" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(within(removeDialog).getByRole("button", { name: "Remove members" }));
     await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo", { gatewayUrl: "http://g", sourceEpoch: 1 }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-
-    openRoster();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Add member" }));
-    const addDialog = await screen.findByRole("dialog", { name: "Add members" });
-    fireEvent.click(within(addDialog).getByRole("option", { name: "liv" }));
-    fireEvent.click(within(addDialog).getByRole("button", { name: "Add members" }));
-    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", { gatewayUrl: "http://g", sourceEpoch: 1 }));
   });
 
   it("marks a quiet channel with a muted dot, and an empty one with a 0 count", () => {

@@ -16,6 +16,7 @@ import {
   isOverlayKindOpen,
 } from "@/stores/workbench/overlays/overlayStore";
 import { afterEditorKeyHandled } from "@/ui/workbench/overlays/afterEditorKeyHandled";
+import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
 import { readSurfaceHeader } from "./surfaceHeader";
 import { surfaceFrameActions, type SurfaceFrameActionId } from "./surfaceFrameActions";
 import { placementOfTiledSurface, surfaceFramePolicyFor } from "./surfaceFrameLayout";
@@ -68,13 +69,15 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
     let armedUntil = 0;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      // A modal surface owns its shortcuts while the tiled surface behind it stays mounted.
-      const dialog = event.target instanceof Element ? event.target.closest('[role="dialog"][aria-modal="true"]') : null;
-      if (dialog?.querySelector('[data-surface-frame="overlay"]')) return;
       const chordArmed = Date.now() < armedUntil;
       const wanted = frameActionForKey(event, chordArmed);
       if (wanted === null) {
         if (!["Control", "Meta", "Shift", "Alt"].includes(event.key)) armedUntil = 0;
+        return;
+      }
+      const owner = workbenchShortcutOwner(event.target);
+      if (owner === "terminal" || owner === "dialog") {
+        armedUntil = 0;
         return;
       }
       if (wanted === "arm-chord") {
@@ -85,6 +88,9 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
       }
       if (event.defaultPrevented) return;
       armedUntil = 0;
+      // Only an explicit second stroke belongs to the chord that opened the
+      // palette. A standalone shortcut (including Ctrl+W) stays in the dialog.
+      if (owner === "palette" && !(chordArmed && CHORD_KEYS[event.key.toLowerCase()] === wanted)) return;
       const run = () => {
         const ran = runFrameActionOnActiveSurface(port, wanted);
         if (ran && chordArmed && isOverlayKindOpen("command-palette")) closeOverlayKind("command-palette");

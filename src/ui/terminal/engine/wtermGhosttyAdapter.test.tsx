@@ -1,4 +1,14 @@
 // @vitest-environment jsdom
+import { fireEvent, render, waitFor } from "@testing-library/react";
+import type { LayoutPort } from "@/ports";
+import { createDefaultLayout, createIdFactory, openSurface, type WorkbenchPane } from "@/ui/workbench/protocol";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { useCommandPaletteHotkey } from "@/ui/workbench/chrome/useCommandPaletteHotkey";
+import { __resetOverlaysForTest, isOverlayKindOpen } from "@/stores/workbench/overlays/overlayStore";
+import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { TerminalPane } from "../TerminalPane";
+import { clearTerminalSessionsForTest } from "../terminalSessionRegistry";
+import { clearTerminalProvidersForTest, registerTerminalProvider } from "../provider/terminalProviderRegistry";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -6,6 +16,12 @@ import {
   createWtermGhosttyAdapter,
   resetGhosttyCoreForTest,
 } from "./wtermGhosttyAdapter";
+
+// Vite normalizes the asset's ?url import to ?import&url. Give the fetch shim
+// a stable URL when node_modules resolves outside a linked worktree.
+vi.mock("../../../../node_modules/@wterm/ghostty/wasm/ghostty-vt.wasm?import&url", () => ({
+  default: "/ghostty-vt.wasm",
+}));
 
 beforeAll(() => {
   // Ghostty loads its VT WASM via fetch(). In Electron/Vite that resolves to a browser-served
@@ -85,4 +101,44 @@ describe("wtermGhosttyAdapter", () => {
     adapter.dispose();
     host.remove();
   });
+});
+
+it("forwards Ctrl+W and Ctrl+K from the focused WTerm to its provider with shell shortcuts mounted", async () => {
+  const write = vi.fn();
+  const endpoint = { providerId: "lens.plugins.test.terminal", endpointId: "session", writable: true };
+  registerTerminalProvider(endpoint.providerId, { connect: async () => ({
+    write, onOutput: () => () => {}, resize: vi.fn(), close: vi.fn(),
+  }) });
+  registerOverlay("command-palette", () => null);
+  const ids = createIdFactory();
+  const { state, surfaceId } = openSurface(createDefaultLayout(ids), {
+    kind: "terminal", regionAffinity: "right", terminalBinding: { endpoint },
+  }, ids);
+  const port = { state, closeSurface: vi.fn() } as unknown as LayoutPort;
+  const pane: WorkbenchPane = { id: surfaceId, kind: "terminal", slot: "right", chrome: "rail",
+    active: true, title: "Terminal", terminalBinding: { endpoint } };
+  function Host() {
+    useCommandPaletteHotkey();
+    useSurfaceFrameHotkeys(port);
+    return <TerminalPane pane={pane} />;
+  }
+  const view = render(<Host />);
+  try {
+    const input = await waitFor(() => {
+      const textarea = view.container.querySelector("textarea");
+      if (!textarea) throw new Error("Waiting for WTerm input");
+      return textarea;
+    });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    for (const key of ["w", "k"]) fireEvent.keyDown(input, { key, ctrlKey: true });
+    expect(write.mock.calls).toEqual([["\x17"], ["\x0b"]]);
+    expect(port.closeSurface).not.toHaveBeenCalled();
+    expect(isOverlayKindOpen("command-palette")).toBe(false);
+  } finally {
+    view.unmount();
+    clearTerminalSessionsForTest();
+    clearTerminalProvidersForTest();
+    __resetOverlaysForTest();
+  }
 });

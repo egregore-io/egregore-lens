@@ -7,8 +7,8 @@
  *    and does NOT call openContributionPane directly.
  *  - Selecting a session calls navigation.to({ kind:"session", sessionId }).
  */
-import { vi, describe, it, expect, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import React from "react";
 
 // ── mock port hooks ────────────────────────────────────────────────────────────
@@ -118,7 +118,15 @@ vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
 
 // ── import AFTER mocks ─────────────────────────────────────────────────────────
 
+import type { LayoutPort } from "@/ports";
+import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { __resetOverlaysForTest, useOverlays } from "@/stores/workbench/overlays/overlayStore";
+import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { CommandPalette } from "./CommandPalette";
+
+afterEach(cleanup);
 
 // jsdom stubs for missing browser APIs
 beforeEach(() => {
@@ -239,4 +247,38 @@ describe("CommandPalette error surfacing", () => {
       }),
     );
   });
+});
+
+it("gives the palette standalone keys and dispatches an explicit frame chord", () => {
+  registerOverlay("command-palette", CommandPalette);
+  const ids = createIdFactory();
+  const { state } = openSurface(createDefaultLayout(ids), { kind: "logs", regionAffinity: "right" }, ids);
+  const port = { state, closeSurface: vi.fn(), splitSurface: vi.fn(), floatSurface: vi.fn() } as unknown as LayoutPort;
+  function Host() {
+    useCommandPaletteHotkey();
+    useSurfaceFrameHotkeys(port);
+    return useOverlays().length ? (
+      <div data-overlay-kind="command-palette"><CommandPalette close={closeMock} overlayRef={overlayRef} /></div>
+    ) : null;
+  }
+  const view = render(<Host />);
+  try {
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = view.container.querySelector<HTMLInputElement>('[data-testid="palette-input"]')!;
+    input.focus();
+    for (const key of ["w", "\\", "w"]) fireEvent.keyDown(input, { key, ctrlKey: true });
+    expect(port.closeSurface).not.toHaveBeenCalled();
+    expect(port.splitSurface).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    expect(view.container.querySelector("input")).toBeNull();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(view.getByTestId("palette-input"), { key: "f", ctrlKey: true });
+    expect(port.floatSurface).toHaveBeenCalledWith(state.activeSurfaceId);
+    expect(view.container.querySelector("input")).toBeNull();
+  } finally {
+    view.unmount();
+    __resetOverlaysForTest();
+  }
 });

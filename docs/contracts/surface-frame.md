@@ -86,7 +86,10 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    copy link, Ctrl+W close. Ctrl+K alone still toggles the command
    palette. Both chord strokes require Ctrl (or Cmd). Within 1.5 s the second
    modified stroke runs an available action and closes the palette. Plain
-   letters continue to enter the focused query.
+   letters continue to enter the focused query. Standalone frame shortcuts
+   leave the palette and its background panes intact. While another modal
+   is open, it owns the keyboard. A focused terminal receives control keys
+   such as Ctrl+W (byte 23) and Ctrl+K (byte 11) through its PTY.
    Double-clicking the title expands; double-clicking a rail tab keeps it
    open.
 
@@ -147,7 +150,9 @@ A linked channel shows Members only when the Gateway and channel in its binding
 agree with its pane and the connected source. Roster reads and Add/Remove name
 that Gateway. Changing the connection retires an open dialog, including after
 a round trip to the same Gateway. An unlinked channel captures its current
-Gateway for the same reads and writes.
+Gateway for the same reads and writes. Add and Remove move keyboard focus
+into the dialog and keep Tab and Shift+Tab inside it. Closing the dialog
+returns focus to the Members button or, in a narrow pane, to More.
 
 The lane's Terminal face is the agent's daemon pty, the same endpoint as
 the brief's "Open terminal" (`agentTerminalEndpoint`): "it is just a facet

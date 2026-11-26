@@ -21,6 +21,7 @@ export function NewChannelModal({
   membershipSource,
   existingMembers = [],
   initialSelected = null,
+  returnFocusTo,
 }: {
   ui: NexusUi;
   open: boolean;
@@ -32,6 +33,7 @@ export function NewChannelModal({
   existingMembers?: readonly string[];
   /** Opened from one member's Remove: that member starts selected. */
   initialSelected?: string | null;
+  returnFocusTo?: HTMLElement | null;
 }) {
   const addMembersMode = mode === "add-members";
   const removeMembersMode = mode === "remove-members";
@@ -122,11 +124,17 @@ export function NewChannelModal({
             : "New channel"
       }
       onClose={close}
+      returnFocusTo={returnFocusTo}
       closeOnOverlayMouseDown
       overlayClassName="nx-modal-overlay"
       panelClassName="nx-modal-panel"
       titlebarClassName="nx-modal-titlebar"
-      formProps={{ onSubmit: onFormSubmit }}
+      formProps={{ onSubmit: onFormSubmit, onKeyDown: (event) => {
+        if (threadMemberMode && event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          close();
+        }
+      } }}
       footer={
         <div className="nx-modal-actions">
           <button type="button" className="nx-btn nx-btn-ghost" onClick={close}>

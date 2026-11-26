@@ -18,7 +18,8 @@ import { membershipThread, type ChannelMembershipSource } from "../store";
 import type { NexusUi } from "../runtime";
 import { NewChannelModal } from "./NewChannelModal";
 
-type MemberDialog = { mode: "add-members" } | { mode: "remove-members"; name: string };
+type MemberAction = { mode: "add-members" } | { mode: "remove-members"; name: string };
+type MemberDialog = MemberAction & { returnFocusTo: HTMLElement | null };
 
 function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => void): SurfaceHeaderItem {
   const { members, lastAt } = thread;
@@ -26,19 +27,30 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
   const shown = members.slice(0, 3);
   const more = count - shown.length;
   const recentlyActive = lastAt !== null && Date.now() - lastAt < 86_400_000;
+  const select = (action: MemberAction) => (event: Event) => {
+    // Each portaled submenu names its trigger. Follow that chain to the
+    // persistent Members or More button before selection unmounts the menus.
+    let opener = event.target instanceof HTMLElement ? event.target : null;
+    let menu = opener?.closest('[role="menu"]');
+    while (menu) {
+      opener = document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+      menu = opener?.closest('[role="menu"]');
+    }
+    openDialog({ ...action, returnFocusTo: opener });
+  };
   const menuContent = (
     <>
       <DropdownMenuLabel>{count === 1 ? "1 member" : `${count} members`}</DropdownMenuLabel>
       {members.map((name) => (
         <DropdownMenuItem key={name} className="nxw-hdr-member" aria-label={`Remove ${name}`}
-          onSelect={() => openDialog({ mode: "remove-members", name })}>
+          onSelect={select({ mode: "remove-members", name })}>
           <Identicon name={name} className="nxw-hdr-avatar" />
           <span className="nxw-hdr-member-name">{name}</span>
           <span className="nxw-hdr-member-remove" aria-hidden="true">Remove</span>
         </DropdownMenuItem>
       ))}
       {count > 0 ? <DropdownMenuSeparator /> : null}
-      <DropdownMenuItem onSelect={() => openDialog({ mode: "add-members" })}>
+      <DropdownMenuItem onSelect={select({ mode: "add-members" })}>
         <UserPlus aria-hidden="true" className="nxw-hdr-members-glyph" />
         Add member
       </DropdownMenuItem>
@@ -136,7 +148,7 @@ function ChannelHeaderContents({ ui, target, framed, thread, source }: {
       {thread && dialog ? (
         <NewChannelModal ui={ui} open onClose={() => setDialog(null)}
           members={members} mode={dialog.mode} threadName={target} membershipSource={source} existingMembers={thread.members}
-          initialSelected={removing ? dialog.name : null} />
+          returnFocusTo={dialog.returnFocusTo} initialSelected={removing ? dialog.name : null} />
       ) : null}
     </>
   );

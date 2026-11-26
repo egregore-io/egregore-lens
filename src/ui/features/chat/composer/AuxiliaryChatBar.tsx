@@ -43,6 +43,7 @@ import {
   controlRequestDetail,
   controlRequestKicker,
   controlRequestTitle,
+  normalizeControlRequestDetails,
   selectVisibleControlRequestsForSession,
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
@@ -776,14 +777,39 @@ function durableQueueStateLabel(
   return "Queued";
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
+function isBlockedShortcutTarget(target: EventTarget | null): boolean {
+  const el =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (!el) return false;
+  const tag = el.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (target.isContentEditable) return true;
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
   return Boolean(
-    target.closest('[contenteditable="true"], [contenteditable=""], .cm-editor'),
+    el.closest(
+      'input, textarea, select, [contenteditable="true"], [contenteditable=""], .cm-editor, [role="dialog"], [role="menu"]',
+    ),
   );
+}
+
+function resolveControlShortcutScope(anchor: HTMLElement | null): HTMLElement | null {
+  if (!anchor) return null;
+  const chatRoot = anchor.closest<HTMLElement>(
+    ".lens-chat-shell-root, .lens-chat-shell-floating-column, .nexus-conversation",
+  );
+  const paneRoot = anchor.closest<HTMLElement>(
+    "[data-surface-frame], [data-surface-id], [data-pane-id], [data-workbench-pane], .lens-pane",
+  );
+  if (paneRoot && paneRoot.querySelectorAll(".lens-composer-auxbar").length <= 1) {
+    return paneRoot;
+  }
+  if (chatRoot && chatRoot.querySelectorAll(".lens-composer-auxbar").length <= 1) {
+    return chatRoot;
+  }
+  return anchor.closest<HTMLElement>(".lens-composer-auxbar") ?? anchor;
 }
 
 function formatCountdown(seconds: number): string {
@@ -865,6 +891,7 @@ function ControlRequestRow({
   onToggleTranscript?: () => void;
   transcriptOpen: boolean;
 }) {
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const deadlineAtMs = presentation?.deadlineAtMs;
   const deadlineMs = presentation?.deadlineMs;
@@ -881,7 +908,10 @@ function ControlRequestRow({
   const title = presentation?.title ?? controlRequestTitle(entry);
   const detail = presentation ? presentation.detail : controlRequestDetail(entry);
   const userMayAnswer = userMayAnswerControlRequest(entry);
-  const details = presentation?.details;
+  const details = useMemo(
+    () => normalizeControlRequestDetails(presentation?.details),
+    [presentation?.details],
+  );
   const hasExpandableDetails = Boolean(
     details &&
       (details.command ||
@@ -962,16 +992,30 @@ function ControlRequestRow({
       if (
         event.defaultPrevented ||
         event.repeat ||
+        event.isComposing ||
         event.ctrlKey ||
         event.metaKey ||
-        event.altKey
+        event.altKey ||
+        event.shiftKey
       ) {
         return;
       }
       if (!/^[1-4]$/.test(event.key)) return;
+      const scopeRoot = resolveControlShortcutScope(rowRef.current);
+      const targetNode = event.target instanceof Node ? event.target : null;
+      const activeEl = document.activeElement;
       if (
-        isEditableEventTarget(event.target) ||
-        isEditableEventTarget(document.activeElement)
+        !scopeRoot ||
+        !targetNode ||
+        !(activeEl instanceof Node) ||
+        !scopeRoot.contains(targetNode) ||
+        !scopeRoot.contains(activeEl)
+      ) {
+        return;
+      }
+      if (
+        isBlockedShortcutTarget(event.target) ||
+        isBlockedShortcutTarget(activeEl)
       ) {
         return;
       }
@@ -1040,7 +1084,11 @@ function ControlRequestRow({
 
   if (!isPermissionBar) {
     return (
-      <div className="lens-composer-auxbar-primary u-row u-gap-2">
+      <div
+        ref={rowRef}
+        tabIndex={-1}
+        className="lens-composer-auxbar-primary u-row u-gap-2"
+      >
         <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
           <span className="lens-composer-auxbar-control-kicker u-shrink-0">
             {kicker}
@@ -1076,7 +1124,12 @@ function ControlRequestRow({
   const previewLine = details?.previewLine ?? detail;
 
   return (
-    <div className="lens-composer-auxbar-perm" data-request-key={entry.key}>
+    <div
+      ref={rowRef}
+      tabIndex={-1}
+      className="lens-composer-auxbar-perm"
+      data-request-key={entry.key}
+    >
       <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
           <Shield className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />

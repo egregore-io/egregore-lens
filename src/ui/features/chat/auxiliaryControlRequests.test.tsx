@@ -7,6 +7,7 @@ import { ChatContractProvider } from "./chatContractContext";
 import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import type {
   ControlRequestContract,
+  ControlRequestDiffLine,
   ControlRequestSettledNotice,
 } from "@/ui/workbench/contracts";
 
@@ -231,19 +232,213 @@ it("renders mock-up v2 permission bar: countdown, pager, expandable details, and
     fireEvent.keyDown(textarea, { key: "1" });
     expect(r1.respond).not.toHaveBeenCalled();
 
-    // Queue pager inspects second request (with diff lines), then shortcut "2" answers when unfocused.
+    // Queue pager inspects second request (with diff lines), then shortcut "2" answers when focus stays in this bar's scope.
     fireEvent.click(screen.getByRole("button", { name: "Next request" }));
     expect(screen.getByText("2/2")).toBeTruthy();
-    expect(screen.getByText("Edit: Update agy delivery")).toBeTruthy();
+    const r2Title = screen.getByText("Edit: Update agy delivery");
+    expect(r2Title).toBeTruthy();
     expect(screen.getByText("crates/daemon/src/delivery/agy.rs")).toBeTruthy();
-    textarea.blur();
-    (document.activeElement as HTMLElement | null)?.blur?.();
-    fireEvent.keyDown(window, { key: "2" });
+    const permRow = r2Title.closest(".lens-composer-auxbar-perm") as HTMLElement;
+    permRow.focus();
+    fireEvent.keyDown(permRow, { key: "2" });
     expect(r2.respond).toHaveBeenCalledWith("deny");
     expect(r1.respond).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("scopes 1-4 shortcuts strictly to the focused pane across both sibling mount orders, native panes, unrelated panes, and body", () => {
+  const makeRequest = (sessionId: string, id: string) => ({
+    ...request(sessionId, vi.fn(async () => {})),
+    id,
+    key: `${sessionId}:${id}`,
+    allowedActions: ["once", "deny"],
+    presentation: {
+      kicker: `${sessionId} · agy`,
+      title: `Bash: ${id}`,
+      detail: `echo ${id}`,
+      actionLabels: { once: "Allow once", deny: "Reject once" },
+      actionTones: { once: "primary" as const, deny: "danger" as const },
+      actionShortcuts: { once: "1", deny: "2" },
+    },
+  });
+
+  const renderPane = (
+    paneId: string,
+    sessionId: string,
+    req: ControlRequestContract | null,
+    opts?: { native?: boolean },
+  ) => {
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: paneId, scope: "primary", sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: { requests: req ? [req] : [] },
+        ...(opts?.native ? { queue: { pendingMessages: [] } } : {}),
+      },
+    });
+    return (
+      <div
+        key={paneId}
+        data-surface-frame="split"
+        data-surface-id={paneId}
+        tabIndex={-1}
+        data-testid={paneId}
+      >
+        <div className="lens-chat-shell-root">
+          <div tabIndex={-1} data-testid={`${paneId}-history`}>
+            Transcript {paneId}
+          </div>
+          <ChatContractProvider contract={contract}>
+            <AuxiliaryChatBar>
+              <textarea aria-label={`Message ${paneId}`} />
+              <select aria-label={`Select ${paneId}`}>
+                <option value="1">One</option>
+              </select>
+              <div role="menu" tabIndex={-1} data-testid={`${paneId}-menu`}>
+                Menu
+              </div>
+              <div className="cm-editor" tabIndex={-1} data-testid={`${paneId}-cm`}>
+                Editor
+              </div>
+            </AuxiliaryChatBar>
+          </ChatContractProvider>
+        </div>
+      </div>
+    );
+  };
+
+  for (const order of [["pane-a", "pane-b"], ["pane-b", "pane-a"]] as const) {
+    const reqA = makeRequest("session-a", `req-a-${order[0]}`);
+    const reqB = makeRequest("session-b", `req-b-${order[0]}`);
+    const panes = {
+      "pane-a": renderPane("pane-a", "session-a", reqA),
+      "pane-b": renderPane("pane-b", "session-b", reqB),
+    };
+    const view = render(
+      <div>
+        {panes[order[0]]}
+        {panes[order[1]]}
+        {renderPane("pane-native", "native", null, { native: true })}
+        <div data-pane-id="pane-unrelated" tabIndex={-1} data-testid="pane-unrelated">
+          Unrelated panel
+        </div>
+      </div>,
+    );
+
+    // Focus in native chat pane -> answers NEITHER sibling plugin session.
+    const nativeHistory = screen.getByTestId("pane-native-history");
+    nativeHistory.focus();
+    fireEvent.keyDown(nativeHistory, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus in unrelated pane -> answers NEITHER.
+    const unrelated = screen.getByTestId("pane-unrelated");
+    unrelated.focus();
+    fireEvent.keyDown(unrelated, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus on document.body (unfocused) -> answers NEITHER.
+    unrelated.blur();
+    fireEvent.keyDown(document.body, { key: "1" });
+    fireEvent.keyDown(window, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Modifiers / composing / repeat / blocked targets inside pane A -> must NOT answer.
+    const historyA = screen.getByTestId("pane-a-history");
+    historyA.focus();
+    fireEvent.keyDown(historyA, { key: "1", shiftKey: true });
+    fireEvent.keyDown(historyA, { key: "1", ctrlKey: true });
+    fireEvent.keyDown(historyA, { key: "1", metaKey: true });
+    fireEvent.keyDown(historyA, { key: "1", altKey: true });
+    fireEvent.keyDown(historyA, { key: "1", repeat: true });
+    fireEvent.keyDown(historyA, { key: "1", isComposing: true });
+    const selectA = screen.getByLabelText("Select pane-a");
+    selectA.focus();
+    fireEvent.keyDown(selectA, { key: "1" });
+    const menuA = screen.getByTestId("pane-a-menu");
+    menuA.focus();
+    fireEvent.keyDown(menuA, { key: "1" });
+    const cmA = screen.getByTestId("pane-a-cm");
+    cmA.focus();
+    fireEvent.keyDown(cmA, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus in pane A -> digit 1 answers ONLY pane A.
+    historyA.focus();
+    fireEvent.keyDown(historyA, { key: "1" });
+    expect(reqA.respond).toHaveBeenCalledTimes(1);
+    expect(reqA.respond).toHaveBeenCalledWith("once");
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus in pane B -> digit 2 answers ONLY pane B.
+    const historyB = screen.getByTestId("pane-b-history");
+    historyB.focus();
+    fireEvent.keyDown(historyB, { key: "2" });
+    expect(reqB.respond).toHaveBeenCalledTimes(1);
+    expect(reqB.respond).toHaveBeenCalledWith("deny");
+    expect(reqA.respond).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  }
+
+  // Focus inside bar's own non-input region answers ONLY that bar, not its sibling.
+  const barReqA = makeRequest("session-a", "bar-a");
+  const barReqB = makeRequest("session-b", "bar-b");
+  const barView = render(
+    <div>
+      {renderPane("pane-bar-a", "session-a", barReqA)}
+      {renderPane("pane-bar-b", "session-b", barReqB)}
+    </div>,
+  );
+  const permRowB = screen.getByTestId("pane-bar-b").querySelector(".lens-composer-auxbar-perm") as HTMLElement;
+  expect(permRowB).toBeTruthy();
+  permRowB.focus();
+  fireEvent.keyDown(permRowB, { key: "1" });
+  expect(barReqB.respond).toHaveBeenCalledTimes(1);
+  expect(barReqB.respond).toHaveBeenCalledWith("once");
+  expect(barReqA.respond).not.toHaveBeenCalled();
+  barView.unmount();
+});
+
+it("renders malformed or mixed control request details without crashing", () => {
+  const malformed: ControlRequestContract = {
+    ...request("plugin"),
+    id: "malformed",
+    key: "lane:malformed",
+    allowedActions: ["once", "deny"],
+    presentation: {
+      kicker: "Von · agy",
+      title: "Edit: Mixed diff payload",
+      actionLabels: { once: "Allow once", deny: "Reject once" },
+      actionTones: { once: "primary", deny: "danger" },
+      details: {
+        path: "src/mixed.ts",
+        previewLine: "src/mixed.ts  + safe",
+        diffLines: [
+          { kind: "del", text: "- old" },
+          "- raw del\n+ raw add",
+          null,
+          42,
+          { path: "src/mixed.ts", oldText: "before", newText: "after" },
+          { kind: "add", text: { nested: true } },
+        ] as unknown as readonly ControlRequestDiffLine[],
+      },
+    },
+  };
+
+  render(chat([malformed]));
+  expect(screen.getByText("Edit: Mixed diff payload")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  expect(screen.getByText(/- old/)).toBeTruthy();
+  expect(screen.getByText(/\+ raw add/)).toBeTruthy();
+  expect(screen.getByText(/\+ after/)).toBeTruthy();
 });
 
 it("shows quiet settled feedback for lens, terminal, expired, and unknown outcomes and auto-retires", () => {

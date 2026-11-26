@@ -190,3 +190,120 @@ it("projects rich permission details, tones, shortcuts, and quiet settled notice
   });
   mounted.unmount();
 });
+
+it("handles mixed structured diff, string patch, non-string oldText/newText, and rawInput+content safely without crashing", () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a", sessionId: "s" };
+  const makePermission = (requestId: string, rawInput: unknown, extraToolFields?: Record<string, unknown>): LaneHookRequest => ({
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt",
+    requestId,
+    harness: "agy",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "session/request_permission",
+    toolCall: {
+      toolCallId: `call-${requestId}`,
+      kind: "Edit",
+      title: `Patch ${requestId}`,
+      rawInput,
+      ...(extraToolFields ?? {}),
+    } as Extract<LaneHookRequest, { method: "session/request_permission" }>["toolCall"],
+    options: [
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "deny", kind: "reject_once", name: "Reject once" },
+    ],
+    state: "pending",
+  });
+
+  const rows: LaneHookRequest[] = [
+    // Mixed structured diff object + string patch (crashed via (record.diff ?? record.patch) as string)
+    makePermission("mixed-obj-patch", {
+      path: "src/a.ts",
+      diff: { oldText: "before()", newText: "after()" },
+      patch: "- before()\n+ after()",
+    }),
+    // Mixed malformed diff object + string patch fallback
+    makePermission("malformed-diff-string-patch", {
+      path: "src/b.ts",
+      diff: { invalid: 123 },
+      patch: "- legacy()\n+ modern()",
+    }),
+    // Diff array with mixed structured entries, raw strings, null, numbers, and malformed objects
+    makePermission("mixed-diff-array", {
+      diff: [
+        { type: "diff", path: "src/c.ts", oldText: "one", newText: "two" },
+        "- three\n+ four",
+        null,
+        42,
+        { type: "diff", oldText: 99, newText: { bad: true } },
+        { noDiffFields: true },
+      ],
+    }),
+    // Non-string old_string/new_string alongside valid string oldText/newText (crashed via ?? cast)
+    makePermission("non-string-old-new-aliases", {
+      path: "src/d.ts",
+      old_string: { nested: true },
+      oldText: "oldVal",
+      new_string: 123,
+      newText: "newVal",
+    }),
+    // Non-string oldText/newText with no valid string fallback -> falls back cleanly to formattedArgs
+    makePermission("all-non-string-old-new", {
+      path: "src/e.ts",
+      oldText: 123,
+      newText: { nested: true },
+    }),
+    // Mixed patch string in rawInput + structured diff array in content simultaneously
+    makePermission(
+      "raw-patch-plus-content",
+      {
+        patch: "- rawOld\n+ rawNew",
+        content: [{ type: "diff", path: "src/f.ts", oldText: "cOld", newText: "cNew" }, null, 7],
+      },
+      { content: [{ type: "diff", path: "src/f.ts", oldText: "toolOld", newText: "toolNew" }] },
+    ),
+  ];
+
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn(),
+    alwaysAllow: vi.fn(),
+  };
+
+  const mounted = renderHook(() => usePermissionControls(store, lane, "Von", true));
+  const controls = mounted.result.current!.requests;
+  expect(controls).toHaveLength(rows.length);
+
+  expect(controls[0].presentation?.details?.diffLines).toEqual([
+    { kind: "del", text: "- before()" },
+    { kind: "add", text: "+ after()" },
+  ]);
+  expect(controls[1].presentation?.details?.diffLines).toEqual([
+    { kind: "del", text: "- legacy()" },
+    { kind: "add", text: "+ modern()" },
+  ]);
+  expect(controls[2].presentation?.details?.path).toBe("src/c.ts");
+  expect(controls[2].presentation?.details?.diffLines).toEqual([
+    { kind: "del", text: "- one" },
+    { kind: "add", text: "+ two" },
+    { kind: "del", text: "- three" },
+    { kind: "add", text: "+ four" },
+  ]);
+  expect(controls[3].presentation?.details?.diffLines).toEqual([
+    { kind: "del", text: "- oldVal" },
+    { kind: "add", text: "+ newVal" },
+  ]);
+  expect(controls[4].presentation?.details?.diffLines).toBeUndefined();
+  expect(controls[4].presentation?.details?.formattedArgs).toContain("nested");
+  expect(controls[5].presentation?.details?.diffLines).toEqual([
+    { kind: "del", text: "- rawOld" },
+    { kind: "add", text: "+ rawNew" },
+  ]);
+  mounted.unmount();
+});

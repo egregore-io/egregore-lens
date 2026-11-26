@@ -2,10 +2,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   ControlRequestContract,
-  ControlRequestDetails,
-  ControlRequestDiffLine,
   ControlRequestSettledNotice,
 } from "@/ui/workbench/contracts/types";
+import {
+  extractControlCommandPreview,
+  extractControlRequestDetails,
+} from "@/ui/features/chat/controlRequestFormat";
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import type { HookRequestStore, LaneHookRequest, RuleDispatchOutcome } from "./hookRequests";
 
@@ -20,87 +22,6 @@ export type PermissionRuleConfirmation = {
 
 type Permission = Extract<LaneHookRequest, { method: "session/request_permission" }>;
 const EMPTY: readonly LaneHookRequest[] = [];
-
-function commandPreview(input: unknown): string | undefined {
-  if (typeof input === "string") return input;
-  if (!input || typeof input !== "object" || !("command" in input)) return undefined;
-  const command = input.command;
-  if (typeof command === "string") return command;
-  if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
-    return JSON.stringify(command);
-  }
-}
-
-function firstPreviewLine(text: string): string {
-  const first = text.split("\n").find((line) => line.trim().length > 0) ?? text;
-  return first.replace(/\s*\\$/, "").trim();
-}
-
-function parseDiffLines(text: string): ControlRequestDiffLine[] {
-  return text.split("\n").map((line) => ({
-    kind: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx",
-    text: line,
-  }));
-}
-
-function permissionDetails(input: unknown): ControlRequestDetails | undefined {
-  const cmd = commandPreview(input);
-  if (cmd !== undefined) {
-    return {
-      previewLine: firstPreviewLine(cmd),
-      command: cmd,
-    };
-  }
-  if (!input || typeof input !== "object") return undefined;
-  const record = input as Record<string, unknown>;
-  const path =
-    typeof record.path === "string"
-      ? record.path
-      : typeof record.file_path === "string"
-        ? record.file_path
-        : typeof record.filePath === "string"
-          ? record.filePath
-          : undefined;
-  if (typeof record.diff === "string" || typeof record.patch === "string") {
-    const rawDiff = (record.diff ?? record.patch) as string;
-    const diffLines = parseDiffLines(rawDiff);
-    const firstChanged = diffLines.find((line) => line.kind !== "ctx")?.text ?? diffLines[0]?.text ?? "";
-    return {
-      path,
-      diffLines,
-      previewLine: path ? `${path}  ${firstChanged}`.trim() : firstChanged,
-    };
-  }
-  if (
-    (typeof record.old_string === "string" || typeof record.oldText === "string") &&
-    (typeof record.new_string === "string" || typeof record.newText === "string")
-  ) {
-    const oldText = (record.old_string ?? record.oldText) as string;
-    const newText = (record.new_string ?? record.newText) as string;
-    const diffLines: ControlRequestDiffLine[] = [
-      ...oldText.split("\n").map((line): ControlRequestDiffLine => ({ kind: "del", text: `- ${line}` })),
-      ...newText.split("\n").map((line): ControlRequestDiffLine => ({ kind: "add", text: `+ ${line}` })),
-    ];
-    const firstAdded = diffLines.find((line) => line.kind === "add")?.text ?? "";
-    return {
-      path,
-      diffLines,
-      previewLine: path ? `${path}  ${firstAdded}`.trim() : firstAdded,
-    };
-  }
-  try {
-    const formattedArgs = JSON.stringify(input, null, 2);
-    if (!formattedArgs) return undefined;
-    const compact = JSON.stringify(input);
-    return {
-      path,
-      formattedArgs,
-      previewLine: path ? `${path}  ${compact}`.trim() : compact,
-    };
-  } catch {
-    return undefined;
-  }
-}
 
 function formatPermissionTitle(toolCall: Permission["toolCall"]): string {
   const kind = toolCall.kind?.trim();
@@ -224,13 +145,18 @@ function permissionControl(
     presentation: {
       kicker: `${agentLabel} · ${request.harness}`,
       title: formatPermissionTitle(request.toolCall),
-      detail: commandPreview(request.toolCall.rawInput),
+      detail: extractControlCommandPreview(request.toolCall.rawInput),
       actionLabels,
       actionTones,
       actionShortcuts,
       deadlineAtMs: request.deadlineAtMs,
       deadlineMs: request.deadlineMs,
-      details: permissionDetails(request.toolCall.rawInput),
+      details: extractControlRequestDetails(
+        request.toolCall.rawInput,
+        "content" in request.toolCall
+          ? (request.toolCall as { content?: unknown }).content
+          : undefined,
+      ),
     },
     async respond(action) {
       if (!canAnswer || request.submitting) throw new Error("This request is read-only.");

@@ -1012,6 +1012,7 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
           selectedId={task.id}
           selection={selection}
           initialThreadRef={threadRef}
+          threadOpenRequest={typeof contract.params.threadOpenRequest === "string" ? contract.params.threadOpenRequest : undefined}
           onClose={close}
         />
       </TicketFrameControls.Provider>
@@ -1129,7 +1130,7 @@ function nestedSelection(taskId: string): ActionBoardSelection {
 const NO_ANCESTORS: ReadonlySet<string> = new Set();
 
 function ActionBoardItemDetail({
-  placement = "companion", selection, selected, selectedId, initialThreadRef, onClose, depth = 0, ancestors = NO_ANCESTORS,
+  placement = "companion", selection, selected, selectedId, initialThreadRef, threadOpenRequest, onClose, depth = 0, ancestors = NO_ANCESTORS,
   headerActions = null, showBack = true,
 }: DetailPanelProps & {
   headerActions?: ReactNode;
@@ -1137,6 +1138,7 @@ function ActionBoardItemDetail({
   selected: ActionItem | null;
   selectedId: string | null;
   initialThreadRef?: string;
+  threadOpenRequest?: string;
   /** How many open cards this one is inside. */
   depth?: number;
   /** The tickets open above this one: never drawn again below it (a stored cycle cannot loop). */
@@ -1371,6 +1373,7 @@ function ActionBoardItemDetail({
       headerActions={headerActions}
       showBack={showBack}
       initialThreadRef={initialThreadRef}
+      threadOpenRequest={threadOpenRequest}
       placement={placement}
       depth={depth}
       path={path}

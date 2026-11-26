@@ -55,6 +55,15 @@ describe("ordinary mentions link", () => {
 });
 
 describe.each([["streamed blocks", {}], ["settled (static)", { mode: "static" as const }]])("URLs, links and code keep their source bytes: %s", (_label, modeProps) => {
+  it("renders both discussion addresses separated by an em dash", async () => {
+    const pair = "T-7/TH-42—D-2/TH-43";
+    const root = await rendered(`Compare ${pair} with [the original](https://example.test/${pair}).`, modeProps);
+    await waitFor(() => expect([...root.querySelectorAll(".lens-ref-slot")].map(el => el.textContent))
+      .toEqual(["T-7/TH-42", "D-2/TH-43"]));
+    expect(root.textContent).toContain(pair);
+    expect(root.querySelector('a')?.textContent).toBe("the original");
+  });
+
   it("recognises whole discussion addresses in prose and backticks while leaving authored links and fences alone", async () => {
     const root = await rendered([
       "See T-355/TH-194, `D-8/TH-21` and `revisit TH-33 tomorrow`.",

@@ -931,8 +931,10 @@ this window.", "No agent is linked to this project yet."
   span using its address, such as `T-355/TH-194` or `D-8/TH-9`. A bare
   `TH-194` opens the discussion when the alias resolves to a ticket or decision.
   The chip verifies the thread’s stored owner and opens that owner’s side tab
-  with the requested thread selected. Its hover preview shows the most recent
-  authored comment. Fenced code and Markdown links keep their original meaning.
+  with the requested thread selected, including above a maximized chat.
+  Reopening an address selects its thread again and preserves the other
+  discussion drafts. When opens overlap, the latest click selects the thread.
+  Its hover preview follows new comments in the active runtime. Fenced code and Markdown links keep their original meaning.
 - Decision comments in the Nexus chat: a `message-thread` envelope of type
   `decision` with id `D-<n>/TH-<m>` draws as the task's comment tile (same
   glyph, "comment" lane, sender, `D-<n> · TH-<m>` tag, Markdown body, no

@@ -123,6 +123,7 @@ const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: 
 export function ActionDetail({
   placement = "companion",
   initialThreadRef,
+  threadOpenRequest,
   editing,
   pendingSave,
   changingStatus,
@@ -193,6 +194,7 @@ export function ActionDetail({
   onAssign?: (id: string) => void;
   placement?: ActionDetailPlacement;
   initialThreadRef?: string;
+  threadOpenRequest?: string;
   editing: boolean;
   pendingSave: boolean;
   changingStatus: boolean;
@@ -833,6 +835,7 @@ export function ActionDetail({
                   <ActionBoardUpdates item={selected} />
                   <ActionBoardDiscussion
                     initialThreadRef={initialThreadRef}
+                    threadOpenRequest={threadOpenRequest}
                     presentation="card"
                     tight={placement === "card"}
                     label="Task comments"

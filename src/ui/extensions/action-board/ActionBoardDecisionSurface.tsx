@@ -104,6 +104,7 @@ function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
         label={`Comments on ${decision.ref}`}
         delivery={delivery}
         initialThreadRef={threadRef}
+        threadOpenRequest={typeof contract.params.threadOpenRequest === "string" ? contract.params.threadOpenRequest : undefined}
       />
     </section>
   );

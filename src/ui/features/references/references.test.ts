@@ -58,6 +58,17 @@ describe("references", () => {
     }
   });
 
+  it("keeps the two discussion addresses separated by an em dash distinct", () => {
+    const pair = "T-7/TH-42—D-2/TH-43";
+    expect(texts(pair)).toEqual(["T-7/TH-42", "D-2/TH-43"]);
+    expect(texts(pair, 1)).toEqual(["T-7/TH-42"]);
+    expect(codeSpanReferences(pair).map(link => link.ref?.value)).toEqual(["T-7/TH-42", "D-2/TH-43"]);
+    expect(texts(`TH-1,${pair};TH-2.`)).toEqual(["TH-1", "T-7/TH-42", "D-2/TH-43", "TH-2"]);
+    for (const path of [`https://example.test/${pair}`, `docs/${pair}`, `${pair}/draft.md`, `${pair}.md`]) {
+      expect(texts(path), path).toEqual([]);
+    }
+  });
+
   it("stops at its limit, whatever the kinds return, without spreading them into one call", () => {
     const body = "T-1 ".repeat(131072);
     expect(scanReferences(body)).toHaveLength(REFERENCE_LINK_LIMIT);

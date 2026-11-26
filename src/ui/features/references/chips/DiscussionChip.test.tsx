@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { installLensRuntime, LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT, LENS_COMMENT_THREADS_REFRESH_EVENT } from "@/lib/protocol";
 import { ReferenceText } from "../ReferenceLink";
 import { resetReferenceDataForTests } from "./referenceData";
 
@@ -26,6 +27,7 @@ const decision = {
 
 beforeEach(() => {
   resetReferenceDataForTests();
+  installLensRuntime(createTestRuntime());
   read.mockReset().mockImplementation(async (written: string) => {
     if (written === "TH-42" || written === "T-7/TH-42") return task;
     if (written === "D-2/TH-43") return decision;
@@ -129,5 +131,99 @@ describe("discussion references as chips", () => {
     fireEvent.contextMenu(await screen.findByRole("button", { name: "TH-42" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("TH-42"));
+  });
+});
+
+function profile(name: string) {
+  const owner = { id: name + "-owner", ref: "T-7", title: name + " task", egregoreProjectId: "project" };
+  const thread = {
+    id: name + "-thread", ref: "TH-42", subject_kind: "task", subject_key: owner.id,
+    subject_ref: owner.ref, subject: { kind: "task", v: 1, taskId: owner.id }, entry_count: 1,
+  };
+  let exists = true;
+  const ownerResult = { ref: owner.ref, kind: "task", task: owner };
+  const lookup = vi.fn(async (ref: string) => {
+    if (ref === thread.ref) return { ref, kind: "comment_thread", thread };
+    return exists && ref === owner.ref ? ownerResult : null;
+  });
+  const comments = [{ thread_id: thread.id, ref: "TH-42#1", number: 1, kind: "note", body: name + " note" }];
+  const entries = vi.fn(async () => ({ thread_id: thread.id, entries: [...comments], before: null }));
+  const runtime = createTestRuntime({ projects: { lookupRef: lookup }, comments: { listEntries: entries } } as never);
+  return {
+    runtime, lookup, owner, ownerResult, thread, entries,
+    remove() { exists = false; },
+    append(body: string) {
+      const number = ++thread.entry_count;
+      comments.push({ thread_id: thread.id, ref: thread.ref + "#" + number, number, kind: "reply", body });
+    },
+  };
+}
+
+describe("mounted discussions follow stored changes", () => {
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import("./discussionReference")>("./discussionReference");
+    read.mockImplementation(actual.loadDiscussionReference);
+    latest.mockImplementation(actual.loadDiscussionLatest);
+  });
+
+  it("retires an open peek and resolves its alias again when stable prose moves to a new runtime", async () => {
+    const first = profile("first");
+    const second = profile("second");
+    const prose = <ReferenceText text="TH-42" />;
+    const view = render(<LensRuntimeProvider runtime={first.runtime}>{prose}</LensRuntimeProvider>);
+    hover(await screen.findByRole("button", { name: "TH-42" }));
+    await screen.findByText("first note", {}, { timeout: 2000 });
+
+    view.rerender(<LensRuntimeProvider runtime={second.runtime}>{prose}</LensRuntimeProvider>);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    hover(await screen.findByRole("button", { name: "TH-42" }));
+    await screen.findByText("second note", {}, { timeout: 2000 });
+    expect(second.lookup).toHaveBeenCalledWith("T-7");
+  });
+
+  it("discards an outstanding owner response after the board reports its deletion", async () => {
+    const store = profile("removed");
+    const lookup = store.lookup.getMockImplementation()!;
+    let finish: (() => void) | undefined;
+    store.lookup.mockImplementation(async ref => {
+      if (ref !== store.owner.ref) return lookup(ref);
+      store.lookup.mockImplementation(lookup);
+      return new Promise(resolve => { finish = () => resolve(store.ownerResult); });
+    });
+    const view = render(<LensRuntimeProvider runtime={store.runtime}><ReferenceText text="TH-42" /></LensRuntimeProvider>);
+    await waitFor(() => expect(finish).toBeDefined());
+    store.remove();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(LENS_ACTION_ITEMS_REFRESH_EVENT, { detail: { id: store.owner.id, deleted: true } }));
+      finish!();
+    });
+    expect(screen.queryByRole("button")).toBeNull();
+    await waitFor(() => expect(store.lookup.mock.calls.filter(([ref]) => ref === store.owner.ref)).toHaveLength(2));
+    expect(view.container.textContent).toBe("TH-42");
+  });
+
+  it("rereads the changed discussion while its peek stays open, ignoring earlier responses", async () => {
+    const store = profile("current");
+    render(<LensRuntimeProvider runtime={store.runtime}><ReferenceText text="TH-42" /></LensRuntimeProvider>);
+    hover(await screen.findByRole("button", { name: "TH-42" }));
+    await screen.findByText("current note", {}, { timeout: 2000 });
+    const publish = (threadId: string) => window.dispatchEvent(new CustomEvent(LENS_COMMENT_THREADS_REFRESH_EVENT, {
+      detail: { change: "appended", subjectKind: "task", subjectKey: store.owner.id, threadId },
+    }));
+    store.append("Delayed reply.");
+    await act(async () => { publish("another-thread"); });
+    expect(store.entries).toHaveBeenCalledTimes(1);
+
+    const delayedPage = await store.entries.getMockImplementation()!();
+    let finish: (() => void) | undefined;
+    store.entries.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(delayedPage); }));
+    await act(async () => { publish(store.thread.id); });
+    expect(finish).toBeDefined();
+    store.append("Newest reply.");
+    await act(async () => { publish(store.thread.id); });
+    await screen.findByText("Newest reply.");
+    await act(async () => { finish!(); });
+    expect(screen.queryByText("Delayed reply.")).toBeNull();
+    expect(screen.getByText("Newest reply.")).toBeTruthy();
   });
 });

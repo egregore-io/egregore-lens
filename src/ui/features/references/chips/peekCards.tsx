@@ -10,6 +10,7 @@
 // nothing more than the chip already says.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
@@ -96,14 +97,30 @@ function UnavailableFoot({ text }: { text: string }) {
 
 function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
   const [read, setRead] = useState<{ target: DiscussionReference; entry: CommentEntry | null }>();
+  const comments = useRuntimeCommentsPort();
   useEffect(() => {
-    const controller = new AbortController();
-    const settle = (entry: CommentEntry | null) => {
-      if (!controller.signal.aborted) setRead({ target: discussion, entry });
+    let pending: AbortController;
+    function refresh() {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      const settle = (entry: CommentEntry | null) => {
+        if (!controller.signal.aborted) setRead({ target: discussion, entry });
+      };
+      void loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle(null));
+    }
+    const unsubscribe = comments?.subscribe(change => {
+      if (change.threadId && change.threadId !== discussion.threadId) return;
+      if (change.subjectKind && change.subjectKind !== discussion.ownerKind) return;
+      if (change.subjectKey && change.subjectKey !== discussion.ownerId) return;
+      refresh();
+    });
+    refresh();
+    return () => {
+      unsubscribe?.();
+      pending.abort();
     };
-    loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle(null));
-    return () => controller.abort();
-  }, [discussion]);
+  }, [comments, discussion]);
   const current = read?.target === discussion ? read : null;
   const comment = current?.entry;
   return (

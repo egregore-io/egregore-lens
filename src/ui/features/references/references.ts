@@ -180,6 +180,8 @@ const DISCUSSION_NUMBER = "[1-9]\\d{0,15}";
 const DISCUSSION = `(?:[TD]-${DISCUSSION_NUMBER}/)?TH-${DISCUSSION_NUMBER}`;
 const DISCUSSION_EXACT = new RegExp(`^${DISCUSSION}$`);
 const DISCUSSION_IN_TEXT = new RegExp(`(?<![\\w@#!/-])${DISCUSSION}(?![\\w#/-])`, "g");
+const PRECEDING_DISCUSSIONS = new RegExp(`(?<![\\w@#!/-]|\\w\\.)(?:${DISCUSSION}[—–,;])+$`);
+const FOLLOWING_DISCUSSIONS = new RegExp(`^(?:[—–,;]${DISCUSSION})+(?![\\w#/-]|\\.\\w)`);
 const discussionRef = (text: string): Reference => ({ kind: "discussion", text, value: text });
 const discussionKind: ReferenceKind = {
   id: "discussion",
@@ -727,9 +729,11 @@ function insideWord(text: string, { start, end, ref }: ReferenceSpan): boolean {
   let to = end;
   while (to < text.length && to - end < WORD_REACH && !WORD_EDGE.test(text[to])) to += 1;
   const word = text.slice(from, to);
-  // The one slash inside a parsed discussion is its subject separator.
-  // Any slash outside that address still makes it part of a path or URL.
-  const pathText = ref.kind === "discussion" ? text.slice(from, start) + text.slice(end, to) : word;
+  // Adjacent discussion addresses can share one punctuation-delimited word.
+  // Their subject separators are allowed; any surrounding path still owns the word.
+  const pathText = ref.kind === "discussion"
+    ? text.slice(from, start).replace(PRECEDING_DISCUSSIONS, "") + text.slice(end, to).replace(FOLLOWING_DISCUSSIONS, "")
+    : word;
   if (/[/\\]/.test(pathText) || /\w@/.test(word) || /^www\./i.test(word)) return true;
   // A file name or a host (`T-1.md`, `T-1.example.test`), not a sentence's full stop.
   return /^\.\w/.test(text.slice(end, end + 2)) || /\w\.$/.test(text.slice(Math.max(0, start - 2), start));

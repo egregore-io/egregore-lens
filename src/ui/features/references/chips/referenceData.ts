@@ -186,9 +186,18 @@ export function readReferenceData<T>(key: string): ReferenceDataState<T> | null 
 
 /** Mark every answer whose key starts with one of `prefixes` as stale: its readers read again. */
 export function invalidateReferenceData(prefixes: readonly string[]): void {
-  for (const [key, entry] of [...entries]) {
+  for (const key of new Set([...entries.keys(), ...flights.keys()])) {
     if (!prefixes.some((prefix) => key.startsWith(prefix))) continue;
-    entries.set(key, { ...entry, at: 0, generation: entry.generation + 1 });
+    flights.get(key)?.controller.abort();
+    flights.delete(key);
+    const entry = entries.get(key);
+    if (!entry && !readers.has(key)) continue;
+    // A first read can still be pending. Its mounted readers need a new
+    // generation even though it has never produced a cache entry.
+    entries.set(key, {
+      ...(entry ?? { state: { status: "loading" }, ttl: 0, bytes: 0, dropOnClose: false }),
+      at: -Infinity, generation: (entry?.generation ?? 0) + 1,
+    });
     notify(key);
   }
 }

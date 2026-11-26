@@ -23,6 +23,8 @@ import {
 } from "@/ui/extensions/host";
 import type { ActionItem, ActionStatus } from "./actionBoardModel";
 import {
+  gestureVisit,
+  useActionBoardTracks,
   readActionBoardItems,
   readActionBoardReadStatus,
   readDashboardDecisions,
@@ -32,6 +34,7 @@ import {
   subscribeDashboardDecisions,
   updateActionBoardItem,
 } from "./actionBoardStore";
+import { TaskDescription } from "./ActionBoardTaskOpen";
 import { ActionBoardProjectView } from "./ActionBoardSurface";
 import { ActionBoardList } from "./ActionBoardList";
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
@@ -58,11 +61,19 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     // The mock-ups' words for the link (screen 17); the long label stays its name and hover.
     goToShortLabel: "Open board",
     taskDiscussionSurfaceId: "action-board-task",
+    TrackData: function ProjectTrackData({ children }) {
+      const { tracks, status } = useActionBoardTracks();
+      return <>{children({ tracks, status })}</>;
+    },
     actionItems: {
       getSnapshot: readActionBoardItems,
       subscribe: subscribeActionBoardItems,
       refresh: refreshActionBoardItems,
       readStatus: readActionBoardReadStatus,
+    },
+    ticketReview: {
+      Description: TaskDescription,
+      save: (id, patch, options, visit) => updateActionBoardItem(id, patch, gestureVisit({visit}), options),
     },
     // Host-only (C35): open decisions for the Projects dashboard, read
     // through each host-made owner under the store's one listener (C38).

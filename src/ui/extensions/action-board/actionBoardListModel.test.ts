@@ -77,35 +77,35 @@ describe("time in status", () => {
   });
 });
 
-describe("Needs you", () => {
-  it("takes open tickets owned by the person, except the backlog", () => {
+describe("Needs you (the Overview's Actionables rule, one source)", () => {
+  it("takes tickets assigned to the person whose status is not terminal, the backlog too", () => {
     expect(isPersonAssignee("earl")).toBe(true);
     expect(isPersonAssignee("Earl")).toBe(true);
     expect(isPersonAssignee("paul")).toBe(false);
     expect(needsYouReason(ticket("in_review", owner("earl")), null)).toBe("owner");
     expect(needsYouReason(ticket("todo", owner("earl")), null)).toBe("owner");
-    expect(needsYouReason(ticket("backlog", owner("earl")), null)).toBeNull();
+    expect(needsYouReason(ticket("backlog", owner("earl")), null)).toBe("owner");
     expect(needsYouReason(ticket("done", owner("earl")), null)).toBeNull();
     expect(needsYouReason(ticket("cancelled", owner("earl")), null)).toBeNull();
     expect(needsYouReason(ticket("in_review", owner("paul")), null)).toBeNull();
   });
 
-  it("takes an open ticket whose open discussion last spoke from an agent, waiting on the person", () => {
-    const asked = discussionState({
-      taskId: "x", count: 3, state: "open",
-      latest: { id: "e3", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - HOUR },
-    } as never)!;
+  // The real board, 2026-11-25: agents' progress lines moved into discussions made 50
+  // rows of YOU. Only an entry sent TO the person, still the last word, is a question.
+  it("takes a discussion only when its last entry was addressed to the person and they have not answered", () => {
+    const at = { id: "e3", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - HOUR };
+    const note = discussionState({ taskId: "x", count: 3, state: "open", latest: at } as never)!;
+    const asked = discussionState({ taskId: "x", count: 3, state: "open", latest: { ...at, addressedToPerson: true } } as never)!;
     const answered = discussionState({
       taskId: "x", count: 4, state: "open",
-      latest: { id: "e4", preview: "Per agent.", author: { kind: "user", label: "You" }, createdAt: NOW - HOUR },
+      latest: { id: "e4", preview: "Per agent.", author: { kind: "user", label: "You" }, createdAt: NOW - HOUR, addressedToPerson: true },
     } as never)!;
-    const closed = discussionState({
-      taskId: "x", count: 3, state: "closed",
-      latest: { id: "e3", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - HOUR },
-    } as never)!;
+    const closed = discussionState({ taskId: "x", count: 3, state: "closed", latest: { ...at, addressedToPerson: true } } as never)!;
+    expect(note.waitingOnYou).toBe(false);
     expect(asked.waitingOnYou).toBe(true);
     expect(answered.waitingOnYou).toBe(false);
     expect(closed.waitingOnYou).toBe(false);
+    expect(needsYouReason(ticket("todo", owner("neon")), note)).toBeNull();
     expect(needsYouReason(ticket("backlog", owner("neon")), asked)).toBe("question");
     expect(needsYouReason(ticket("todo", owner("neon")), answered)).toBeNull();
     expect(needsYouReason(ticket("done", owner("neon")), asked)).toBeNull();

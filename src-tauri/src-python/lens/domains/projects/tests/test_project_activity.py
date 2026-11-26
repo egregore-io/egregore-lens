@@ -686,3 +686,150 @@ def test_security_hygiene_limit_clamping_and_malformed_json(env: dict[str, Any])
     # Blank project_id rejected cleanly
     with pytest.raises((ValueError, RuntimeError)):
         _run(project_activity_list_impl(ProjectActivityListArgs(project_id="   "), _FakeHandle()))
+
+
+def test_overview_keys_filter_before_cursor_and_read_operator_replies(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    _seed_item(db, item_id="t", project_id="p", ref_number=1, title="Compile", created_at=10)
+    for key, kind, body, at in [
+        ("m", "status_change", "Status: todo -> in_review", 100),
+        ("d", "status_change", "Status: in_progress -> done", 99),
+        ("b", "status_change", "Status: todo -> blocked", 98),
+        ("v", "passed", "Checks passed", 97),
+        ("o", "note", "Build ready: release 3 is packaged", 96),
+        ("q", "note", "Is the build ready?", 95),
+        ("not-ready", "note", "Build not ready to install", 94),
+    ]:
+        _seed_update(db, update_id=key, item_id="t", kind=kind, body=body, author="Bob", created_at=at, auto=kind=="status_change")
+    for n in range(105):
+        _seed_update(db, update_id=f"noise{n}", item_id="t", kind="started", body="Started work", author="agent", created_at=500+n)
+    _seed_thread(db, thread_id="th", ref_number=2, project_id="p", subject_kind="task", subject_key="t", title="Review", created_at=20)
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO comment_entries (id,thread_id,number,kind,author_type,author_id,author_label,source,body,created_at,relay_provider_id,relay_message_id) VALUES ('ask','th',1,'ask','agent','agent','Agent','relay','Ready?',20,'nexus','m1')")
+        conn.execute("INSERT INTO comment_entries (id,thread_id,number,kind,author_type,author_id,author_label,source,body,created_at) VALUES ('reply','th',2,'reply','user','user','User','local_user','Ship it',101)")
+        conn.execute("UPDATE action_items SET priority='urgent' WHERE id='t'")
+        conn.commit()
+        result = query_project_activity(conn, project_id="p", overview="key")
+        assert [(e.kind, e.target_ref) for e in result.items] == [
+            ("your_comment", "T-1"), ("column_review", "T-1"), ("column_done", "T-1"), ("column_waiting", "T-1"),
+            ("verdict", "T-1"), ("ready", "T-1"), ("urgent", "T-1"),
+        ]
+        assert result.items[0].summary == "Ship it"
+        assert "Compile" in result.items[1].summary
+        assert result.items[-1].summary == "Created: Compile (now urgent)"
+        assert not result.has_more
+        everything = query_project_activity(conn, project_id="p", overview="everything", limit=2)
+        assert everything.has_more and everything.items[0].kind == "minor"
+        resumed = query_project_activity(conn, project_id="p", overview="everything", limit=2, before_cursor=everything.next_cursor)
+        assert set(e.id for e in everything.items).isdisjoint(e.id for e in resumed.items)
+
+
+def test_overview_batches_similar_changes_once_and_pages_their_actual_tickets(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    _seed_project(db, "foreign", name="Foreign")
+    for n in range(9):
+        scope = "p" if n < 8 else "foreign"
+        _seed_item(db, item_id=f"t{n}", project_id=scope, ref_number=n+1, title=f"Ticket {n}", created_at=10 + n * 400)
+        _seed_update(db, update_id=f"u{n}", item_id=f"t{n}", kind="assignee_change", body="Unassigned", author="system", created_at=6000+n, auto=True)
+    with sqlite3.connect(db) as conn:
+        key = query_project_activity(conn, project_id="p", overview="key", limit=1)
+        assert len(key.items) == 1 and not key.has_more
+        row = key.items[0]
+        assert (row.kind, row.summary, row.batch_size) == ("bulk", "Unassigned 8 tickets", 8)
+        assert row.batch_id
+        seen = []
+        cursor = None
+        while True:
+            page = query_project_activity(conn, project_id="p", overview="everything", batch_id=row.batch_id, limit=3, before_cursor=cursor)
+            seen.extend(e.target_ref for e in page.items)
+            if not page.has_more:
+                break
+            cursor = page.next_cursor
+        assert seen == [f"T-{n}" for n in range(8, 0, -1)]
+        assert not query_project_activity(conn, project_id="foreign", overview="everything", batch_id=row.batch_id).items
+
+
+def test_overview_reads_actual_decision_actor_and_does_not_invent_the_ticket_creator(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    for n in range(3):
+        _seed_item(db, item_id=f"i{n}", project_id="p", ref_number=n+1, title="T", created_at=100+n,
+                   assignee_json=json.dumps({"type": "agent", "id": "builder"}))
+    _seed_decision(db, decision_id="d", project_id="p", ref_number=1, title="Ship?", created_at=20,
+                   asked_by_json=json.dumps({"type": "agent", "id": "builder"}))
+    _seed_decision_event(db, event_id="approve", decision_id="d", number=1, action="approve", option_key="yes", option_label="Yes",
+                         by_json=json.dumps({"type": "user", "id": "user", "label": "User"}), created_at=21)
+    _seed_decision_event(db, event_id="other", decision_id="d", number=2, action="change", text="Wait",
+                         by_json=json.dumps({"type": "agent", "id": "builder"}), created_at=22)
+    with sqlite3.connect(db) as conn:
+        key = query_project_activity(conn, project_id="p", overview="key")
+        assert [(e.kind, e.target_ref) for e in key.items] == [("your_decision", "D-1")]
+        everything = query_project_activity(conn, project_id="p", overview="everything")
+        assert [e.actor for e in everything.items if e.source_kind == "ticket_created"] == ["Unknown"] * 3
+
+
+def test_overview_shows_one_recorded_completion_and_keeps_legacy_completion(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    for ref, item in enumerate(["matched", "legacy", "other"], start=1):
+        _seed_item(db, item_id=item, project_id="p", ref_number=ref, title=item,
+                   status="done", created_at=1, completed_at=30)
+    _seed_update(db, update_id="m", item_id="matched", kind="status_change",
+                 body="Status: todo -> accepted", author="system", created_at=30, auto=True)
+    _seed_update(db, update_id="o", item_id="other", kind="status_change",
+                 body="Status: todo -> accepted", author="system", created_at=29, auto=True)
+    with sqlite3.connect(db) as conn:
+        for mode in ["key", "everything"]:
+            stream = query_project_activity(conn, project_id="p", overview=mode)
+            completions = [row for row in stream.items if row.kind == "done"]
+            assert {(row.id, row.target_ref) for row in completions} == {
+                ("upd:m", "T-1"), ("item_closed:legacy", "T-2"), ("item_closed:other", "T-3"),
+            }
+            assert all(row.id != "item_closed:matched" for row in stream.items)
+        raw = query_project_activity(conn, project_id="p")
+        assert {"upd:m", "item_closed:matched"} <= {row.id for row in raw.items}
+
+
+def test_overview_historical_moves_identify_current_column_kind_as_current(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    _seed_item(db, item_id="t", project_id="p", ref_number=1, title="Compile", created_at=1)
+    for k, dst in enumerate(["verify", "done", "in_review"]):
+        _seed_update(db, update_id=f"u{k}", item_id="t", kind="status_change",
+                     body=f"Status: todo -> {dst}", author="system", created_at=10+k, auto=True)
+    with sqlite3.connect(db) as conn:
+        for pos, (id_, name, kind) in enumerate([("verify", "Verify", "review"), ("done", "Hold", "waiting"), ("in_review", "Ideas", "active")]):
+            conn.execute("INSERT INTO action_columns(project_scope,id,name,kind,position,created_at,updated_at) VALUES ('p',?,?,?,?,1,50)", (id_, name, kind, pos))
+        key = query_project_activity(conn, project_id="p", overview="key")
+        assert [(row.kind, row.summary) for row in key.items] == [
+            ("column_waiting", "Moved to done (now a waiting column): Compile"),
+            ("column_review", "Moved to verify (now a review column): Compile"),
+        ]
+        everything = query_project_activity(conn, project_id="p", overview="everything")
+        assert any(row.kind == "minor" and row.summary == "Status: todo -> in_review" for row in everything.items)
+
+
+def test_overview_only_person_or_agent_origins_supply_a_creator(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    for n, kind in enumerate(["comment", "comment", "comment", "plan", "autopilot", "agent", "user"], start=1):
+        _seed_item(db, item_id=f"t{n}", project_id="p", ref_number=n, title=f"ticket{n}", created_at=10+n,
+                   origin_json=json.dumps({"type": kind, "id": "same-id"}))
+    with sqlite3.connect(db) as conn:
+        rows = query_project_activity(conn, project_id="p", overview="everything").items
+        assert len(rows) == 7 and all(row.batch_id is None for row in rows)
+        assert [row.actor for row in rows] == ["same-id", "same-id", *(["Unknown"] * 5)]

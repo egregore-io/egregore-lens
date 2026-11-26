@@ -13,6 +13,7 @@ import {
   BookOpen,
   Check,
   Code2,
+  ArrowUpRight,
   FolderOpen,
   LayoutGrid,
   MessageSquarePlus,
@@ -39,6 +40,7 @@ import {
   openProjectWorkspaceFolder,
   pickFolderPath,
   projectStatusDigest,
+  projectIconForValue,
   readProjectDashboardLayout,
   registeredExtensionsRevision,
   requestFleetChatWindow,
@@ -79,6 +81,7 @@ import { projectIntegrationViewRef } from "./projectIntegrationNavigation";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 import { useProjectDependency } from "./useProjectDependency";
 import { ProjectCommentThreads, openDecisionThreadCount, projectCommentThreadRows } from "./ProjectCommentThreads";
+import { ProjectOverviewAtAGlance, type GlanceHeaderContent } from "./ProjectOverviewAtAGlance";
 import { ProjectOverview } from "./ProjectOverview";
 import {
   PROJECT_DASHBOARD_TABS,
@@ -232,6 +235,23 @@ export function ProjectsDashboardSurface({
   const boardTarget = selectedBoardTarget?.visit === projectGeneration ? selectedBoardTarget : null;
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
+  const [overviewLayout, setOverviewLayout] = useState<"glance" | "widgets">(() => {
+    try {
+      return dashboardStorage.readJson<unknown>("overview:layout:v1", "glance") === "widgets" ? "widgets" : "glance";
+    } catch {
+      return "glance";
+    }
+  });
+  const toggleOverviewLayout = () => {
+    const next = overviewLayout === "glance" ? "widgets" : "glance";
+    setOverviewLayout(next);
+    setOverviewEditing(false);
+    try {
+      dashboardStorage.writeJson("overview:layout:v1", next);
+    } catch {
+      // The layout still switches for this visit if storage is unavailable.
+    }
+  };
   const [overviewEditing, setOverviewEditing] = useState(false);
   // A decision landing in progress (a D-n clicked elsewhere, see below): its
   // alias until the card is reached or the landing is dropped. Dropped after
@@ -289,7 +309,8 @@ export function ProjectsDashboardSurface({
     () => (projectId ? { kind: "project" as const, projectId } : null),
     [projectId],
   );
-  const openDecisions = useProjectOpenDecisions(decisionsScope);
+  const atAGlance = effectiveDashboardTab === "overview" && overviewLayout === "glance";
+  const openDecisions = useProjectOpenDecisions(decisionsScope, atAGlance);
 
   useEffect(() => {
     setOverviewEditing(false);
@@ -530,8 +551,8 @@ export function ProjectsDashboardSurface({
     return actions.filter((item) => item.egregoreProjectId === projectId);
   }, [actions, projectId]);
   const discussions = TaskDiscussionSummaries.useProject(projectId || null, scopedActions);
-  const commentsUnavailable = !actionItemsSource || actionsUnavailable ||
-    actionItemsSource.readStatus?.()?.state === "stale" || discussions.unavailable;
+  const boardUnavailable = !actionItemsSource || actionsUnavailable || actionItemsSource.readStatus?.()?.state === "stale";
+  const commentsUnavailable = boardUnavailable || discussions.unavailable;
   const commentRows = useMemo(() => {
     if (!discussions.threads || commentsUnavailable || loadedActionSource !== actionItemsSource) return null;
     return projectCommentThreadRows(discussions.threads, scopedActions);
@@ -696,30 +717,41 @@ export function ProjectsDashboardSurface({
       .catch((err) => setError(errorMessage(err, "Could not start a session.")));
   }, [loadProjectDetail, navigation, scope, sessionCapability]);
 
+  const renderProjectHero = (glance?: GlanceHeaderContent) => (
+    <ProjectHero
+      glance={glance}
+      onOpenActionBoard={() => openActionBoardTab(null)}
+      autoEdit={editRequested}
+      detail={projectDetail}
+      fallbackName={selectedProject?.name ?? "Project"}
+      onEditConsumed={() => updateSurfaceParams({ edit: "" })}
+      onHome={() => openDashboardScope(null)}
+      onNewSession={startNewSession}
+      onOpenCodingMode={openCodingMode}
+      onOpenConcierge={openConcierge}
+      onOpenProjectWiki={() => openProjectWiki()}
+      codingModeAvailable={codingModeAvailable}
+      onProjectUpdated={(project) =>
+        setProjectDetail((current) =>
+          current?.project.id === project.id ? { ...current, project } : current,
+        )
+      }
+    />
+  );
+
+  const openProjectDecision = (decisionRef: string) => {
+    setBoardTarget(null);
+    setOverviewEditing(false);
+    setDashboardTabState({ visit: projectGeneration, tab: "decisions" });
+    if (decisionRef && projectId) setLandingRef({ ref: decisionRef, projectId });
+  };
+
   return (
     <div className="lens-projects-dashboard">
       {/* Must stay the FIRST child: see ProjectVisitFence. */}
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
-      <div className="lens-projects-dashboard-inner">
-        {scope.kind === "home" ? null : (
-          <ProjectHero
-            autoEdit={editRequested}
-            detail={projectDetail}
-            fallbackName={selectedProject?.name ?? "Project"}
-            onEditConsumed={() => updateSurfaceParams({ edit: "" })}
-            onHome={() => openDashboardScope(null)}
-            onNewSession={startNewSession}
-            onOpenCodingMode={openCodingMode}
-            onOpenConcierge={openConcierge}
-            onOpenProjectWiki={() => openProjectWiki()}
-            codingModeAvailable={codingModeAvailable}
-            onProjectUpdated={(project) =>
-              setProjectDetail((current) =>
-                current ? { ...current, project } : current,
-              )
-            }
-          />
-        )}
+      <div className="lens-projects-dashboard-inner" data-glance={scope.kind === "project" && atAGlance || undefined}>
+        {scope.kind === "project" && !atAGlance && renderProjectHero()}
 
         {error ? <div className="lens-projects-error">{error}</div> : null}
 
@@ -757,7 +789,14 @@ export function ProjectsDashboardSurface({
               openCommentCount={openCommentCount}
               onChange={chooseDashboardTab}
             />
-            {effectiveDashboardTab === "overview" ? (
+            {effectiveDashboardTab === "overview" && (
+              <Button size="icon-sm" variant="ghost" className="lens-overview-layout-toggle"
+                aria-label={atAGlance ? "Widget layout" : "At a glance"}
+                title={atAGlance ? "Widget layout" : "At a glance"} onClick={toggleOverviewLayout}>
+                <LayoutGrid size={15} aria-hidden="true" />
+              </Button>
+            )}
+            {effectiveDashboardTab === "overview" && !atAGlance ? (
               <Button
                 size="sm"
                 variant="ghost"
@@ -782,7 +821,17 @@ export function ProjectsDashboardSurface({
             id="project-dashboard-panel"
             role="tabpanel"
           >
-            {effectiveDashboardTab === "overview" ? (
+            {atAGlance ? (
+              <ProjectOverviewAtAGlance key={scope.projectId}
+                projectId={scope.projectId} detail={projectDetail} sessions={projectSessions} statusDigest={statusDigest}
+                actions={scopedActions} actionsUnavailable={boardUnavailable || loadedActionSource !== actionItemsSource}
+                decisions={openDecisions} integrations={projectIntegrations}
+                discussionThreads={commentsUnavailable ? null : discussions.threads}
+                onOpenSession={openSession} onOpenPlan={slug => openProjectWiki(slug)}
+                onOpenDecision={openProjectDecision} onOpenThread={() => chooseDashboardTab("threads")}
+                renderHeader={renderProjectHero}
+              />
+            ) : effectiveDashboardTab === "overview" ? (
               <ProjectOverview
                 key={scope.projectId}
                 projectId={scope.projectId}
@@ -806,14 +855,7 @@ export function ProjectsDashboardSurface({
                 onOpenActionBoardTab={openActionBoardTab}
                 onOpenSession={openSession}
                 onOpenPlan={(slug) => openProjectWiki(slug)}
-                onOpenDecision={(decisionRef) => {
-                  setBoardTarget(null);
-                  setOverviewEditing(false);
-                  setDashboardTabState({ visit: projectGeneration, tab: "decisions" });
-                  if (decisionRef && scope.projectId) {
-                    setLandingRef({ ref: decisionRef, projectId: scope.projectId });
-                  }
-                }}
+                onOpenDecision={openProjectDecision}
                 onOpenThread={() => chooseDashboardTab("threads")}
                 onBrowseFolder={browseFolder}
                 onDetachFolder={(resourceId) => void detachFolder(resourceId)}
@@ -1476,6 +1518,8 @@ function HomeHero({
 }
 
 function ProjectHero({
+  glance,
+  onOpenActionBoard,
   autoEdit,
   detail,
   fallbackName,
@@ -1488,6 +1532,8 @@ function ProjectHero({
   onOpenProjectWiki,
   onProjectUpdated,
 }: {
+  glance?: GlanceHeaderContent;
+  onOpenActionBoard(): void;
   autoEdit: boolean;
   detail: ProjectDetail | null;
   fallbackName: string;
@@ -1501,6 +1547,7 @@ function ProjectHero({
   onProjectUpdated: (project: ProjectDetail["project"]) => void;
 }) {
   const project = detail?.project;
+  const Mark = glance && project?.icon ? projectIconForValue(project.icon) : null;
   const [editing, setEditing] = useState(false);
   const [purpose, setPurpose] = useState("");
   const [instructions, setInstructions] = useState("");
@@ -1564,29 +1611,37 @@ function ProjectHero({
   };
 
   return (
-    <section className="lens-projects-hero" data-project="true">
+    <section className="lens-projects-hero" data-project="true" data-glance={glance ? true : undefined}>
       <span
         className="lens-projects-hero-dot"
         style={{ color: project?.color || "var(--lens-accent)" }}
       >
-        {(project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
+        {Mark ? <Mark size={25} aria-hidden="true" /> : (project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
+        {glance?.working && <i className="lens-glance-working-dot" />}
       </span>
       <h1 className="lens-projects-title" title={project?.purpose || project?.description || undefined}>
         {project?.name ?? fallbackName}
       </h1>
+      {glance?.counts}
       <div className="lens-projects-hero-actions">
-        <div className="lens-projects-hero-secondary" ref={secondaryRef}>
+        {glance && <>
+          {glance.manager}
+          <Button size="sm" variant="outline" className="lens-glance-board" onClick={onOpenActionBoard}>
+            <ArrowUpRight size={14} aria-hidden="true" />Action Board
+          </Button>
+        </>}
+        {!glance && <div className="lens-projects-hero-secondary" ref={secondaryRef}>
           {shortcuts.map(({ label, Icon, open, disabled, title }) => (
             <Button key={label} size="sm" variant="ghost" disabled={disabled} title={title} onClick={open}>
               <Icon aria-hidden="true" className="lens-projects-button-icon" />
               {label}
             </Button>
           ))}
-        </div>
-        <Button size="sm" variant="primary" onClick={onNewSession}>
+        </div>}
+        {!glance && <Button size="sm" variant="primary" onClick={onNewSession}>
           <MessageSquarePlus aria-hidden="true" className="lens-projects-button-icon" />
           New session
-        </Button>
+        </Button>}
         <DropdownMenu onOpenChange={(open) => { if (open) syncShortcutVisibility(); }}>
           <DropdownMenuTrigger asChild>
             <Button size="icon-sm" variant="ghost" aria-label="More project actions" title="More project actions">
@@ -1594,7 +1649,8 @@ function ProjectHero({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {compact && (
+            {glance && <DropdownMenuItem onSelect={onNewSession}>New session</DropdownMenuItem>}
+            {(compact || glance) && (
               <>
                 {shortcuts.map(({ label, open, disabled, title }) => (
                   <DropdownMenuItem key={label} onSelect={open} disabled={disabled} title={title}>

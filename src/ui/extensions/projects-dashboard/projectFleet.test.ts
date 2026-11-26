@@ -471,3 +471,16 @@ function projectDetail(projectId: string, sessions: SessionMeta[]): ProjectDetai
     sessions,
   };
 }
+
+it("admits bounded work text only for a live online link; a broken description cannot hide its row", () => {
+  const links = [link("busy"), link("off"), link("broken")];
+  const rows: ProjectFleetLinkRow[] = [
+    { linkId: "busy", state: "online", label: "Ada", currentWork: "x".repeat(600) },
+    { linkId: "off", state: "offline", label: "Bob", currentWork: "old turn" },
+    { linkId: "broken", state: "online", label: "Cy", get currentWork(): string { throw new Error("failed"); } },
+  ];
+  const members = buildProjectFleetLinkMembers({ links, providers: [provider(rows)], projectId: "p1" });
+  expect(members.find(m => m.linkId === "busy")?.currentWork).toBe("x".repeat(128));
+  expect(members.find(m => m.linkId === "off")?.currentWork).toBeUndefined();
+  expect(members.find(m => m.linkId === "broken")?.label).toBe("Cy");
+});

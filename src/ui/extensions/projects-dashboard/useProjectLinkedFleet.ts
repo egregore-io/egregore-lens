@@ -81,6 +81,7 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
 }
 
 export type ProjectLinkedFleet = {
+  hasFleetProvider: boolean;
   members: ProjectFleetLinkMember[];
   /** Opens a member through its integration's `open` seat with its link id. */
   open(member: ProjectFleetLinkMember): void;
@@ -89,12 +90,12 @@ export type ProjectLinkedFleet = {
 /** The rail also accepts the integration's ordinary navigation fallback. */
 export function useProjectLinkedFleet(input: Parameters<typeof useProjectFleetSeats>[0]): ProjectLinkedFleet {
   const navigation = host.useNavigation();
-  const { members, open: openSeat } = useProjectFleetSeats(input, host);
+  const { members, open: openSeat, hasFleetProvider } = useProjectFleetSeats(input, host);
   const open = useCallback((member: ProjectFleetLinkMember) => {
     const result = openSeat(member);
     if (result && !("status" in result)) navigation.to(projectIntegrationViewRef(result));
   }, [navigation, openSeat]);
-  return { members, open };
+  return { members, open, hasFleetProvider };
 }
 
 /** The rail's entry point: this project's links, read here, as Fleet members. */

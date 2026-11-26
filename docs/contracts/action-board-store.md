@@ -853,3 +853,20 @@ track adds `trackId`, and an update that changes the track adds
 "withdrawn", decisionId, projectId, revision}` on the same channel after
 commit. Failed writes, refused track deletes and decision conflicts emit
 nothing.
+
+### Project Overview review actions
+
+The existing `projects.action_item_update` command accepts two optional fields.
+A caller can supply `expected_updated_at` from the displayed ticket to refuse
+a stale write. Each successful ticket update advances its `updatedAt`, even
+when two edits arrive in one millisecond. A caller can include `update_note`
+to record a manual Updates entry with the same transaction as the status,
+assignment or schedule change. A version conflict or invalid note rolls back
+the entire change. The existing project precondition still applies.
+
+Project Overview gives the person five seconds to undo a pending ticket action
+before dispatch. This preserves open discussions when a completion is
+cancelled. A returned ticket moves to an active column with the reason in
+Updates. Its known originator receives the assignment, or the ticket returns
+unassigned. Approving an install window records approval on the ticket.
+Rescheduling stores the selected local time in `scheduledStart`.

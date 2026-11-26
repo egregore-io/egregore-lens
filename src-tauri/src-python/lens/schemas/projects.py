@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 from lens.schemas.comments import CommentEntry, CommentThread
 from lens.schemas.common import SessionMeta
@@ -612,6 +612,8 @@ class ActionItemUpdateArgs(BaseModel):
     id: str
     patch: dict[str, Any] = {}
     expected_project_id: str | None = None
+    expected_updated_at: int | None = None
+    update_note: str | None = None
 
 
 class ActionItemDeleteArgs(BaseModel):
@@ -1385,9 +1387,13 @@ class ProjectActivityListArgs(BaseModel):
     before_cursor: str | None = None
     actor: str | None = None
     kind: str | None = None
+    overview: Literal["key", "everything"] | None = None
+    batch_id: str | None = Field(default=None, max_length=2048)
 
 
 class ProjectActivityEntry(BaseModel):
+    batch_id: str | None = None
+    batch_size: int | None = None
     id: str
     source_kind: str
     kind: str
@@ -1395,7 +1401,7 @@ class ProjectActivityEntry(BaseModel):
     actor: str
     summary: str
     created_at: int
-    target_kind: Literal["ticket", "decision", "thread"]
+    target_kind: Literal["ticket", "decision", "thread", "batch"]
     target_id: str
     target_ref: str | None = None
     ticket_id: str | None = None

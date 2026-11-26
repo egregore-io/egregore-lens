@@ -88,6 +88,12 @@ Reference implementation of the pattern: the **header contract**
 
 Frame shortcuts follow keyboard focus across panes and menus. Ctrl+W in a tab strip uses the focused tab or, from a strip control, its selected tab. Holding Ctrl+W closes at most one tab or pane per press. Session targets its open Brief inspector. Closing a background tab preserves the selected tab and its displayed body. Chords keep their originating pane when the palette opens and require Ctrl/Cmd on both strokes. Dialogs keep frame shortcuts from acting on background panes, and a focused terminal receives its control bytes. Hovering a frame details card preserves the focused input (C46). Pop out and return move keyboard focus with the surface.
 
+Project Overview at a glance (T-348) shares project-scoped Action Board and Fleet
+evidence across its header and panels, including bounded Fleet current-work text
+and the Action Board’s read-only track contribution. Its Activity feed groups stored events before
+paging. The previous editable widget layout remains available in the tab row.
+See [the Overview contract](./project-runtime-link-port.md#project-overview-at-a-glance).
+
 ## The pipeline — every contract, owner, stage (interlinked)
 
 Session brief telemetry is [IN BUILD](./session-brief-telemetry.md) (Earl/Bob,

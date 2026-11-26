@@ -224,6 +224,7 @@ export type ProjectFleetLinkRow = Readonly<{
   label: string;
   state: ProjectFleetLinkState;
   activity?: ProjectFleetLinkActivity;
+  currentWork?: string;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
   detailMark?: PresentationMark;

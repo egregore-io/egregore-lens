@@ -25,7 +25,7 @@ const list = projectActionables({
   ],
   decisions: [{ id: "d1", ref: "D-45", title: "Which recorder owns the window?", askedBy: { label: "trisha" }, createdAt: NOW - 8 * HOUR }],
   discussions: [{ taskId: "t2", threadId: "th1", state: "open",
-    latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - 3 * HOUR } }],
+    latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - 3 * HOUR, addressedToPerson: true } }],
 });
 
 describe("ActionablesBlock", () => {

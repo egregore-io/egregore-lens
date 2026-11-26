@@ -771,6 +771,11 @@ links that providers declare as Fleet members (for example linked agents).
   like the members-list chip (`harnessKind(member.agent)`, e.g. "claude"). It
   is absent when the member reports no harness or the link does not resolve.
   `refresh` is the store's own refresh.
+- **Overview current work.** An exact online Fleet row may include the
+  provider's `currentWork` text. The host admits up to 128 code points of
+  plain text, ignores blank or malformed values, and omits this field for
+  unavailable or offline rows. Presence and execution activity retain their
+  separate meanings. Display text grants no routing or execution authority.
 - **Detail mark (Amendment 1).** A row may carry `detailMark`, the shared
   bounded presentation mark of C36 (`{id ≤ 64, label ≤ 80, tooltip ≤ 40,
   emphasis: "normal" | "muted"}`, code points), so every admitted mark is
@@ -916,7 +921,8 @@ listens to the change event itself.
   runtime the hook resolved, like `useProjectsListReader`: it never
   re-resolves the installed runtime, its identity is stable per binding, it
   is `null` with no runtime or no `actionItems.listDecisions`, and it sends
-  `{project_id?, state: "open", limit}` only (never a cursor). The host puts
+  `{project_id?, state: "open", limit}` on the first page. A project Overview owner
+  can also supply `readNextPage(cursor)` for that scope and state. The host puts
   it in the owner; the Action Board never calls `getLensRuntime()`.
 - **Provider side** ([C38](./action-board-cache-events.md)). The store keeps
   one in-memory state per owner object; reads are single-flight per owner
@@ -941,7 +947,10 @@ listens to the change event itself.
   `lens.action-board`; no other contribution's `decisions` is read) per
   registry revision, reading `decisions` and `activation` once each; it
   gets the reader from the host door and builds the frozen owner (page
-  size `NEEDS_YOU_PAGE_SIZE`, 5). No source, no reader, no scope or an
+  size `NEEDS_YOU_PAGE_SIZE`, 5 by default). An Overview owner reads 100 at
+  a time and follows the returned cursors to collect open decisions for the
+  project before publishing them. Retiring the owner stops further page reads.
+  No source, no reader, no scope or an
   activation that is present but not `ready` is `unavailable` without a
   subscription. Currency (the registry still holds the captured
   contribution and it is ready, host state only) is checked before
@@ -980,6 +989,22 @@ listens to the change event itself.
   unavailable (alert "Decisions are not available in this window.").
   "+N more" is `openTotal` minus the rows of the same snapshot, plain text
   with its explanation (the full Decisions list is not built).
+
+### Project Overview ticket review
+
+The bundled Action Board supplies `ticketReview` to the Projects host.
+Its `Description` component renders the same Markdown as an open ticket.
+Its `save` operation accepts changes to status, assignee and scheduled
+start, the displayed project id, ticket timestamp, runtime visit and an
+optional Updates note. The host checks the original contribution and
+runtime visit again before dispatch. Manifest plugin bindings exclude this
+door. All ticket writes go through the Action Board store.
+
+The Overview's Needs you count and rows come from one project-scoped
+Actionables projection. A question qualifies when the latest entry in
+an open thread on an open ticket addresses the person and they have not
+answered since. Missing sources give a lower bound. The queue and header
+exclude the same pending actions throughout their Undo interval.
 
 ## Project tab (manifest-declared integration tabs)
 
@@ -1101,9 +1126,57 @@ through the port; Projects still imports no Action Board code.
   project, with a per-project in-memory scope; it never opens the detail
   companion, never navigates and never changes the right slot.
 
-## Overview widgets (the project page's Overview)
+## Project Overview at a glance
 
-The Overview is a widget dashboard (the owner's chosen prototype C, "focus
+The default Overview for one project is the T-348 layout. Its tab panel begins
+with the project mark and name, four counts (working, needs your action,
+blocked, in review), the designated PM conversation when available, and the
+project's Action Board tab. The project menu retains New session, Documents,
+Coding mode and administration. At narrow widths the Action Board tab remains
+the entry point. Other project tabs retain the existing header.
+
+Needs you and the key-events Activity occupy the left column. Working now,
+Tracks and Trackers occupy the right column and follow Activity when the
+available pane is 880px wide or narrower. The header and the panels share
+the project’s actionable and Fleet reads. An unavailable count shows a dash.
+The blocked and in-review totals use the board’s story and standalone-ticket counting rule.
+Open decisions page through the whole project for this view. Section actions
+carry the identity of their owning project, ticket, discussion or runtime
+link. The board, Fleet provider and runtime remain the data owners.
+
+The tab-row layout control switches between At a glance and Widget layout.
+The preference is stored under `overview:layout:v1` in the projects-dashboard
+namespace and defaults to At a glance. Widget layout retains the existing
+per-project visibility choices and rail size.
+
+### What changed
+
+The bounded `project_activity_list`
+read also accepts `overview: "key" | "everything"`. Overview renders
+**What changed** with seven rows initially. See all expands the list in
+place and Load older continues its project/mode cursor. Key includes
+moves into review, done or waiting columns, held/passed verdicts, explicit
+build-ready reports, shipped work, local operator comments and decision
+events, and created tickets currently marked urgent. Creation-time priority
+is not recorded. Column-move history records destination IDs. When only the
+current column mapping is known, the row names the recorded destination and
+its present kind. An auto transition at the same ticket's persisted completion
+instant represents the completion once and retains the recorded author.
+Only person and agent ticket origins provide creator identity. Everything
+also includes routine events and discussion
+replies. Identity is taken from the stored author, including system-authored
+updates. Both modes fold like operations from the same recorded actor on
+at least three distinct tickets in the same five-minute window. Aggregation
+and Key filtering precede cursor pagination. A batch row has
+`target_kind: "batch"`, a project-scoped `batch_id` and distinct-ticket
+`batch_size`. Its disclosure pages actual ticket references through the
+same read with `batch_id`; no batch writes, new log, or history copy.
+Regular ticket, decision and thread references retain their original
+destination. Omitted `overview` preserves the existing activity stream.
+
+## Overview widgets (Widget layout)
+
+Widget layout is a widget dashboard (the owner's chosen prototype C, "focus
 + rail"). The Projects dashboard owns the layout, the widget frames and
 their order; a contributed widget draws only its inside through this port,
 and Projects still imports no Action Board or Nexus code.
@@ -1349,3 +1422,11 @@ and Projects still imports no Action Board or Nexus code.
   `nexus.dm_agent` (`lens_nexus_plugin/tests/test_comment_dm.py`, through
   the real `_IntegrationTransport` and `_post_json` with only the HTTP client
   faked) and SDK `messages.dm_agent` (`tests/test_resources.py`).
+
+
+The bundled Action Board integration provides a host-only `TrackData` seat
+for the project Overview. It subscribes to the same C38 track cache as the
+board and supplies the current track list and read status to its child.
+The Overview filters by project, counts stories and standalone tickets using
+C37 column kinds, omits dropped tickets and archived tracks, and groups
+unassigned tickets under No track. This seat exposes no mutation methods.

@@ -271,7 +271,8 @@ export function projectNexusFleetRows(
       // Amendment 1: the provider mark replaces that text, only for a mapped
       // harness and only from a roster read from the link's own source (the
       // header's provenance rule); the detail stays its fallback text.
-      const mark = harness && rosterFromCapturedSource(snapshot, resolution.gatewayUrl)
+      const currentRoster = rosterFromCapturedSource(snapshot, resolution.gatewayUrl);
+      const mark = harness && currentRoster
         ? memberPresenceMark(member)
         : null;
       const detail = harness ? { detail: harness, ...(mark ? { detailMark: mark } : {}) } : {};
@@ -280,7 +281,8 @@ export function projectNexusFleetRows(
           linkId: link.id,
           label: member.name,
           state: "online",
-          ...(member.presence === "busy" ? { activity: "working" as const } : {}),
+          ...(currentRoster && member.presence === "busy" ? { activity: "working" as const } : {}),
+          ...(currentRoster && member.currentWork?.trim() ? { currentWork: member.currentWork.trim() } : {}),
           ...detail,
         };
       }

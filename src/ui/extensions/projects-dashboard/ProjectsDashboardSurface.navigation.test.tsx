@@ -129,7 +129,11 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
     useOpenTaskTabReplacing: original.useOpenTaskTabReplacing,
+    ticketWaitsOnPerson: original.ticketWaitsOnPerson,
+    entryAsksPerson: original.entryAsksPerson,
     projectActionables: original.projectActionables,
+    currentActionItemsVisit: original.currentActionItemsVisit,
+    projectIconForValue: original.projectIconForValue,
     formatWaited: original.formatWaited,
     isPersonAssignee: original.isPersonAssignee,
     PERSON_ASSIGNEES: original.PERSON_ASSIGNEES,
@@ -284,6 +288,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     extensionRegistry.revision = 0;
     extensionRegistry.listeners.clear();
     storageState.clear();
+    storageState.set("overview:layout:v1", "widgets");
     seedAgentsWidgetAdded();
     projectIntegrations.splice(0);
     decisionsReader.current = null;
@@ -1380,6 +1385,52 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
+    it("opens the project at a glance with one header, four metrics and five scoped sections", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      const hero = within(heading.closest("section")!);
+      expect(hero.getByRole("group", { name: "Project counts" }).children).toHaveLength(4);
+      for (const label of ["Needs you", "Activity", "Working now", "Tracks", "Trackers"]) {
+        expect(screen.getByRole("region", { name: label })).toBeTruthy();
+      }
+      expect(screen.getByRole("button", { name: "Key" }).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(hero.getByRole("button", { name: "Action Board" }));
+      expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("retires the Overview's ticket counts when its board snapshot becomes stale", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      const actions = [{ id: "ticket", title: "Investigate", status: "blocked", description: "", egregoreProjectId: project.id,
+        assignee: { id: "", type: "user" }, metadata: {}, updatedAt: 1 }];
+      let stale = false;
+      let notify: (() => void) | undefined;
+      projectIntegrations.push(actionBoardIntegration({
+        getSnapshot: () => actions, refresh: async () => actions,
+        subscribe: (listener: () => void) => { notify = listener; return () => {}; },
+        readStatus: () => stale ? { state: "stale", error: "Failed" } : { state: "current" },
+      }));
+      renderProject();
+      const counts = within(await screen.findByRole("group", { name: "Project counts" }));
+      expect(await counts.findByLabelText("1 blocked")).toBeTruthy();
+      act(() => { stale = true; notify?.(); });
+      expect(counts.getByLabelText("blocked unavailable")).toBeTruthy();
+    });
+
+    it("retains the editable widget layout and can return to At a glance", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      renderProject();
+      fireEvent.click(await screen.findByRole("button", { name: "Widget layout" }));
+      expect(await screen.findByRole("button", { name: "Edit widgets" })).toBeTruthy();
+      expect(storageState.get("overview:layout:v1")).toBe("widgets");
+      fireEvent.click(screen.getByRole("button", { name: "At a glance" }));
+      expect(await screen.findByRole("group", { name: "Project counts" })).toBeTruthy();
+      expect(storageState.get("overview:layout:v1")).toBe("glance");
+    });
+
     it("uses the sidebar session roster for Metrics and Activity even when project detail omits sessions", async () => {
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       mockListSessions.mockResolvedValue({ sessions: [
@@ -1519,7 +1570,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("keeps the rail resizable when storage is inaccessible", async () => {
       const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
         if (key === railWidthKey) throw new Error("Storage denied");
-        return false;
+        return key === "overview:layout:v1";
       });
       const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
       try {
@@ -1766,6 +1817,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     it("leaves Agents and channels off the Overview by default, in the tray, and remembers adding it back", async () => {
       storageState.clear();
+      storageState.set("overview:layout:v1", "widgets");
       // An Overview layout saved before the move (Folders removed) keeps that choice.
       storageState.set("overview:hidden:v1:project-1", ["repos"]);
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
@@ -1794,6 +1846,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     it("keeps Agents and channels for a narrow page, where the Projects bar is squeezed, without a Remove control", async () => {
       storageState.clear();
+      storageState.set("overview:layout:v1", "widgets");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       await screen.findByRole("heading", { level: 1, name: "Nexus" });
@@ -1916,7 +1969,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     it("renders the default widgets and allows editing when storage reads and writes fail", async () => {
       const read = vi.spyOn(storageState, "has").mockImplementation((key) => {
         if (key.startsWith("overview:hidden:")) throw new Error("Storage denied");
-        return false;
+        return key === "overview:layout:v1";
       });
       const write = vi.spyOn(storageState, "set").mockImplementation(() => { throw new Error("Storage full"); });
       try {
@@ -2475,6 +2528,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
     manager.set.mockReset();
     manager.clear.mockReset();
     storageState.clear();
+    storageState.set("overview:layout:v1", "widgets");
     seedAgentsWidgetAdded();
     projectIntegrations.splice(0);
     seen.nexus.length = 0;

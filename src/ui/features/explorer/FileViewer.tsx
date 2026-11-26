@@ -715,7 +715,8 @@ export function FileViewer({
         >
           <CodeMirrorViewer
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
-            editable={editorWritable}
+            editable={fileEditing.editing}
+            savePending={fileEditing.savePending}
             dirty={fileEditing.dirty}
             onChange={editorWritable ? fileEditing.setDraft : undefined}
             onClose={(force) => {
@@ -731,7 +732,7 @@ export function FileViewer({
                 if (closeAfter) handleCloseFile(displayedFile.path);
                 return;
               }
-              const outcome = await fileEditing.saveAndConfirm(contents);
+              const outcome = await fileEditing.saveAndConfirm(contents, !closeAfter);
               if (outcome === "saved" && closeAfter) onCloseFile(displayedFile.path);
             }}
             onSave={editorWritable ? fileEditing.requestSave : undefined}

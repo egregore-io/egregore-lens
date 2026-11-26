@@ -69,6 +69,29 @@ describe("Vim file commands", () => {
     Vim.resetVimGlobalState_();
   });
 
+  it(":w stays in Edit and writes again against the freshly saved workspace bytes", async () => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    const file = fileOf("/repo/app.ts", "before");
+    const reopen = vi.fn(async (saved: WorkspaceFileReadResult): Promise<FileEditBinding> => ({
+      writer: "workspace", path: saved.path, grantId: "renewed", baseContents: saved.contents,
+    }));
+    const save = vi.fn(async (_binding: FileEditBinding, contents: string, _actionId: string) => ({ ...file, contents }));
+    const { container } = render(<FileViewer {...baseProps} activePath={file.path} file={file} openPaths={[file.path]}
+      onOpenFileEdit={workspaceOpen} onOpenWorkspaceFileEdit={reopen} onSaveFile={save} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await typeInEditor(container, "!");
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    await waitFor(() => expect(getCM(view)).toBeTruthy());
+    await act(async () => { Vim.handleEx(getCM(view)! as never, "w"); });
+    expect(screen.getByRole("button", { name: "Edit file" }).getAttribute("aria-pressed")).toBe("true");
+    await typeInEditor(container, "?");
+    await act(async () => { Vim.handleEx(getCM(view)! as never, "wq"); });
+    expect(save).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      writer: "workspace", grantId: "renewed", baseContents: "before!",
+    }), "before!?", expect.any(String));
+    expect(save.mock.calls[0]![2]).not.toBe(save.mock.calls[1]![2]);
+  });
+
   it.each(["w", "wq", "x", "q!"])(":%s uses the open file's writer or explicitly discards", async command => {
     window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
     const file = fileOf("/repo/app.ts", "before");

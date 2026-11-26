@@ -32,9 +32,9 @@ export function vimChanges(module: VimModule): Extension {
     }),
     EditorState.transactionFilter.of((tr) => {
       if (!tr.docChanged) return tr;
-      if (changingText && (tr.isUserEvent("input.type") || tr.isUserEvent("delete"))) {
+      if (changingText && (tr.isUserEvent("input") || tr.isUserEvent("delete"))) {
         // The adapter uses this history event for changes within one Vim
-        // operation. Browser typing belongs to that same change until Escape.
+        // operation. Browser input, including paste, belongs to that change until Escape.
         return [{ userEvent: "input.type.compose" }, tr];
       }
       if (cm?.curOp?.isVimOp && !cm.curOp.change) {

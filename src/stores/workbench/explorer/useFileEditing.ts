@@ -73,6 +73,23 @@ function isNativeAuthorityUnknown(error: unknown): error is Error {
   );
 }
 
+/** Bind the next edit to the bytes just written through this same door. */
+async function renewFileEdit(
+  binding: FileEditBinding,
+  contents: string,
+  saved: SavedFileEdit,
+  openWorkspace: OpenFileEdit | undefined,
+): Promise<FileEditBinding> {
+  if (binding.writer === "session") return { ...binding, baseContents: contents };
+  // Workspace grants cover the pre-write bytes, so the next save needs a
+  // fresh, visit-tagged grant for the same file and text.
+  const next = await openWorkspace?.(saved);
+  if (next?.writer !== "workspace" || next.path !== binding.path || next.baseContents !== contents) {
+    throw new Error("Press Edit to review the current file.");
+  }
+  return next;
+}
+
 /** Unsaved text of an edit whose pane visit ended: kept for Copy or Discard only. */
 export type RetiredDraft = {
   id: string;
@@ -103,7 +120,7 @@ export function useFileEditing({
   canEdit: boolean;
   file: WorkspaceFileReadResult | null;
   openEdit?: OpenFileEdit;
-  /** Opens the workspace route only: used solely by an explicit user choice. */
+  /** Opens the workspace route only: used by an explicit choice or to renew an existing disk edit. */
   openWorkspaceEdit?: OpenFileEdit;
   saveFile?: SaveFileEdit;
   /** Changes on every new visit of a file, even of the same path. */
@@ -348,7 +365,7 @@ export function useFileEditing({
   );
 
   const runSave = useCallback(
-    async (ensureIntent: boolean, contents = draft): Promise<FileSaveOutcome> => {
+    async (ensureIntent: boolean, contents = draft, keepEditing = false): Promise<FileSaveOutcome> => {
       if (
         !editingPath ||
         !binding ||
@@ -413,9 +430,33 @@ export function useFileEditing({
       if (editGenRef.current !== gen) return "skipped"; // this save belongs to an edit that is gone
       if (saved) {
         const uncertain = saved.durability === "unknown";
-        const stillOwned = visitRef.current === visitAtStart && ownerRef.current === ownerAtStart;
+        const stillOwned = () => ownsUi() && ownerRef.current === ownerAtStart && filePathRef.current === editingPath;
+        if (keepEditing && !uncertain && stillOwned()) {
+          try {
+            const next = await renewFileEdit(binding, contents, saved, openWorkspaceEdit ?? openEdit);
+            if (!stillOwned()) {
+              if (editGenRef.current === gen) reset();
+              return "skipped";
+            }
+            setBinding(next);
+            setDraftState(contents);
+            actionIdRef.current = null;
+            savePendingRef.current = false;
+            setSavePending(false);
+            setConfirmingSave(false);
+            return "saved";
+          } catch (cause) {
+            if (editGenRef.current !== gen) return "skipped";
+            if (stillOwned()) setOpenFailure({
+              owner: ownerAtStart,
+              path: editingPath,
+              message: `Saved. ${fileEditOpenFailureMessage(editingPath, cause)}`,
+            });
+          }
+        }
+        const outcome = uncertain ? "uncertain" : stillOwned() ? "saved" : "skipped";
         reset();
-        return uncertain ? "uncertain" : stillOwned ? "saved" : "skipped";
+        return outcome;
       }
       actionIdRef.current = null;
       savePendingRef.current = false;
@@ -423,14 +464,14 @@ export function useFileEditing({
       setConfirmingSave(false);
       return "failed";
     },
-    [baseContents, binding, draft, editingPath, reset, saveFile],
+    [baseContents, binding, draft, editingPath, openEdit, openWorkspaceEdit, reset, saveFile],
   );
 
   const confirmSave = useCallback(async () => {
     await runSave(false);
   }, [runSave]);
 
-  const saveAndConfirm = useCallback((contents?: string) => runSave(true, contents), [runSave]);
+  const saveAndConfirm = useCallback((contents?: string, keepEditing = false) => runSave(true, contents, keepEditing), [runSave]);
 
   // A session draft whose save failed may move to the workspace writer only by
   // this explicit user choice: it opens the named file afresh, requires its

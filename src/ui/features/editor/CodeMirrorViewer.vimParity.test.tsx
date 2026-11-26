@@ -327,6 +327,16 @@ describe("undo, repeat, macros", () => {
     expect(text(view)).toBe(edited);
   });
 
+  it("undo restores a word replaced with pasted text by cw", async () => {
+    const { view, cm } = await editor("old word");
+    press(cm, "cw");
+    act(() => view.dispatch({ ...view.state.replaceSelection("new"), userEvent: "input.paste" }));
+    press(cm, "<Esc>");
+    expect(text(view)).toBe("new word");
+    press(cm, "u");
+    expect(text(view)).toBe("old word");
+  });
+
   it("u and Ctrl-R; one Insert session is one undo step", async () => {
     const { view, cm } = await editor("abc");
     press(cm, "A");

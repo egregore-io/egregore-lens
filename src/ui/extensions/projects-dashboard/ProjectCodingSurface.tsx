@@ -893,7 +893,8 @@ export function ProjectCodingSurface({
                 <CodeMirrorViewer
                   key={activeEditorPath}
                   contents={activeEditorContents}
-                  editable={!activeEditorLocked && !saving}
+                  editable={!activeEditorLocked}
+                  savePending={saving}
                   dirty={dirty}
                   path={activeEditorPath}
                   onChange={updateActiveDraft}

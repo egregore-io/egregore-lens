@@ -1,4 +1,5 @@
 // The destination named by the chip menu and its peek.
+import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -80,8 +81,9 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
     if (view.kind !== "extension-surface") return false;
     context.navigation.to({
       ...view,
-      params: { ...view.params, tab: "action-board", ...(task ? { taskId: task.id } : { decisionRef: target.alias }), landing: ++landing },
+      params: { ...view.params, tab: "action-board", ...(decision ? { decisionRef: target.alias } : !context.layout && task ? { taskId: task.id } : {}), landing: ++landing },
     });
+    if (task && context.layout) openTaskTab(context.layout, target.alias);
     return true;
   }
   if (!task) return false;

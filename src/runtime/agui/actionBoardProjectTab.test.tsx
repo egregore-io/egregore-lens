@@ -3,11 +3,10 @@
 // C37/C38 embedded instance). The contribution supplies `ProjectView`, the
 // same board component tree as the surface with the project fixed. Its
 // per-instance UI state (route: view, search, track; selected task; open
-// detail) lives in an in-memory scope for that project tab, so it never reads
+// ticket) lives in an in-memory scope for that project tab, so it never reads
 // or writes the global surface's stored selection (`selected`) or params, and
-// the global board never moves it. Its task detail is the same detail
-// component, opened inline in the tab: no companion pane, no navigation, no
-// right-slot change. Store, track cache, decoder and bridge are real; only
+// the global board never moves it. Ticket details open in the right rail.
+// Store, track cache, decoder and bridge are real; only
 // workbench chrome is stubbed.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode, useState, type ReactNode } from "react";
@@ -36,9 +35,12 @@ const navigateTo = vi.fn();
 const openSurface = vi.fn();
 const setSlotOpen = vi.fn();
 let currentOpener = openSurface;
+const openRail = vi.fn((ref: string) => "ticket:" + ref);
+let withRail = false;
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useOpenTaskTabReplacing: () => withRail ? openRail : null,
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
   useLayoutMax: () => ({ setSlotOpen }),
   useOpenExtensionSurface: () => currentOpener,
@@ -119,6 +121,8 @@ async function flush() {
 }
 
 beforeEach(() => {
+  withRail = false;
+  openRail.mockClear();
   backend.reset();
   window.localStorage.clear();
   resetProjectTabBoardScopesForTest();
@@ -198,7 +202,7 @@ describe("Action Board in a project tab", () => {
       </Bridge>,
     );
     await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
-    fireEvent.click(tab().getByText("Wire it"));
+    fireEvent.click(tab().getByText("Wire it"), { ctrlKey: true });
     const popup = await screen.findByRole("dialog");
     const row = tab().getByRole("button", { name: /^Open (T-1 )?Wire it$/ });
     expect(row.getAttribute("data-selected")).toBe("true");
@@ -209,7 +213,7 @@ describe("Action Board in a project tab", () => {
     expect(window.localStorage.getItem(GLOBAL_SELECTED)).toBeNull();
 
     // Saving goes through the same store writer.
-    fireEvent.click(within(popup).getByRole("button", { name: "Edit" }));
+    fireEvent.click(within(popup).getByRole("button", { name: "Edit ticket" }));
     fireEvent.click(within(popup).getByRole("button", { name: "More fields" }));
     fireEvent.change(within(popup).getByLabelText("Title"), { target: { value: "Wire it well" } });
     fireEvent.click(within(popup).getByRole("button", { name: "Save" }));
@@ -277,30 +281,19 @@ describe("Action Board in a project tab", () => {
     await waitFor(() => expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true"));
   });
 
-  it("opens the Overview's selected task when the tab is opened with it", async () => {
-    render(
-      <Bridge>
-        <Tab openItemId="a2" />
-      </Bridge>,
-    );
-    await waitFor(() => expect(tab().getByRole("region", { name: "Ship it" })).toBeTruthy());
-  });
-
-  it.each(["calendar", "search"])("keeps a selected task readable in the page when %s has no host row", async (cause) => {
+  it("opens a linked ticket once in the rail and keeps subsequent list, card and calendar selections out of the centre", async () => {
+    withRail = true;
     render(<Bridge><Tab openItemId="a2" /></Bridge>);
-    await tab().findByRole("region", { name: "Ship it" });
-    if (cause === "calendar") {
-      fireEvent.click(tab().getByRole("button", { name: "Calendar" }));
-    } else {
-      fireEvent.change(tab().getByPlaceholderText("Search actions..."), { target: { value: "Unmatched" } });
-    }
-    const detail = within(tab().getByRole("region", { name: "Ship it" }));
-    expect(detail.getByRole("heading", { name: "Ship it" })).toBeTruthy();
-    expect(detail.getByRole("button", { name: "Close action detail" })).toBeTruthy();
-    expect(detail.getByRole("complementary").classList.contains("lens-board-detail-inline")).toBe(true);
-    fireEvent.click(detail.getByRole("button", { name: "Edit" }));
-    fireEvent.click(detail.getByRole("button", { name: "More fields" })); // Edit is in place; the full form is behind More fields
-    expect(detail.getByRole("tab", { name: "Details" })).toBe(document.activeElement);
+    await tab().findByRole("button", { name: "Open T-2 Ship it" });
+    await waitFor(() => expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2"]));
+    fireEvent.click(tab().getByRole("button", { name: "Open T-1 Wire it" }));
+    fireEvent.click(tab().getByRole("button", { name: "Board" }));
+    fireEvent.click(tab().getByRole("button", { name: "Open T-2 Ship it" }));
+    fireEvent.click(tab().getByRole("button", { name: "Calendar" }));
+    fireEvent.click(tab().getByText("Wire it"));
+    expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2", "T-1", "T-2", "T-1"]);
+    expect(tab().queryByRole("complementary")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("creates a new task in the locked project", async () => {

@@ -35,7 +35,7 @@ import {
 import { ActionBoardProjectView } from "./ActionBoardSurface";
 import { ActionBoardList } from "./ActionBoardList";
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { openTicketPopup, useOpenTicket } from "./actionBoardTicketOpen";
+import { useOpenTicket } from "./actionBoardTicketOpen";
 
 export function projectActionRows(
   actions: readonly ActionItem[],
@@ -184,10 +184,6 @@ export function ActionBoardProjectIntegrationView({
     onOpened: (id) => {
       setOpenId(id);
       reportRef.current(id);
-    },
-    fallback: (id) => {
-      const ticket = projectItems.find((item) => item.id === id);
-      if (ticket) openTicketPopup(ticket);
     },
   });
 

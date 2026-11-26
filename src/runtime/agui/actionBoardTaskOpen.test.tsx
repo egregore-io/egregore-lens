@@ -108,7 +108,7 @@ const opener = (title: string) => new RegExp(`^Open (T-\\d+ )?${title.replace(/[
  */
 async function openInPanel(title: string) {
   render(<Bridge><Panel /></Bridge>);
-  fireEvent.click(await screen.findByRole("button", { name: opener(title) }));
+  fireEvent.click(await screen.findByRole("button", { name: opener(title) }), { ctrlKey: true });
   await flush();
   return screen.getByRole("dialog");
 }
@@ -146,7 +146,7 @@ describe("the open task card", () => {
     expect(card(region).querySelector(".lens-board-detail-description")).toBeNull();
     expect(within(region).queryByRole("list", { name: "Acceptance criteria" })).toBeNull();
     expect(within(region).queryByRole("list", { name: /^Subtasks/ })).toBeNull();
-    expect(within(region).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect(within(region).getByRole("region", { name: "Discussion" })).toBeTruthy();
   });
 
   it("lists the subtasks with status, number and progress, finished ones folded, before the discussion", async () => {
@@ -158,7 +158,7 @@ describe("the open task card", () => {
     expect(bar.parentElement!.textContent).toBe("Subtasks1/2");
     fireEvent.click(within(region).getByRole("button", { name: "Show 1 finished subtask" }));
     expect(within(list).getAllByRole("listitem").map((line) => line.textContent)).toEqual(["T-2Child one", "T-3Child done"]);
-    const comments = within(region).getByRole("region", { name: "Task comments" });
+    const comments = within(region).getByRole("region", { name: "Discussion" });
     expect(list.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -179,7 +179,7 @@ describe("the open task card", () => {
     expect(within(child).getByRole("button", { name: "Change status: In Progress" })).toBeTruthy();
     expect(within(child).getByTitle("Type: Bug")).toBeTruthy();
     expect(within(child).getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(within(child).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect(within(child).getByRole("region", { name: "Discussion" })).toBeTruthy();
     fireEvent.click(within(child).getByRole("button", { name: "Open Grandchild" }));
     await flush();
     const grandchild = child.querySelector<HTMLElement>('.lens-task-open[data-depth="2"]')!;
@@ -272,7 +272,7 @@ describe("the same card on every surface", () => {
     await flush();
     if (view === "kanban") fireEvent.click(screen.getByRole("button", { name: /Board/ }));
     const opened = await screen.findByRole("button", { name: opener(TITLE) });
-    fireEvent.click(opened);
+    fireEvent.click(opened, { ctrlKey: true });
     await flush();
     expectCard(screen.getByRole("dialog"));
     // The row or card is outlined, never expanded in place.
@@ -292,6 +292,7 @@ describe("the same card on every surface", () => {
 describe("the card as designed (task card mock-ups, 2026-11-25)", () => {
   it("draws an empty discussion as one reply row: field, recipient and send on one line, no heading", async () => {
     const region = await openInPanel("Only a title");
+    fireEvent.click(within(region).getByRole("button", { name: "Ask" }));
     const comments = within(region).getByRole("region", { name: "Task comments" });
     // No visible heading: only the spoken one (where focus returns on recovery).
     expect(comments.querySelector(".lens-comments-card-head")).toBeNull();
@@ -334,7 +335,7 @@ describe("editing in place (Earl 2026-11-25: Edit makes the content editable, it
     expect(open.getAttribute("data-editing")).toBe("inline");
     expect(within(open).getAllByRole("group", { name: "Task details" }).length).toBeGreaterThan(0);
     expect(within(open).getByRole("list", { name: "Subtasks of T-1" })).toBeTruthy();
-    expect(within(open).getByRole("region", { name: "Task comments" })).toBeTruthy();
+    expect(within(open).getByRole("region", { name: "Discussion" })).toBeTruthy();
     expect((within(open).getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe(TITLE);
     expect((within(open).getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value)
       .toBe("Hard rule: Nexus is a broker.\nDesign: specs/design.md");

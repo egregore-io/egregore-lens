@@ -1030,27 +1030,11 @@ through the port; Projects still imports no Action Board code.
   selected task (`ProjectIntegrationBento` `onGoTo`); it calls no `open`
   and navigates nowhere. Choosing the tab directly hands it nothing. Without
   a `ProjectView`, Go to opens the provider's surface as before.
-- **Cards expand in place.** In the Overview panel, in each of its forms,
-  a card's title is a real disclosure button ("Open <title>" / "Close
-  <title>", `aria-expanded`, `aria-controls` on the open detail) that opens
-  the task INSIDE the panel: the same detail panel as the tab (details and
-  comment threads over the same comments port), in place under the row or
-  card that opened it: part of that row's own item (a card's own card),
-  directly after the row (the card's head), full width, later rows pushed
-  down; never after the list or in an overlay. The row is the block's
-  header (a caret turns; the region is labelled by the row's title); the
-  block's height animates open and closed (rows 0fr to 1fr,
-  `--lens-duration-standard`; none under `prefers-reduced-motion`), and once
-  open the nearest scroller keeps a visible row and the start of its detail
-  in place. When needed it reveals the first detail line while keeping the row in view. One task at a time;
-  a second click or Escape closes it (an Escape a
-  control already consumed is left alone, by the panel and by the bento);
-  focus moves into the detail and back to the card. The card’s status
-  chip opens its keyboard-accessible move menu independently of disclosure. The open task is the panel's
-  own in-memory state per project ([C37](./action-board-store.md) "Board
-  instances"); while open it is also the panel's selection, so Go to opens
-  the same task in the tab. Nothing here changes the tab or navigates;
-  this is provider content, so the port is unchanged.
+- **Ticket activation (T-314).** The Action Board panel and project tab open
+  tickets in the right rail. A selected row stays collapsed. A project tab
+  receiving `openItemId` opens the ticket once after its project data arrives.
+  The optional `openThreadId` selects that ticket's discussion in the rail.
+  Ctrl/Cmd-click, middle click and explicit overlay commands request the popup.
 - **Panel views.** `HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>`
   (`{projectId, mode}`) on the contribution is drawn by the bento in its
   header between its title (or the expand control, for a host that keeps
@@ -1085,9 +1069,7 @@ through the port; Projects still imports no Action Board code.
   person's avatar, a non-default priority mark, the shared discussion mark
   (C40) and age. List rows reserve a fixed width for the ref ahead of the
   title and align the metadata at the right. An unassigned task has no avatar.
-  The collapsed summary includes the status beside each row. List rows and
-  board cards expand in place with the task’s controls beneath the header.
-  The copyable ref stays in the row. Its expanded header carries the status chip and Edit.
+  The collapsed summary includes the status beside each row. List rows and board cards open the ticket in the rail.
   The view is the panel's own
   stored choice, one for every project's panel ([C37](./action-board-store.md)
   "Board instances": the Action Board's `overview-panel:view:v1` key, read

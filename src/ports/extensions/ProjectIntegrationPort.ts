@@ -313,6 +313,8 @@ export type ProjectIntegrationProjectViewProps = {
   projectId: string;
   projectName: string;
   openItemId?: string | null;
+  /** A comment thread on the requested ticket to reveal in its rail tab. */
+  openThreadId?: string;
 };
 
 /**

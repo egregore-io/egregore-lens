@@ -50,13 +50,14 @@ export function publishTicketOpenCue(cue: TicketOpenCue): void {
 /** The rail ticket tab the board opened last: the next click swaps it (one per window). */
 let railTab: string | null = null;
 
-type RailDoor = (taskRef: string, replacing: string | null) => string | null;
+type RailDoor = (taskRef: string, replacing: string | null, threadId?: string) => string | null;
 /** The rail doors of the mounted boards (each bound to the workbench layout); the latest opens. */
 const railDoors: RailDoor[] = [];
 
-function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null): "rail" {
+function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null, threadId?: string): "rail" | "fallback" {
   closeTicketPopup();
-  const surfaceId = door(taskRef, railTab);
+  const surfaceId = threadId ? door(taskRef, railTab, threadId) : door(taskRef, railTab);
+  if (!surfaceId) return "fallback";
   railTab = surfaceId;
   publishTicketOpenCue({ taskId: id, taskRef, target: "rail", from, surfaceId });
   return "rail";
@@ -159,7 +160,7 @@ export type OpenTicketOptions = {
   fallback?(id: string): void;
 };
 
-export type OpenTicket = (id: string, target?: TicketTarget, from?: Element | null) => TicketTarget | "fallback";
+export type OpenTicket = (id: string, target?: TicketTarget, from?: Element | null, threadId?: string) => TicketTarget | "fallback";
 
 /**
  * `openTicket(id, target)`: the rail by default (swapping the board's rail
@@ -177,14 +178,14 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
       if (index >= 0) railDoors.splice(index, 1);
     };
   }, [openInRail]);
-  return useCallback<OpenTicket>((id, target = "rail", from = null) => {
-    const ticket = items.find((item) => item.id === id);
+  return useCallback<OpenTicket>((id, target = "rail", from = null, threadId) => {
+    const ticket = items.find((item) => item.id === id) ?? readActionBoardItems().find((item) => item.id === id);
     onOpened?.(id);
     if (target === "popup" && ticket && openTicketPopup(ticket)) {
       publishTicketOpenCue({ taskId: id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
       return "popup";
     }
-    if (ticket?.ref && openInRail) return openInRailDoor(openInRail, id, ticket.ref, from);
+    if (ticket?.ref && openInRail) return openInRailDoor(openInRail, id, ticket.ref, from, threadId);
     fallback?.(id);
     return "fallback";
   }, [fallback, items, onOpened, openInRail]);

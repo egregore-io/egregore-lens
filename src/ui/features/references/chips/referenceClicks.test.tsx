@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { ReferenceScope, ReferenceText } from "../ReferenceLink";
+import { ProjectReferenceScope, ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
 import { PeekFor } from "./kindChips";
 import { resetReferenceDataForTests } from "./referenceData";
@@ -145,6 +145,15 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 const noSplit = () => calls.layout.every(([method, , to]) => !(method === "openSurface" && to === "bottom") && !(method === "moveSurface" && to === "bottom"));
 
 describe("a click never opens a split", () => {
+  it("opens a ticket reference in a board row in the right rail, even with an overlay host mounted", async () => {
+    render(<ProjectReferenceScope projectId="p1" ticketTarget="rail"><View text="See T-242" /></ProjectReferenceScope>);
+    await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket"));
+    await settle();
+    expect(calls.layout).toContainEqual(["openSurface", "right"]);
+    expect(calls.popup).toEqual([]);
+  });
+
   it("a ticket opens in the Action Board's pop-up over the window, not the rail or a split", async () => {
     render(<View text="see T-242 in the channel" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
@@ -238,7 +247,7 @@ describe("the right-click menu, the same for every kind", () => {
     pick("Go to board");
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ extensionSurfaceId: "projects-dashboard", params: expect.objectContaining({ projectId: "p1", tab: "action-board" }) })]);
-    expect(calls.layout).toEqual([]);
+    expect(calls.layout).toEqual([["openSurface", "right"]]);
     expect(noSplit()).toBe(true);
     expect(await menuOf(chip("ticket"))).toContain("Copy link");
     pick("Copy link");

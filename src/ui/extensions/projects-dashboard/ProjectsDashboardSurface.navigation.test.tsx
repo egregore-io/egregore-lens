@@ -93,6 +93,7 @@ vi.mock("@/ui/design/primitives", async (importOriginal) => ({
     React.createElement("svg", { className, "aria-hidden": "true" }),
 }));
 
+const mockOpenTaskRail = vi.hoisted(() => vi.fn((ref: string, _replacing: string | null, _threadId?: string) => "task:" + ref));
 vi.mock("@/ui/extensions/host", async (importOriginal) => {
   const React = await import("react");
   const original = await importOriginal<typeof import("@/ui/extensions/host")>();
@@ -128,7 +129,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     actionColumnsState: original.actionColumnsState,
     knownActionItemKind: original.knownActionItemKind,
     useOpenTaskTabOptional: original.useOpenTaskTabOptional,
-    useOpenTaskTabReplacing: original.useOpenTaskTabReplacing,
+    useOpenTaskTabReplacing: () => mockOpenTaskRail,
     projectActionables: original.projectActionables,
     formatWaited: original.formatWaited,
     isPersonAssignee: original.isPersonAssignee,
@@ -778,10 +779,8 @@ describe("ProjectsDashboardSurface navigation", () => {
     // The task reference still opens the task on its board, at that thread.
     fireEvent.click(within(rows()[1]).getByRole("button", { name: "Open T-113 Ship it" }));
     expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
-    const detail = await screen.findByRole("region", { name: "Ship it" });
-    // Adapted (task card mock-up): the card shows the requested thread; the other is one click away.
-    expect(await within(detail).findByRole("article", { name: "Comment thread TH-2" })).toBeTruthy();
-    expect(within(detail).getByRole("button", { name: "Show comment thread TH-1" })).toBeTruthy();
+    await waitFor(() => expect(mockOpenTaskRail.mock.calls.at(-1)).toMatchObject({ 0: "T-113", 2: "target" }));
+    expect(screen.queryByRole("region", { name: "Ship it" })).toBeNull();
     expect(listTaskCommentThreads).toHaveBeenCalledWith(["a1", "a2"]);
     fireEvent.click(tab);
     listTaskCommentThreads.mockResolvedValue(summaries.map(row => ({ ...row, state: "closed" })));

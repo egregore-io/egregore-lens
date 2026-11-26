@@ -694,17 +694,13 @@ an instance differs only in where its UI state lives.
   scope per project (`projectTabBoardScope`): nothing is stored, the
   `selected` key and the pane params are never read or written, the global
   board never moves it nor it the global board, and the tab gets its state
-  back when it returns within the session. Its task detail is the same
-  detail panel, bound to the tab's selection. List rows and board cards
-  open it directly beneath the selected task. Calendar and tasks outside
-  the current filter retain a detail header in the tab. In all cases it never opens the companion, never navigates and never
-  changes the right slot (the right panel stays the user's, side chats
-  included). Escape inside it closes it unless a picker or popover already
-  consumed the key. Activating the open row or card closes it. A task created on a
+  back when it returns within the session. An ordinary ticket selection opens the ticket in the shared
+  right rail, including landings from Overview, references and threads.
+  The board keeps its list, calendar or cards in the centre across selections.
+  A task created on a
   locked board belongs to its project.
 - **Overview panel.** A card in the project page's Overview Action Board
-  panel expands its task in place with the same `ActionBoardDetailPanel`
-  (C35 "Cards expand in place"), bound to the panel's own in-memory
+  panel opens its ticket in the right rail (C35 "Ticket activation"), using the panel's own in-memory
   selection per project (`projectPanelSelection`): nothing is stored, and
   it never reads or writes the tab's scope or the `selected` key, nor do
   they move it. The panel's List or Board view (C35 "Panel views") is its

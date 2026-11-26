@@ -67,7 +67,10 @@ export function openTaskDiscussionSide(
   const id = input.surfaceId;
   const floating = state.floating.find(overlay => overlay.ref.surfaceId === id);
   if (floating) {
-    layout.focusFloatingSurface(floating.id);
+    if (options.rail) {
+      if (state.maximized) layout.restoreMaximizedSurface();
+      layout.dockFloatingSurface(floating.id, "right");
+    } else layout.focusFloatingSurface(floating.id);
     return;
   }
   // TileFrame focuses the pointer's pane on mouse-down. Native keyboard
@@ -88,7 +91,8 @@ export function openTaskDiscussionSide(
   // Keep the canonical id independent of the tab's placement. A maximized
   // chat covers all tiled regions, so reveal the task in the floating layer.
   if (!existing) layout.openSurface({ ...input, regionAffinity: destination });
-  if (state.maximized?.surfaceId === origin) {
+  if (options.rail && state.maximized) layout.restoreMaximizedSurface();
+  else if (state.maximized?.surfaceId === origin) {
     layout.floatSurface(id);
     return;
   }
@@ -127,7 +131,7 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
   const floating = old ? state.floating.some((overlay) => overlay.ref.surfaceId === old.id) : false;
   const region = old ? state.regions[old.regionAffinity] : undefined;
   if (!old || floating || old.chatBinding?.resolverId !== TASK_DISCUSSION_RESOLVER_ID || !region ||
-      region.id === "main" || region.id === "left" || state.surfaces[input.surfaceId]) {
+      region.id !== "right" || state.maximized || state.surfaces[input.surfaceId]) {
     openTaskTab(layout, refs.taskRef);
     return input.surfaceId;
   }
@@ -138,8 +142,15 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
 }
 
 /** `openTaskTabReplacing` for a surface that may have no layout (null there). */
-export function useOpenTaskTabReplacing(): ((taskRef: string, replacing: string | null) => string | null) | null {
+export function useOpenTaskTabReplacing(): ((taskRef: string, replacing: string | null, threadId?: string) => string | null) | null {
   const layout = useLayoutPortOptional();
-  const open = useCallback((taskRef: string, replacing: string | null) => (layout ? openTaskTabReplacing(layout, taskRef, replacing) : null), [layout]);
+  const open = useCallback((taskRef: string, replacing: string | null, threadId?: string) => {
+    if (!layout) return null;
+    const id = openTaskTabReplacing(layout, taskRef, replacing);
+    if (id && (threadId || layout.state.surfaces[id]?.params?.openThreadId)) {
+      layout.updateSurfaceParams(id, { openThreadId: threadId ?? null });
+    }
+    return id;
+  }, [layout]);
   return layout ? open : null;
 }

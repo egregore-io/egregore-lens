@@ -1282,15 +1282,10 @@ function ProjectActionBoardTab({
       </div>
     );
   }
-  const board = <View projectId={projectId} projectName={projectName} openItemId={openItemId} />;
   return (
     <div className="lens-projects-board-tab">
       <RegionErrorBoundary label="Action Board" resetKey={projectId}>
-        {openItemId && commentThreadId ? (
-          <TaskDiscussionSummaries tasks={[]} initialCommentThread={{ taskId: openItemId, threadId: commentThreadId }}>
-            {board}
-          </TaskDiscussionSummaries>
-        ) : board}
+        <View projectId={projectId} projectName={projectName} openItemId={openItemId} openThreadId={commentThreadId} />
       </RegionErrorBoundary>
     </div>
   );

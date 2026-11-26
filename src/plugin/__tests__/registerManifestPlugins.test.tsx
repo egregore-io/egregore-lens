@@ -4981,7 +4981,7 @@ describe("plugin ctx.nav", () => {
       const lane = probe.layout.state.regions.main.activeSurfaceId;
       // The chip holds the layout from its last render.
       const chipLayout = probe.layout;
-      vi.spyOn(referenceLoaders, "aliasLoader").mockReturnValue(async () => ({ status: "ready", data: { kind: "task", task: { id: "t12", ref: "T-12", egregoreProjectId: "p1" } } }) as never);
+      vi.spyOn(referenceLoaders, "aliasLoader").mockImplementation((alias) => async () => ({ status: "ready", data: { kind: "task", task: { id: alias, ref: alias, egregoreProjectId: "p1" } } }) as never);
       await act(async () => {
         await goToSource({ kind: "ticket", alias: "T-12" }, { layout: chipLayout, navigation: probe.navigation });
       });

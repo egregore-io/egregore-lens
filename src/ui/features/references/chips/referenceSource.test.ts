@@ -36,7 +36,6 @@ describe("Go to source", () => {
     expect(to).toHaveBeenCalledTimes(1);
     expect(to.mock.calls[0]![0]).toMatchObject({ extensionSurfaceId: "projects-dashboard", params: { projectId: "p1", tab: "action-board" } });
     expect(openTaskTab).toHaveBeenCalledWith(layout, "T-12");
-    // The centre first, then the rail.
     expect(to.mock.invocationCallOrder[0]!).toBeLessThan(openTaskTab.mock.invocationCallOrder[0]!);
   });
 });

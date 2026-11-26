@@ -219,3 +219,21 @@ def test_settlement_preceding_200_can_echo_selected_option(dispatch):
     dispatch.opts["after_send"] = settle
     result = asyncio.run(b.hook_request_always_allow(req, None))
     assert result.status == "answered" and result.rule_saved
+
+
+@pytest.mark.parametrize("ctx", [None, CONTEXT])
+def test_native_allow_always_requires_a_lens_rule_but_offered_reject_still_works(dispatch, ctx):
+    from lens_nexus.models.hook_requests import HookReply
+    b = dispatch.backend
+    dispatch.opening("manual", ctx=ctx, extra_opts=[
+        {"optionId": "persistent", "kind": "allow_always", "name": "Allow always"},
+        {"optionId": "deny", "kind": "reject_always", "name": "Deny always"},
+    ])
+    def choose(option):
+        return HookReply(**WATCH, runtimeId="r_test", requestId="manual", method=ITEM["method"],
+                         outcome={"outcome": "selected", "optionId": option})
+    with pytest.raises(ValueError, match="scoped"):
+        asyncio.run(b.hook_request_reply(choose("persistent"), None))
+    assert not dispatch.posts
+    assert asyncio.run(b.hook_request_reply(choose("deny"), None)).state == "settled"
+    assert dispatch.posts[-1][1]["outcome"]["optionId"] == "deny"

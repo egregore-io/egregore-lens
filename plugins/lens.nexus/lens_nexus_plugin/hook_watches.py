@@ -32,7 +32,7 @@ class RuleOffer:
 @dataclass(frozen=True)
 class _Offer:
     method: str
-    options: frozenset
+    options: dict[str, str]
     rule: RuleOffer | None
 
 
@@ -90,7 +90,7 @@ class _Watch:
                 once[0], frame["streamIncarnation"], frame["seq"],
             )
         self.receipts.pop(item["requestId"], None)
-        self.offers[item["requestId"]] = _Offer(item["method"], frozenset(o["optionId"] for o in options), rule)
+        self.offers[item["requestId"]] = _Offer(item["method"], {o["optionId"]: o["kind"] for o in options}, rule)
 
 
 class HookWatchRegistry:
@@ -141,8 +141,12 @@ class HookWatchRegistry:
             offer, receipt = self._offer(body, gateway, auth)
             if offer is None or offer.method != body.method:
                 raise ValueError("hook request is no longer open")
-            if body.method == PERMISSION and body.outcome.outcome == "selected" and body.outcome.option_id not in offer.options:
-                raise ValueError("option was not offered")
+            if body.method == PERMISSION and body.outcome.outcome == "selected":
+                kind = offer.options.get(body.outcome.option_id)
+                if kind is None:
+                    raise ValueError("option was not offered")
+                if kind == "allow_always":
+                    raise ValueError("Always allow requires a scoped Lens approval rule")
             return receipt
 
     def rule_offer(self, body, gateway, auth):

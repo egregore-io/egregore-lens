@@ -67,15 +67,16 @@ function isLongLabel(label: string): boolean {
 
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
   const { kind, written, label, suffix, mark, state, description, referenceKind, className, as = "button", ...rest } = props;
+  const fileParts = kind === "file" ? middleSplit(label) : null;
   const body = (
     <>
       <span className="lens-refchip-mark" aria-hidden="true">{mark}</span>
       <span className="lens-refchip-written">{written}</span>
-      {kind === "file" ? (
+      {fileParts ? (
         // A file shortens in the middle, never losing its end (name, extension, :line).
         <span className="lens-refchip-label" aria-hidden="true" data-middle="true">
-          <span className="lens-refchip-head" data-label={middleSplit(label)[0]} />
-          <span className="lens-refchip-tail" data-label={middleSplit(label)[1]} />
+          <span className="lens-refchip-head" data-label={fileParts[0]} />
+          <span className="lens-refchip-tail" data-label={fileParts[1]} />
           {suffix ? <span className="lens-refchip-suffix" data-label={suffix} /> : null}
         </span>
       ) : (
@@ -101,8 +102,9 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
 
 /** A label's end kept whole when it must shorten: up to its last 12 characters. */
 export function middleSplit(label: string): [string, string] {
-  const keep = Math.min(12, Math.max(0, label.length - 4));
-  return keep > 0 ? [label.slice(0, label.length - keep), label.slice(label.length - keep)] : [label, ""];
+  const graphemes = Array.from(labelSegmenter.segment(label), ({ segment }) => segment);
+  const cut = Math.min(graphemes.length, Math.max(4, graphemes.length - 12));
+  return [graphemes.slice(0, cut).join(""), graphemes.slice(cut).join("")];
 }
 
 // ---- marks ---------------------------------------------------------------

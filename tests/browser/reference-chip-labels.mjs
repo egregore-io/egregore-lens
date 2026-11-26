@@ -22,12 +22,27 @@ try {
   const cases = [
     ["agent", "Von"], ["channel", "ops"], ["ticket", "T-123"], ["file", "main.ts"],
     ["agent", "界".repeat(15)], ["channel", "界".repeat(24)], ["agent", "𠮷".repeat(15)], ["file", "界".repeat(15) + ".ts"],
+    ["file", "𠮷".repeat(15) + ".ts"], ["file", "e\u0301".repeat(15) + ".ts"],
     ["agent", "a-very-long-agent-name-that-will-never-fit-into-a-small-chip"],
   ];
   const chips = cases.map(([kind, label]) => renderToStaticMarkup(createElement(ReferenceChip, {
     kind, label, written: label, mark: "•",
   }))).join(" ");
   await page.setContent(`<style>*{box-sizing:border-box}main{font-family:Arial}${css}</style><main>${chips}</main>`);
+  const fileNames = await page.locator('[data-chip="file"]').evaluateAll(chips =>
+    chips.map(chip => ({
+      text: chip.querySelector(".lens-refchip-written").textContent,
+      head: chip.querySelector(".lens-refchip-head").dataset.label,
+      tail: chip.querySelector(".lens-refchip-tail").dataset.label,
+    })),
+  );
+  const segmenter = new Intl.Segmenter();
+  for (const { text, head, tail } of fileNames) {
+    assert.equal(head + tail, text);
+    const cut = head.length;
+    assert.ok(cut === text.length || [...segmenter.segment(text)].some(({ index }) => index === cut),
+      `Filename fragment splits a grapheme in ${text} at offset ${cut}`);
+  }
   for (const size of [12, 15]) {
     for (const width of [800, 320, 78]) {
       const measurements = await page.evaluate(({ width, size }) => {

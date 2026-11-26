@@ -16,7 +16,7 @@ from . import credential_store
 from .codex import read_codex
 from .oauth import AuthorizationRejected, fresh_credential
 from .vendor_quota import RedemptionRefused, consume_credit, read_quota
-from .readers import UsageUnavailable, capture_command, read_subscription
+from .readers import UsageUnavailable, read_subscription
 
 PROVIDERS = ("claude", "codex", "agy", "opencode-go", "glm")
 LEGACY_OUTBOUND = ("codex", "opencode-go", "glm")
@@ -65,7 +65,7 @@ def _reserve_outbound(db, provider, now, next_at):
 def read_profile(provider, slot):
     # Installed read-only CLI integrations continue to represent the primary
     # slot. Only the explicitly connected Lens credential can authorize a reset.
-    if slot == 1 and provider in ("codex", "opencode-go", "glm"):
+    if slot == 1 and provider in LEGACY_OUTBOUND:
         return read_codex() if provider == "codex" else read_subscription(provider, slot=slot)
     return QuotaReading()
 
@@ -125,10 +125,12 @@ class UsageMonitor:
                 db.execute("PRAGMA main.user_version=2")
 
     @contextmanager
-    def transaction(self, *, outbound=False):
+    def transaction(self, *, outbound=False, removing=False):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
+            if removing:
+                credential_store.attach_for_removal(db)
             if outbound:
                 db.execute("ATTACH DATABASE ? AS shared", (str(_gate_root() / "admission.sqlite3"),))
             with db:
@@ -149,10 +151,19 @@ class UsageMonitor:
 
     def _sync_owner(self, db, profile):
         owner = credential_store.generation(*profile)
-        if db.execute("SELECT 1 FROM profiles WHERE provider=? AND slot=? AND owner IS NOT ?",
-                      (*profile, owner)).fetchone():
-            self._retire_login(db, profile)
-            db.execute("UPDATE profiles SET owner=?,next_at=0,native_allowed=0 WHERE provider=? AND slot=?", (owner, *profile))
+        row = db.execute("""SELECT owner,next_at,
+                (native_allowed OR stale OR reading!='{}' OR history!='[]') AS prior_state
+                FROM profiles WHERE provider=? AND slot=?""", profile).fetchone()
+        if row:
+            changed = row["owner"] != owner
+            # Older Lens processes may still write status-line captures. Discard
+            # ownerless projections and alert marks before any reader can use them.
+            unowned_capture = owner is None and profile[0] in ("claude", "agy") and row["prior_state"]
+            if changed or unowned_capture:
+                self._retire_login(db, profile)
+                next_at = 0 if changed else row["next_at"]
+                db.execute("UPDATE profiles SET owner=?,next_at=?,native_allowed=0 WHERE provider=? AND slot=?",
+                           (owner, next_at, *profile))
         return owner
 
     def _sync_accounts(self, db):
@@ -183,19 +194,8 @@ class UsageMonitor:
                 return False
             next_at = math.ceil(now + MIN_INTERVAL)
             native = current["native_allowed"] and slot == 1 and provider in LEGACY_OUTBOUND
-            if reader is read_profile and owner is None and not native:
-                # Before the first managed login, preserve existing private local captures.
-                # Reading a file consumes no shared vendor admission.
-                if current["native_allowed"] and provider in ("claude", "agy"):
-                    try:
-                        observed = QuotaReading.model_validate(read_subscription(provider, slot=slot))
-                    except UsageUnavailable:
-                        db.execute("UPDATE profiles SET stale=1,next_at=? WHERE provider=? AND slot=?", (next_at, *profile))
-                        return False
-                    previous = db.execute("SELECT * FROM profiles WHERE provider=? AND slot=?", profile).fetchone()
-                    self._record(db, previous, observed, now)
-                else:
-                    self._retire_login(db, profile)
+            if owner is None and not native:
+                self._retire_login(db, profile)
                 db.execute("UPDATE profiles SET next_at=? WHERE provider=? AND slot=?", (next_at, *profile))
                 return True
             if outbound:
@@ -280,9 +280,7 @@ class UsageMonitor:
         accounts = [UsageAccount(**json.loads(row["reading"]), provider=row["provider"], slot=row["slot"],
                     account_version=row["owner"], connected=row["owner"] is not None,
                     enabled=bool(row["enabled"]), stale=bool(row["stale"]), next_check_at=row["next_at"] or None,
-                    history=json.loads(row["history"]),
-                    capture_command=(capture_command(row["provider"], slot=row["slot"])
-                                     if row["native_allowed"] and row["provider"] in ("claude", "agy") else None)) for row in rows]
+                    history=json.loads(row["history"])) for row in rows]
         return UsageDashboard(accounts=accounts, **dict(settings))
 
     def set_enabled(self, provider, slot, enabled):
@@ -301,20 +299,28 @@ class UsageMonitor:
             raise ValueError("Unknown usage provider.")
         with self.transaction() as db:
             slot = db.execute("SELECT max(slot)+1 FROM profiles WHERE provider=?", (provider,)).fetchone()[0]
-            db.execute("INSERT INTO profiles(provider,slot) VALUES (?,?)", (provider, slot))
+            db.execute("INSERT INTO profiles(provider,slot,native_allowed) VALUES (?,?,0)", (provider, slot))
         return slot
 
-    def remove_profile(self, provider, slot):
-        if slot < 1 or provider not in PROVIDERS:
-            raise ValueError("Unknown usage account.")
-        with self.transaction() as db:
-            credential_store.disconnect(provider, slot)
+    def remove_profile(self, provider, slot, account_version=None, *, legacy=False):
+        credential_store.check_slot(provider, slot)
+        # BEGIN IMMEDIATE locks both databases. A callback replacing the login
+        # either commits before the comparison or sees its attempt retired.
+        with self.transaction(removing=True) as db:
+            profile = (provider, slot)
+            account = db.execute("SELECT generation FROM vault.credentials WHERE provider=? AND slot=?",
+                                 profile).fetchone()
+            current = account["generation"] if account else None
+            if current != account_version:
+                if legacy:
+                    return
+                raise ValueError("Account changed. Confirm removal again.")
+            db.execute("DELETE FROM vault.credentials WHERE provider=? AND slot=?", profile)
+            self._retire_login(db, profile)
             if slot == 1:
-                self._retire_login(db, (provider, slot))
-                db.execute("UPDATE profiles SET owner=NULL,native_allowed=0 WHERE provider=? AND slot=1", (provider,))
-                return
-            db.execute("""UPDATE profiles SET retired=1,enabled=0,reading='{}',history='[]',revision=revision+1
-                       WHERE provider=? AND slot=?""", (provider, slot))
+                db.execute("UPDATE profiles SET owner=NULL,native_allowed=0 WHERE provider=? AND slot=?", profile)
+            else:
+                db.execute("UPDATE profiles SET retired=1,enabled=0,owner=NULL WHERE provider=? AND slot=?", profile)
 
     @contextmanager
     def active_account(self, provider, slot):

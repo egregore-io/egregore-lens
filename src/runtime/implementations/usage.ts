@@ -9,7 +9,8 @@ export const usageTransport: UsageTransport = {
   setThresholds: (warn, alert) =>
     invokeBackend<UsageDashboard>("usage.configure_thresholds", { warn, alert }),
   addAccount: provider => invokeBackend("usage.add_account", {provider}),
-  removeAccount: (provider, slot) => invokeBackend("usage.remove_account", {provider, slot}),
+  removeAccount: (provider, slot, accountVersion) =>
+    invokeBackend("usage.remove_account", {provider, slot, account_version: accountVersion}),
   beginSignIn: (provider, slot) => invokeBackend("usage.begin_sign_in", {provider, slot}),
   completeSignIn: (provider, slot, loginId) =>
     invokeBackend("usage.complete_sign_in", {provider, slot, login_id: loginId}),

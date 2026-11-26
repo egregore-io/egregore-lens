@@ -11,7 +11,8 @@ it("keeps vendor sign-in, cancellation, key connection and confirmed reset on th
   await usageTransport.cancelSignIn("claude", 2, "flow");
   await usageTransport.connectKey("glm", 3, "fixture-key");
   await usageTransport.redeemReset(4, "revision", "fixture-request");
-  await usageTransport.removeAccount("codex", 4);
+  await usageTransport.removeAccount("codex", 4, "confirmed-version");
+  await usageTransport.removeAccount("glm", 2, null);
   expect(vi.mocked(invokeBackend).mock.calls).toEqual([
     ["usage.add_account", {provider: "codex"}],
     ["usage.begin_sign_in", {provider: "claude", slot: 2}],
@@ -19,6 +20,7 @@ it("keeps vendor sign-in, cancellation, key connection and confirmed reset on th
     ["usage.cancel_sign_in", {provider: "claude", slot: 2, login_id: "flow"}],
     ["usage.connect_key", {provider: "glm", slot: 3, api_key: "fixture-key"}],
     ["usage.redeem_reset", {slot: 4, account_version: "revision", request_id: "fixture-request", confirmed: true}],
-    ["usage.remove_account", {provider: "codex", slot: 4}],
+    ["usage.remove_account", {provider: "codex", slot: 4, account_version: "confirmed-version"}],
+    ["usage.remove_account", {provider: "glm", slot: 2, account_version: null}],
   ]);
 });

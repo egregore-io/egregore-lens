@@ -15,7 +15,7 @@ from lens.domains.usage.monitor import MIN_INTERVAL, UsageMonitor
 from lens.schemas.usage import (
     UsageAddProfile, UsageConnectKey, UsageDashboard, UsageEnabled, UsageLoginAttempt, UsageLoginStart,
     UsageLoginStatus, UsageNewAccount, UsageOAuthSlot, UsageRedeem, UsageRedemption, UsageRemoveProfile,
-    UsageSlot, UsageThresholds, UsageVendor,
+    UsageRemoveAccount, UsageThresholds, UsageVendor,
 )
 from lens.schemas import UsageArgs, UsageBucket, UsageResult
 
@@ -178,7 +178,7 @@ class UsageService(CommandService):
 
     @register_command
     async def remove_capture_profile(self, body: UsageRemoveProfile, app_handle: "AppHandle") -> UsageDashboard:
-        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot)
+        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot, legacy=True)
 
 
     @register_command
@@ -190,8 +190,9 @@ class UsageService(CommandService):
         return await asyncio.to_thread(add)
 
     @register_command
-    async def remove_account(self, body: UsageSlot, app_handle: "AppHandle") -> UsageDashboard:
-        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot)
+    async def remove_account(self, body: UsageRemoveAccount, app_handle: "AppHandle") -> UsageDashboard:
+        return await asyncio.to_thread(_change_dashboard, UsageMonitor.remove_profile, body.provider, body.slot,
+                                       body.account_version, legacy="account_version" not in body.model_fields_set)
 
     @register_command
     async def connect_key(self, body: UsageConnectKey, app_handle: "AppHandle") -> UsageDashboard:
@@ -248,7 +249,7 @@ def _monitor():
     return _open_monitor(resolve_lens_data_home() / "usage" / "subscriptions.sqlite3")
 
 
-def _change_dashboard(method, *args):
+def _change_dashboard(method, *args, **kwargs):
     store = _monitor()
-    method(store, *args)
+    method(store, *args, **kwargs)
     return store.snapshot()

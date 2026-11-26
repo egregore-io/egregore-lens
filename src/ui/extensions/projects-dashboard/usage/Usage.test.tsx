@@ -246,7 +246,7 @@ it("polls a browser sign-in to completion and confirms account removal before di
   fireEvent.click(codex.getByRole("button", {name:"Remove Codex account 1"}));
   expect(usage.removeAccount).not.toHaveBeenCalled();
   fireEvent.click(codex.getByRole("button", {name:"Remove"}));
-  await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("codex", 1));
+  await waitFor(() => expect(usage.removeAccount).toHaveBeenCalledWith("codex", 1, "local-v1"));
   view.unmount();
   expect(usage.cancelSignIn).not.toHaveBeenCalled();
 });
@@ -259,4 +259,46 @@ it("explains a missing vendor registration and leaves a fresh sign-in available"
   await claude.findByText("Sign-in unavailable. Lens has no OAuth registration for Claude.");
   expect((claude.getByRole("button", {name:"Add account"}) as HTMLButtonElement).disabled).toBe(false);
   expect(usage.completeSignIn).not.toHaveBeenCalled();
+});
+
+it.each([{slot:1, version:"owner-a"}, {slot:2, version:null}])(
+  "requires fresh removal confirmation after replacement in slot $slot", ({slot, version}) => {
+    const original = account("glm", {slot, connected: version !== null, account_version: version});
+    usage.accounts = [original];
+    const props = {section: "accounts", onSection: vi.fn()} as const;
+    const view = render(<CliProxyPage {...props} />);
+    const glm = within(screen.getByRole("region", {name:"GLM"}));
+    const opener = () => glm.getByRole("button", {name: `Remove GLM account ${slot}`});
+    fireEvent.click(opener());
+    expect(glm.getByRole("button", {name:"Remove"})).toBeTruthy();
+    usage.accounts = [{...original, connected: true, account_version:"owner-b"}];
+    view.rerender(<CliProxyPage {...props} />);
+    expect(glm.queryByRole("button", {name:"Remove"})).toBeNull();
+    expect(usage.removeAccount).not.toHaveBeenCalled();
+
+    // A slot can become empty again. Its original confirmation must stay dismissed.
+    usage.accounts = [original];
+    view.rerender(<CliProxyPage {...props} />);
+    expect(glm.queryByRole("button", {name:"Remove"})).toBeNull();
+    fireEvent.click(opener());
+    fireEvent.click(glm.getByRole("button", {name:"Remove"}));
+    expect(usage.removeAccount).toHaveBeenCalledWith("glm", slot, version);
+  }
+);
+
+it("dismisses a refused removal and asks for a new confirmation without exposing raw errors", async () => {
+  usage.removeAccount.mockRejectedValueOnce(new Error("Account changed. Confirm removal again."))
+    .mockRejectedValueOnce(new Error("fixture-private-payload"));
+  render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+  const codex = within(screen.getByRole("region", {name:"Codex"}));
+  const remove = () => {
+    fireEvent.click(codex.getByRole("button", {name:"Remove Codex account 1"}));
+    fireEvent.click(codex.getByRole("button", {name:"Remove"}));
+  };
+  remove();
+  await codex.findByText("Account changed. Confirm removal again.");
+  expect(codex.queryByRole("button", {name:"Remove"})).toBeNull();
+  remove();
+  await codex.findByText("Could not remove account.");
+  expect(screen.queryByText(/fixture-private-payload/)).toBeNull();
 });

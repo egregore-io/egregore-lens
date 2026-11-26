@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Gauge, KeyRound, List, Plus, Route, Server, Trash2, Users } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
@@ -15,6 +15,12 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
   const [remove, setRemove] = useState<{slot: number; version: string | null} | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (remove && !usage.accounts.some(a =>
+      a.provider === provider && a.slot === remove.slot && a.account_version === remove.version)) {
+      setRemove(null);
+    }
+  }, [provider, remove, usage.accounts]);
   return <section className="usage-group" aria-label={name}>
     <h3><span className="usage-mark">{mark}</span>{name}<small>{accounts.filter(a => a.connected).length}</small>
       <Button className="usage-trailing" size="xs" variant="outline" disabled={login.busy || busy}
@@ -26,15 +32,18 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
         <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a)}</span>
         <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
         {(a.connected || a.slot > 1) && <button type="button" className="usage-icon" aria-label={`Remove ${name} account ${a.slot}`}
-          disabled={login.busy || busy} onClick={() => setRemove({slot:a.slot, version:a.account_version})}><Trash2 /></button>}
+          disabled={login.busy || busy} onClick={() => { setError(""); setRemove({slot:a.slot, version:a.account_version}); }}><Trash2 /></button>}
       </div>
       {(a.auth_state === "expired" || a.auth_state === "no_access" || (a.connected && a.auth_state === "not_seen")) && <Button size="xs" variant="outline" disabled={login.busy || busy}
         onClick={e => void login.start(e.currentTarget, a)}><KeyRound />Log in again</Button>}
       {remove?.slot === a.slot && remove.version === a.account_version && <div className="usage-flex usage-removal">Remove this login from Lens?
         <Button size="xs" disabled={busy} variant="outline" onClick={async () => {
-          setBusy(true); setError("");
-          try { await usage.removeAccount(provider, a.slot); setRemove(null); }
-          catch { setError("Could not remove account."); }
+          setBusy(true); setError(""); setRemove(null);
+          try { await usage.removeAccount(provider, remove.slot, remove.version); }
+          catch (error) {
+            setError(error instanceof Error && error.message === "Account changed. Confirm removal again."
+              ? error.message : "Could not remove account.");
+          }
           finally { setBusy(false); }
         }}>Remove</Button><Button size="xs" disabled={busy} variant="ghost" onClick={() => setRemove(null)}>Cancel</Button></div>}
     </div>)}

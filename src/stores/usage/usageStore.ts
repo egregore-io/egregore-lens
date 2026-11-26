@@ -84,7 +84,22 @@ export class UsageStore {
     });
     return slot!;
   };
-  removeAccount = (provider: UsageProvider, slot: number) => this.update(api => api.removeAccount(provider, slot));
+  removeAccount = async (provider: UsageProvider, slot: number, confirmedVersion: string | null) => {
+    const changedMessage = "Account changed. Confirm removal again.";
+    let changed = false;
+    await this.update(async api => {
+      try {
+        return await api.removeAccount(provider, slot, confirmedVersion);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : error;
+        if (typeof message !== "string" || !message.includes(changedMessage)) throw error;
+        // Refresh the replacement's display before offering another confirmation.
+        changed = true;
+        return api.dashboard();
+      }
+    });
+    if (changed) throw new Error(changedMessage);
+  };
   private async requestFirstReading() {
     // An earlier in-flight check may have started before this login existed.
     if (this.pending) await this.pending;

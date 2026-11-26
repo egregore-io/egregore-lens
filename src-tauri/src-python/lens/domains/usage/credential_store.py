@@ -156,3 +156,11 @@ def disconnect(provider, slot):
     check_slot(provider, slot)
     with transaction() as db:
         db.execute("DELETE FROM credentials WHERE provider=? AND slot=?", (provider, slot))
+
+
+def attach_for_removal(db):
+    # Initialize and check permissions through the private store's usual path.
+    with transaction():
+        pass
+    db.execute("ATTACH DATABASE ? AS vault", (str(_path()),))
+    db.execute("PRAGMA vault.secure_delete=ON")

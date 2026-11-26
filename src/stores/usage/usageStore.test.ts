@@ -96,3 +96,28 @@ it("requests a post-login reading even if a previous login's refresh is in fligh
   await previous;
   await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), {timeout: 500});
 });
+
+it.each([{slot:1, version:"owner-a"}, {slot:2, version:null}])(
+  "carries the confirmed owner through a queued removal in slot $slot", async ({slot, version}) => {
+    let release!: (dashboard: UsageDashboard) => void;
+    const replacement: UsageAccount = {provider:"glm", slot, connected:true, account_version:"owner-b",
+      enabled:true, stale:false, auth_state:"ok", windows:[], history:[], observed_at:null,
+      next_check_at:null, plan:null, reset_credits:null};
+    const api = {
+      setThresholds: () => new Promise<UsageDashboard>(resolve => {release = resolve;}),
+      dashboard: vi.fn(async () => ({...data, accounts:[replacement]})),
+      removeAccount: vi.fn(async () => { throw new Error("Account changed. Confirm removal again."); }),
+    } as unknown as UsageTransport;
+    const store = new UsageStore(api);
+    const blocked = store.setThresholds(42, 15);
+    const removal = store.removeAccount("glm", slot, version);
+    await Promise.resolve();
+    expect(api.removeAccount).not.toHaveBeenCalled();
+    release({...data, accounts:[replacement]});
+    await blocked;
+    await expect(removal).rejects.toThrow("Account changed. Confirm removal again.");
+    expect(api.dashboard).toHaveBeenCalledOnce();
+    expect(api.removeAccount).toHaveBeenCalledWith("glm", slot, version);
+    expect(store.snapshot().accounts[0].account_version).toBe("owner-b");
+  }
+);

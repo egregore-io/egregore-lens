@@ -1,4 +1,5 @@
 """Dashboard actions bind observations and confirmations to one Lens login."""
+import json
 import time
 from uuid import uuid4
 
@@ -67,7 +68,7 @@ def test_key_accounts_have_independent_slots_and_retirement(store):
     credential_store.save_api_key("glm", slot, "fixture-private")
     row = next(r for r in store.snapshot().accounts if r.slot == slot)
     assert row.connected and row.account_version and "fixture-private" not in row.model_dump_json()
-    store.remove_profile("glm", slot)
+    store.remove_profile("glm", slot, row.account_version)
     assert credential_store.load_credential("glm", slot) is None
     assert store.add_profile("glm") > slot
 
@@ -80,8 +81,8 @@ def test_disconnected_appearance_does_not_delay_first_signed_in_quota(store):
 
 
 def test_removing_primary_login_leaves_a_reusable_slot_without_native_fallback(store, monkeypatch):
-    login(store)
-    store.remove_profile("codex", 1)
+    owner = login(store)
+    store.remove_profile("codex", 1, owner)
     row = codex_row(store)
     assert row.account_version is None and not row.connected and row.reset_credits is None
     monkeypatch.setattr(monitor, "read_codex", lambda: pytest.fail("removed login fell back to another account"))
@@ -116,16 +117,53 @@ def test_wire_refuses_unconfirmed_wrong_owner_expired_and_duplicate_credit(store
     assert calls == [request_id]
 
 
-def test_existing_local_observation_survives_upgrade_until_first_managed_login(store, monkeypatch):
+@pytest.mark.parametrize(("provider", "capture"), [
+    ("claude", {"rate_limits": {"seven_day": {"used_percentage": 98}}}),
+    ("agy", {"quota": {"gemini-weekly": {"remaining_fraction": 0.02}}}),
+])
+def test_disconnected_capture_cannot_supply_quota_or_alerts(store, provider, capture):
     from lens.domains.usage import readers
-    readers.capture_statusline("claude", {"rate_limits": {"seven_day": {"used_percentage": 12}}},
-                               observed_at=2100, slot=1)
-    assert store.poll("claude", 1, now=2100)
-    row = next(a for a in store.snapshot().accounts if a.provider == "claude")
-    assert not row.connected and row.windows[0].percent_left == 88
-    credential_store.replace_oauth("claude", 1, "fixture-claude", None, None, None)
-    row = next(a for a in store.snapshot().accounts if a.provider == "claude")
-    assert row.connected and not row.history and not row.windows
+
+    slot = store.add_profile(provider)
+    for current in (1, slot):
+        assert store.poll(provider, current, now=1000)
+        readers.capture_statusline(provider, capture, observed_at=1400, slot=current)
+        assert store.poll(provider, current, now=1400)
+    assert store.claim_alerts(1400) == []
+    for row in store.snapshot().accounts:
+        if row.provider == provider:
+            assert not row.connected and row.auth_state == "not_seen"
+            assert row.observed_at is None and not row.windows and not row.history
+            assert row.capture_command is None and not row.stale
+
+
+@pytest.mark.parametrize("provider", ["claude", "agy"])
+@pytest.mark.parametrize("reopen", [True, False], ids=["upgrade", "older-writer-still-open"])
+def test_unowned_observation_and_pending_alert_are_retired(store, provider, reopen):
+    slot = store.add_profile(provider)
+    owner = credential_store.replace_oauth(provider, 1, "fixture-access", None, None, None)
+    reading = {"auth_state": "ok", "observed_at": 1000, "windows": [
+        {"key": "weekly", "label": "Weekly", "percent_left": 2, "weekly": True, "resets_at": 5000},
+    ]}
+    assert store.poll(provider, 1, lambda *_: reading, now=1000)
+    managed_event, = store.claim_alerts(1000)
+    with store.transaction() as db:
+        db.execute("""UPDATE profiles SET reading=?,history=?,next_at=4000,native_allowed=1
+                      WHERE provider=? AND slot=?""",
+                   (json.dumps(reading), '[{"at":1000,"percent_left":2}]', provider, slot))
+        db.execute("INSERT INTO marks VALUES (?,?,5000,2,'unowned-event','old alert',1300)",
+                   (provider, slot))
+        if reopen:
+            db.execute("PRAGMA user_version=2")
+    reopened = UsageMonitor(store.path) if reopen else store
+    assert reopened.claim_alerts(1400) == [managed_event]
+    managed, unowned = [r for r in reopened.snapshot().accounts if r.provider == provider]
+    assert managed.account_version == owner and managed.windows[0].percent_left == 2
+    assert not unowned.connected and unowned.next_check_at == 4000
+    assert unowned.observed_at is None and not unowned.history and not unowned.windows
+    assert unowned.capture_command is None
+    with reopened.transaction() as db:
+        assert not db.execute("SELECT 1 FROM marks WHERE provider=? AND slot=?", (provider, slot)).fetchone()
 
 
 def test_explicit_refresh_rejection_marks_login_expired_without_retiring_it(store, monkeypatch):

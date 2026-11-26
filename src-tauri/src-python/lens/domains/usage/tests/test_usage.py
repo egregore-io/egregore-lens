@@ -46,9 +46,11 @@ def test_unknown_provider_returns_unavailable(svc: UsageService) -> None:
 
 @pytest.fixture
 def native_monitor(tmp_path, monkeypatch):
-    from lens.domains.usage import service
+    from lens.domains.usage import credential_store, service
     from lens.domains.usage.monitor import UsageMonitor
 
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    credential_store.replace_oauth("claude", 1, "fixture-access", None, None, None)
     store = UsageMonitor(tmp_path / "quota.sqlite3")
     calls = []
     now = 1810000000

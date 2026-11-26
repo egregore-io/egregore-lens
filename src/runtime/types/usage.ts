@@ -47,7 +47,7 @@ export interface UsageTransport {
   setEnabled(provider: UsageProvider, enabled: boolean, slot?: number): Promise<UsageDashboard>;
   setThresholds(warn: number, alert: number): Promise<UsageDashboard>;
   addAccount(provider: UsageProvider): Promise<{slot: number; dashboard: UsageDashboard}>;
-  removeAccount(provider: UsageProvider, slot: number): Promise<UsageDashboard>;
+  removeAccount(provider: UsageProvider, slot: number, accountVersion: string | null): Promise<UsageDashboard>;
   beginSignIn(provider: OAuthProvider, slot: number): Promise<SignInAttempt>;
   completeSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "pending" | "complete"}>;
   cancelSignIn(provider: OAuthProvider, slot: number, loginId: string): Promise<{status: "cancelled"}>;

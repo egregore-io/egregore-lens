@@ -125,6 +125,10 @@ class UsageSlot(UsageVendor):
     slot: int = Field(ge=1, le=2**31 - 1)
 
 
+class UsageRemoveAccount(UsageSlot):
+    account_version: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 class UsageOAuthSlot(UsageSlot):
     provider: Literal["claude", "codex", "agy"]
 

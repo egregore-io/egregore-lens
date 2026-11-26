@@ -5,6 +5,7 @@
 //
 // Run: node tests/browser/file-viewer-layout.mjs
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -202,12 +203,14 @@ try {
     }
     // Physically open an item or the encompassing list from the Preview margin,
     // then submit in the actual comment panel. Assert the subject at the bridge.
-    const decisionLines = (await readFile(join(fixture, "editor-decisions.md"), "utf8")).split("\n");
+    const decisionBytes = await readFile(join(fixture, "editor-decisions.md"));
+    const decisionHash = "sha256:" + createHash("sha256").update("\n".repeat(29)).update(decisionBytes).digest("hex");
+    const decisionLines = decisionBytes.toString("utf8").split("\n");
     for (const [label, startLine, endLine, block] of [
       ["Comment on this item (L36–38)", 36, 38, "list_item"],
       ["Comment on this list (L32–42)", 32, 42, "list"],
     ]) {
-      const page = await openScenario(browser, "?scenario=list-comments");
+      const page = await openScenario(browser, `?scenario=list-comments&contentHash=${encodeURIComponent(decisionHash)}`);
       try {
         await page.getByText("Open files with mixed line endings", { exact: false }).first().hover();
         const control = page.getByRole("button", { name: label, exact: true });
@@ -227,6 +230,8 @@ try {
           assert.equal(subject.anchor, decisionLines.slice(startLine - 30, endLine - 29).join("\n"));
           assert.equal(subject.block, block, `saved block was ${subject.block}, expected ${block}`);
           assert.equal(subject.quote ?? null, null);
+          if (block === "list_item") assert.equal(subject.contentHash, decisionHash);
+          else assert.equal(Object.hasOwn(subject, "contentHash"), false);
         });
       } finally {
         await page.close();

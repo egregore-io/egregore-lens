@@ -29,6 +29,7 @@ class WorkspaceFileReadResult(BaseModel):
     truncated: bool = False
     binary: bool = False
     automatic_preview: bool = False
+    content_hash: str | None = None
 
 
 class WorkspaceImageThumbnailArgs(BaseModel):

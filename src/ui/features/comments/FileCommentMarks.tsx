@@ -58,6 +58,7 @@ import {
   SOURCE_START_ATTRIBUTE,
   SOURCE_TABLE_END_ATTRIBUTE,
   SOURCE_TABLE_START_ATTRIBUTE,
+  detachedListItem,
   blockForLine,
   blockKey,
   blockPlacement,
@@ -189,7 +190,7 @@ function sameSection(a: Shape, b: Shape): boolean {
 
 function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolean {
   return a.startLine === b.startLine && a.endLine === b.endLine && a.block === b.block
-    && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
+    && a.contentHash === b.contentHash && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
 }
 
 /** The rendered element of a section (a row, or rows and tables inside a block, by their first row; a part by its lines). */
@@ -221,6 +222,7 @@ export type FileCommentMarksProps = {
   path: string;
   /** The source text the rendered blocks were made from. */
   contents: string;
+  contentHash?: string | null;
   marks: readonly FileCommentMark[];
   focus: FileCommentFocus | null;
   onFocus: (focus: FileCommentFocus) => void;
@@ -235,13 +237,17 @@ export type FileCommentMarksProps = {
 export function FileCommentMarks({
   path,
   contents,
+  contentHash,
   marks,
-  focus,
+  focus: requestedFocus,
   onFocus,
   scrollClassName,
   readOnly = false,
   children,
 }: FileCommentMarksProps) {
+  const selected = requestedFocus?.kind === "place" && requestedFocus.threadAlias
+    ? marks.find(mark => mark.thread.alias === requestedFocus.threadAlias)?.thread.location : null;
+  const focus = detachedListItem(selected, contentHash) ? null : requestedFocus;
   const contentRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<readonly MeasuredBlock[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
@@ -334,12 +340,12 @@ export function FileCommentMarks({
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location || location.path !== path) continue;
-      const home = threadHome(layout, location);
+      const home = threadHome(layout, location, contentHash);
       if (!home) continue;
       groups.set(home.key, [...(groups.get(home.key) ?? []), mark]);
     }
     return groups;
-  }, [layout, marks, path]);
+  }, [contentHash, layout, marks, path]);
 
   const blocks = useMemo<SourceBlock[]>(() => layout.map(entryOf), [layout]);
 
@@ -427,6 +433,10 @@ export function FileCommentMarks({
     store.provedOn = lines;
     for (const choice of store.choices.values()) {
       if (choice.lost) continue;
+      if (choice.stored === "list_item" && choice.contentHash !== (contentHash ?? undefined)) {
+        Object.assign(choice, { proved: false, lost: true });
+        continue;
+      }
       let start = choice.start;
       let end = choice.end;
       if (map) {
@@ -450,7 +460,7 @@ export function FileCommentMarks({
       choice.proved = structure !== null;
       if (structure?.table) choice.table = structure.table;
     }
-  }, [layout.length, lines, store, structureAt]);
+  }, [contentHash, layout.length, lines, store, structureAt]);
 
   /**
    * The identity of what a person picks now (only ever called for a click
@@ -462,7 +472,7 @@ export function FileCommentMarks({
   const pickChoice = useCallback((picked: Omit<Choice, "id" | "proved" | "lost">): Choice => {
     const lost: Choice[] = [];
     for (const choice of store.choices.values()) {
-      if (choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
+      if (choice.contentHash !== picked.contentHash || choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
         || Boolean(choice.part) !== Boolean(picked.part) || choice.evidence !== picked.evidence || (choice.quote ?? "") !== (picked.quote ?? "")) continue;
       if (choice.lost) {
         lost.push(choice);
@@ -496,7 +506,7 @@ export function FileCommentMarks({
       const section = sectionAt(choice);
       if (!section) return null;
       return {
-        kind: "place", path, block: spanOf(section), blocks, placement: blockPlacement(lines, section),
+        kind: "place", path, block: spanOf(section), blocks, placement: { ...blockPlacement(lines, section), ...(choice.contentHash ? { contentHash: choice.contentHash } : {}) },
         choice: mark, choices: store, threadAlias,
       };
     }
@@ -520,10 +530,10 @@ export function FileCommentMarks({
         ...(section.table ? { table: section.table } : {}),
       }
       : {
-        kind: "section", stored: section.kind, ...(section.inner ? { inner: true } : {}),
+        kind: "section", stored: section.kind, ...(section.kind === "list_item" && contentHash ? { contentHash } : {}), ...(section.inner ? { inner: true } : {}),
         ...(section.part ? { part: true } : {}), start: section.start, end: section.end, evidence,
       };
-  }, [lines]);
+  }, [contentHash, lines]);
 
   /** The person picked a section (its mark, its add mark, highlighted words in it). */
   const pickSection = useCallback((section: MeasuredBlock): Choice => pickChoice(sectionPick(section)), [pickChoice, sectionPick]);
@@ -539,7 +549,7 @@ export function FileCommentMarks({
     for (const choice of store.choices.values()) {
       if (!choice.lost && choice.kind === wanted.kind && choice.stored === wanted.stored
         && Boolean(choice.inner) === Boolean(wanted.inner) && Boolean(choice.part) === Boolean(wanted.part)
-        && choice.evidence === wanted.evidence && !choice.quote
+        && choice.contentHash === wanted.contentHash && choice.evidence === wanted.evidence && !choice.quote
         && choice.start === wanted.start && choice.end === wanted.end) return choice;
     }
     return keepChoice(store, { ...wanted, proved: true });
@@ -561,7 +571,7 @@ export function FileCommentMarks({
       if (!layout.length) return;
       // Another view (the change log) asked for a thread: open its section.
       const location = locate(current.threadAlias);
-      const home = location ? threadHome(layout, location) : null;
+      const home = location ? threadHome(layout, location, contentHash) : null;
       const next = home ? focusFor(followSection(home), current.threadAlias) : null;
       if (next) onFocus(next);
       return;
@@ -575,7 +585,7 @@ export function FileCommentMarks({
       // Opened on a thread: the display follows the thread by its alias. A
       // new draft in that panel keeps the panel's own pick, held or not by
       // that pick's own proof: following never picks, proves or revives.
-      const home = threadHome(layout, thread);
+      const home = threadHome(layout, thread, contentHash);
       if (!home) return;
       const own = store.choices.get(current.choice.id);
       const target = own?.proved ? focusFor(own, current.threadAlias) : null;
@@ -603,7 +613,7 @@ export function FileCommentMarks({
     // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
     if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
     onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
-  }, [blocks, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
+  }, [blocks, contentHash, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
 
   /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
   const open = (section: MeasuredBlock, threadAlias?: string) => {
@@ -655,7 +665,7 @@ export function FileCommentMarks({
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location?.quote || location.path !== path || location.state === "drifted" || mark.thread.state !== "open") continue;
-      const home = threadHome(layout, location);
+      const home = threadHome(layout, location, contentHash);
       const element = home ? elementFor(home) : null;
       // Words may run on into later sections: found from the one they start in.
       const range = element ? findTextRange(content, location.quote, element) : null;
@@ -671,7 +681,7 @@ export function FileCommentMarks({
       clearSaved();
       clearPending();
     };
-  }, [contents, focus, layout, marks, path]);
+  }, [contentHash, contents, focus, layout, marks, path]);
 
   // Opening a comment keeps its section in view while the panel takes its room.
   const shown = useRef<string | null>(null);

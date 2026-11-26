@@ -43,6 +43,8 @@ export type CommentFilePlacement = {
   endLine: number;
   block: CommentFileBlockKind;
   anchor: string;
+  /** The saved file bytes from which this explicit list item was captured. */
+  contentHash?: string;
   quote?: string;
 };
 

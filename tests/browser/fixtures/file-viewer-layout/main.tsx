@@ -37,7 +37,7 @@ function makeFile(path: string, contents: string): WorkspaceFileReadResult {
 
 // Preserve the original source coordinates for this excerpt of Bob's Preview reproduction.
 const files: Record<string, WorkspaceFileReadResult> = {
-  "list-comments": makeFile("/repo/editor-decisions.md", "\n".repeat(29) + decisions),
+  "list-comments": { ...makeFile("/repo/editor-decisions.md", "\n".repeat(29) + decisions), content_hash: params.get("contentHash") },
   "markdown-localhost": makeFile("/repo/notes.md", mdLines),
 };
 const file = files[scenario] ?? makeFile("/repo/app.ts", codeLines);
@@ -114,6 +114,7 @@ function App() {
             focus={focus}
             marks={marks}
             contents={file.contents}
+            contentHash={file.content_hash}
             port={port}
             readSaved={async () => ({ contents: file.contents, truncated: false })}
             onClose={() => setFocus(null)}

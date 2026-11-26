@@ -372,7 +372,11 @@ function wireSubject(subject: CommentSubjectInput): CommentSubject {
     const placement = subject.placement;
     if (!placement) throw new CommentsPortError("invalid", "A file comment needs the lines it is about.");
     return {
-      ...definedOnly({ quote: placement.quote, projectId: subject.projectId }),
+      ...definedOnly({
+        quote: placement.quote,
+        projectId: subject.projectId,
+        contentHash: placement.block === "list_item" ? placement.contentHash : undefined,
+      }),
       kind: "file",
       v: 1,
       path: subject.path,
@@ -446,6 +450,7 @@ function fileLocationView(thread: CommentThread): CommentFileLocationView | null
     block,
     anchor,
     ...(typeof subject.quote === "string" && subject.quote ? { quote: subject.quote } : {}),
+    ...(block === "list_item" && typeof subject.contentHash === "string" ? { contentHash: subject.contentHash } : {}),
     startLine,
     endLine,
     placedStartLine: placedStart,

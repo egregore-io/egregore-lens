@@ -149,7 +149,7 @@ derived from the subject at creation that never changes afterwards.
     proof that the file still matches. `revision`/`contentHash` identify the
     captured content when known.
 - `file` v1 (the file reader, crit's anchoring model): `{kind: "file", v: 1,
-  path, startLine, endLine, block, anchor, quote?, projectId?}`. Key: the
+  path, startLine, endLine, block, anchor, quote?, projectId?, contentHash?}`. Key: the
   absolute `path` (normalised POSIX: no `.`, `..` or empty segment, at most
   4096 characters). `startLine`/`endLine` are 1-based inclusive source lines
   when placed; `block` is what was pointed at (`paragraph`, `heading`, `list`, `list_item`,
@@ -158,22 +158,20 @@ derived from the subject at creation that never changes afterwards.
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
   A whole list and a single list item retain distinct kinds even when they
   span identical lines. Existing whole-list subjects keep the `list` kind.
-  On observation, an item comment follows the same Markdown item across
-  renumbering. Its current range ends with that item, including its nested
-  content. Moving a child out of the item marks the parent edited. Separate
-  Markdown lists under one heading retain their own comments. Each observed
-  list matches at most one current list, regardless of how many threads are open.
-  An edit outside a list preserves its unchanged item ranges. When a
-  separate checklist is inserted or removed, intact lists on either side
-  retain their discussions if the number of identical lists stays the same.
-  Unchanged separators and surviving full items identify a list across edits
-  to neighbouring lists or its own siblings. An intact list at its original
-  boundary keeps its discussions when it receives items from another list.
-  Two independently identifiable siblings that move together can establish
-  a list move. Within an identified list, the full item text distinguishes
-  repeated titles. An ambiguous or missing item is marked drifted. A change
-  to a quoted ordinal or a number recorded inside fenced code counts as an
-  edit when the quoted text is lost.
+  An explicit list-item discussion belongs to the file revision shown when
+  the item was picked. The reader passes the SHA-256 digest of the saved
+  file bytes in `contentHash` for this placement on a complete text read.
+  A new item without a captured revision is drifted. The captured range includes
+  the item's continuation lines and nested content. Reopening that revision
+  preserves placement.
+  A timestamp-only touch preserves it too. After an observed content
+  change, the item is marked `drifted`, including when only an unrelated
+  footer changed. Lens retains the original range, excerpt, quote, thread
+  and change history. Restoring the original bytes after observed drift
+  leaves the thread drifted. The file observer has no edit mapping that
+  would identify a surviving item across revisions.
+  For other block kinds the existing relocation rules apply. A change to
+  a number inside fenced code counts as an edit when the quote is lost.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
   source view) and the chosen lines' text as `anchor`.
@@ -202,8 +200,9 @@ derived from the subject at creation that never changes afterwards.
   - `comments.file_observe {path}` is the one verb that reads a file, and
     only a file that has `file` threads. Against the file's baseline
     (`file_comment_baselines`, the last observed text, replaced on every
-    change; no version history is kept) a change relocates every comment of
-    the file by anchor text (exact lines nearest to where the old line went,
+    change; no version history is kept) a change marks explicit item comments
+    as described above and relocates other comments by anchor text (exact
+    lines nearest to where the old line went,
     then whitespace-insensitive, then the most similar window, else drifted),
     records ONE `file_change_log` entry (`FC-<n>`: the file's modification
     time, a bounded unified diff of the affected lines, added/removed counts,

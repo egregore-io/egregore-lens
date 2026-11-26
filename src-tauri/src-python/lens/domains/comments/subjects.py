@@ -43,6 +43,7 @@ the way crit locates comments (``lens.domains.comments.file_anchors``):
 - ``anchor``: the full source text of those lines when placed (it may be
   cut at a line boundary for a very long block).
 - ``quote?``: the exact selected words of a highlight.
+- ``contentHash?``: for an explicit list item, the SHA-256 of the captured file bytes.
 - ``projectId?``: the project the host knows the file belongs to.
 
 The subject is the placement as captured and never changes; where the
@@ -238,6 +239,7 @@ FILE_BLOCKS = frozenset({
 _ABSOLUTE_PATH_MAX = 4096
 _ANCHOR_MAX = 6000
 _FILE_QUOTE_MAX = 2000
+_FILE_CONTENT_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def absolute_path(value: Any, label: str = "file path") -> str:
@@ -261,7 +263,10 @@ def absolute_path(value: Any, label: str = "file path") -> str:
 
 
 def _file_v1(raw: dict[str, Any]) -> Subject:
-    _fields(raw, {"kind", "v", "path", "startLine", "endLine", "block", "anchor"}, {"quote", "projectId"}, "file")
+    optional = {"quote", "projectId"}
+    if raw.get("block") == "list_item":
+        optional.add("contentHash")
+    _fields(raw, {"kind", "v", "path", "startLine", "endLine", "block", "anchor"}, optional, "file")
     value: dict[str, Any] = {"kind": "file", "v": 1, "path": absolute_path(raw["path"])}
     start = _int(raw["startLine"], "startLine", 1, _LINE_MAX)
     end = _int(raw["endLine"], "endLine", 1, _LINE_MAX)
@@ -271,6 +276,8 @@ def _file_v1(raw: dict[str, Any]) -> Subject:
     if not isinstance(raw["block"], str) or raw["block"] not in FILE_BLOCKS:
         raise RuntimeError("invalid file block kind")
     value["block"] = raw["block"]
+    if "contentHash" in raw:
+        value["contentHash"] = _token(raw["contentHash"], _FILE_CONTENT_HASH, "file contentHash")
     anchor = multiline_text(raw["anchor"], "file anchor", max_len=_ANCHOR_MAX)
     if not anchor.strip():
         raise RuntimeError("file anchor cannot be empty")

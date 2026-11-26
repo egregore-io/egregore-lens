@@ -16,8 +16,8 @@ its line numbers:
 5. otherwise the comment is ``drifted``: kept, near where its line went, with
    its original anchor shown. A comment is never dropped.
 
-Explicit list-item placements use CommonMark item identity and extent instead
-of line windows. An uncertain match is drifted.
+Explicit list-item captures stay at their original lines. The observer
+checks their document version separately before using this text relocator.
 
 The old position is first mapped through the change (when the previous text
 is known), so a repeated block resolves to the copy that the edit moved.
@@ -28,8 +28,6 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass
-
-from .file_list_items import ORDERED_MARKER, ListItemRevisions
 
 #: A window at least this similar to the anchor is the same block, edited.
 EDITED_RATIO = 0.6
@@ -88,6 +86,7 @@ def _clamp(value: int, low: int, high: int) -> int:
 # that render no text only on the source side; code fence lines as shown.
 _INLINE_MARKS = re.compile(r"[\[\]*_`~|\\]")
 _WHITESPACE = re.compile(r"\s+")
+ORDERED_MARKER = re.compile(r"^(\s*(?:>\s?)*)([0-9]{1,9})([.)])(?=\s|$)")
 _QUOTE_MARKERS = re.compile(r"^\s*(?:>\s?)+")
 _LINE_MARKER = re.compile(r"^\s*(?:#{1,6}(?=\s|$)|[-+*](?=\s)(?:\s+\[[ xX]\](?=\s))?|\d+[.)](?=\s))")
 _TEXTLESS_LINE = re.compile(r"^\s*(?:(?:[-*_=]\s*){3,}|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?)\s*$")
@@ -164,7 +163,6 @@ def relocate(
     anchor: str, start_line: int, end_line: int,
     old_lines: list[str] | None, new_lines: list[str],
     *, quote: str | None = None, block: str | None = None,
-    items: ListItemRevisions | None = None, state: str = "placed", captured_height: int | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -193,15 +191,6 @@ def relocate(
     quote_at = anchor.find(quote) if quote else -1
     quoted_number = bool(quote and marker and 0 <= quote_at < marker.end(2)
                          and quote_at + len(quote) > marker.start(2))
-    if block == "list_item" and (not quote or quoted_number):
-        revisions = items if items is not None else ListItemRevisions(old_lines, new_lines)
-        result = revisions.locate(target, start_line - 1, end_line, hint - 1, state,
-                                  captured_height or end_line - start_line + 1, quoted_number)
-        if result is None:
-            line = _clamp(hint, 1, last)
-            return Placement(line, line, "drifted")
-        start, stop, item_state = result
-        return Placement(start + 1, stop, item_state)
     indices = range(total - height + 1)
     exact = [i for i in indices if new_lines[i:i + height] == target]
     if exact:

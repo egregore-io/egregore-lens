@@ -83,6 +83,8 @@ export type FileCommentFocus =
        * still holds that text there.
        */
       exact?: boolean;
+      /** A detached discussion shown at its original range in the panel only. */
+      originalOnly?: boolean;
       /**
        * Chosen in the rendered document (table rows): the placement is still
        * exact, and the panel shows the threads whose section `block` is,
@@ -344,6 +346,15 @@ export function innermostPart<T extends Section>(
   return found;
 }
 
+/** An explicit list-item address belongs to the selected saved revision. */
+export function detachedListItem(
+  location: { block?: CommentFileBlockKind; state?: string; contentHash?: string } | null | undefined,
+  contentHash?: string | null,
+): boolean {
+  return location?.block === "list_item" && (location.state === "drifted"
+    || (Boolean(location.contentHash) && location.contentHash !== contentHash));
+}
+
 /**
  * The section a comment on these lines shows on now: the table row its first
  * line is (several rows show on the first), else its block. Several lines
@@ -355,8 +366,10 @@ export function innermostPart<T extends Section>(
  */
 export function threadHome<T extends Section>(
   blocks: readonly T[],
-  location: { startLine: number; endLine: number; block?: CommentFileBlockKind; quote?: string },
+  location: { startLine: number; endLine: number; block?: CommentFileBlockKind; quote?: string; state?: string; contentHash?: string },
+  contentHash?: string | null,
 ): T | null {
+  if (detachedListItem(location, contentHash)) return null;
   // A comment stored on another kind (a whole quote or list) is its block's,
   // even on the very lines of a table it holds.
   const tableKind = location.block === undefined || location.block === "table";
@@ -371,7 +384,8 @@ export function threadHome<T extends Section>(
   // A highlight follows its words. An explicit section follows its stored
   // kind: appending another item must not turn a whole-list thread into an item.
   if (location.quote) return innermostPart(blocks, block, location.startLine, location.endLine) ?? block;
-  if (location.block === "list_item" || location.block === "paragraph") {
+  if (location.block === "list_item") return innermostPart(blocks, block, location.startLine, location.endLine, "list_item");
+  if (location.block === "paragraph") {
     return innermostPart(blocks, block, location.startLine, location.endLine, location.block) ?? block;
   }
   return block;
@@ -385,10 +399,11 @@ export function threadInBlock(
   thread: CommentThreadView,
   block: Section,
   blocks: readonly Section[],
+  contentHash?: string | null,
 ): boolean {
   const location = thread.location;
   if (!location) return false;
-  const home = threadHome(blocks, location);
+  const home = threadHome(blocks, location, contentHash);
   if (!home) return false;
   if (block.row) return Boolean(home.row) && home.start >= block.start && home.start <= block.end;
   const same = home.start === block.start && home.end === block.end;

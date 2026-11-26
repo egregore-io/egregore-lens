@@ -995,6 +995,7 @@ export interface CommentFileSubject {
   endLine: number;
   block: CommentFileBlock;
   anchor: string;
+  contentHash?: string;
   quote?: string;
   projectId?: string;
 }

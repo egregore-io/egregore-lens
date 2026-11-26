@@ -3,6 +3,7 @@ text when the file changes (crit's model), the change log, the agent envelope
 and the agent's history/reply script."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -440,252 +441,93 @@ def test_code_section_with_changed_number_links_to_the_actual_edit(doc):
         assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
 
 
-def test_list_item_kind_round_trips_and_only_its_own_number_can_change(doc):
-    old = "1. Check the invoice\n   ~~~text\n   1. charge 100\n   ~~~"
-    write(doc, old, 4_000_000_000)
-    item = open_file_thread(file_subject(doc, 1, 4, old, "list_item"))
-    whole = open_file_thread(file_subject(doc, 1, 4, old, "list"))
-    marker = open_file_thread(file_subject(doc, 1, 1, "1. Check the invoice", "list_item", quote="1."))
-    assert observe(doc).changed is False
-
-    renumbered = old.replace("1. Check", "2. Check")
-    write(doc, renumbered, 5_000_000_000)
-    change = observe(doc).change
-    assert anchor_of(doc, item.id).state == "placed"
-    for thread in (whole, marker):
-        anchor = anchor_of(doc, thread.id)
-        assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
-
-    write(doc, renumbered.replace("1. charge", "2. charge"), 6_000_000_000)
-    change = observe(doc).change
-    anchor = anchor_of(doc, item.id)
-    assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
-    subjects = {t.id: t.subject for t in list_file_threads(doc)}
-    assert subjects[item.id]["block"] == "list_item"
-    assert subjects[whole.id]["block"] == "list"
-
-
-def test_renumbered_alpha_item_stays_under_alpha_after_observe_and_reread(doc):
-    old = "# Alpha\n\n1. Same\n\n# Beta\n\n1. Same"
-    write(doc, old, 4_000_000_000)
-    alpha = open_file_thread(file_subject(doc, 3, 3, "1. Same", "list_item"))
-    beta = open_file_thread(file_subject(doc, 7, 7, "1. Same", "list_item"))
-    assert observe(doc).changed is False
-
-    new = old.replace("1. Same", "1. New\n2. Same", 1)
-    write(doc, new, 5_000_000_000)
-    assert observe(doc).changed
-    alpha_now = anchor_of(doc, alpha.id)
-    beta_now = anchor_of(doc, beta.id)
-    assert (alpha_now.start_line, alpha_now.end_line, alpha_now.state) == (4, 4, "placed")
-    assert (beta_now.start_line, beta_now.end_line, beta_now.state) == (8, 8, "placed")
-
-
-def test_removed_alpha_item_never_recovers_from_the_duplicate_under_beta(doc):
-    old = "# Alpha\n\n1. Same\n\n# Beta\n\n1. Same"
-    write(doc, old, 4_000_000_000)
-    alpha = open_file_thread(file_subject(doc, 3, 3, "1. Same", "list_item"))
-    beta = open_file_thread(file_subject(doc, 7, 7, "1. Same", "list_item"))
-    assert observe(doc).changed is False
-    removed = "# Alpha\n\n# Beta\n\n1. Same"
-
-    for text, beta_line, mtime in ((removed, 5, 5_000_000_000),
-                                   ("A preface\n\n" + removed, 7, 6_000_000_000)):
-        write(doc, text, mtime)
-        assert observe(doc).changed
-        alpha_now = anchor_of(doc, alpha.id)
-        beta_now = anchor_of(doc, beta.id)
-        assert alpha_now.state == "drifted" and alpha_now.change_ref
-        assert (beta_now.start_line, beta_now.end_line, beta_now.state) == (beta_line, beta_line, "placed")
-
-
-def test_outdented_child_is_excluded_from_parent_after_observe_and_reread(doc):
-    old = "- Parent\n  - Child\n- Sibling"
-    captured = file_subject(doc, 1, 2, "- Parent\n  - Child", "list_item")
-    write(doc, old, 4_000_000_000)
-    parent = open_file_thread(captured)
-    assert observe(doc).changed is False
-    outdented = old.replace("  - Child", "- Child")
-
-    for text, parent_line, mtime in ((outdented, 1, 5_000_000_000),
-                                     ("# Changes\n\n" + outdented, 3, 6_000_000_000)):
-        write(doc, text, mtime)
-        assert observe(doc).changed
-        (fresh,) = list_file_threads(doc)
-        assert fresh.id == parent.id and fresh.subject == captured
-        anchor = fresh.file_anchor
-        assert (anchor.start_line, anchor.end_line, anchor.state) == (parent_line, parent_line, "edited")
-        assert anchor.change_ref
-
-
-def test_north_item_does_not_follow_its_old_title_into_the_south_list(doc):
-    old = "# Rollout\n\nNorth rollout:\n\n1. Same\n2. Package\n\nSouth rollout:\n\n1. Publish"
-    write(doc, old, 4_000_000_000)
-    captured = file_subject(doc, 5, 5, "1. Same", "list_item")
-    north = open_file_thread(captured)
-    assert observe(doc).changed is False
-
-    write(doc, old.replace("1. Same", "1. Replacement") + "\n2. Same", 5_000_000_000)
-    change = observe(doc).change
-    assert change is not None
-    (fresh,) = list_file_threads(doc)
-    assert fresh.id == north.id and fresh.subject == captured
-    anchor = fresh.file_anchor
-    assert (anchor.start_line, anchor.end_line, anchor.state) != (11, 11, "placed")
-    assert anchor.change_ref == change.ref
-    assert anchor.state == "drifted" or (anchor.start_line, anchor.end_line, anchor.state) == (5, 5, "edited")
-
-
-def test_repeat_titles_with_distinct_unchanged_continuations_keep_their_ranges(doc):
-    north = "- Validate\n  north deployment"
-    south = "- Validate\n  south deployment"
-    old = f"# Rollout\n\n{north}\n{south}"
-    write(doc, old, 4_000_000_000)
-    subjects = [file_subject(doc, 3, 4, north, "list_item"), file_subject(doc, 5, 6, south, "list_item")]
-    threads = [open_file_thread(subject) for subject in subjects]
-    assert observe(doc).changed is False
-
-    write(doc, old + "\n\nRelease complete.", 5_000_000_000)
-    assert observe(doc).changed
-    fresh = {t.id: t for t in list_file_threads(doc)}
-    assert [fresh[t.id].subject for t in threads] == subjects
-    anchors = [fresh[t.id].file_anchor for t in threads]
-    assert [(a.start_line, a.end_line, a.state, a.change_ref) for a in anchors] == [
-        (3, 4, "placed", None), (5, 6, "placed", None),
-    ]
-
-
-def test_moving_one_sibling_does_not_merge_discussions_from_two_lists(doc):
-    old = "# Plan\n\n- Confirm\n- Move\n\n---\n\n- Confirm\n- Stay"
-    new = "# Plan\n\n- Replacement\n\n---\n\n- Confirm\n- Stay\n- Move"
-    write(doc, old, 4_000_000_000)
-    upper = open_file_thread(file_subject(doc, 3, 3, "- Confirm", "list_item"))
-    lower = open_file_thread(file_subject(doc, 8, 8, "- Confirm", "list_item"))
-    assert observe(doc).changed is False
-
-    write(doc, new, 5_000_000_000)
-    change = observe(doc).change
-    assert change is not None
-    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
-    lower_now, upper_now = anchors[lower.id], anchors[upper.id]
-    assert (lower_now.start_line, lower_now.end_line, lower_now.state, lower_now.change_ref) == (7, 7, "placed", None)
-    assert upper_now.state == "drifted" or (upper_now.start_line, upper_now.end_line, upper_now.state) == (3, 3, "edited")
-    assert upper_now.change_ref == change.ref
-
-
-def test_footer_preserves_both_identical_single_item_lists_across_a_rule(doc):
-    old = "# Plan\n\n- Verify\n\n---\n\n- Verify"
-    write(doc, old, 4_000_000_000)
-    upper = open_file_thread(file_subject(doc, 3, 3, "- Verify", "list_item"))
-    lower = open_file_thread(file_subject(doc, 7, 7, "- Verify", "list_item"))
-    assert observe(doc).changed is False
-
-    write(doc, old + "\n\nNotes.", 5_000_000_000)
-    assert observe(doc).changed
-    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
-    assert [(a.start_line, a.end_line, a.state, a.change_ref) for a in (anchors[upper.id], anchors[lower.id])] == [
-        (3, 3, "placed", None), (7, 7, "placed", None),
-    ]
-
-
-_TWIN_VERIFY_LISTS = "# Plan\n\n- Verify\n\n---\n\n- Verify\n\nFooter."
-
-
-@pytest.mark.parametrize(("original", "thread_line", "edit_line", "replacement"), [
-    pytest.param("# Plan\n\n- Publish\n- Proofread\n- Spellcheck\n\n---\n\n- Deploy\n- Deliver",
-                 3, 5, "- Spellcheck notes", id="edit-sibling-in-publish-list"),
-    pytest.param(_TWIN_VERIFY_LISTS, 3, 7, "- Deliver", id="rewrite-lower-twin"),
-    pytest.param(_TWIN_VERIFY_LISTS, 7, 3, "- Deliver", id="rewrite-upper-twin"),
-])
-def test_editing_another_item_preserves_the_untouched_item(doc, store, original, thread_line, edit_line, replacement):
-    lines = original.splitlines()
+@pytest.mark.parametrize("edit", ["unrelated-footer", "delete-identical-item", "line-endings", "same-stat"])
+def test_external_item_edit_drifts_at_original_range_and_undo_does_not_recover(doc, store, edit):
+    item = "- Verify\n  recorded value"
+    original = f"# Plan\n\n{item}\n\n---\n\n{item}"
     write(doc, original, 4_000_000_000)
-    subject = file_subject(doc, thread_line, thread_line, lines[thread_line - 1], "list_item")
-    thread = open_file_thread(subject)
-    assert observe(doc).changed is False
-
-    lines[edit_line - 1] = replacement
-    write(doc, "\n".join(lines), 5_000_000_000)
-    assert observe(doc).changed
-
-    with sqlite3.connect(store["db"]) as conn:
-        saved = conn.execute(
-            "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
-            (thread.id,),
-        ).fetchone()
-    anchor = anchor_of(doc, thread.id)
-    assert saved == (thread_line, thread_line, "placed", None)
-    assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id, anchor.change_ref) == (*saved, None)
-
-
-@pytest.mark.parametrize("upward", [False, True], ids=["move-down", "move-up"])
-def test_one_transferred_sibling_preserves_the_shared_receiving_list(doc, store, upward):
-    donor = "- Confirm\n- Move"
-    receiver = "- Confirm\n- Stay"
-    third = "- Stay\n- Archive"
-    separator = "\n\n---\n\n"
-
-    def document(donating, receiving):
-        first_two = [receiving, donating] if upward else [donating, receiving]
-        return "# Plan\n\n" + separator.join([*first_two, third])
-
-    write(doc, document(donor, receiver), 4_000_000_000)
-    donor_line, receiver_line = (8, 3) if upward else (3, 8)
-    removed, surviving = [
-        open_file_thread(file_subject(doc, line, line, "- Confirm", "list_item"))
-        for line in (donor_line, receiver_line)
-    ]
-    assert observe(doc).changed is False
-
-    write(doc, document("- Replacement", receiver + "\n- Move"), 5_000_000_000)
-    change = observe(doc).change
-    assert change is not None
-    anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
-    with sqlite3.connect(store["db"]) as conn:
-        for thread in (removed, surviving):
-            row = conn.execute(
-                "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
-                (thread.id,),
-            ).fetchone()
-            anchor = anchors[thread.id]
-            assert row == (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id)
-    survivor_line = 3 if upward else 7
-    actual = anchors[surviving.id]
-    assert (actual.start_line, actual.end_line, actual.state, actual.change_ref) == (
-        survivor_line, survivor_line, "placed", None,
-    )
-    assert anchors[removed.id].state == "drifted"
-    assert anchors[removed.id].change_ref == change.ref
-
-
-@pytest.mark.parametrize(("insert_at", "new_lines"), [
-    pytest.param(0, (7, 11, 15), id="prepend"),
-    pytest.param(1, (3, 11, 15), id="between"),
-    pytest.param(3, (3, 7, 11), id="append"),
-])
-def test_inserting_removing_and_reinserting_a_different_list_preserves_unchanged_singletons(doc, store, insert_at, new_lines):
-    def plan(blocks):
-        return "# Plan\n\n" + "\n\n---\n\n".join(blocks)
-
-    lists = ["- Verify"] * 3
-    original = plan(lists)
-    original_lines = (3, 7, 11)
-    write(doc, original, 4_000_000_000)
-    threads = [open_file_thread(file_subject(doc, line, line, "- Verify", "list_item")) for line in original_lines]
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    first = open_file_thread(file_subject(doc, 3, 4, item, "list_item", contentHash=version))
+    picked = file_subject(doc, 8, 9, item, "list_item", quote="Verify", contentHash=version)
+    second = open_file_thread(picked)
+    append(second.id, "Check both entries.", kind="note")
     assert not observe(doc).changed
-    lists.insert(insert_at, "- Publish")
-    extended = plan(lists)
-    edits = ((extended, new_lines), (original, original_lines), (extended, new_lines))
-    for revision, (text, lines) in enumerate(edits, start=5):
-        write(doc, text, revision * 1_000_000_000)
-        assert observe(doc).changed
-        anchors = {thread.id: thread.file_anchor for thread in list_file_threads(doc)}
-        with sqlite3.connect(store["db"]) as conn:
-            for line, thread in zip(lines, threads):
-                stored = conn.execute(
-                    "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
-                    (thread.id,),
-                ).fetchone()
-                anchor = anchors[thread.id]
-                assert stored == (line, line, "placed", None)
-                assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == stored
+    os.utime(doc, ns=(5_000_000_000, 5_000_000_000))
+    assert not observe(doc).changed
+    assert changes(doc) == []
+    assert all(t.file_anchor.state == "placed" for t in list_file_threads(doc))
+
+    changed_text = {
+        "unrelated-footer": original + "\n\nFooter.",
+        "delete-identical-item": original.split("\n\n---")[0],
+        "line-endings": original.replace("\n", "\r\n"),
+        "same-stat": original.replace("# Plan", "# plan"),
+    }[edit]
+    write(doc, changed_text, 5_000_000_000 if edit == "same-stat" else 6_000_000_000)
+    change = observe(doc).change
+    assert change is not None
+    assert {m.thread_id for m in change.moved} == {first.id, second.id}
+    write(doc, original, 7_000_000_000)
+    undo = observe(doc).change
+    assert undo is not None and undo.moved == []
+    for thread in list_file_threads(doc):
+        anchor = thread.file_anchor
+        assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id) == (
+            thread.subject["startLine"], thread.subject["endLine"], "drifted", change.id,
+        )
+    # The CLI opens the store in a fresh process.
+    history = cli(store["home"], "history", second.ref)
+    assert history.returncode == 0, history.stderr
+    context, note = [json.loads(line) for line in history.stdout.splitlines()]
+    assert (context["start_line"], context["end_line"], context["anchor"], context["quote"], context["drifted"]) == (
+        8, 9, item, "Verify", True,
+    )
+    assert note["payload"]["content"] == "Check both entries."
+
+
+def test_item_polls_and_timestamp_touches_leave_saved_baseline_content_alone(doc, store):
+    item = "- Inspect"
+    write(doc, item, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 1, 1, item, "list_item", contentHash=version))
+    assert not observe(doc).changed
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("""CREATE TRIGGER guard_content BEFORE UPDATE OF content ON file_comment_baselines
+                        BEGIN SELECT RAISE(ABORT, 'unexpected baseline content rewrite'); END""")
+    assert not observe(doc).changed
+    os.utime(doc, ns=(5_000_000_000, 5_000_000_000))
+    assert not observe(doc).changed
+    with sqlite3.connect(store["db"]) as conn:
+        assert conn.execute("SELECT content_hash, mtime_ns FROM file_comment_baselines WHERE path = ?",
+                            (str(doc),)).fetchone() == (version, 5_000_000_000)
+    assert anchor_of(doc, thread.id).state == "placed"
+
+
+def test_preexisting_item_without_capture_hash_uses_its_saved_baseline(doc, store):
+    old = "- Audit"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    subject = file_subject(doc, 1, 1, old, "list_item")
+    thread = open_file_thread({**subject, "contentHash": digest})
+    assert not observe(doc).changed
+    # This is the row an older installation left, with an established baseline.
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("UPDATE comment_threads SET subject_json = ? WHERE id = ?", (json.dumps(subject), thread.id))
+    assert not observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "placed"
+    write(doc, old + "\n\nNotes", 6_000_000_000)
+    change = observe(doc).change
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == (1, 1, "drifted", change.ref)
+
+
+def test_legacy_whole_list_keeps_its_existing_relocation_behavior(doc):
+    old = "1. Check the invoice"
+    write(doc, old, 4_000_000_000)
+    whole = open_file_thread(file_subject(doc, 1, 1, old, "list"))
+    assert not observe(doc).changed
+    write(doc, "# Plan\n\n" + old, 5_000_000_000)
+    assert observe(doc).changed
+    (current,) = list_file_threads(doc)
+    assert (current.id, current.subject["block"]) == (whole.id, "list")
+    assert (current.file_anchor.start_line, current.file_anchor.state) == (3, "placed")

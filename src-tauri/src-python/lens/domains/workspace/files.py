@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import os
 import re
@@ -125,6 +126,11 @@ def read_workspace_file(
     preview_bytes = raw_bytes[:limit]
     binary = b"\0" in preview_bytes[:4096]
     contents = preview_bytes.decode("utf-8", errors="replace")
+    # Only complete text reads can establish the revision shown in Files.
+    content_hash = None
+    if (not truncated and not binary and expected_path is None and preview_project_id is None
+            and len(raw_bytes) == size_bytes <= _WORKSPACE_FILE_PREVIEW_MAX_BYTES):
+        content_hash = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
     lines = contents.count("\n") + (1 if contents else 0)
     tokens = max(0, len(contents) // 4)
 
@@ -137,6 +143,7 @@ def read_workspace_file(
         truncated=truncated,
         binary=binary,
         automatic_preview=automatic,
+        content_hash=content_hash,
     )
 
 

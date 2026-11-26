@@ -6,6 +6,7 @@
 // never widens it, a draft and a recipient choice belong to that placement,
 // and lines that cannot be stored whole, or no longer hold their text, refuse
 // a new thread and keep the draft.
+import { createHash } from "node:crypto";
 import { useMemo, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,10 +86,11 @@ function Reader({ contents, cutShort = false, delivery = null, initial = null, o
     setFocus(next);
   };
   // The saved file as shown, and as a fresh read returns it.
-  const saved = { contents, truncated: cutShort };
+  const contentHash = cutShort ? null : "sha256:" + createHash("sha256").update(contents).digest("hex");
+  const saved = { contents, truncated: cutShort, contentHash };
   return (
     <>
-      {marginKey !== "source" && <FileCommentMarks key={marginKey} path={PATH} contents={contents} marks={comments.marks} focus={focus} onFocus={focusOn}>
+      {marginKey !== "source" && <FileCommentMarks key={marginKey} path={PATH} contents={contents} contentHash={contentHash} marks={comments.marks} focus={focus} onFocus={focusOn}>
         <SourceMappedMarkdown markdown={contents} />
       </FileCommentMarks>}
       {focus?.kind === "place" ? (
@@ -200,7 +202,9 @@ describe("persisted list placements", () => {
     expect(await screen.findByRole("button", { name: new RegExp(`^1 comment on this ${name} \\(L1\\)`) })).toBeTruthy();
     sameContents.unmount();
     render(<Reader contents={extended} />);
-    expect(await screen.findByRole("button", { name: badge })).toBeTruthy();
+    await screen.findByRole("button", { name: "Comment on this item (L2)" });
+    if (block === "list") expect(await screen.findByRole("button", { name: badge })).toBeTruthy();
+    else expect(screen.queryByRole("button", { name: badge })).toBeNull();
     expect(screen.queryByRole("button", { name: name === "list" ? itemBadge : listBadge })).toBeNull();
   });
 
@@ -226,8 +230,8 @@ describe("persisted list placements", () => {
     await waitFor(() => expect(backend.state.calls.filter(call => call.command === "comments.entry_append")).toHaveLength(2));
     secondRead.unmount();
 
-    render(<Reader contents={extended} />);
-    expect(await screen.findByRole("button", { name: listBadge })).toBeTruthy();
+    render(<Reader contents={contents} />);
+    expect(await screen.findByRole("button", { name: new RegExp(`^1 comment on this list \\(${listLines}\\)`) })).toBeTruthy();
     expect(screen.getByRole("button", { name: itemBadge })).toBeTruthy();
   });
 });

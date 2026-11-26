@@ -4,10 +4,11 @@ A ``file`` thread's subject is its placement as captured (path, lines,
 block, anchor text, optional quote). This module keeps what changes after it
 (``lens.stores.file_comments_schema``):
 
-- opening a file thread records its anchor row (``placed`` at its lines);
+- opening a file thread records its captured lines; a new list item without
+  its capture revision starts drifted;
 - ``comments.file_observe`` is the one verb that reads a commented file. When
-  the file differs from its baseline it relocates every comment of that file
-  by anchor text (``lens.domains.comments.file_anchors``), records ONE change
+  the file differs from its baseline it drifts revision-bound item captures
+  and relocates other file comments by anchor text. It records one change
   entry with a short diff, replaces the baseline and emits
   ``comment_threads_changed`` (``change: "file_changed"``). A comment whose
   anchor text was rewritten or removed links to that entry; none is dropped;
@@ -25,8 +26,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
-from lens.domains.comments.file_anchors import relocate, short_diff, split_lines
-from lens.domains.comments.file_list_items import ListItemRevisions
+from lens.domains.comments.file_anchors import Placement, relocate, short_diff, split_lines
 from lens.domains.comments.subjects import absolute_path
 from lens.domains.projects import _helpers as project_helpers
 from lens.domains.projects._helpers import _project_ms
@@ -108,12 +108,14 @@ def project_for_path(conn: Any, path: str) -> str | None:
 
 
 def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float) -> None:
+    # A file's last observed revision cannot vouch for a new unversioned pick.
+    state = "drifted" if subject["block"] == "list_item" and "contentHash" not in subject else "placed"
     conn.execute(
         """
         INSERT INTO file_comment_anchors (thread_id, path, start_line, end_line, state, change_id, updated_at)
-        VALUES (?, ?, ?, ?, 'placed', NULL, ?)
+        VALUES (?, ?, ?, ?, ?, NULL, ?)
         """,
-        (thread_id, subject["path"], subject["startLine"], subject["endLine"], now),
+        (thread_id, subject["path"], subject["startLine"], subject["endLine"], state, now),
     )
 
 
@@ -184,6 +186,7 @@ def _read_file(path: str) -> tuple[os.stat_result, bytes] | None:
 
 def _relocate_all(
     conn: Any, path: str, old_lines: list[str] | None, new_lines: list[str], change_id: str | None, now: float,
+    previous_hash: str | None, current_hash: str,
 ) -> list[dict[str, Any]]:
     """Locate every comment of ``path`` in ``new_lines``; returns the ones that moved."""
     rows = conn.execute(
@@ -195,7 +198,6 @@ def _relocate_all(
         """,
         (path,),
     ).fetchall()
-    items = ListItemRevisions(old_lines, new_lines)
     moved: list[dict[str, Any]] = []
     for thread_id, ref_number, subject_json, start, end, state, linked in rows:
         try:
@@ -207,11 +209,19 @@ def _relocate_all(
         start = int(start if start is not None else subject["startLine"])
         end = int(end if end is not None else subject["endLine"])
         state = str(state or "placed")
-        quote = subject.get("quote")
-        placement = relocate(subject["anchor"], start, end, old_lines, new_lines,
-                             quote=quote if isinstance(quote, str) else None,
-                             block=subject.get("block"), items=items, state=state,
-                             captured_height=subject["endLine"] - subject["startLine"] + 1)
+        if subject.get("block") == "list_item":
+            # The picked range is immutable. For older subjects, only an
+            # existing baseline and a still-original placement prove continuity.
+            original = (subject["startLine"], subject["endLine"])
+            unchanged = subject.get("contentHash", previous_hash) == current_hash
+            placed = state == "placed" and (start, end) == original and unchanged
+            placement = Placement(*original, "placed" if placed else "drifted")
+        elif previous_hash != current_hash:
+            quote = subject.get("quote")
+            placement = relocate(subject["anchor"], start, end, old_lines, new_lines,
+                                 quote=quote if isinstance(quote, str) else None, block=subject.get("block"))
+        else:
+            continue
         if (placement.start_line, placement.end_line, placement.state) == (start, end, state):
             continue
         if placement.state == "placed":
@@ -242,14 +252,16 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
 
     path = absolute_path(body.path)
     with _comment_read() as conn:
-        tracked = conn.execute(
-            "SELECT 1 FROM comment_threads WHERE subject_kind = 'file' AND subject_key = ? LIMIT 1", (path,)
-        ).fetchone() is not None
+        tracked, has_items = conn.execute(
+            """SELECT count(*), max(CASE WHEN json_valid(subject_json)
+                       THEN json_extract(subject_json, '$.block') = 'list_item' ELSE 0 END)
+               FROM comment_threads WHERE subject_kind = 'file' AND subject_key = ?""", (path,),
+        ).fetchone()
         project_id = project_for_path(conn, path)
         known = conn.execute(
             "SELECT size, mtime_ns FROM file_comment_baselines WHERE path = ?", (path,)
         ).fetchone()
-    result = CommentFileObserveResult(path=path, tracked=tracked, exists=os.path.isfile(path),
+    result = CommentFileObserveResult(path=path, tracked=bool(tracked), exists=os.path.isfile(path),
                                       changed=False, project_id=project_id)
     if not tracked or not result.exists:
         return result
@@ -257,48 +269,68 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
         stat = os.stat(path)
     except OSError:
         return result.model_copy(update={"exists": False})
-    if known is not None and (int(known[0]), known[1]) == (stat.st_size, stat.st_mtime_ns):
+    if not has_items and known is not None and (int(known[0]), known[1]) == (stat.st_size, stat.st_mtime_ns):
         return result
     read = _read_file(path)
     if read is None:
         return result
     stat, data = read
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
-    text = data.decode("utf-8", errors="replace")
     now = time.time()
     change: CommentFileChange | None = None
-    relocated = False
     with _comment_write() as conn:
+        # A replaced or rewritten file must not let a slow observation commit
+        # stale bytes after another observation. The next poll reads it again.
+        try:
+            current = os.stat(path)
+        except OSError:
+            return result.model_copy(update={"exists": False})
+        if (current.st_dev, current.st_ino, current.st_ctime_ns) != (stat.st_dev, stat.st_ino, stat.st_ctime_ns):
+            return result
         baseline = conn.execute(
-            "SELECT content_hash, content FROM file_comment_baselines WHERE path = ?", (path,)
+            "SELECT content_hash, size, mtime_ns FROM file_comment_baselines WHERE path = ?", (path,)
         ).fetchone()
-        if baseline is None or str(baseline[0]) != digest:
+        previous_hash = str(baseline[0]) if baseline is not None else None
+        if previous_hash == digest:
+            # An item captured after the previous observation can still be
+            # stale. Leave the stored file contents alone on these polls.
+            moved = _relocate_all(conn, path, None, [], None, now, previous_hash, digest) if has_items else []
+            if (baseline[1], baseline[2]) != (stat.st_size, stat.st_mtime_ns):
+                conn.execute(
+                    "UPDATE file_comment_baselines SET size = ?, mtime_ns = ?, observed_at = ? WHERE path = ?",
+                    (stat.st_size, stat.st_mtime_ns, now, path),
+                )
+        else:
+            text = data.decode("utf-8", errors="replace")
             new_lines = split_lines(text)
-            old_lines = None if baseline is None else split_lines(str(baseline[1]))
-            diff = None if old_lines is None else short_diff(old_lines, new_lines)
-            change_id = uuid.uuid4().hex if diff is not None and (diff.added or diff.removed) else None
-            moved = _relocate_all(conn, path, old_lines, new_lines, change_id, now)
-            relocated = bool(moved)
+            old_lines = None
+            if baseline is not None:
+                (old_text,) = conn.execute("SELECT content FROM file_comment_baselines WHERE path = ?", (path,)).fetchone()
+                old_lines = split_lines(old_text)
+            diff = short_diff(old_lines, new_lines) if old_lines is not None else None
+            change_id = uuid.uuid4().hex if diff is not None and (diff.added or diff.removed or has_items) else None
+            moved = _relocate_all(conn, path, old_lines, new_lines, change_id, now, previous_hash, digest)
             if change_id is not None and diff is not None:
                 conn.execute(
                     f"INSERT INTO file_change_log ({_CHANGE_COLUMNS}, before_hash, after_hash)"
                     " VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
                     (change_id, allocate_ref_number(conn, "file_change"), path, stat.st_mtime, now,
                      diff.added, diff.removed, diff.text, 1 if diff.truncated else 0,
-                     json.dumps(moved, separators=(",", ":")), str(baseline[0]), digest),
+                     json.dumps(moved, separators=(",", ":")), previous_hash, digest),
                 )
                 change = _change_from_row(conn.execute(
                     f"SELECT {_CHANGE_COLUMNS} FROM file_change_log WHERE id = ?", (change_id,)
                 ).fetchone())
-        conn.execute(
-            """
-            INSERT INTO file_comment_baselines (path, content_hash, content, size, mtime_ns, observed_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash, content = excluded.content,
-                size = excluded.size, mtime_ns = excluded.mtime_ns, observed_at = excluded.observed_at
-            """,
-            (path, digest, text, stat.st_size, stat.st_mtime_ns, now),
-        )
+            conn.execute(
+                """
+                INSERT INTO file_comment_baselines (path, content_hash, content, size, mtime_ns, observed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash, content = excluded.content,
+                    size = excluded.size, mtime_ns = excluded.mtime_ns, observed_at = excluded.observed_at
+                """,
+                (path, digest, text, stat.st_size, stat.st_mtime_ns, now),
+            )
+    relocated = bool(moved)
     if change is not None or relocated:
         emit_change(app_handle, _CHANGE_CHANNEL, {
             "threadId": None, "subjectKind": "file", "subjectKey": path, "change": "file_changed",

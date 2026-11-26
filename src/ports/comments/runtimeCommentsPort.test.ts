@@ -721,6 +721,15 @@ describe("comments port: file-reader comments", () => {
     expect(page.threads.map(({ thread: listed }) => listed.location?.startLine)).toEqual([9]);
   });
 
+  it("carries an item's captured revision from open through listing the saved thread", async () => {
+    const contentHash = "sha256:" + "3e".repeat(32);
+    const item = { startLine: 36, endLine: 38, anchor: "2. Verify", block: "list_item" as const, contentHash };
+    await port.openThread({ kind: "file", path, placement: item });
+    expect(wire("comments.thread_open")[0].subject).toMatchObject({ block: "list_item", contentHash });
+    const [{ thread }] = (await port.listThreads({ kind: "file", path })).threads;
+    expect(thread.location).toMatchObject({ contentHash, startLine: 36, endLine: 38 });
+  });
+
   it("refuses a file thread without the lines it is about, before any call", async () => {
     await expect(port.openThread({ kind: "file", path })).rejects.toMatchObject({ code: "invalid" });
     expect(wire("comments.thread_open")).toEqual([]);

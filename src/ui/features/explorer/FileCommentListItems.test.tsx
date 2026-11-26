@@ -115,10 +115,12 @@ function thread(
 
 function Reader({
   doc,
+  contentHash,
   marks = [],
   onFocus = () => undefined,
 }: {
   doc: string;
+  contentHash?: string | null;
   marks?: FileCommentMark[];
   onFocus?: (focus: FileCommentFocus) => void;
 }) {
@@ -127,6 +129,7 @@ function Reader({
     <FileCommentMarks
       path={PATH}
       contents={doc}
+      contentHash={contentHash}
       marks={marks}
       focus={focus}
       onFocus={(next) => {
@@ -200,12 +203,12 @@ describe("comments on one list item", () => {
     expect(screen.getByRole("button", { name: "Comment on this item (L3–5)" })).toBeTruthy();
   });
 
-  it("finds an item's comment again after an item is inserted above it", async () => {
-    // The store relocated TH-2 by its anchor: the item moved down four lines.
+  it("leaves a drifted item detached when its former text moves down four lines", async () => {
     const edited = NUMBERED.replace("1. **Ratify", "1. **A new first item?**\n   New.\n   Yes.\n\n1. **Ratify");
-    const marks = [thread(edited, "TH-2", 11, 13, { block: "list_item", anchor: lineText(NUMBERED, 7, 9), placedStartLine: 7, placedEndLine: 9 })];
+    const marks = [thread(NUMBERED, "TH-2", 7, 9, { block: "list_item", state: "drifted" })];
     render(<Reader doc={edited} marks={marks} />);
-    expect(await screen.findByRole("button", { name: /^1 comment on this item \(L11–13\)/ })).toBeTruthy();
+    await screen.findByRole("button", { name: "Comment on this item (L11–13)" });
+    expect(screen.queryByRole("button", { name: /^1 comment on this item/ })).toBeNull();
   });
 
   it("comments on the innermost item of a nested list, and on the parent with its sub-list", async () => {
@@ -271,5 +274,55 @@ describe("comments on one list item", () => {
     expect(focus.placement).toEqual(expect.objectContaining({ startLine: 8, endLine: 8, quote: "Pure files" }));
     expect(focus.block).toEqual({ start: 7, end: 9, kind: "list_item", part: true });
     await waitFor(() => expect(activeBox(container)).toEqual([`${6 * LINE}px`, `${3 * LINE}px`]));
+  });
+});
+
+describe("explicit item comments on a changed revision", () => {
+  const original = "# Plan\n\n- Verify\n\n---\n\n- Verify\n\n---\n\n- Verify";
+  it("hides a placed badge immediately on a changed or unavailable digest and never revives observed drift after undo", async () => {
+    const capture = "sha256:" + "1".repeat(64);
+    const item = thread(original, "TH-1", 3, 3, { block: "list_item", contentHash: capture });
+    const badge = { name: /1 comment on this item \(L3\)/ };
+    const view = render(<Reader doc={original} contentHash={capture} marks={[item]} />);
+    fireEvent.click(await screen.findByRole("button", badge));
+    expect(view.container.querySelector(".lens-file-comments-active")).not.toBeNull();
+    for (const contentHash of ["sha256:" + "2".repeat(64), null]) {
+      view.rerender(<Reader doc={original} contentHash={contentHash} marks={[item]} />);
+      expect(screen.queryByRole("button", badge)).toBeNull();
+      expect(view.container.querySelector(".lens-file-comments-active")).toBeNull();
+    }
+    const drifted = thread(original, "TH-1", 3, 3, { block: "list_item", state: "drifted", contentHash: capture });
+    view.rerender(<Reader doc={original} contentHash={capture} marks={[drifted]} />);
+    expect(screen.queryByRole("button", badge)).toBeNull();
+  });
+
+  it("keeps an unsent explicit item's captured digest when the displayed bytes change", async () => {
+    const capture = "sha256:" + "1".repeat(64);
+    const changed = "sha256:" + "2".repeat(64);
+    const onFocus = vi.fn();
+    const view = render(<Reader doc={original} contentHash={capture} onFocus={onFocus} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this item (L3)" }));
+    expect(lastPlace(onFocus).placement.contentHash).toBe(capture);
+    view.rerender(<Reader doc={original} contentHash={changed} onFocus={onFocus} />);
+    await waitFor(() => expect(lastPlace(onFocus).choice?.proved).toBe(false));
+    expect(lastPlace(onFocus).placement.contentHash).toBe(capture);
+    fireEvent.click(screen.getByRole("button", { name: "Comment on this item (L3)" }));
+    expect(lastPlace(onFocus).placement.contentHash).toBe(changed);
+  });
+
+  it.each([
+    ["deleting an indistinguishable list", "# Plan\n\n- Verify\n\n---\n\n- Verify"],
+    ["appending an unrelated footer", original + "\n\nRelease notes."],
+  ])("removes the open item's mark and highlight after %s", async (_label, changed) => {
+    const item = thread(original, "TH-1", 3, 3, { block: "list_item" });
+    const whole = thread(original, "TH-2", 3, 3);
+    const view = render(<Reader doc={original} marks={[item, whole]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment on this item \(L3\)/ }));
+    expect(view.container.querySelector(".lens-file-comments-active")).not.toBeNull();
+    const drifted = thread(original, "TH-1", 3, 3, { block: "list_item", state: "drifted", changeAlias: "FC-1" });
+    view.rerender(<Reader doc={changed} marks={[drifted, whole]} />);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /comment on this item \(L3\)/ })).toBeNull());
+    expect(view.container.querySelector(".lens-file-comments-active")).toBeNull();
+    expect(screen.getByRole("button", { name: /1 comment on this list \(L3\)/ })).toBeTruthy();
   });
 });

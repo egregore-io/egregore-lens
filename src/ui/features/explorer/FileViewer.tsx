@@ -1205,6 +1205,7 @@ function OpenFileTabs({
         className="file-preview-tab-list"
         items={items}
         onSelect={onSelectFile}
+        onClose={onCloseFile}
         trailingAction={
           <IconButton
             aria-label="New file tab"

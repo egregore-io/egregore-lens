@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Button } from "@/ui/design/primitives";
+import { paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 
 export type ContextExplorerTab =
   | "dashboard"
@@ -43,7 +44,7 @@ export function ContextExplorerTabBar({
   onPactViewModeChange: (mode: PactViewMode) => void;
 }) {
   return (
-    <div className="lens-explorer-tab-bar">
+    <div className="lens-explorer-tab-bar" {...paneTabStripShortcuts()}>
       <div className="lens-explorer-tab-group">
         {CONTEXT_EXPLORER_TABS.map((tab) => (
           <ContextExplorerTabButton

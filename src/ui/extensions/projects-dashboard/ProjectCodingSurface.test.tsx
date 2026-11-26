@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   mockFocusSession,
+  mockListProjectDocs,
   mockInvokeScaffold,
   mockOpenSurface,
   mockSurfaceUserActionError,
 } = vi.hoisted(() => ({
   mockFocusSession: vi.fn(),
+  mockListProjectDocs: vi.fn(),
   mockInvokeScaffold: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockSurfaceUserActionError: vi.fn(),
@@ -21,11 +23,11 @@ vi.mock("@/ui/design/primitives", () => ({
 }));
 
 vi.mock("@/ui/extensions/host", () => ({
-  CodeMirrorViewer: ({ value }: { value?: string }) =>
+  CodeMirrorViewer: ({ contents, onChange }: { contents: string; onChange: (draft: string) => void }) =>
     React.createElement("textarea", {
       "aria-label": "Editor",
-      readOnly: true,
-      value: value ?? "",
+      value: contents,
+      onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => onChange(event.target.value),
     }),
   createExtensionStorage: () => ({
     readText: () => "repo-1",
@@ -47,7 +49,7 @@ vi.mock("@/ui/extensions/host", () => ({
       },
     ],
   })),
-  listProjectDocs: vi.fn(async () => ({ docs: [] })),
+  listProjectDocs: mockListProjectDocs,
   readProjectDoc: vi.fn(async () => null),
   readWorkspaceFile: vi.fn(async () => ({
     binary: false,
@@ -115,6 +117,7 @@ describe("ProjectCodingSurface", () => {
 
   beforeEach(() => {
     mockFocusSession.mockReset();
+    mockListProjectDocs.mockReset().mockResolvedValue({ docs: [] });
     mockInvokeScaffold.mockReset();
     mockOpenSurface.mockReset();
     mockSurfaceUserActionError.mockReset();
@@ -123,6 +126,46 @@ describe("ProjectCodingSurface", () => {
         ? Promise.reject(new Error("backend close failed"))
         : Promise.resolve(null),
     );
+  });
+
+  it.each(["inactive file", "strip control", "fixed plan"])("respects file close policy from the %s", async (focus) => {
+    mockListProjectDocs.mockResolvedValue({ docs: [{ slug: "work", title: "Work plan" }] });
+    const contract = codingContract();
+    const scaffold = contract.capabilities.scaffold.getScaffold("file_manager")!;
+    const files = scaffold.state.files;
+    for (const suffix of ["two", "three"]) {
+      const path = `/repo/src/${suffix}.ts`;
+      Object.assign(files, { [path]: { path, content: suffix, attrs: { path } } });
+    }
+    contract.capabilities.scaffold.getScaffold = name => name === "file_manager" ? scaffold : null;
+    mockInvokeScaffold.mockResolvedValue(null);
+    render(<ProjectCodingSurface chat={null} contract={contract as any}
+      extension={{ id: "lens.projects" } as any}
+      pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+      surface={{ id: "project-coding" } as any} updateParams={vi.fn()} />);
+    fireEvent.click(await screen.findByText("two.ts"));
+    const editor = screen.getByRole("textbox", { name: "Editor" });
+    fireEvent.change(editor, { target: { value: "two unsaved" } });
+    const target = focus === "inactive file"
+      ? screen.getByText("three.ts").closest("button")!
+      : screen.getByRole("button", { name: focus === "fixed plan" ? "Work plan" : "Save" });
+    target.focus();
+    expect(document.activeElement).toBe(target);
+    fireEvent.keyDown(target, { key: "w", ctrlKey: true });
+
+    if (focus === "fixed plan") {
+      expect(mockInvokeScaffold).not.toHaveBeenCalled();
+      expect(screen.getByRole("textbox", { name: "Editor" })).toHaveProperty("value", "two unsaved");
+      return;
+    }
+    const closed = focus === "inactive file" ? "three.ts" : "two.ts";
+    expect(mockInvokeScaffold).toHaveBeenCalledOnce();
+    expect(mockInvokeScaffold).toHaveBeenCalledWith({
+      scaffoldType: "file_manager", operation: "close", params: { path: `/repo/src/${closed}` },
+    });
+    expect(screen.queryByRole("button", { name: `Close ${closed}` })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Editor" })).toHaveProperty("value",
+      focus === "inactive file" ? "two unsaved" : "console.log('hi')");
   });
 
   it("surfaces file_manager close failures instead of swallowing them", async () => {

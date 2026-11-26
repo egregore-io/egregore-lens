@@ -85,8 +85,10 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    them once through `useSurfaceFrameHotkeys`. A shortcut targets the surface
    that owns keyboard focus, including its header controls and menus. A focused
    right-rail tab owns Ctrl+W even while another tab is selected and its menu
-   is closed. Closing a background tab preserves the surviving selected
-   surface and the body displayed in its stack. A fallback is selected only
+   is closed. The Session tab targets its existing Brief inspector. The
+   tabbed surface contract (C19) also governs focus on strip controls and
+   tabs within a pane. Closing a background tab preserves the surviving
+   selected surface and the body displayed in its stack. A fallback is selected only
    when the selected surface is removed. If the focused tab is locked, both
    tabs stay open. A chord
    started in a frame keeps that surface when the palette takes focus. Outside

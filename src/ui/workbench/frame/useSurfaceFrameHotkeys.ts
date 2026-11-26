@@ -11,6 +11,7 @@
  */
 import { useEffect } from "react";
 import type { LayoutPort } from "@/ports";
+import { paneTabStripAt } from "@/ui/design/patterns/navigation/tabShortcuts";
 import {
   closeOverlayKind,
   isOverlayKindOpen,
@@ -87,6 +88,19 @@ export function useSurfaceFrameHotkeys(port: LayoutPort): void {
         return;
       }
       const owner = workbenchShortcutOwner(event.target);
+      const tabStrip = wanted === "close" && paneTabStripAt(event.target);
+      if (tabStrip) {
+        armedUntil = 0;
+        // The strip handles its own tabs on bubble. During portal focus
+        // transfer the event can still target a strip behind a modal.
+        const behindDialog = (owner === "dialog" || owner === "palette")
+          && !tabStrip.closest('dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]');
+        const fixedTabs = owner !== "terminal" && !tabStrip.hasAttribute("data-pane-tab-strip");
+        if (behindDialog || fixedTabs) {
+          event.preventDefault();
+        }
+        return;
+      }
       if (owner === "terminal" || owner === "dialog") {
         armedUntil = 0;
         return;

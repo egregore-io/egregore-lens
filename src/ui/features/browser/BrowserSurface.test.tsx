@@ -108,6 +108,62 @@ describe("BrowserSurface", () => {
     expect(screen.queryByText("Web URL")).toBeNull();
   });
 
+  it.each(["website", "draft"])("closes a background website while preserving the selected %s", async (selected) => {
+    const tabs = ["one", "two", "three"].map(host => browserTabFromSource(`https://${host}.example/`));
+    const view = renderBrowser({ tabs, activeTabId: tabs[1]!.id });
+    const guests = await screen.findAllByTestId("browser-webview");
+    if (selected === "draft") {
+      fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+      view.rerender(<BrowserSurface contract={view.contract} />);
+    }
+    const inactive = screen.getByRole("tab", { name: tabs[2]!.title });
+    inactive.focus();
+    fireEvent.keyDown(inactive, { key: "w", ctrlKey: true });
+    view.rerender(<BrowserSurface contract={view.contract} />);
+    expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
+      tabs: [tabs[0], tabs[1]], activeTabId: tabs[1]!.id, draftOpen: selected === "draft",
+    });
+    expect(screen.getByRole("tab", { name: selected === "draft" ? "New tab" : tabs[1]!.title })
+      .getAttribute("aria-selected")).toBe("true");
+    expect(screen.getAllByTestId("browser-webview")).toEqual(guests.slice(0, 2));
+  });
+
+  it.each(["website", "draft"])("closes the selected %s from the New tab button", async (selected) => {
+    const tabs = ["one", "two", "three"].map(host => browserTabFromSource(`https://${host}.example/`));
+    const view = renderBrowser({ tabs, activeTabId: tabs[1].id });
+    const guests = await screen.findAllByTestId("browser-webview");
+    const add = screen.getByRole("button", { name: "New tab" });
+    if (selected === "draft") {
+      fireEvent.click(add);
+      view.rerender(<BrowserSurface contract={view.contract} />);
+    }
+    add.focus();
+    fireEvent.keyDown(add, { key: "w", ctrlKey: true });
+    view.rerender(<BrowserSurface contract={view.contract} />);
+
+    const expectedTab = selected === "draft" ? tabs[1] : tabs[2];
+    const expectedGuest = selected === "draft" ? guests[1] : guests[2];
+    expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
+      tabs: selected === "draft" ? tabs : [tabs[0], tabs[2]],
+      activeTabId: expectedTab.id,
+      draftOpen: false,
+    });
+    expect(screen.getByRole("tab", { name: expectedTab.title }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getAllByTestId("browser-webview").filter(guest => guest.getAttribute("aria-hidden") === "false"))
+      .toEqual([expectedGuest]);
+  });
+
+  it("keeps website tabs and activation added to the instance after the last render", async () => {
+    const tabs = ["one", "two", "three"].map(host => browserTabFromSource(`https://${host}.example/`));
+    const view = renderBrowser({ tabs: tabs.slice(0, 2), activeTabId: tabs[0].id });
+    await screen.findAllByTestId("browser-webview");
+    view.contract.instanceState.patch({ tabs, activeTabId: tabs[2].id });
+    fireEvent.keyDown(screen.getByRole("tab", { name: tabs[1].title }), { key: "w", ctrlKey: true });
+    expect(readBrowserSurfaceState(view.contract.instanceState)).toMatchObject({
+      tabs: [tabs[0], tabs[2]], activeTabId: tabs[2].id,
+    });
+  });
+
   it("opens a focused blank tab without replacing or remounting the current website", async () => {
     const original = browserTabFromSource("https://example.com/");
     const view = renderBrowser({ tabs: [original], activeTabId: original.id });

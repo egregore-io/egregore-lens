@@ -50,6 +50,8 @@ import {
 } from "@/ui/workbench/routing";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
 import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
@@ -360,6 +362,7 @@ export function AppHeader() {
           inspectSession();
         }}
         sessionActive={inspectorActive}
+        sessionSurfaceId={inspectorSurface?.id ?? null}
         sessionAvailable={inspectAvailable}
         onSelect={(id) => {
           // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
@@ -681,6 +684,7 @@ function HeaderEditorTabs({
   onSelect,
   panes,
   sessionActive = false,
+  sessionSurfaceId,
   sessionAvailable = false,
   surfaces = [],
   port,
@@ -699,6 +703,7 @@ function HeaderEditorTabs({
   /** The ⓘ chip IS the session-brief tab: highlighted while the inspector
    *  surface is the region's active display. */
   sessionActive?: boolean;
+  sessionSurfaceId: string | null;
   /** ⓘ is selectable only while a session owns the main region. */
   sessionAvailable?: boolean;
 }) {
@@ -710,8 +715,14 @@ function HeaderEditorTabs({
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeId, panes.length]);
   return (
-    <div ref={strip} className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}>
+    <div ref={strip} className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}
+      {...paneTabStripShortcuts(sessionActive ? sessionSurfaceId : activeId, (id) => {
+        if (port) runSurfaceFrameAction(port, "close", id);
+      })}
+    >
       <Button
+        {...paneTabShortcutTarget(sessionSurfaceId)}
+        data-frame-shortcut-owner={sessionSurfaceId ?? ""}
         aria-selected={exclusive ? undefined : sessionActive}
         aria-label="Session"
         disabled={!sessionAvailable}
@@ -731,6 +742,7 @@ function HeaderEditorTabs({
       {panes.map((pane) => {
         const tab = (
           <Button
+            {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
             aria-selected={exclusive ? undefined : pane.id === activeId}
             key={pane.id}
             onClick={() => onSelect(pane.id)}

@@ -5,6 +5,10 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { LayoutPort } from "@/ports";
 import { createDefaultLayout, createIdFactory, openSurface, restoreRegion, focusSurface } from "@/ui/workbench/protocol";
 import { frameActionForKey, runSurfaceFrameAction, useSurfaceFrameHotkeys } from "../useSurfaceFrameHotkeys";
+import { RailRegion } from "../../layout/RailRegion";
+import { buildRailContract, createUnavailableCapabilities } from "../../contracts";
+import { ContextExplorerTabBar } from "@/ui/features/context-explorer/ContextExplorerSurface/tabs";
+import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 
 afterEach(cleanup);
 
@@ -90,6 +94,64 @@ describe("runSurfaceFrameAction", () => {
     expect(port.closeSurface).not.toHaveBeenCalled();
   });
 
+  it("uses the rail contract to close the focused tab, or the selected tab from the strip", () => {
+    const port = railPort();
+    const closePane = vi.fn();
+    const contract = buildRailContract({
+      id: "left",
+      label: "Rail",
+      header: { mode: "overlay", insetBlockStart: "48px", safeAreaClassName: "" },
+      capabilities: createUnavailableCapabilities("fixture"),
+      actions: { closePane },
+      composition: {
+        kind: "tabs", activePaneId: "notes-pane", paneChrome: "tabs", backdrop: "full-rail",
+        panes: [
+          { paneId: "notes-pane", surfaceId: "notes-surface", title: "Notes" },
+          { paneId: "logs-pane", surfaceId: "logs-surface", title: "Logs" },
+          { paneId: "locked-pane", surfaceId: "locked-surface", title: "Locked", pinned: true },
+        ],
+      },
+    });
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <RailRegion contract={contract} renderPane={() => null} />;
+    }
+    const view = render(<Host />);
+    const pressClose = (el: Element) => fireEvent.keyDown(el, { key: "w", ctrlKey: true });
+    pressClose(view.getByRole("tab", { name: /Logs/ }));
+    pressClose(view.getByRole("tablist"));
+    pressClose(view.getByRole("tab", { name: /Locked/ }));
+    expect(closePane.mock.calls).toEqual([["logs-pane"], ["notes-pane"]]);
+    expect(port.closeSurface).not.toHaveBeenCalled();
+  });
+
+  it("keeps Ctrl+W in an unrelated tab widget, even within a frame", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <section data-frame-shortcut-owner={port.state.activeSurfaceId}>
+        <div role="tablist"><button role="tab" aria-selected>Overview</button></div>
+      </section>;
+    }
+    const tab = render(<Host />).getByRole("tab");
+    tab.focus();
+    expect(fireEvent.keyDown(tab, { key: "w", ctrlKey: true })).toBe(false);
+    expect(port.closeSurface).not.toHaveBeenCalled();
+  });
+
+  it("keeps the context explorer's fixed views open on Ctrl+W", () => {
+    const port = railPort();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <ContextExplorerTabBar activeTab="context" pactViewMode="realtime" expandAllTrees={false}
+        onSelectTab={vi.fn()} onPactViewModeChange={vi.fn()} onToggleExpandAll={vi.fn()} />;
+    }
+    const compare = render(<Host />).getByRole("button", { name: "Compare" });
+    compare.focus();
+    expect(fireEvent.keyDown(compare, { key: "w", ctrlKey: true })).toBe(false);
+    expect(port.closeSurface).not.toHaveBeenCalled();
+  });
+
   it("leaves Close with the framed modal that has focus", () => {
     const port = railPort();
     function Host() {
@@ -118,6 +180,25 @@ describe("runSurfaceFrameAction", () => {
     }
     expect(port.closeSurface).not.toHaveBeenCalled();
     expect(port.floatSurface).not.toHaveBeenCalled();
+  });
+
+  it("suppresses the background tab strip's close while dialog focus settles", () => {
+    const port = railPort();
+    const closeTab = vi.fn();
+    function Host() {
+      useSurfaceFrameHotkeys(port);
+      return <>
+        <div role="tablist" {...paneTabStripShortcuts("Notes", closeTab)}>
+          <button role="tab" {...paneTabShortcutTarget("Logs")}>Logs</button>
+        </div>
+        <div role="dialog" aria-modal="true"><button>Confirm</button></div>
+      </>;
+    }
+    const tab = render(<Host />).getByRole("tab");
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "w", ctrlKey: true });
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(port.closeSurface).not.toHaveBeenCalled();
   });
 
   it("refuses an action the placement greys (no link to copy here)", () => {

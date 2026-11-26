@@ -26,6 +26,13 @@ future consumers.
 - `TabStrip` owns a trailing-action seat immediately after the final tab.
 - Tab selection changes visibility only. It never owns or initializes pane
   state.
+- Ctrl+W (Cmd+W on macOS) in a strip uses the focused tab's identity. If
+  focus is on another control in the strip, it uses the selected tab.
+  Each strip calls its own close action. Fixed tabs, locked tabs, and a
+  Session launcher without an open inspector leave the selection intact.
+- Closing an inactive tab preserves the selected tab and its displayed
+  content. Closing the selected tab lets the owning container choose a
+  surviving tab.
 
 ## 2. Enforcement
 
@@ -33,5 +40,6 @@ The reusable tab-shell slice is enforced by
 `src/ui/design/patterns/navigation/TabStrip.tsx` and `TabStrip.test.tsx`.
 Files supplies the trailing `+` action and keeps each close action inside its
 tab shell in `FileViewer.tsx` and `FileViewer.test.tsx`. Per-pane tab state is
-owned through C31, not by this visual container. Additional region-level tab
-container behavior remains subject to the same boundary when introduced.
+owned through C31, not by this visual container. The shared keyboard rule
+lives in `tabShortcuts.ts` alongside `TabStrip.tsx`. Workbench strips
+pass pane IDs, file strips pass paths, and browser strips pass website IDs.

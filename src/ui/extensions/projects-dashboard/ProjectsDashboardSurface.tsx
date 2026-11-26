@@ -95,6 +95,7 @@ import type {
   ProjectIntegrationActivationSnapshot,
   ProjectIntegrationOpenTarget,
 } from "@/ports";
+import { UsageStrip } from "./usage/UsageStrip";
 import { HomeConsolePanel } from "./projectsConsolePanel";
 import { ProjectNeedsYouPanel } from "./ProjectNeedsYouPanel";
 import { renderDecisionDiscuss, useDecisionCardSender } from "./DecisionDiscussSlot";
@@ -866,6 +867,8 @@ export function ProjectsDashboardSurface({
             )}
           </div>
         ) : null}
+
+        {scope.kind === "home" && <UsageStrip />}
 
         {scope.kind === "project" && nerveRoot ? (
           <NerveCenterStrip

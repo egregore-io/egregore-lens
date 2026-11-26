@@ -5,6 +5,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/ports/usage/UsagePort", () => ({
+  useUsage: () => ({ accounts: [], warn: 40, alert: 15, loading: false, error: null }),
+}));
+
 const commentPort = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => commentPort.current }));
 
@@ -2053,7 +2057,10 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByText("Tokens · 24h")).toBeTruthy();
     expect(screen.getByText("Tool calls")).toBeTruthy();
     expect(screen.getByText("Context budget")).toBeTruthy();
-    expect(screen.getByText("Across projects")).toBeTruthy();
+    const across = screen.getByText("Across projects");
+    const usageStrip = screen.getByRole("region", { name: "Usage" });
+    expect(across.compareDocumentPosition(usageStrip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(usageStrip).getByRole("button", { name: "Open usage quick view" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Full" })).toBeNull();
     // The all-projects view has no tab strip: no Decisions tab or panel there.
     expect(screen.queryByRole("tab")).toBeNull();

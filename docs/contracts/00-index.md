@@ -174,6 +174,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-26 — C32 routes weekly quota warnings through the authenticated Nexus Gateway. Each threshold crossing has a durable event ID and retries reuse the same per-agent notification key.
+
 - 2026-11-26 — C35 and C40 share Fleet’s bound chat tab for project-bound agent faces on the Board, in Activity and in discussions. A stored discussion author requires one matching Fleet identity in the thread project at the time of the comment, including trusted Projects links without a provider stamp.
 
 - 2026-11-26 — C29/C42 accept an explicit Vim write as save confirmation for the active file. The editor keeps the saved file editable, preserves marks through a write, groups typed and pasted replacements for undo, and restores editor focus on palette dismissal.

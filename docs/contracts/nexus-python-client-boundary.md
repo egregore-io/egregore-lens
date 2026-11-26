@@ -339,3 +339,11 @@ C32 is enforced by:
 The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes. The plugin owns watches and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
 
 A reply names the watch, Gateway, agent, session, runtime, request and method. The adapter checks the current offer before sending the structured reply to the Gateway. A terminal-first conflict supplies the winning receipt. Permission bodies and form answers stay out of transcript recording and persistent UI state.
+
+## Lens-owned approval rules
+
+The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request. The Gateway may omit this evidence. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.
+
+The operator can authorize an exact match for one Gateway, operator identity, agent, harness, project, tool and action. A match can select a single currently offered one-time allow option. Other requests remain pending. The plugin checks its current authenticated session, live request and enabled rule before sending the same structured Gateway response used for a manual decision.
+
+Only a confirmed first-winner response can create a rule or mark an automatic answer as successful. A terminal-first conflict belongs to the winning responder. An uncertain delivery stays uncertain. Lens persists the authorized selectors and bounded usage receipts in the plugin's private store. It excludes prompt bodies and form answers. Switching off or deleting a rule prevents subsequent matches.

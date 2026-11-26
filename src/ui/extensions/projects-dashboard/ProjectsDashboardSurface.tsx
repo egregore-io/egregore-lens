@@ -297,19 +297,22 @@ export function ProjectsDashboardSurface({
     setLandingRef(null);
   }, [projectGeneration]);
 
-  // "Go to source" on a ticket reference opens this project's Action Board
-  // tab, once per click (the ticket itself is shown in the right rail).
+  // A board landing selects the stored task, or the board’s decision detail.
   const boardLandingKey =
     surfaceParams.tab === "action-board" && surfaceParams.projectId === projectId && surfaceParams.landing !== undefined
-      ? `board#${String(surfaceParams.landing)}`
+      ? `${projectId}#board#${String(surfaceParams.landing)}`
       : null;
+  const boardTaskId = typeof surfaceParams.taskId === "string" ? surfaceParams.taskId : null;
+  const boardDecision = typeof surfaceParams.decisionRef === "string" && /^D-[1-9]\d*$/.test(surfaceParams.decisionRef) ? surfaceParams.decisionRef : null;
   const handledBoardLanding = useRef<string | null>(null);
   useEffect(() => {
     if (!boardLandingKey || handledBoardLanding.current === boardLandingKey) return;
     handledBoardLanding.current = boardLandingKey;
+    setBoardTarget(boardTaskId ? { taskId: boardTaskId } : null);
+    if (boardDecision) openExtensionSurface("lens.action-board", "action-board-decision", { decisionRef: boardDecision });
     setOverviewEditing(false);
     setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
-  }, [boardLandingKey, projectGeneration]);
+  }, [boardLandingKey, boardTaskId, boardDecision, openExtensionSurface, projectGeneration]);
 
   // A decision reference (D-n clicked in a chat or a document) opens this
   // project's Decisions tab and lands on that decision, once per click.

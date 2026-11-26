@@ -79,7 +79,7 @@ function Foot({ actions, pinned, pinRef, onPin }: Omit<CardProps, "target">) {
         ) : null}
         {actions.source ? (
           <button type="button" className="lens-peek-btn" onClick={actions.source}>
-            <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />Go to source
+            <ArrowUpRight aria-hidden="true" strokeWidth={1.75} />{actions.sourceLabel}
           </button>
         ) : null}
         {actions.copy ? (

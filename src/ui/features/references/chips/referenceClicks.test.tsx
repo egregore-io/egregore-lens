@@ -227,16 +227,16 @@ describe("the right-click menu, the same for every kind", () => {
     fireEvent.click(screen.getByRole("menuitem", { name }));
   }
 
-  it("a ticket: Go to source (its project's Action Board, the ticket in the rail), overlay, right rail, copies", async () => {
+  it("a ticket: Go to board (its project's Action Board, the ticket in the rail), overlay, right rail, copies", async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<View text="see !T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    expect(await menuOf(chip("ticket"))).toEqual(["Go to source", "Open in overlay", "Open in right rail", "Copy link", "Copy id"]);
-    pick("Go to source");
+    expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Copy link", "Copy id"]);
+    pick("Go to board");
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ extensionSurfaceId: "projects-dashboard", params: expect.objectContaining({ projectId: "p1", tab: "action-board" }) })]);
-    expect(calls.layout[0]).toEqual(["openSurface", "right"]);
+    expect(calls.layout).toEqual([]);
     expect(noSplit()).toBe(true);
     expect(await menuOf(chip("ticket"))).toContain("Copy link");
     pick("Copy link");
@@ -248,19 +248,19 @@ describe("the right-click menu, the same for every kind", () => {
   it("a decision, a channel, an agent, a message and a file each offer Go to source and their copies", async () => {
     render(<View text={`D-45 &Nexus @neon ${MESSAGE} /home/u/proj/app.ts`} />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
-    expect(await menuOf(chip("decision"))).toEqual(["Go to source", "Open in overlay", "Copy link", "Copy id"]);
-    pick("Go to source");
+    expect(await menuOf(chip("decision"))).toEqual(["Go to board", "Open in overlay", "Copy link", "Copy id"]);
+    pick("Go to board");
     await settle();
-    expect(calls.to.at(-1)).toEqual(expect.objectContaining({ params: expect.objectContaining({ tab: "decisions" }) }));
-    expect(await menuOf(chip("channel"))).toEqual(["Go to source", "Copy link", "Copy id"]);
-    pick("Go to source");
-    expect(await menuOf(chip("agent"))).toEqual(["Go to source", "Copy link", "Copy id"]);
-    pick("Go to source");
-    expect(await menuOf(chip("link"))).toEqual(["Go to source", "Open in overlay", "Copy link", "Copy id"]);
-    pick("Go to source");
+    expect(calls.to.at(-1)).toEqual(expect.objectContaining({ params: expect.objectContaining({ tab: "action-board", decisionRef: "D-45" }) }));
+    expect(await menuOf(chip("channel"))).toEqual(["Open channel", "Copy link", "Copy id"]);
+    pick("Open channel");
+    expect(await menuOf(chip("agent"))).toEqual(["Open chat", "Copy link", "Copy id"]);
+    pick("Open chat");
+    expect(await menuOf(chip("link"))).toEqual(["Go to conversation", "Open in overlay", "Copy link", "Copy id"]);
+    pick("Go to conversation");
     expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }, { target: "ab".repeat(16) }]);
-    expect(await menuOf(chip("file"))).toEqual(["Go to source", "Copy link", "Copy path"]);
-    pick("Go to source");
+    expect(await menuOf(chip("file"))).toEqual(["Open file", "Copy link", "Copy path"]);
+    pick("Open file");
     expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
     expect(noSplit()).toBe(true);
   });
@@ -270,7 +270,7 @@ describe("the right-click menu, the same for every kind", () => {
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
     act(() => chip("ticket").focus());
     fireEvent.contextMenu(document.activeElement!);
-    expect(await screen.findByRole("menuitem", { name: "Go to source" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Go to board" })).toBeTruthy();
   });
 
   it("the pinned peek offers the same Go to source", async () => {
@@ -279,7 +279,7 @@ describe("the right-click menu, the same for every kind", () => {
     act(() => chip("ticket").focus());
     await screen.findByRole("tooltip", {}, { timeout: 2000 });
     fireEvent.keyDown(chip("ticket"), { key: "p" });
-    fireEvent.click(await screen.findByRole("button", { name: "Go to source" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go to board" }));
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ params: expect.objectContaining({ tab: "action-board" }) })]);
   });

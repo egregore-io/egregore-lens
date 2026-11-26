@@ -1,11 +1,4 @@
-// "Go to source" (Earl 2026-11-25: "rightclicking it then go to source
-// should go to it"): where each kind lives.
-// - ticket: its project's Action Board, the ticket shown in the right rail;
-// - decision: its project's Decisions tab at that decision;
-// - message: its channel or DM at that message (highlighted on arrival);
-// - channel: the channel; agent: its lane (the plugin's own opener);
-// - file: Files at that file.
-// Never a bottom or side split of the surface it was clicked in.
+// The destination named by the chip menu and its peek.
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
@@ -13,7 +6,7 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
-  openReference,
+  scopedReferenceStyle,
   openScopedReference,
   type Reference,
   type ReferenceScope,
@@ -39,12 +32,18 @@ export function openFileInApp(path: string): void {
   requestExplorerFileOpen(path);
 }
 
-/** The ticket's own record (the store's alias lookup, through the shared cache). */
-async function ticketOf(alias: string): Promise<AliasTarget | null> {
+export function sourceLabel(target: SourceTarget): string {
+  if (target.kind === "file") return "Open file";
+  if (target.kind !== "scoped") return "Go to board";
+  const style = scopedReferenceStyle(target.reference.kind);
+  return style === "agent" ? "Open chat" : style === "channel" ? "Open channel" : "Go to conversation";
+}
+
+async function boardRecord(alias: string, kind: "task" | "decision"): Promise<AliasTarget | null> {
   const key = aliasKey(alias);
   const known = readReferenceData<AliasTarget>(key);
   if (known?.status === "ready") return known.data;
-  const state = await aliasLoader(alias, "task")(new AbortController().signal);
+  const state = await aliasLoader(alias, kind)(new AbortController().signal);
   return state.status === "ready" ? state.data : null;
 }
 
@@ -54,20 +53,21 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
     return true;
   }
   if (target.kind === "scoped") return openScopedReference(target.reference, target.entry, target.scope);
-  if (target.kind === "decision") {
-    return openReference({ kind: "decision", text: target.alias, value: target.alias, alias: target.alias }, context);
-  }
-  // A ticket: its project's Action Board, and the ticket in the right rail.
-  const found = await ticketOf(target.alias);
-  const projectId = found?.kind === "task" ? found.task.egregoreProjectId || null : null;
+  const record = await boardRecord(target.alias, target.kind === "ticket" ? "task" : "decision");
+  if (!record) return false;
+  const task = record.kind === "task" && target.kind === "ticket" && record.task.ref === target.alias ? record.task : null;
+  const decision = record.kind === "decision" && target.kind === "decision" && record.decision.ref === target.alias ? record.decision : null;
+  const projectId = task?.egregoreProjectId || decision?.project_id;
   if (projectId && context.navigation) {
     const view = projectsDashboardViewRef(projectId);
-    if (view.kind === "extension-surface") {
-      landing += 1;
-      context.navigation.to({ ...view, params: { ...view.params, tab: "action-board", landing } });
-    }
+    if (view.kind !== "extension-surface") return false;
+    context.navigation.to({
+      ...view,
+      params: { ...view.params, tab: "action-board", ...(task ? { taskId: task.id } : { decisionRef: target.alias }), landing: ++landing },
+    });
+    return true;
   }
-  if (!context.layout) return Boolean(projectId && context.navigation);
+  if (!task || !context.layout) return false;
   openTaskTab(context.layout, target.alias);
   return true;
 }

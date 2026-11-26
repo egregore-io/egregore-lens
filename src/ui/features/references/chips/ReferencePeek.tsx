@@ -64,6 +64,7 @@ export type PeekActions = {
   extra?: { label: string; run: () => void };
   /** Where the thing lives (the same "Go to source" as its right-click menu). */
   source?: () => void;
+  sourceLabel?: string;
 };
 
 /**

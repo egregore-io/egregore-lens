@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
 import { makeRailSection } from "./components/RailSection";
@@ -9,6 +10,13 @@ import { NexusUi } from "./runtime";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
+  compressImageForAttachment: async (file: File) => ({
+    blob: new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+    bytes: 4, width: 1, height: 1, mimeType: "image/png", originalBytes: 4, name: file.name,
+  }),
 }));
 
 const gateway = "http://127.0.0.1:7101";
@@ -32,13 +40,14 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function workbench() {
+async function workbench(options: { post?: Promise<unknown>; images?: boolean } = {}) {
   const server = {
     offline: false, queueStalled: false, viewer: "first viewer", extraRow: false,
     resolverFailure: false, movedDuringRoster: false,
     rosterGate: null as ReturnType<typeof deferred> | null,
   };
   const invoke = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
+    if (verb === "post" && options.post) return options.post;
     if (verb === "status") {
       if (server.offline) {
         // All probes for the one configured source failed. No operator,
@@ -90,15 +99,26 @@ async function workbench() {
   await ui.store.refresh();
   const Conversation = makeConversation(ui);
   const Rail = makeRailSection(ui);
-  const view = render(<>
-    <nav aria-label="Nexus fixture"><Rail /></nav>
-    <section aria-label="channel fixture">
-      <Conversation active params={{ mode: "thread", target: "ops", gatewayUrl: gateway }} updateParams={() => {}} />
-    </section>
-    <section aria-label="agent fixture">
-      <Conversation active params={{ mode: "session", target: "Ada", gatewayUrl: gateway, ...lane }} updateParams={() => {}} />
-    </section>
-  </>);
+  const runtime = options.images ? createTestRuntime() : null;
+  if (runtime) {
+    runtime.windows.getPathForFile = () => null;
+    runtime.windows.writeImageAttachment = async ({ name }) => "/synthetic/" + name;
+    runtime.providers.list = async () => ({ groups: [] });
+  }
+  const panes = (channel = "ops") => {
+    const children = <>
+      <nav aria-label="Nexus fixture"><Rail /></nav>
+      <section aria-label="channel fixture">
+        <Conversation active params={{ mode: "thread", target: channel, gatewayUrl: gateway }} updateParams={() => {}} />
+      </section>
+      <section aria-label="agent fixture">
+        <Conversation active params={{ mode: "session", target: "Ada", gatewayUrl: gateway, ...lane }} updateParams={() => {}} />
+      </section>
+    </>;
+    return runtime ? <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider> : children;
+  };
+  const view = render(panes());
+  const retarget = (channel: string) => view.rerender(panes(channel));
   const surfaces = [
     { dom: within(view.getByRole("region", { name: "channel fixture" })), label: "channel" },
     { dom: within(view.getByRole("region", { name: "agent fixture" })), label: "lane" },
@@ -112,7 +132,7 @@ async function workbench() {
     await act(async () => { await ui.store.refresh(); });
   }
   const rail = within(view.getByRole("navigation", { name: "Nexus fixture" }));
-  return { ui, server, surfaces, rail, goOffline, invoke };
+  return { ui, server, surfaces, rail, goOffline, invoke, retarget };
 }
 
 it.each(["status", "queue_snapshot"])(
@@ -195,15 +215,94 @@ it("refuses a foreign roster during recovery", async () => {
   expect(ui.store.getSnapshot().status?.connected).toBe(false);
 });
 
-it.each([false, true])("restores unsent drafts only with matching viewer (viewer changed = %s)", async changed => {
-  const { server, surfaces, goOffline, invoke } = await workbench();
-  for (const { dom, label } of surfaces)
-    fireEvent.change(dom.getByRole("textbox"), { target: { value: label + " unsent draft" } });
+async function pasteDraft(surface: Awaited<ReturnType<typeof workbench>>["surfaces"][number]) {
+  const { dom, label } = surface;
+  const field = dom.getByRole("textbox");
+  fireEvent.change(field, { target: { value: label + " unsent draft" } });
+  await act(async () => {
+    const image = new File([new Uint8Array([137, 80, 78, 71])], label + ".png", { type: "image/png" });
+    fireEvent.paste(field, { clipboardData: { files: [image] } });
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(dom.getByRole("button", { name: "Remove " + label + ".png" })).toBeTruthy();
+}
+
+it.each([false, true])("restores unsent text and PNGs only with matching viewer (viewer changed = %s)", async changed => {
+  const { server, surfaces, goOffline, invoke } = await workbench({ images: true });
+  for (const surface of surfaces) await pasteDraft(surface);
   await goOffline();
   server.offline = false;
   if (changed) server.viewer = "second viewer";
   await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
-  for (const { dom, label } of surfaces)
+  for (const { dom, label } of surfaces) {
     expect(dom.getByRole("textbox")).toHaveProperty("value", changed ? "" : label + " unsent draft");
+    expect(Boolean(dom.queryByRole("button", { name: "Remove " + label + ".png" }))).toBe(!changed);
+  }
   expect(invoke.mock.calls.some(([verb]) => ["post", "session_prompt", "session_steer"].includes(verb))).toBe(false);
+});
+
+it("clears the previous channel's text and images when the same pane is retargeted", async () => {
+  const { surfaces, retarget } = await workbench({ images: true });
+  const channel = surfaces[0];
+  await pasteDraft(channel);
+  retarget("other");
+  expect(channel.dom.getByRole("textbox")).toHaveProperty("value", "");
+  expect(channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBeNull();
+  retarget("ops");
+  expect(channel.dom.getByRole("textbox")).toHaveProperty("value", "");
+});
+
+it.each([false, true])("a late refusal restores only its own unchanged draft (edited = %s)", async edited => {
+  let refuse!: (error: Error) => void;
+  const post = new Promise<unknown>((_, reject) => { refuse = reject; });
+  const { server, surfaces, goOffline, invoke } = await workbench({ post, images: true });
+  const channel = surfaces[0];
+  const box = () => channel.dom.getByRole("textbox");
+  await pasteDraft(channel);
+  await act(async () => {
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  await goOffline();
+  server.offline = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+  if (edited) fireEvent.change(box(), { target: { value: "newer draft" } });
+  await act(async () => { refuse(new Error("refused")); await vi.advanceTimersByTimeAsync(30); });
+  const expected = edited ? "newer draft" : "channel unsent draft";
+  expect(box()).toHaveProperty("value", expected);
+  await goOffline();
+  server.offline = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+  expect(box()).toHaveProperty("value", expected);
+  expect(channel.dom.getByRole("button", { name: "Remove channel.png" })).toBeTruthy();
+  expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1);
+});
+
+
+it("settles only the attachments of the pending send after the composer remounts", async () => {
+  const pending = deferred();
+  const { server, surfaces, goOffline, invoke } = await workbench({ post: pending.promise, images: true });
+  const channel = surfaces[0];
+  const box = () => channel.dom.getByRole("textbox");
+  await pasteDraft(channel);
+  await act(async () => {
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  await goOffline();
+  server.offline = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+  fireEvent.change(box(), { target: { value: "next message" } });
+  await act(async () => {
+    const image = new File([new Uint8Array([137, 80, 78, 71])], "new.png", { type: "image/png" });
+    fireEvent.paste(box(), { clipboardData: { files: [image] } });
+    await vi.advanceTimersByTimeAsync(25);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(box()).toHaveProperty("value", "next message");
+  expect(channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBeNull();
+  expect(channel.dom.getByRole("button", { name: "Remove new.png" })).toBeTruthy();
+  expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1);
 });

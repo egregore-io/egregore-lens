@@ -1,3 +1,4 @@
+import type { ComposerDraft } from "./ComposerDraft";
 import {
   useCallback,
   useDeferredValue,
@@ -5,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 import {
@@ -74,11 +76,15 @@ import {
 //   - slim:    single-row pill — + | input | model · mic · send. Used by
 //     the floating chat overlay where vertical space is precious.
 
+const noDraft = () => null;
+const noSubscription = () => () => {};
+
 export function ComposerInput({
   autoFocus = false,
   disabled = false,
   value,
   defaultValue = "",
+  draftStore,
   onChange,
   onSubmit,
   placeholder,
@@ -89,6 +95,7 @@ export function ComposerInput({
   disabled?: boolean;
   value?: string;
   defaultValue?: string;
+  draftStore?: ComposerDraft;
   onChange?: (value: string) => void;
   onSubmit?: (
     text: string,
@@ -132,11 +139,13 @@ export function ComposerInput({
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState(defaultValue);
-  const draft = controlled ? value : internalDraft;
+  const held = useSyncExternalStore(draftStore?.subscribe ?? noSubscription, draftStore?.getSnapshot ?? noDraft);
+  const draft = controlled ? value : held?.text ?? internalDraft;
   const draftRef = useRef(draft);
   const draftRevisionRef = useRef(0);
   const submitInFlightRef = useRef(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [localSubmitting, setSubmitting] = useState(false);
+  const submitting = held?.submitting ?? localSubmitting;
   const stopInFlightRef = useRef(false);
   const [stopping, setStopping] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -152,6 +161,7 @@ export function ComposerInput({
     outgoingAttachments,
     removeAttachment,
   } = useImageAttachment({
+    draftStore,
     canAttachImages,
     unsupportedActionReason: imageAttachmentActionReason,
     unavailableReason: imageAttachmentUnavailableReason,
@@ -173,10 +183,11 @@ export function ComposerInput({
     (next: string) => {
       draftRevisionRef.current += 1;
       draftRef.current = next;
-      if (!controlled) setInternalDraft(next);
+      if (draftStore) draftStore.setText(next);
+      else if (!controlled) setInternalDraft(next);
       onChange?.(next);
     },
-    [controlled, onChange],
+    [controlled, draftStore, onChange],
   );
 
   useEffect(() => {
@@ -249,6 +260,7 @@ export function ComposerInput({
     });
     if (
       submissionUnavailable ||
+      draftStore?.getSnapshot().submitting ||
       submitInFlightRef.current ||
       stopInFlightRef.current
     ) {
@@ -282,10 +294,12 @@ export function ComposerInput({
     }
 
     submitInFlightRef.current = true;
+    draftStore?.setSubmitting(true);
     setSubmitting(true);
     const submittedDraft = draft;
     if (text) setDraft("");
-    const clearedDraftRevision = draftRevisionRef.current;
+    const currentRevision = () => draftStore?.getSnapshot().revision ?? draftRevisionRef.current;
+    const clearedDraftRevision = currentRevision();
     try {
       if (onSubmit) {
         await onSubmit(text, attachmentsToSend);
@@ -304,7 +318,7 @@ export function ComposerInput({
       }
       submittedAttachmentIds.forEach(removeAttachment);
     } catch (error) {
-      if (text && draftRevisionRef.current === clearedDraftRevision) {
+      if (text && currentRevision() === clearedDraftRevision) {
         setDraft(submittedDraft);
       }
       surfaceUserActionError(error, {
@@ -322,6 +336,7 @@ export function ComposerInput({
       });
     } finally {
       submitInFlightRef.current = false;
+      draftStore?.setSubmitting(false);
       setSubmitting(false);
     }
   };

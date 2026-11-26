@@ -59,10 +59,12 @@ its ID suffices to look up its timestamp.
 When a running Lens loses transport to its previously confirmed Gateway, its
 channel list and agent lanes retain the last confirmed viewer's readable rows.
 An offline mark describes their state. Connection-dependent controls stay
-unavailable while Lens retries in the background. A temporary failure to resolve
-the Gateway during a queue probe keeps the held view. Unsent composer text
-returns only to its original viewer and conversation. Recovery reads the
-roster through the exact Gateway reported by status. On recovery the same viewer
+unavailable until the failed queue or history read recovers. Lens retries in
+the background, including when Gateway discovery is temporarily unavailable.
+Unsent text and attached images return to the same viewer and conversation.
+A delayed send refusal preserves any newer edit. Recovery binds thread and
+member reads to the confirmed Gateway, operator and project, then checks the
+viewer again before enabling writes. On recovery the same viewer
 resumes from the saved channel or lane cursor and stable message identities
 collapse any overlap. A different Gateway, viewer, or project retires the kept
 display before the replacement roster arrives. A cold start still requires a

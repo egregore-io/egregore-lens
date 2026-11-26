@@ -22,6 +22,7 @@ import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
 import { agentTerminalEndpoint } from "../terminalEndpoint";
 import { projectNexusInteractive } from "../interactiveElements";
+import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -144,7 +145,11 @@ export function ReferenceLanding({
   return null;
 }
 
-type HeldDraft = { chatId: string; text: string; generation: number };
+let nextComposerId = 0;
+function newDraft() {
+  return { store: new ComposerDraft(), key: ++nextComposerId, mounts: 0 };
+}
+type HeldDraft = ReturnType<typeof newDraft>;
 
 export function makeConversation(
   ui: NexusUi,
@@ -155,19 +160,32 @@ export function makeConversation(
     const snapshot = useNexusSnapshot(ui.store);
     const viewer = ui.store.cacheAuthority;
     const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
+    const member = mode === "session" && !agentId && !sessionId && typeof target === "string"
+      ? ui.memberForAgent(target) : null;
     const drafts = useMemo(() => ({
       viewer: null as string | null,
-      current: { chatId: "", text: "", generation: 0 },
-    }), [mode, gatewayUrl, target, agentId, sessionId, me]);
+      gateway: null as string | null,
+      current: newDraft(),
+    }), [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
-    if (drafts.viewer && viewer !== drafts.viewer) {
-      drafts.current = { chatId: "", text: "", generation: drafts.current.generation + 1 };
+    const gateway = snapshot.status?.gatewayUrl;
+    if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {
+      drafts.current = newDraft();
       drafts.viewer = null;
     }
+    if (gateway) drafts.gateway = gateway;
     if (viewer && !ui.store.replacingPublishedAuthority && snapshot.status?.writeAuthenticated &&
         snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
     const draft = drafts.current;
+    useEffect(() => {
+      draft.mounts++;
+      return () => {
+        draft.mounts--;
+        // A StrictMode effect remount immediately reacquires the same pane.
+        queueMicrotask(() => { if (!draft.mounts) draft.store.dispose(); });
+      };
+    }, [draft]);
     if (snapshot.gatewayOffline) {
       return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
     }
@@ -1687,9 +1705,8 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
                   <Composer
-                    key={draft.generation}
-                    defaultValue={draft.chatId === conversationIdentity.chatId ? draft.text : ""}
-                    onChange={text => { draft.chatId = conversationIdentity.chatId; draft.text = text; }}
+                    key={draft.key}
+                    draftStore={draft.store}
                   />
                 </>
               )}

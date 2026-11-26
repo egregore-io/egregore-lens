@@ -1676,7 +1676,7 @@
   }
 
   .lens-board-cal-item[data-selected="true"] {
-    border-color: var(--lens-accent);
+    border-color: var(--lens-border-default);
     background: var(--lens-row-selected);
   }
 

@@ -23,6 +23,16 @@ describe("Action Board surface layout", () => {
     expect(listCss).not.toMatch(/\.lens-ticket-popup\s*\{[^}]*max-block-size:\s*none/);
   });
 
+  it.each([
+    ".lens-abl-row[data-selected]", ".lens-abc[data-selected]",
+    '.lens-abl .lens-abl-smc[aria-pressed="true"]', ".lens-abl .lens-abl-fl[data-set]",
+  ])("uses a fill and a single quiet hairline for %s", (selector) => {
+    const rule = cssRule(selector, listCss);
+    expect(rule).toMatch(/background: var\(--lens-/);
+    expect(rule).toMatch(/(?:border-color: |inset 0 0 0 1px )var\(--lens-border-(?:default|subtle)\)/);
+    expect(rule).not.toMatch(/box-shadow: 0 0 0|border-color: var\(--lens-(?:border-focus|text-primary)\)/);
+  });
+
   it("anchors the new-action controls in the board flow", () => {
     expect(cssRule(".lens-board-fab-layer")).not.toMatch(
       /position:\s*absolute/,

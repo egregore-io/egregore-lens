@@ -60,6 +60,7 @@
     "lucide-react": "^1.14.0",
     "mdast-util-from-markdown": "^2.0.3",
     "marked": "^18.0.3",
+    "micromark-util-character": "^2.1.1",
     "node-pty": "^1.1.0",
     "pdfjs-dist": "^6.1.200",
     "radix-ui": "^1.4.3",
@@ -84,7 +85,10 @@
     "@vitejs/plugin-react": "^4.3.3",
     "electron": "^37.8.1",
     "jsdom": "^29.1.1",
+    "micromark-util-types": "^2.0.2",
+    "remark-parse": "^11.0.0",
     "typescript": "~5.6.2",
+    "unified": "^11.0.5",
     "vite": "^6.3.6",
     "vitest": "^4.1.8",
     "ws": "^8.21.1"

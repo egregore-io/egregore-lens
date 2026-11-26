@@ -155,8 +155,10 @@ It must behave as follows; each line is tested.
    comment alias `TH-<n>#<m>`. Comment bodies in the Threads tab, ticket Discussion and card discussion
    use the ticket description's static Markdown renderer with scoped reference
    chips. Headings, emphasis, lists, code and GFM tables retain their structure.
-   Bare HTML line break tags render as breaks, other HTML displays literally,
-   and images display their alt text. Wide tables scroll inside the comment.
+   Saved prose keeps its authored line breaks. A plain HTML break tag also
+   works before another Markdown block. Links can use a reference definition
+   anywhere in the same comment. Other HTML displays literally, and images
+   display their alt text. Wide tables scroll inside the comment.
 3. One composer action, Send (Ctrl or Cmd+Enter), with no note/ask split.
    Close comment thread, Reopen and New comment thread. A closed thread has no composer; if
    the backend refuses an append because the thread was closed elsewhere, the

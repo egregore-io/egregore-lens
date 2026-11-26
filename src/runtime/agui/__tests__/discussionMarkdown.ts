@@ -8,6 +8,19 @@ export { neonVerification };
 export const markdownFollowup = [
   "## Follow-up",
   "",
+  "Build status: passed.",
+  "Next step: install tomorrow.",
+  "",
+  "[report]: https://example.org/report",
+  "",
+  "<br>",
+  "[Read this][report].",
+  "",
+  "<br>",
+  "[Deployment notes][deploy].",
+  "",
+  "[deploy]: https://example.org/deploy",
+  "",
   "<br>",
   "After the break, *continue*.",
   "",
@@ -39,6 +52,15 @@ export async function expectDiscussionMarkdown(root: HTMLElement) {
   expect(within(rows[2]).getAllByRole("cell")[0].querySelector("strong")?.textContent).toBe("Antigravity CLI (agy)");
 
   expect(panel.getByRole("heading", { level: 2, name: "Follow-up" })).toBeTruthy();
+  expect.soft(panel.queryByRole("link", { name: "Read this" })?.getAttribute("href")).toBe("https://example.org/report");
+  expect.soft(panel.queryByRole("link", { name: "Deployment notes" })?.getAttribute("href")).toBe("https://example.org/deploy");
+  const status = [...root.querySelectorAll("p")].find(node => node.textContent?.includes("Build status: passed."));
+  expect(status).toBeTruthy();
+  if (status?.textContent?.includes("Next step: install tomorrow.")) {
+    expect.soft(status.querySelector("br"), "consecutive authored lines need a visible break").toBeTruthy();
+  } else {
+    expect.soft(status?.nextElementSibling?.textContent).toBe("Next step: install tomorrow.");
+  }
   const continued = panel.getByText("continue", { selector: "em" });
   expect(continued.parentElement?.querySelector("br")).toBeTruthy();
   expect(panel.getByText("Second check").closest("li")).toBeTruthy();

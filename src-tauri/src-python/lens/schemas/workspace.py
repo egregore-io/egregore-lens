@@ -10,6 +10,7 @@ from pydantic import BaseModel
 class ReadWorkspaceFileArgs(BaseModel):
     path: str
     cwd: str | None = None
+    # Zero requests metadata without opening the file or admitting an edit.
     max_bytes: int | None = None
     # Set only by the Files pane: the host records that this visit read this
     # selected path, which a later workspace edit must show (C30 admission).

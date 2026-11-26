@@ -250,20 +250,17 @@ span.lens-refchip {
 }
 
 /* Missing (not struck: struck means cancelled): a dashed red outline, the name faint and italic. */
-.lens-refchip.is-missing,
-.lens-refchip.is-blocked {
+.lens-refchip.is-missing {
   border: 1px dashed color-mix(in srgb, var(--lens-danger) 45%, transparent);
   background: transparent;
 }
 
-.lens-refchip.is-missing .lens-refchip-label,
-.lens-refchip.is-blocked .lens-refchip-label {
+.lens-refchip.is-missing .lens-refchip-label {
   color: var(--lens-text-faint);
   font-style: italic;
 }
 
-.lens-refchip.is-missing .lens-refchip-mark,
-.lens-refchip.is-blocked .lens-refchip-mark {
+.lens-refchip.is-missing .lens-refchip-mark {
   color: var(--lens-danger);
 }
 
@@ -294,8 +291,7 @@ code .lens-refchip.is-withdrawn {
 }
 
 /* In code, every state keeps the code look: no box, the mark tells the state. */
-code .lens-refchip.is-missing,
-code .lens-refchip.is-blocked {
+code .lens-refchip.is-missing {
   border: 0;
   background: none;
 }

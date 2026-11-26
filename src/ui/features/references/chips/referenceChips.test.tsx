@@ -20,7 +20,6 @@ import {
   type ReferencePeekData,
   type ScopedReferenceEntry,
 } from "../references";
-import { resetProjectFileRootsForTests } from "./localFileGuard";
 import { resetReferenceDataForTests } from "./referenceData";
 
 const opened = vi.hoisted(() => ({ files: [] as string[] }));
@@ -72,7 +71,7 @@ const makeRead = () => vi.fn(async (path: string, _cwd?: string | null, maxBytes
   const reply = files[path];
   if (!reply) throw new Error(`No file at ${path}`);
   if (reply instanceof Error) throw reply;
-  const text = maxBytes ? reply.contents.slice(0, maxBytes) : reply.contents;
+  const text = maxBytes != null ? reply.contents.slice(0, maxBytes) : reply.contents;
   return { path, contents: text, lines: text.split("\n").length, tokens: 0, size_bytes: reply.size_bytes, binary: false };
 });
 let lookupRef = makeLookup();
@@ -87,13 +86,9 @@ beforeEach(() => {
   files = {};
   lookupRef = makeLookup();
   readFile = makeRead();
-  resetProjectFileRootsForTests();
   installLensRuntime(createTestRuntime({
     projects: {
       lookupRef: (ref: string) => lookupRef(ref),
-      // The project folders a file chip may read under (localFileGuard).
-      list: async () => ({ projects: [{ id: "p1", name: "Nexus" }] }),
-      get: async () => ({ resources: ["/home/u/nexus", "/home/u/shots", "/home/u/x", "/home/u/proj"].map((path) => ({ kind: "folder", role: "linked", path })) }),
     },
     workspace: { getUserHomePath: async () => "/home/u", readFile: (path: string, cwd?: string | null, max?: number | null) => readFile(path, cwd, max) },
   } as never));
@@ -210,8 +205,8 @@ describe("each kind and state draws its chip", () => {
     expect(code.textContent).toBe("/home/u/nexus/core/crates/nexus-pty/src/tmux.rs:104");
     expect(missing.classList.contains("is-missing")).toBe(true);
     expect(shown(image)).toBe("shots/today.jpg");
-    // The chip's own read is one byte (is it there?); nothing else is read before a hover.
-    expect(readFile.mock.calls.every((call) => call[2] === 1)).toBe(true);
+    // Rendering a chip asks only for metadata.
+    expect(readFile.mock.calls.every((call) => call[2] === 0)).toBe(true);
     fireEvent.click(code);
     expect(opened.files).toEqual(["/home/u/nexus/core/crates/nexus-pty/src/tmux.rs"]);
   });
@@ -301,7 +296,7 @@ describe("the peek: lazy, cached, cancelled", () => {
     files["/home/u/x/tmux.rs"] = { contents: Array.from({ length: 120 }, (_, i) => `line ${i + 1}`).join("\n"), size_bytes: 1200 };
     render(<StreamdownMarkdown content="see /home/u/x/tmux.rs:104" />);
     await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
-    const peekReads = () => readFile.mock.calls.filter((call) => call[2] !== 1).length;
+    const peekReads = () => readFile.mock.calls.filter((call) => call[2] !== 0).length;
     hover(chip("file"));
     await wait(200);
     expect(screen.queryByRole("tooltip")).toBeNull();

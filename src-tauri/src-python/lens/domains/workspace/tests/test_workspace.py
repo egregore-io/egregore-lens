@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
 
+from lens.domains.workspace.files import read_workspace_file
 from lens.domains.workspace.service import WorkspaceService
 from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import _REGISTRY
@@ -82,6 +84,37 @@ def test_read_workspace_file_real(tmp_path, monkeypatch):
     assert not result.truncated
     assert not result.binary
     assert result.size_bytes == 12
+
+
+def test_metadata_only_workspace_file_never_opens_the_file(tmp_path, monkeypatch):
+    target = tmp_path / ".env"
+    target.write_text("secret", encoding="utf-8")
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("unexpected content read"))
+    result = read_workspace_file(str(target), max_bytes=0)
+    assert result.path == str(target)
+    assert result.size_bytes == 6
+    assert result.contents == ""
+    assert result.truncated
+
+
+def test_metadata_request_cannot_admit_a_workspace_edit(tmp_path, monkeypatch):
+    target = tmp_path / "document.md"
+    target.write_text("document", encoding="utf-8")
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.file_edit.record_visit_read",
+        lambda *args, **kwargs: pytest.fail("metadata cannot admit an edit"),
+    )
+    args = ReadWorkspaceFileArgs(path=str(target), max_bytes=0, visit_id="test")
+    asyncio.run(WorkspaceService().read_workspace_file(args, _FakeHandle()))
+
+
+@pytest.mark.parametrize("limit", [0, 8192])
+def test_file_reader_rejects_nonregular_files_without_opening_them(tmp_path, monkeypatch, limit):
+    fifo = tmp_path / "named-pipe"
+    os.mkfifo(fifo)
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("opened a pipe"))
+    with pytest.raises(ValueError, match="not a regular file"):
+        read_workspace_file(str(fifo), max_bytes=limit)
 
 
 def test_read_workspace_file_not_found(tmp_path, monkeypatch):

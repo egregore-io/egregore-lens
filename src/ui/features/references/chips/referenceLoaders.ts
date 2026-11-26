@@ -1,7 +1,7 @@
 // The reads behind chips and peeks, through verbs Lens already has (no new
 // backend route): the store's alias lookup for tickets and decisions
 // (`projects.ref_lookup`), the workspace file read for files
-// (`workspace.read_workspace_file`, a few bytes for the chip, the first lines
+// (`workspace.read_workspace_file`, metadata for the chip, the first lines
 // for the peek), the desktop bridge's image thumbnail, and a plugin kind's
 // own peek for agents, channels and messages.
 import { getLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -14,7 +14,6 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import type { ReferenceDataState, ReferenceLoader } from "./referenceData";
-import { plainLocalPath, projectFileRoots, readableLocalPath } from "./localFileGuard";
 
 export type AliasTarget =
   | { kind: "task"; task: PersistedActionItem }
@@ -59,29 +58,25 @@ export type FileFacts = { folder: boolean; size: number | null };
 const FOLDER_ERROR = /is a folder|is a directory/i;
 const message = (error: unknown) => String(error instanceof Error ? error.message : error);
 
-/**
- * Whether a path names a file now (one byte read): the chip's missing
- * state. Only a plain path inside a project's folders is probed at all;
- * any other path is `blocked` with no filesystem call (localFileGuard).
- */
+function fileFailure(error: unknown): ReferenceDataState<never> {
+  // Bridge failures (e.g. a missing command or lost connection) say nothing about the file.
+  const missing = /(?:^|:\s+)(?:No file at |ENOENT\b|ENOTDIR\b|\[Errno 2\] No such file or directory)/i;
+  return { status: missing.test(message(error)) ? "missing" : "unavailable" };
+}
+
+/** Ask for metadata only. A message rendering a path never reads its contents. */
 export const fileKey = (path: string) => `file:${path}`;
 
 export function fileLoader(path: string): ReferenceLoader<FileFacts> {
   return async () => {
-    if (!plainLocalPath(path)) return { status: "blocked" };
     const read = runtimeOrNull()?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
-    if (!readableLocalPath(path, await projectFileRoots())) return { status: "blocked" };
     try {
-      const file = await read(path, null, 1);
-      // The host resolves links: what it read must still be inside the project folders.
-      if (typeof file?.path === "string" && file.path !== path && !readableLocalPath(file.path, await projectFileRoots())) {
-        return { status: "blocked" };
-      }
+      const file = await read(path, null, 0);
       return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
     } catch (error) {
       if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
-      return failure(error);
+      return fileFailure(error);
     }
   };
 }
@@ -109,22 +104,17 @@ export const filePeekKey = (path: string, line: number | undefined) => `filepeek
 
 export function filePeekLoader(path: string, line: number | undefined): ReferenceLoader<FilePeek> {
   return async (signal) => {
-    if (!plainLocalPath(path)) return { status: "blocked" };
     const runtime = runtimeOrNull();
     const read = runtime?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
-    if (!readableLocalPath(path, await projectFileRoots())) return { status: "blocked" };
     if (signal.aborted) return { status: "unavailable" };
     let size: number | null = null;
     if (isImagePath(path)) {
       try {
-        const facts = await read(path, null, 1);
-        if (typeof facts?.path === "string" && facts.path !== path && !readableLocalPath(facts.path, await projectFileRoots())) {
-          return { status: "blocked" };
-        }
+        const facts = await read(path, null, 0);
         size = typeof facts?.size_bytes === "number" ? facts.size_bytes : null;
       } catch (error) {
-        return failure(error);
+        return fileFailure(error);
       }
       // Images only through the desktop bridge's thumbnail (never the full image), capped.
       const bridge = (typeof window !== "undefined" ? window.lensElectron : undefined) as unknown as ThumbnailBridge | undefined;
@@ -141,9 +131,6 @@ export function filePeekLoader(path: string, line: number | undefined): Referenc
     const bytes = line ? Math.min(FILE_PEEK_MAX_BYTES, Math.max(8_192, line * 120)) : 8_192;
     try {
       const file = await read(path, null, bytes);
-      if (typeof file?.path === "string" && file.path !== path && !readableLocalPath(file.path, await projectFileRoots())) {
-        return { status: "blocked" };
-      }
       const all = String(file?.contents ?? "").split(/\r?\n/);
       size = typeof file?.size_bytes === "number" ? file.size_bytes : null;
       if (TEXT_DOC.test(path) && !line) {
@@ -155,7 +142,7 @@ export function filePeekLoader(path: string, line: number | undefined): Referenc
       return { status: "ready", data: { type: "text", lines, start, size, binary: Boolean(file?.binary), empty: !lines.some((text) => text.trim()) } };
     } catch (error) {
       if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { type: "folder" } };
-      return failure(error);
+      return fileFailure(error);
     }
   };
 }

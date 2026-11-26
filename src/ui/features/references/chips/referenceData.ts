@@ -13,15 +13,13 @@
 // chip's own small read is never cancelled (a chip that remounts while a
 // message streams must not start it again).
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT, LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 
 export type ReferenceDataState<T> =
   | { status: "loading" }
   | { status: "ready"; data: T }
   /** The thing does not exist (any more): the chip's unavailable state. */
   | { status: "missing" }
-  /** Lens does not read this (a path outside the project folders): unavailable, nothing was read. */
-  | { status: "blocked" }
   /** It could not be read here (no runtime, a transport failure): drawn plainly, no error. */
   | { status: "unavailable" };
 
@@ -195,13 +193,11 @@ export function invalidateReferenceData(prefixes: readonly string[]): void {
   }
 }
 
-// A ticket or decision changed on the board, or the projects (their folders)
-// changed: those chips read again. One listener each for the app's lifetime.
+// Re-read ticket and decision chips when their board changes.
 function listenForChanges() {
   if (listening || typeof window === "undefined") return;
   listening = true;
   window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, () => invalidateReferenceData(["ref:"]));
-  window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, () => invalidateReferenceData(["file:", "filepeek:"]));
 }
 
 /**

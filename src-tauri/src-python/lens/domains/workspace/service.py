@@ -83,7 +83,7 @@ class WorkspaceService(CommandService):
             default_cwd=DEFAULT_STARTING_CWD,
             max_bytes=body.max_bytes,
         )
-        if body.visit_id:
+        if body.visit_id and body.max_bytes != 0:
             file_edit.record_visit_read(
                 body.visit_id, body.path, body.cwd, DEFAULT_STARTING_CWD, shown=result.path
             )

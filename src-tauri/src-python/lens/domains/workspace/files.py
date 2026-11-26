@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -42,12 +43,21 @@ def read_workspace_file(
         raw = base / raw
     resolved = raw.resolve(strict=False)
     # The Files pane shows these messages as they are.
-    if not resolved.exists():
-        raise FileNotFoundError(f"No file at {resolved}")
-    if not resolved.is_file():
+    try:
+        metadata = resolved.stat()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise FileNotFoundError(f"No file at {resolved}") from error
+    if stat.S_ISDIR(metadata.st_mode):
         raise IsADirectoryError(f"{resolved} is a folder, not a file")
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError(f"{resolved} is not a regular file")
 
-    size_bytes = resolved.stat().st_size
+    size_bytes = metadata.st_size
+    if max_bytes == 0:
+        return WorkspaceFileReadResult(
+            path=str(resolved), contents="", lines=0, tokens=0,
+            size_bytes=size_bytes, truncated=size_bytes > 0,
+        )
     limit = max_bytes or _WORKSPACE_FILE_PREVIEW_MAX_BYTES
     limit = max(1, min(int(limit), 10 * 1024 * 1024))
 

@@ -334,10 +334,6 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
   if (state.status === "missing") {
     return <UnavailableFile name={name} folder={folder} line={line} state="Not found" note="No file at this path now." />;
   }
-  if (state.status === "blocked") {
-    // Outside the project folders (or a dot file, a system folder): nothing was read, nothing to open.
-    return <UnavailableFile name={name} folder={folder} line={line} state="Unavailable" note="Lens previews files only inside this project's folders." />;
-  }
   const data = state.status === "ready" ? state.data : null;
   const type = data?.type === "folder" ? "folder" : fileMarkType(path);
   const size = data?.type === "text" || data?.type === "image" ? sizeText(data.size) : null;
@@ -354,7 +350,7 @@ function FilePeekCard({ path, line, ...props }: CardProps & { path: string; line
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
         </div>
       </div>
-      {data ? <FileBody data={data} path={path} line={line} /> : null}
+      {data ? <FileBody data={data} path={path} line={line} /> : <div className="lens-peek-note">Preview unavailable.</div>}
       <Foot {...props} />
     </>
   );

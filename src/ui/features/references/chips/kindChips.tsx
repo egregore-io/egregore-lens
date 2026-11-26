@@ -202,11 +202,8 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path));
-  // A path outside the project folders draws the unavailable chip: nothing was read.
-  const blocked = state?.status === "blocked";
-  const missing = state?.status === "missing" || blocked;
+  const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
-  // Unavailable (missing, or outside the project folders): the chip opens nothing.
   const open = missing ? () => undefined : () => openFileInApp(path);
   return (
     <ReferencePeek
@@ -226,8 +223,8 @@ export function FileChip({
         label={label ?? fileChipLabel(path)}
         {...(line && !label ? { suffix: `:${line}` } : {})}
         mark={<FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(path)} />}
-        state={blocked ? "blocked" : missing ? "missing" : null}
-        description={blocked ? "not readable here" : missing ? "not found" : undefined}
+        state={missing ? "missing" : null}
+        description={missing ? "not found" : undefined}
         className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
         data-lens-local-path-link="true"
         {...(missing ? { "aria-disabled": true } : { href: href ?? path })}

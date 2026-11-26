@@ -711,13 +711,16 @@ export async function readWorkspaceFile(
       max_bytes: max_bytes ?? null,
       ...(visit_id ? { visit_id } : {}),
     },
-    fallback: () => {
+    fallback: async () => {
       const params = new URLSearchParams({ path });
       if (cwd) params.set("cwd", cwd);
       if (max_bytes != null) params.set("max_bytes", String(max_bytes));
-      return devJsonFallback<WorkspaceFileReadResult>(
-        `/__lens/workspace-file?${params.toString()}`,
-      );
+      const response = await fetch(`/__lens/workspace-file?${params.toString()}`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error ?? `File preview returned ${response.status}`);
+      }
+      return response.json() as Promise<WorkspaceFileReadResult>;
     },
     fallbackPolicy: "onlyWithoutBackend",
   });

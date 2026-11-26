@@ -105,6 +105,7 @@ export function inspectorPlugin(): Plugin {
             readDevWorkspaceFile(
               url.searchParams.get("path"),
               url.searchParams.get("cwd"),
+              url.searchParams.get("max_bytes"),
             ),
           );
         } catch (error) {
@@ -318,7 +319,7 @@ function readDevSessionUiMap() {
 
 const DEV_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
-function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null) {
+function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, rawMax: string | null) {
   if (!rawPath) {
     throw new Error("missing path");
   }
@@ -327,12 +328,24 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null) {
     ? path.resolve(rawPath)
     : path.resolve(cwd, rawPath);
   const stat = fs.statSync(resolved);
-  if (!stat.isFile()) {
-    throw new Error(`${resolved} is not a file`);
+  if (stat.isDirectory()) throw new Error(`${resolved} is a folder, not a file`);
+  if (!stat.isFile()) throw new Error(`${resolved} is not a regular file`);
+  const max = rawMax === null ? DEV_FILE_MAX_BYTES : Number(rawMax);
+  if (!Number.isSafeInteger(max) || max < 0) throw new Error("Invalid file preview size");
+  const limit = Math.min(max, DEV_FILE_MAX_BYTES);
+  let slice: Buffer = Buffer.alloc(0);
+  if (limit > 0) {
+    const fd = fs.openSync(resolved, "r");
+    try {
+      const buffer = Buffer.alloc(Math.min(limit + 1, Math.max(4096, stat.size + 1)));
+      const count = fs.readSync(fd, buffer);
+      slice = buffer.subarray(0, count);
+    } finally {
+      fs.closeSync(fd);
+    }
   }
-  const buffer = fs.readFileSync(resolved);
-  const truncated = buffer.length > DEV_FILE_MAX_BYTES;
-  const slice = truncated ? buffer.subarray(0, DEV_FILE_MAX_BYTES) : buffer;
+  const truncated = stat.size > limit || slice.length > limit;
+  slice = slice.subarray(0, limit);
   const binary = slice.includes(0);
   const contents = binary ? "" : slice.toString("utf8");
   return {

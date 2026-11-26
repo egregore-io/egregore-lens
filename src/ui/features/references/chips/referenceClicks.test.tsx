@@ -15,7 +15,6 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
-import { resetProjectFileRootsForTests } from "./localFileGuard";
 import { resetReferenceDataForTests } from "./referenceData";
 import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
 
@@ -82,7 +81,6 @@ const disposers: Array<() => void> = [];
 beforeEach(() => {
   resetReferenceDataForTests();
   resetReferenceOverlayForTests();
-  resetProjectFileRootsForTests();
   calls.popup.length = 0;
   calls.files.length = 0;
   calls.to.length = 0;

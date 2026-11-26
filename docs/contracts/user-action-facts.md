@@ -74,7 +74,10 @@ context.
 Files has no path authority of its own: its path bar opens any absolute
 path, and `workspace.read_workspace_file` follows links and decodes with
 `errors="replace"`, so its preview is neither a write grant nor an edit
-baseline. The host admits a file for a workspace edit only when both hold:
+baseline. File chips request `max_bytes=0` to display file metadata across
+project boundaries. A zero-byte request never opens the file or records an
+edit visit. Opening a peek requests a bounded preview. The host admits a
+file for a workspace edit only when both hold:
 
 1. **Exactly what Files showed in this visit.** Every Files read sends the
    pane's visit id (one per pane mount and bound session), and the host

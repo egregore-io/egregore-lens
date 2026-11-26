@@ -13,9 +13,16 @@ import {
   type HookRequestAnswer,
   type HookSettlement,
   type LaneHookRequest,
+  type LensRuleOffer,
+  type RuleDispatchOutcome,
 } from "./hookRequestTypes";
 
-export type { LaneHookRequest, HookRequestAnswer, PermissionOption } from "./hookRequestTypes";
+export type {
+  LaneHookRequest,
+  HookRequestAnswer,
+  PermissionOption,
+  RuleDispatchOutcome,
+} from "./hookRequestTypes";
 type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
 const keyOf = (lane: Lane) => agentTerminalEndpoint("", lane).endpointId;
@@ -25,6 +32,7 @@ type Watch = {
   incarnation: string | null;
   runtime: string | null;
   seq: number;
+  generation: number;
   rows: readonly LaneHookRequest[];
   releaseAttention?: () => void;
   started: boolean;
@@ -138,6 +146,7 @@ export class HookRequestStore {
       lane,
       id: crypto.randomUUID(),
       seq: 0,
+      generation: 0,
       rows: EMPTY,
       incarnation: null,
       runtime: null,
@@ -173,6 +182,7 @@ export class HookRequestStore {
     if (watch.started && watch.ready) this.unwatch(watch.id);
   }
   private clear(watch: Watch) {
+    watch.generation++;
     watch.incarnation = null;
     watch.runtime = null;
     watch.seq = 0;
@@ -195,16 +205,42 @@ export class HookRequestStore {
     for (const listener of this.listeners) listener();
   }
 
-  private settle(watch: Watch, receipt: HookSettlement) {
-    const row = watch.rows.find((r) => r.requestId === receipt.requestId && r.state === "pending");
-    if (!row) return;
+  private settle(
+    watch: Watch,
+    receipt: HookSettlement,
+    proof?: { offerSeq: number; optionId?: string; approvalRuleId?: string },
+  ): boolean {
+    const row = watch.rows.find((candidate) => candidate.requestId === receipt.requestId);
+    if (!row || (proof && row.offerSeq !== proof.offerSeq)) return false;
+    const approvalRuleId = proof?.approvalRuleId;
+    // The stream may have published this same winning receipt before HTTP confirmed the applied rule.
+    if (row.state !== "pending") {
+      const optionId = proof?.optionId ?? receipt.selectedOptionId;
+      if (
+        row.state !== receipt.state ||
+        row.resolvedBy !== receipt.resolvedBy ||
+        row.settledAtMs !== receipt.settledAtMs ||
+        (row.selectedOptionId && optionId && row.selectedOptionId !== optionId)
+      )
+        return false;
+      if (approvalRuleId && !row.approvalRuleId) {
+        this.publish(
+          watch,
+          watch.rows.map((candidate) => (candidate === row ? { ...row, approvalRuleId } : candidate)),
+        );
+      }
+      return true;
+    }
     // Settlement receipts stay readable in the open lane. Never retain an unbounded history.
-    const rows = watch.rows.map((r) => (r === row ? retired(row, receipt) : r));
+    const rows = watch.rows.map((candidate) =>
+      candidate === row ? { ...retired(row, receipt), approvalRuleId } : candidate,
+    );
     const recent = new Set(rows.filter((r) => r.state !== "pending").slice(-8));
     this.publish(
       watch,
       rows.filter((r) => r.state === "pending" || recent.has(r)),
     );
+    return true;
   }
 
   private receive(raw: unknown) {
@@ -240,7 +276,10 @@ export class HookRequestStore {
       const items: LaneHookRequest[] = [];
       const seen = new Set<string>();
       for (const value of f.items) {
-        const row = readHookRequest(value, watch.lane, f.runtimeId);
+        const row = readHookRequest(value, watch.lane, f.runtimeId, {
+          streamIncarnation: f.streamIncarnation,
+          offerSeq: 0,
+        });
         if (!row || seen.has(row.requestId)) {
           this.reset(watch);
           return;
@@ -251,6 +290,7 @@ export class HookRequestStore {
       watch.incarnation = f.streamIncarnation;
       watch.runtime = f.runtimeId;
       this.publish(watch, items);
+      for (const row of items) this.tryRule(watch, row);
       return;
     }
     if (f.t !== "acp.request" && f.t !== "acp.request.settled") return;
@@ -278,13 +318,113 @@ export class HookRequestStore {
       }
       this.settle(watch, receipt);
     } else {
-      const row = readHookRequest(f, watch.lane, f.runtimeId);
+      const row = readHookRequest(f, watch.lane, f.runtimeId, {
+        streamIncarnation: f.streamIncarnation,
+        offerSeq: f.seq,
+      });
       if (!row) {
         this.reset(watch);
         return;
       }
-      if (!watch.rows.some((r) => r.requestId === row.requestId)) this.publish(watch, [...watch.rows, row]);
+      if (!watch.rows.some((candidate) => candidate.requestId === row.requestId)) {
+        this.publish(watch, [...watch.rows, row]);
+        this.tryRule(watch, row);
+      }
     }
+  }
+
+  private tryRule(watch: Watch, row: LaneHookRequest) {
+    if (row.method === "session/request_permission" && row.ruleOffer && watch.rows.includes(row)) {
+      void this.dispatchRule(watch, row, row.ruleOffer, false);
+    }
+  }
+
+  async alwaysAllow(row: LaneHookRequest): Promise<RuleDispatchOutcome> {
+    const watch = this.watches.get(keyOf(row));
+    if (
+      !watch ||
+      !watch.rows.includes(row) ||
+      row.state !== "pending" ||
+      row.submitting ||
+      row.method !== "session/request_permission" ||
+      !row.ruleOffer
+    ) {
+      throw new Error("This request is no longer eligible for an approval rule.");
+    }
+    const sending = { ...row, submitting: true };
+    this.publish(
+      watch,
+      watch.rows.map((candidate) => (candidate === row ? sending : candidate)),
+    );
+    try {
+      return await this.dispatchRule(watch, sending, row.ruleOffer, true);
+    } finally {
+      if (watch.rows.includes(sending)) {
+        this.publish(
+          watch,
+          watch.rows.map((candidate) =>
+            candidate === sending ? { ...sending, submitting: false } : candidate,
+          ),
+        );
+      }
+    }
+  }
+
+  private async dispatchRule(
+    watch: Watch,
+    row: LaneHookRequest,
+    offer: LensRuleOffer,
+    create: boolean,
+  ): Promise<RuleDispatchOutcome> {
+    const generation = watch.generation;
+    const unknown = { status: "delivery_unknown", ruleSaved: false } as const;
+    let result: unknown;
+    try {
+      result = await this.ctx.backend.invoke(create ? "hook_request_always_allow" : "hook_request_try_rule", {
+        watchId: watch.id,
+        ...watch.lane,
+        runtimeId: row.runtimeId,
+        requestId: row.requestId,
+        streamIncarnation: row.streamIncarnation,
+        offerSeq: row.offerSeq,
+        actionDigest: offer.actionDigest,
+      });
+    } catch {
+      // The send may already have reached the Gateway. Never retry on an uncertain response.
+      return unknown;
+    }
+    if (watch.generation !== generation || this.watches.get(keyOf(watch.lane)) !== watch) {
+      return { status: "unavailable", ruleSaved: false };
+    }
+    if (!object(result)) return unknown;
+    const { status } = result;
+    if (
+      status === "no_match" ||
+      status === "busy" ||
+      status === "unavailable" ||
+      status === "delivery_unknown"
+    ) {
+      return { status, ruleSaved: false };
+    }
+    if (status !== "answered" && status !== "already_settled") return unknown;
+    const receipt = readSettlement(result.receipt);
+    if (!receipt || receipt.requestId !== row.requestId) return unknown;
+    if (
+      status === "answered" &&
+      (receipt.state !== "settled" ||
+        receipt.resolvedBy !== "lens" ||
+        (receipt.selectedOptionId !== undefined && receipt.selectedOptionId !== offer.onceOptionId))
+    )
+      return unknown;
+    const ruleId = status === "answered" && nonempty(result.ruleId) ? result.ruleId : undefined;
+    const corroborated = this.settle(watch, receipt, {
+      offerSeq: row.offerSeq,
+      optionId: status === "answered" ? offer.onceOptionId : undefined,
+      approvalRuleId: create ? undefined : ruleId,
+    });
+    if (!corroborated) return unknown;
+    const ruleSaved = create && ruleId !== undefined && result.ruleSaved === true;
+    return { status, ruleSaved, ruleId: ruleSaved || !create ? ruleId : undefined };
   }
 
   async reply(row: LaneHookRequest, answer: HookRequestAnswer): Promise<void> {
@@ -299,7 +439,8 @@ export class HookRequestStore {
       const outcome = answer.outcome;
       if (
         outcome.outcome !== "cancelled" &&
-        (outcome.outcome !== "selected" || !row.options.some((o) => o.optionId === outcome.optionId))
+        (outcome.outcome !== "selected" ||
+          !row.options.some((o) => o.optionId === outcome.optionId && o.kind !== "allow_always"))
       ) {
         throw new Error("Choose an offered permission option.");
       }

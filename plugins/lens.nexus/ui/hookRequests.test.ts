@@ -177,6 +177,23 @@ describe("hook request ownership", () => {
     expect(f.store.forLane(lane)[0]).toMatchObject({ state: "settled", resolvedBy: "tui" });
     f.store.dispose();
   });
+  it("keeps manual approval to one request, even when the harness also offers a persistent allow", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const open = item("persistent");
+      const persistent = { optionId: "forever", name: "Always allow", kind: "allow_always" };
+      f.emit(f.watches()[0], snap([{ ...open, params: { ...open.params, options: [option, persistent] } }]));
+      const [row] = f.store.forLane(lane);
+      await expect(f.store.reply(row, {outcome: {outcome:"selected", optionId:"forever"}})).rejects.toThrow();
+      expect(f.invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply")).toHaveLength(0);
+      f.invoke.mockResolvedValue({ requestId: open.requestId, state:"settled", resolvedBy:"lens", settledAtMs: Date.now() });
+      await f.store.reply(row, selected);
+      expect(f.store.forLane(lane)[0].state).toBe("settled");
+    } finally {
+      f.store.dispose();
+    }
+  });
   it("defers expiry to the Gateway when the Lens wall clock runs ahead", async () => {
     const f = fixture();
     try {
@@ -306,4 +323,239 @@ describe("hook request ownership", () => {
     await expect(f.store.reply(row, selected)).rejects.toThrow();
     f.store.dispose();
   });
+});
+
+const digest = "ab".repeat(32);
+const policy = { projectId: "test-project", toolId: "tools/bash", actionDigest: digest };
+const eligible = (id: string) => ({ ...item(id), lensRuleContext: policy });
+const receipt = (id: string, winner = "lens") => ({
+  requestId: id,
+  state: "settled",
+  resolvedBy: winner,
+  settledAtMs: 801,
+  selectedOptionId: "once",
+});
+
+describe("Lens approval rules", () => {
+  it("checks an eligible snapshot and each new offer from the background; unmatched and ambiguous requests remain manual", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.invoke.mockResolvedValue({ status: "no_match" });
+      const ambiguous = eligible("ambiguous");
+      f.emit(
+        watch,
+        snap([
+          eligible("first"),
+          item("ordinary"),
+          {
+            ...ambiguous,
+            params: { ...ambiguous.params, options: [option, { ...option, optionId: "another" }] },
+          },
+        ]),
+      );
+      f.emit(watch, { ...opening("second", 1), lensRuleContext: policy });
+      f.emit(watch, { ...opening("second", 1), lensRuleContext: policy });
+      f.emit(watch, snap([eligible("first")]));
+      await Promise.resolve();
+      const expected = (requestId: string, offerSeq: number) => ({
+        ...watch,
+        runtimeId: binding.runtimeId,
+        requestId,
+        streamIncarnation: "inc",
+        offerSeq,
+        actionDigest: digest,
+      });
+      expect(f.invoke.mock.calls.filter(([verb]) => verb === "hook_request_try_rule")).toEqual([
+        ["hook_request_try_rule", expected("first", 0)],
+        ["hook_request_try_rule", expected("second", 1)],
+      ]);
+      expect(f.store.forLane(lane).every((r) => r.state === "pending" && !r.submitting)).toBe(true);
+      const first = f.store.forLane(lane)[0];
+      f.invoke.mockResolvedValue(receipt("first"));
+      await f.store.reply(first, selected);
+      expect(f.store.forLane(lane)[0].approvalRuleId).toBeUndefined();
+    } finally {
+      f.store.dispose();
+    }
+  });
+
+  it.each(["lens", "tui"])(
+    "attaches automatic provenance only to the same winning receipt when %s settles on WS before HTTP",
+    async (winner) => {
+      const f = fixture();
+      try {
+        await f.start();
+        const [watch] = f.watches();
+        let finish!: (result: unknown) => void;
+        f.invoke.mockImplementation((verb) =>
+          verb === "hook_request_try_rule"
+            ? new Promise((resolve) => {
+                finish = resolve;
+              })
+            : Promise.resolve(),
+        );
+        f.emit(watch, snap([eligible("race")]));
+        f.emit(watch, { ...settlement("race", 1), ...receipt("race", winner) });
+        finish(
+          winner === "lens"
+            ? { status: "answered", ruleId: "rule-one", receipt: receipt("race") }
+            : { status: "already_settled", ruleId: "rule-one", receipt: receipt("race", "tui") },
+        );
+        await vi.waitFor(() =>
+          expect(f.store.forLane(lane)[0]).toMatchObject({ state: "settled", resolvedBy: winner }),
+        );
+        const settled = f.store.forLane(lane)[0];
+        expect(settled.approvalRuleId).toBe(winner === "lens" ? "rule-one" : undefined);
+        expect(JSON.stringify(settled)).not.toMatch(/test-project|tools\/bash|echo private/);
+      } finally {
+        f.store.dispose();
+      }
+    },
+  );
+
+  it("drops a delayed automatic success across a reconnect with a reused request id", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      let finish!: (result: unknown) => void;
+      f.invoke.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      f.emit(watch, snap([eligible("same")]));
+      f.signal(watch, "disconnected");
+      f.invoke.mockResolvedValue({ status: "busy" });
+      f.emit(watch, snap([eligible("same")], "new-inc"));
+      finish({ status: "answered", ruleId: "old", receipt: receipt("same") });
+      await Promise.resolve();
+      expect(f.store.forLane(lane)[0]).toMatchObject({ state: "pending", submitting: false });
+      expect(f.store.forLane(lane)[0].approvalRuleId).toBeUndefined();
+    } finally {
+      f.store.dispose();
+    }
+  });
+
+  it("creates a rule through explicit confirmation only, distinguishes an unsaved response and never infers an automatic settlement", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [watch] = f.watches();
+      f.invoke.mockResolvedValue({ status: "no_match" });
+      f.emit(watch, snap([eligible("create"), item("plain")]));
+      await Promise.resolve();
+      const [row, plain] = f.store.forLane(lane);
+      await expect(f.store.alwaysAllow(plain)).rejects.toThrow();
+      f.invoke.mockResolvedValue({ status: "answered", ruleSaved: false, receipt: receipt("create") });
+      const result = await f.store.alwaysAllow(row);
+      expect(result.ruleSaved).toBe(false);
+      expect(f.invoke).toHaveBeenCalledWith("hook_request_always_allow", {
+        ...watch,
+        requestId: "create",
+        runtimeId: binding.runtimeId,
+        streamIncarnation: "inc",
+        offerSeq: 0,
+        actionDigest: digest,
+      });
+      expect(f.store.forLane(lane)[0].state).toBe("settled");
+      expect(f.store.forLane(lane)[0].approvalRuleId).toBeUndefined();
+      await expect(f.store.alwaysAllow(row)).rejects.toThrow();
+    } finally {
+      f.store.dispose();
+    }
+  });
+});
+
+it("keeps uncertain automatic delivery manual and never retries on store publication or duplicate frames", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    f.invoke.mockRejectedValue(new Error("lost response"));
+    const [watch] = f.watches();
+    f.emit(watch, snap([eligible("unknown")]));
+    await Promise.resolve();
+    f.store.reconcile(source());
+    f.emit(watch, snap([eligible("unknown")]));
+    f.emit(watch, { ...opening("unknown", 1), lensRuleContext: policy });
+    expect(f.invoke.mock.calls.filter(([verb]) => verb === "hook_request_try_rule")).toHaveLength(1);
+    expect(f.store.forLane(lane)[0]).toMatchObject({ state: "pending", submitting: false });
+    expect(f.store.forLane(lane)[0].approvalRuleId).toBeUndefined();
+  } finally {
+    f.store.dispose();
+  }
+});
+
+it("ignores a contradictory rule-save acknowledgement after the terminal already settled", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    const [watch] = f.watches();
+    f.invoke.mockResolvedValue({ status: "no_match" });
+    f.emit(watch, snap([eligible("race")]));
+    await Promise.resolve();
+    let finish!: (v: unknown) => void;
+    f.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const result = f.store.alwaysAllow(f.store.forLane(lane)[0]);
+    f.emit(watch, { ...settlement("race", 1), ...receipt("race", "tui") });
+    finish({ status: "answered", ruleSaved: true, ruleId: "wrong", receipt: receipt("race") });
+    expect((await result).ruleSaved).toBe(false);
+    expect(f.store.forLane(lane)[0]).toMatchObject({ resolvedBy: "tui", state: "settled" });
+  } finally {
+    f.store.dispose();
+  }
+});
+
+it("fences late proof to the original offer sequence after a request id is reused on the same stream", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    const [watch] = f.watches();
+    let finish!: (v: unknown) => void;
+    f.invoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    f.emit(watch, snap([eligible("reused")]));
+    f.emit(watch, { ...settlement("reused", 1), ...receipt("reused", "tui") });
+    let seq = 2;
+    for (let i = 0; i < 8; i++) {
+      f.emit(watch, opening(String(i), seq++));
+      f.emit(watch, settlement(String(i), seq++));
+    }
+    f.invoke.mockResolvedValue({ status: "no_match" });
+    f.emit(watch, { ...opening("reused", seq), lensRuleContext: policy });
+    finish({ status: "answered", ruleId: "first-rule", receipt: receipt("reused") });
+    await Promise.resolve();
+    const current = f.store.forLane(lane).find((row) => row.requestId === "reused");
+    expect(current?.state).toBe("pending");
+    expect(current?.approvalRuleId).toBeUndefined();
+  } finally {
+    f.store.dispose();
+  }
+});
+
+it("keeps a streamed denial free of rule attribution if a late 200 leaves out the selected option", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    const [watch] = f.watches();
+    let finish!: (v: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    f.emit(watch, snap([eligible("denied")]));
+    f.emit(watch, {...settlement("denied", 1), ...receipt("denied"), selectedOptionId:"deny"});
+    finish({status:"answered", ruleId:"false", receipt:{...receipt("denied"),selectedOptionId:undefined}});
+    await Promise.resolve();
+    expect(f.store.forLane(lane)[0].approvalRuleId).toBeUndefined();
+  } finally { f.store.dispose(); }
 });

@@ -6,10 +6,26 @@ export type PermissionOption = {
   name: string;
   kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
 };
+// The plugin backend alone projects this optional context after authenticating the offer.
+export type LensRuleOffer = {
+  projectId: string;
+  toolId: string;
+  actionDigest: string;
+  commandLabel?: string;
+  onceOptionId: string;
+};
+
+export type RuleDispatchOutcome = {
+  status: "no_match" | "busy" | "unavailable" | "answered" | "already_settled" | "delivery_unknown";
+  ruleSaved: boolean;
+  ruleId?: string;
+};
+
 type Permission = {
   method: "session/request_permission";
   toolCall: { toolCallId: string; title: string; kind?: string; rawInput?: unknown };
   options: readonly PermissionOption[];
+  ruleOffer?: LensRuleOffer;
 };
 type Elicitation = {
   method: "elicitation/create";
@@ -27,7 +43,10 @@ export type HookSettlement = {
   selectedOptionId?: string;
   settledAtMs: number;
 };
+export type HookOfferWitness = { streamIncarnation: string; offerSeq: number };
+
 export type LaneHookRequest = ExactAgentIdentity &
+  HookOfferWitness &
   (Permission | Elicitation) & {
     requestId: string;
     runtimeId: string;
@@ -38,6 +57,8 @@ export type LaneHookRequest = ExactAgentIdentity &
     state: "pending" | HookSettlement["state"];
     resolvedBy?: HookSettlement["resolvedBy"];
     selectedOptionId?: string;
+    settledAtMs?: number;
+    approvalRuleId?: string;
     submitting: boolean;
   };
 export type HookRequestAnswer =
@@ -61,6 +82,7 @@ export function readHookRequest(
   v: unknown,
   lane: ExactAgentIdentity,
   runtimeId: string,
+  witness: HookOfferWitness,
 ): LaneHookRequest | null {
   if (
     !object(v) ||
@@ -77,6 +99,7 @@ export function readHookRequest(
     return null;
   const p = v.params;
   const base = {
+    ...witness,
     ...lane,
     runtimeId,
     requestId: v.requestId,
@@ -100,6 +123,23 @@ export function readHookRequest(
       new Set(p.options.map((o) => o.optionId)).size !== p.options.length
     )
       return null;
+    const context = v.lensRuleContext;
+    const once = p.options.filter((option) => option.kind === "allow_once");
+    const ruleOffer =
+      once.length === 1 &&
+      object(context) &&
+      nonempty(context.projectId) &&
+      nonempty(context.toolId) &&
+      typeof context.actionDigest === "string" &&
+      /^[0-9a-f]{64}$/.test(context.actionDigest)
+        ? {
+            onceOptionId: once[0].optionId,
+            projectId: context.projectId,
+            toolId: context.toolId,
+            actionDigest: context.actionDigest,
+            commandLabel: nonempty(context.commandLabel) ? context.commandLabel : undefined,
+          }
+        : undefined;
     return {
       ...base,
       method: v.method,
@@ -109,6 +149,7 @@ export function readHookRequest(
         kind: typeof tool.kind === "string" ? tool.kind : undefined,
         rawInput: tool.rawInput,
       },
+      ruleOffer,
       options: p.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })),
     };
   }
@@ -152,6 +193,7 @@ export function readSettlement(v: unknown): HookSettlement | null {
 export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHookRequest {
   const status = {
     state: receipt.state,
+    settledAtMs: receipt.settledAtMs,
     resolvedBy: receipt.resolvedBy,
     selectedOptionId: receipt.selectedOptionId,
     submitting: false,
@@ -162,6 +204,7 @@ export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHook
         ...status,
         toolCall: { toolCallId: row.toolCall.toolCallId, title: "Tool approval" },
         options: [],
+        ruleOffer: undefined,
       }
     : {
         ...row,

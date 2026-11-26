@@ -602,3 +602,106 @@ it("never hides extra content or depth-limited subtrees under command or single-
   });
   mounted.unmount();
 });
+
+it("fails closed to combined details when unconsumed scalar fields accompany diffs or commands", () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a", sessionId: "s" };
+  const makePermission = (
+    requestId: string,
+    rawInput: unknown,
+    extraToolFields?: Record<string, unknown>,
+  ): LaneHookRequest => ({
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt",
+    requestId,
+    harness: "agy",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "session/request_permission",
+    toolCall: {
+      toolCallId: `call-${requestId}`,
+      kind: "Edit",
+      title: `Action ${requestId}`,
+      rawInput,
+      ...(extraToolFields ?? {}),
+    } as Extract<LaneHookRequest, { method: "session/request_permission" }>["toolCall"],
+    options: [
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "deny", kind: "reject_once", name: "Reject once" },
+    ],
+    state: "pending",
+  });
+
+  const rows: LaneHookRequest[] = [
+    makePermission(
+      "replace-all-plus-content-diff",
+      { replace_all: true },
+      { content: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }] },
+    ),
+    makePermission("inline-replace-all", {
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+      replace_all: true,
+    }),
+    makePermission("inline-line-zero", {
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+      line: 0,
+    }),
+    makePermission("cmd-recursive", {
+      command: "rm file",
+      recursive: true,
+    }),
+    makePermission("pure-edit", {
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+    }),
+  ];
+
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn(),
+    alwaysAllow: vi.fn(),
+  };
+
+  const mounted = renderHook(() => usePermissionControls(store, lane, "Von", true));
+  const controls = mounted.result.current!.requests;
+  expect(controls).toHaveLength(rows.length);
+
+  for (const [idx, expectedField] of [
+    [0, '"replace_all": true'],
+    [1, '"replace_all": true'],
+    [2, '"line": 0'],
+  ] as const) {
+    const details = controls[idx].presentation?.details;
+    expect(details?.path).toBeUndefined();
+    expect(details?.diffLines).toBeUndefined();
+    expect(details?.command).toBeUndefined();
+    expect(details?.formattedArgs).toContain(expectedField);
+    expect(details?.formattedArgs).toContain("notes.md");
+  }
+
+  const cmdRecursive = controls[3].presentation?.details;
+  expect(cmdRecursive?.command).toBeUndefined();
+  expect(cmdRecursive?.path).toBeUndefined();
+  expect(cmdRecursive?.diffLines).toBeUndefined();
+  expect(cmdRecursive?.formattedArgs).toContain("rm file");
+  expect(cmdRecursive?.formattedArgs).toContain('"recursive": true');
+
+  const pureEdit = controls[4].presentation?.details;
+  expect(pureEdit?.path).toBe("notes.md");
+  expect(pureEdit?.diffLines).toEqual([
+    { kind: "del", text: "- a" },
+    { kind: "add", text: "+ b" },
+  ]);
+  expect(pureEdit?.formattedArgs).toBeUndefined();
+  mounted.unmount();
+});

@@ -621,13 +621,18 @@ function extractDiffFromValue(
     if (typeof candidate === "string") {
       if (candidate.trim().length > 0) pushUniquePath(ownPaths, candidate);
     } else if (candidate !== undefined && candidate !== null) {
-      const child = extractDiffFromValue(candidate, {
-        allowPlainStrings: false,
-        inheritedPath: options.inheritedPath,
-        depth: depth + 1,
-      });
-      if (child.ambiguous) extraAmbiguous = true;
-      if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
+      if (typeof candidate !== "object") {
+        hasUnrendered = true;
+      } else {
+        const child = extractDiffFromValue(candidate, {
+          allowPlainStrings: false,
+          inheritedPath: options.inheritedPath,
+          depth: depth + 1,
+          treatOpaqueObjectsAsUnrendered: true,
+        });
+        if (child.ambiguous) extraAmbiguous = true;
+        if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
+      }
     }
   }
 
@@ -684,7 +689,11 @@ function extractDiffFromValue(
     });
   }
 
-  const inspectNestedKey = (key: string, allowPlainStrings: boolean) => {
+  const inspectNestedKey = (
+    key: string,
+    allowPlainStrings: boolean,
+    treatOpaqueObjectsAsUnrendered: boolean,
+  ) => {
     if (!(key in value)) return;
     const raw = value[key];
     if (raw === undefined || raw === null) return;
@@ -692,8 +701,7 @@ function extractDiffFromValue(
       allowPlainStrings,
       inheritedPath: effectivePath,
       depth: depth + 1,
-      treatOpaqueObjectsAsUnrendered:
-        key === "content" || options.treatOpaqueObjectsAsUnrendered,
+      treatOpaqueObjectsAsUnrendered,
     });
     if (child.ambiguous) extraAmbiguous = true;
     if (child.hasUnrendered) hasUnrendered = true;
@@ -702,11 +710,11 @@ function extractDiffFromValue(
     }
   };
 
-  inspectNestedKey("diff", true);
-  inspectNestedKey("patch", true);
-  inspectNestedKey("edits", false);
-  inspectNestedKey("content", false);
-  inspectNestedKey("arguments", false);
+  inspectNestedKey("diff", true, false);
+  inspectNestedKey("patch", true, false);
+  inspectNestedKey("edits", false, true);
+  inspectNestedKey("content", false, true);
+  inspectNestedKey("arguments", false, true);
 
   let consumedTypeText = false;
   if (
@@ -727,14 +735,18 @@ function extractDiffFromValue(
   }
   if (!consumedTypeText) {
     if ("text" in value && value.text !== undefined && value.text !== null) {
-      const child = extractDiffFromValue(value.text, {
-        allowPlainStrings: false,
-        inheritedPath: effectivePath,
-        depth: depth + 1,
-        treatOpaqueObjectsAsUnrendered: options.treatOpaqueObjectsAsUnrendered,
-      });
-      if (child.ambiguous) extraAmbiguous = true;
-      if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
+      if (typeof value.text !== "object" && typeof value.text !== "string") {
+        hasUnrendered = true;
+      } else {
+        const child = extractDiffFromValue(value.text, {
+          allowPlainStrings: false,
+          inheritedPath: effectivePath,
+          depth: depth + 1,
+          treatOpaqueObjectsAsUnrendered: options.treatOpaqueObjectsAsUnrendered,
+        });
+        if (child.ambiguous) extraAmbiguous = true;
+        if (child.hasUnrendered || hasDiffEvidence(child)) hasUnrendered = true;
+      }
     }
     if (
       "type" in value &&
@@ -835,7 +847,7 @@ export function extractControlRequestDetails(
     isPlainObject(input) || Array.isArray(input)
       ? extractDiffFromValue(input, {
           allowPlainStrings: false,
-          treatOpaqueObjectsAsUnrendered: Array.isArray(input),
+          treatOpaqueObjectsAsUnrendered: true,
         })
       : {
           lines: [],
@@ -844,13 +856,20 @@ export function extractControlRequestDetails(
           hasUnrendered: hasNonEmptyValue(input),
         };
   const fromExtra: ExtractedDiff =
-    extraContent !== undefined
+    isPlainObject(extraContent) ||
+    Array.isArray(extraContent) ||
+    typeof extraContent === "string"
       ? extractDiffFromValue(extraContent, {
           allowPlainStrings: false,
           inheritedPath: topPath,
           treatOpaqueObjectsAsUnrendered: true,
         })
-      : { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+      : {
+          lines: [],
+          paths: [],
+          ambiguous: false,
+          hasUnrendered: hasNonEmptyValue(extraContent),
+        };
 
   const sources: ExtractedDiff[] = [];
   if (hasDiffEvidence(fromInput)) sources.push(fromInput);

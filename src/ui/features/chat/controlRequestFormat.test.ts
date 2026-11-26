@@ -680,6 +680,95 @@ describe("extractControlRequestDetails and normalizeControlRequestDetails", () =
     ]);
     expect(pureSingleDiff?.formattedArgs).toBeUndefined();
   });
+
+  it("preserves unconsumed scalar fields across rawInput and extraContent by failing closed to combined details", () => {
+    // 1. Bob's exact repro: rawInput { replace_all: true } + notes.md diff in toolCall.content
+    const replaceAllPlusExtraDiff = extractControlRequestDetails(
+      { replace_all: true },
+      [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+    );
+    expect(replaceAllPlusExtraDiff?.path).toBeUndefined();
+    expect(replaceAllPlusExtraDiff?.diffLines).toBeUndefined();
+    expect(replaceAllPlusExtraDiff?.command).toBeUndefined();
+    expect(replaceAllPlusExtraDiff?.formattedArgs).toContain('"replace_all": true');
+    expect(replaceAllPlusExtraDiff?.formattedArgs).toContain("notes.md");
+    expect(replaceAllPlusExtraDiff?.previewLine).toBe("notes.md (+details)");
+
+    // 2. Falsy boolean scalar replace_all: false in rawInput + diff in toolCall.content
+    const replaceAllFalsePlusExtraDiff = extractControlRequestDetails(
+      { replace_all: false },
+      [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+    );
+    expect(replaceAllFalsePlusExtraDiff?.path).toBeUndefined();
+    expect(replaceAllFalsePlusExtraDiff?.diffLines).toBeUndefined();
+    expect(replaceAllFalsePlusExtraDiff?.formattedArgs).toContain('"replace_all": false');
+    expect(replaceAllFalsePlusExtraDiff?.formattedArgs).toContain("notes.md");
+
+    // 3. Inline single-file edit with replace_all: true
+    const inlineReplaceAll = extractControlRequestDetails({
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+      replace_all: true,
+    });
+    expect(inlineReplaceAll?.path).toBeUndefined();
+    expect(inlineReplaceAll?.diffLines).toBeUndefined();
+    expect(inlineReplaceAll?.formattedArgs).toContain('"replace_all": true');
+    expect(inlineReplaceAll?.formattedArgs).toContain("notes.md");
+
+    // 4. Inline single-file edit with falsy numeric scalar line: 0
+    const inlineZeroLine = extractControlRequestDetails({
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+      line: 0,
+    });
+    expect(inlineZeroLine?.path).toBeUndefined();
+    expect(inlineZeroLine?.diffLines).toBeUndefined();
+    expect(inlineZeroLine?.formattedArgs).toContain('"line": 0');
+    expect(inlineZeroLine?.formattedArgs).toContain("notes.md");
+
+    // 5. Command with boolean scalar recursive: true
+    const cmdRecursive = extractControlRequestDetails({
+      command: "rm file",
+      recursive: true,
+    });
+    expect(cmdRecursive?.command).toBeUndefined();
+    expect(cmdRecursive?.path).toBeUndefined();
+    expect(cmdRecursive?.diffLines).toBeUndefined();
+    expect(cmdRecursive?.formattedArgs).toContain("rm file");
+    expect(cmdRecursive?.formattedArgs).toContain('"recursive": true');
+    expect(cmdRecursive?.previewLine).toBe("rm file (+details)");
+
+    // 6. Extra scalar field inside extraContent alongside single-file edit
+    const extraContentScalar = extractControlRequestDetails(
+      { path: "notes.md", old_string: "a", new_string: "b" },
+      [{ type: "diff", path: "notes.md", oldText: "a", newText: "b", replace_all: true }],
+    );
+    expect(extraContentScalar?.path).toBeUndefined();
+    expect(extraContentScalar?.diffLines).toBeUndefined();
+    expect(extraContentScalar?.formattedArgs).toContain('"replace_all": true');
+    expect(extraContentScalar?.formattedArgs).toContain("notes.md");
+
+    // 7. Positive controls: pure single-file edit and pure command still render specialized views
+    const pureEdit = extractControlRequestDetails({
+      path: "notes.md",
+      old_string: "a",
+      new_string: "b",
+    });
+    expect(pureEdit?.path).toBe("notes.md");
+    expect(pureEdit?.diffLines).toEqual([
+      { kind: "del", text: "- a" },
+      { kind: "add", text: "+ b" },
+    ]);
+    expect(pureEdit?.formattedArgs).toBeUndefined();
+
+    const pureCmd = extractControlRequestDetails({ command: "npm test" });
+    expect(pureCmd).toEqual({
+      previewLine: "npm test",
+      command: "npm test",
+    });
+  });
 });
 
 function request(

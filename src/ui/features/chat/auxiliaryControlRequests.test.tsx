@@ -624,6 +624,42 @@ it("renders two-file permission diffs as faithful full arguments without showing
       ),
       mustContain: ["src/a.ts", "a2", "extra note B"],
     },
+    {
+      id: "replace-all-plus-content-diff",
+      details: extractControlRequestDetails(
+        { replace_all: true },
+        [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      ),
+      mustContain: ['"replace_all": true', "notes.md"],
+    },
+    {
+      id: "inline-edit-replace-all",
+      details: extractControlRequestDetails({
+        path: "notes.md",
+        old_string: "a",
+        new_string: "b",
+        replace_all: true,
+      }),
+      mustContain: ['"replace_all": true', "notes.md"],
+    },
+    {
+      id: "inline-edit-line-zero",
+      details: extractControlRequestDetails({
+        path: "notes.md",
+        old_string: "a",
+        new_string: "b",
+        line: 0,
+      }),
+      mustContain: ['"line": 0', "notes.md"],
+    },
+    {
+      id: "cmd-recursive-bool",
+      details: extractControlRequestDetails({
+        command: "rm file",
+        recursive: true,
+      }),
+      mustContain: ["rm file", '"recursive": true'],
+    },
   ];
   for (const item of failClosedCases) {
     const req: ControlRequestContract = {

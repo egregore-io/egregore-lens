@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { renderHook } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import type { LaneHookRequest } from "./hookRequests";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { ChatContractProvider } from "@/ui/features/chat/chatContractContext";
+import { AuxiliaryChatBar } from "@/ui/features/chat/composer/AuxiliaryChatBar";
+import { HookRequestStore, type LaneHookRequest } from "./hookRequests";
+import type { PluginContext } from "./plugin-api";
+import type { NexusSnapshot } from "./store";
 import { usePermissionControls } from "./permissionControls";
 
 it("revokes captured handlers on lane switches, sign-out and unmount", async () => {
@@ -818,4 +823,220 @@ it("fails closed to combined details for unconsumed positional array elements in
     new_string: "b",
   });
   mounted.unmount();
+});
+
+it("preserves toolCall.content end-to-end through snapshot and live ingress into mounted expanded JSON, and scrubs on settlement", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_ing", sessionId: "s_ing" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_ing" };
+  const invoke = vi.fn().mockResolvedValue({ ok: true });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedPermissionBar() {
+    const perms = usePermissionControls(store, lane, "Trisha", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-ingress", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "agy",
+        name: "trisha",
+        role: null,
+        currentWork: null,
+        presence: "busy",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedPermissionBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+    const emit = (frame: unknown) => act(() => onHookEvent({ ...watch, kind: "frame", frame }));
+
+    const combinedRawInput = { command: "npm test", arguments: [false, 0, 7] };
+    const combinedContent = [{ type: "diff", path: "second.md", oldText: "old_b", newText: "new_b" }];
+    const contentOnlyBlocks = [{ type: "diff", path: "content-only.md", oldText: "c_old", newText: "c_new" }];
+
+    const makeWirePermission = (requestId: string, toolCall: Record<string, unknown>) => ({
+      ...binding,
+      requestId,
+      harness: "agy",
+      method: "session/request_permission",
+      createdAtMs: Date.now(),
+      deadlineMs: 30_000,
+      deadlineAtMs: Date.now() + 30_000,
+      params: {
+        sessionId: lane.sessionId,
+        toolCall,
+        options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
+      },
+    });
+
+    // 1. Snapshot ingress: combined { rawInput, content } + content-only
+    emit({
+      t: "acp.requests.snapshot",
+      ...binding,
+      streamIncarnation: "inc-1",
+      seq: 0,
+      items: [
+        makeWirePermission("snap-combined", {
+          toolCallId: "tc-1",
+          title: "Snapshot combined",
+          rawInput: combinedRawInput,
+          content: combinedContent,
+        }),
+        makeWirePermission("snap-content-only", {
+          toolCallId: "tc-2",
+          title: "Snapshot content only",
+          content: contentOnlyBlocks,
+        }),
+      ],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(view.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual({ rawInput: combinedRawInput, content: combinedContent });
+
+    // Page to second snapshot request (content-only) and verify parsed expanded JSON equals contentOnlyBlocks.
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual(contentOnlyBlocks);
+
+    // Settle both snapshot requests and verify store rows are scrubbed.
+    emit({
+      t: "acp.request.settled",
+      ...binding,
+      streamIncarnation: "inc-1",
+      seq: 1,
+      requestId: "snap-combined",
+      state: "settled",
+      resolvedBy: "tui",
+      settledAtMs: Date.now(),
+    });
+    emit({
+      t: "acp.request.settled",
+      ...binding,
+      streamIncarnation: "inc-1",
+      seq: 2,
+      requestId: "snap-content-only",
+      state: "settled",
+      resolvedBy: "tui",
+      settledAtMs: Date.now(),
+    });
+    expect(JSON.stringify(store.forLane(lane))).not.toMatch(/second\.md|content-only\.md|old_b|c_old|npm test/);
+
+    // 2. Live acp.request ingress: combined { rawInput, content } + content-only
+    emit({
+      t: "acp.request",
+      ...makeWirePermission("live-combined", {
+        toolCallId: "tc-3",
+        title: "Live combined",
+        rawInput: combinedRawInput,
+        content: combinedContent,
+      }),
+      streamIncarnation: "inc-1",
+      seq: 3,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual({ rawInput: combinedRawInput, content: combinedContent });
+
+    emit({
+      t: "acp.request",
+      ...makeWirePermission("live-content-only", {
+        toolCallId: "tc-4",
+        title: "Live content only",
+        content: contentOnlyBlocks,
+      }),
+      streamIncarnation: "inc-1",
+      seq: 4,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(
+      JSON.parse(view.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+    ).toEqual(contentOnlyBlocks);
+
+    // Settle live requests and confirm scrubbing.
+    emit({
+      t: "acp.request.settled",
+      ...binding,
+      streamIncarnation: "inc-1",
+      seq: 5,
+      requestId: "live-combined",
+      state: "settled",
+      resolvedBy: "tui",
+      settledAtMs: Date.now(),
+    });
+    emit({
+      t: "acp.request.settled",
+      ...binding,
+      streamIncarnation: "inc-1",
+      seq: 6,
+      requestId: "live-content-only",
+      state: "settled",
+      resolvedBy: "tui",
+      settledAtMs: Date.now(),
+    });
+    expect(JSON.stringify(store.forLane(lane))).not.toMatch(/second\.md|content-only\.md|old_b|c_old|npm test/);
+  } finally {
+    view.unmount();
+    cleanup();
+    store.dispose();
+  }
 });

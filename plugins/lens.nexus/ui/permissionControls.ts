@@ -153,9 +153,7 @@ function permissionControl(
       deadlineMs: request.deadlineMs,
       details: extractControlRequestDetails(
         request.toolCall.rawInput,
-        "content" in request.toolCall
-          ? (request.toolCall as { content?: unknown }).content
-          : undefined,
+        request.toolCall.content,
       ),
     },
     async respond(action) {

@@ -99,6 +99,7 @@ class _Tool(HookWire):
     title: Text
     kind: Identity | None = None
     raw_input: BoundedJson | None = None
+    content: BoundedJson | None = None
 
 
 class _Permission(HookWire):

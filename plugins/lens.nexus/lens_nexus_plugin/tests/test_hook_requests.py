@@ -313,3 +313,39 @@ def test_503_unrecognized_error_still_raises_without_leaking_body():
                 await send_hook_reply(client, reply)
         assert "PRIVATE_503_SECRET" not in str(caught.value)
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("as_snapshot", [True, False])
+@pytest.mark.parametrize("tool_call", [
+    {
+        "toolCallId": "call-combined",
+        "title": "Run and edit",
+        "rawInput": {"command": "npm test", "arguments": [False, 0, 7]},
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}],
+    },
+    {
+        "toolCallId": "call-content-only",
+        "title": "Edit second.md",
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}, None, True],
+    },
+])
+def test_tool_call_content_preserved_on_snapshot_and_live_open(as_snapshot, tool_call):
+    item = {**ITEM, "params": {**ITEM["params"], "toolCall": tool_call}}
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["params"]["toolCall"] == tool_call
+
+
+def test_oversized_tool_call_content_rejected():
+    bad_item = {
+        **ITEM,
+        "params": {
+            **ITEM["params"],
+            "toolCall": {"title": "a", "toolCallId": "x", "content": [{"type": "text", "text": "s" * 100000}]},
+        },
+    }
+    with pytest.raises(ValueError):
+        parse_snapshot({**SCOPE, "items": [bad_item]}, agent_id="a_test", session_id="s_test")

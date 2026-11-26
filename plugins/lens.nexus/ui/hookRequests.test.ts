@@ -593,3 +593,76 @@ it.each(["request_detached", "persistence_failed"] as const)(
     }
   },
 );
+
+it("preserves toolCall.content on pending rows through snapshot and live opens, and scrubs it on settlement", async () => {
+  const f = fixture();
+  try {
+    await f.start();
+    const [watch] = f.watches();
+    const combinedContent = [{ type: "diff", path: "second.md", oldText: "secret_old", newText: "secret_new" }];
+    const contentOnly = [{ type: "diff", path: "only.md", oldText: "only_old", newText: "only_new" }];
+    const snapCombined = {
+      ...item("snap-combined"),
+      params: {
+        sessionId: lane.sessionId,
+        toolCall: {
+          toolCallId: "tool-1",
+          title: "Run and edit",
+          rawInput: { command: "npm test", arguments: [false, 0, 7] },
+          content: combinedContent,
+        },
+        options: [option],
+      },
+    };
+    const snapContentOnly = {
+      ...item("snap-content-only"),
+      params: {
+        sessionId: lane.sessionId,
+        toolCall: {
+          toolCallId: "tool-2",
+          title: "Edit only.md",
+          content: contentOnly,
+        },
+        options: [option],
+      },
+    };
+    f.emit(watch, snap([snapCombined, snapContentOnly]));
+    const afterSnap = f.store.forLane(lane);
+    expect(afterSnap).toHaveLength(2);
+    expect(afterSnap[0].method === "session/request_permission" && (afterSnap[0].toolCall as { content?: unknown }).content).toEqual(combinedContent);
+    expect(afterSnap[1].method === "session/request_permission" && (afterSnap[1].toolCall as { content?: unknown }).content).toEqual(contentOnly);
+
+    const liveCombined = {
+      t: "acp.request",
+      ...snapCombined,
+      requestId: "live-combined",
+      streamIncarnation: "inc",
+      seq: 1,
+    };
+    const liveContentOnly = {
+      t: "acp.request",
+      ...snapContentOnly,
+      requestId: "live-content-only",
+      streamIncarnation: "inc",
+      seq: 2,
+    };
+    f.emit(watch, liveCombined);
+    f.emit(watch, liveContentOnly);
+    const afterLive = f.store.forLane(lane);
+    expect(afterLive).toHaveLength(4);
+    expect(afterLive[2].method === "session/request_permission" && (afterLive[2].toolCall as { content?: unknown }).content).toEqual(combinedContent);
+    expect(afterLive[3].method === "session/request_permission" && (afterLive[3].toolCall as { content?: unknown }).content).toEqual(contentOnly);
+
+    // Settling scrubs both rawInput and content from the retired row.
+    f.emit(watch, settlement("snap-combined", 3));
+    f.emit(watch, settlement("live-content-only", 4));
+    const settledSnap = f.store.forLane(lane).find((row) => row.requestId === "snap-combined");
+    const settledLive = f.store.forLane(lane).find((row) => row.requestId === "live-content-only");
+    expect(settledSnap?.state).toBe("settled");
+    expect(settledLive?.state).toBe("settled");
+    expect(JSON.stringify(settledSnap)).not.toMatch(/second\.md|secret_old|secret_new|npm test/);
+    expect(JSON.stringify(settledLive)).not.toMatch(/only\.md|only_old|only_new/);
+  } finally {
+    f.store.dispose();
+  }
+});

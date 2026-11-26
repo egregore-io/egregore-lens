@@ -23,7 +23,7 @@ export type RuleDispatchOutcome = {
 
 type Permission = {
   method: "session/request_permission";
-  toolCall: { toolCallId: string; title: string; kind?: string; rawInput?: unknown };
+  toolCall: { toolCallId: string; title: string; kind?: string; rawInput?: unknown; content?: unknown };
   options: readonly PermissionOption[];
   ruleOffer?: LensRuleOffer;
 };
@@ -152,6 +152,7 @@ export function readHookRequest(
         title: tool.title,
         kind: typeof tool.kind === "string" ? tool.kind : undefined,
         rawInput: tool.rawInput,
+        ...("content" in tool ? { content: tool.content } : {}),
       },
       ruleOffer,
       options: p.options.map(({ optionId, name, kind }) => ({ optionId, name, kind })),

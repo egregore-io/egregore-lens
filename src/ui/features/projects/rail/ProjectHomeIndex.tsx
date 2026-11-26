@@ -30,7 +30,10 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
   const hiddenIds = new Set(inactive.map(member => member.linkId));
   const shownLinks = fleet.links.filter(link => !hiddenIds.has(link.id))
     .sort((a, b) => (ranks.get(a.id) ?? 0) - (ranks.get(b.id) ?? 0));
-  const body = useProjectRailAgentsChannels({ projectId, links: fleet.links, refreshLinks: fleet.refreshLinks, home: { visibleLinkIds: shownLinks.map(link => link.id), managerLinkId: fleet.manager?.linkId ?? null } });
+  const body = useProjectRailAgentsChannels({
+    projectId, links: fleet.links, isCurrent: fleet.isCurrent, refreshLinks: fleet.refreshLinks,
+    home: { visibleLinkIds: shownLinks.map(link => link.id), managerLinkId: fleet.manager?.linkId ?? null },
+  });
   function memberRow(member: ProjectsHomeFleet["members"][number]) {
     return (
       <button type="button" key={member.id} className="lens-home-rail-fleet-member"
@@ -43,7 +46,7 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
   }
   return <>
     {body.ready && shownLinks.length > 0 ? body.body : fleet.members.filter(member => !hiddenIds.has(member.linkId)).map(memberRow)}
-    {!fleet.links.length && <small className="lens-rail-meta lens-rail-muted">No agents or channels linked.</small>}
+    {!fleet.links.length && <small className="lens-rail-meta lens-rail-muted">{fleet.loaded ? "No agents or channels linked." : "Fleet unavailable."}</small>}
     {inactive.length > 0 && <>
       <button className="lens-home-rail-inactive" type="button" aria-expanded={showInactive} onClick={() => setShowInactive(!showInactive)}>
         {showInactive ? <ChevronDown size={13} /> : <ChevronRight size={13} />} {inactive.length} inactive

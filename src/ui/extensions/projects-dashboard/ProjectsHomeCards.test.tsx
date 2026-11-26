@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectMeta } from "@/ui/extensions/host";
 import { ProjectsHomeCards, ProjectsHomeCardStyles, useProjectsHomeCardStyle, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
@@ -16,14 +16,14 @@ const rows = projects.map(project => ({ project, working: 2, needs: 3, blocked: 
   activityTimes: [Date.now() - 1000],
 }));
 
-function Home({ cards = rows }: { cards?: ProjectsHomeCardRow[] } = {}) {
+function Home({ cards = rows, editing = false }: { cards?: ProjectsHomeCardRow[]; editing?: boolean } = {}) {
   const [style, change] = useProjectsHomeCardStyle();
   const [expandedId, onExpand] = useState<string | null>(null);
   return <>
     <ProjectsHomeCardStyles style={style} onChange={change} />
     <ProjectsHomeCards style={style} rows={cards} archived={[{ ...projects[0], id: "old", name: "Archived project" }]}
       expandedId={expandedId} onExpand={onExpand} onGo={go} onRestore={restore}
-      renderNeeds={id => <span>{id} work</span>} />
+      renderNeeds={id => editing ? <input aria-label={`Answer for ${id}`} /> : <span>{id} work</span>} />
   </>;
 }
 beforeEach(() => { window.localStorage.clear(); vi.clearAllMocks(); });
@@ -88,6 +88,40 @@ describe("Projects Center cards", () => {
     expect(within(next).getByText("Clover work")).toBeTruthy();
     fireEvent.click(within(next).getByRole("button", { name: "Close" }));
     expect(document.activeElement).toBe(clover);
+  });
+  it.each([[522, "1"], [800, "2"]])("reserves enough room for four flat-card metrics at %i px", (width, columns) => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(Number(width));
+    const { container } = render(<Home />);
+    const cardGrid = container.querySelector<HTMLElement>(".ph-cards-grid");
+    expect(cardGrid?.style.getPropertyValue("--ph-columns")).toBe(columns);
+  });
+  it.each(["resize", "reorder"])("keeps the focused answer and selection through a card %s", reason => {
+    let width = 800;
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+    let resize = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(fn: () => void) { resize = fn; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      const view = render(<Home editing />);
+      fireEvent.click(screen.getByRole("button", { name: "Birch" }));
+      const input = screen.getByRole("textbox", { name: "Answer for Birch" }) as HTMLInputElement;
+      input.focus();
+      fireEvent.change(input, { target: { value: "Wait for review" } });
+      input.setSelectionRange(4, 8);
+      if (reason === "resize") {
+        width = 500;
+        act(resize);
+      } else {
+        view.rerender(<Home editing cards={[rows[2], rows[0], rows[1]]} />);
+      }
+      const after = screen.getByRole("textbox", { name: "Answer for Birch" }) as HTMLInputElement;
+      expect(after.value).toBe("Wait for review");
+      expect(document.activeElement).toBe(after);
+      expect([after.selectionStart, after.selectionEnd]).toEqual([4, 8]);
+    } finally { vi.unstubAllGlobals(); }
   });
   it("restores an archived project without opening a live card", () => {
     render(<Home />);

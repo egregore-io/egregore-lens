@@ -98,6 +98,9 @@ A project row toggles its Fleet in place. The row's context menu offers
 is a separate button, available while the row is collapsed. Both the avatar
 and the expanded Fleet use the project's current runtime-link identities.
 The PM comes from its [designation](./project-manager-designation.md).
+When a project change arrives, controls from the preceding read lose
+permission to open a conversation. A fresh link read admits Fleet controls
+again. The PM control also requires the matching designation read to succeed.
 An available agent or channel opens in the provider's conversation side tab.
 The expanded group folds positively offline members under **inactive**.
 An online presence alone does not count as work. The home and project counts

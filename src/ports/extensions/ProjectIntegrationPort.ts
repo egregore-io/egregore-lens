@@ -406,7 +406,7 @@ export type ProjectIntegrationContribution = {
   ticketReview?: {
     Description: ComponentType<{ text: string }>;
     save(
-      id: string, patch: Partial<Pick<PersistedActionItem, "status" | "assignee" | "scheduledStart">>,
+      id: string, patch: Partial<Pick<PersistedActionItem, "status" | "assignee" | "scheduledStart" | "scheduledEnd" | "metadata">>,
       options: { expectedProjectId: string; expectedUpdatedAt: number; updateNote?: string },
       visit: number,
     ): Promise<PersistedActionItem>;

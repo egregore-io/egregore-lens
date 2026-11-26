@@ -1,5 +1,5 @@
 import {
-  Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
+  useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
 import {
   ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, Eye, RotateCcw, UserRound, UserRoundPlus, X, type LucideIcon,
@@ -197,29 +197,35 @@ export function ProjectsHomeCards({ rows, archived, style, expandedId, onExpand,
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const columns = style === "A" && width > 520 ? 2 : style === "C" && width > 400 ? (width > 940 ? 4 : 2) : 1;
+  // Two 360px flat tiles plus the gap keep all four metrics alongside their controls.
+  const columns = style === "A" ? (width >= 730 ? 2 : 1)
+    : style === "C" && width > 400 ? (width > 940 ? 4 : 2) : 1;
   const close = () => {
     if (expandedId) triggers.current.get(expandedId)?.focus();
     onExpand(null);
   };
-  const groups = [];
+  // Cards and detail panels share one keyed sibling list. A row is only
+  // placement: reflow must never give a project's focused form a new parent.
+  const cells: ReactNode[] = [];
   for (let i = 0; i < rows.length; i += columns) {
     const group = rows.slice(i, i + columns);
-    groups.push(<Fragment key={i}>
-      {group.map(row => <ProjectCard key={row.project.id} row={row} style={style}
+    for (const row of group) {
+      cells.push(<ProjectCard key={`card-${row.project.id}`} row={row} style={style}
         open={expandedId === row.project.id} panelId={`${baseId}-${row.project.id}`}
         buttonRef={button => { if (button) triggers.current.set(row.project.id, button); else triggers.current.delete(row.project.id); }}
-        toggle={() => onExpand(expandedId === row.project.id ? null : row.project.id)} onGo={() => onGo(row.project.id)} />)}
-      {group.map((row, index) => <Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
+        toggle={() => onExpand(expandedId === row.project.id ? null : row.project.id)} onGo={() => onGo(row.project.id)} />);
+    }
+    group.forEach((row, index) => {
+      cells.push(<Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
         row={row} open={expandedId === row.project.id} pointer={style === "B" ? "26px" : `${100 * (index + .5) / columns}%`}
-        close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} />)}
-    </Fragment>);
+        close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} />);
+    });
   }
   return <section className="ph-cards-section" aria-label="Projects" ref={root}>
     <h2>Projects</h2>
     <div className="ph-cards-grid" data-style={style} style={{ "--ph-columns": columns } as CSSProperties}
       onKeyDown={event => { if (expandedId && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}>
-      {groups}
+      {cells}
     </div>
     <ArchivedProjects projects={archived} restore={onRestore} />
   </section>;

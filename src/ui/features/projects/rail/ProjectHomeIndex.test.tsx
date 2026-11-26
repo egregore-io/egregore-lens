@@ -20,7 +20,7 @@ const groups = [quiet, busy, { ...quiet, id: "archive", name: "Hidden", status: 
 const open = vi.fn();
 const agent = { kind: "link", id: "member", linkId: "link", label: "Ada", openable: true, state: "online" } as ProjectsHomeFleet["members"][number];
 const inactive = { ...agent, id: "down", linkId: "prior", label: "Bob", state: "offline" as const };
-const fleet: ProjectsHomeFleet = { members: [agent, inactive], links: [], manager: agent, working: 2, open, refreshLinks() {} };
+const fleet: ProjectsHomeFleet = { members: [agent, inactive], links: [], manager: agent, working: 2, loaded: true, isCurrent: () => true, open, refreshLinks() {} };
 const elsewhere = { ...fleet, manager: null, members: [], working: 0 };
 const here = new Map([["busy", fleet], ["quiet", elsewhere]]);
 const other = new Map([["quiet", fleet], ["busy", elsewhere]]);

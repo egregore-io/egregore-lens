@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { projectActionables, type PersistedActionItem, type ProjectMeta } from "@/ui/extensions/host";
+import { normalizeActionItem } from "../action-board/actionBoardModel";
+import { needsYouReason } from "../action-board/actionBoardListModel";
 import { TaskDescription } from "../action-board/ActionBoardTaskOpen";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import {
@@ -276,4 +278,40 @@ it("uses the board's markdown and suppresses ticket actions without an official 
   view();
   fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
   expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+});
+
+it.each(["Go", "Later"])("%s records an install-window decision while preserving the work and independent questions", async action => {
+  vi.useFakeTimers();
+  const initialWindow = "2099-01-02T18:00";
+  const laterWindow = "2099-01-04T20:00";
+  const install = { ...ticket, status: "todo", scheduledStart: initialWindow, scheduledEnd: "2099-01-02T18:45",
+    metadata: { keep: true }, description: "**Now:** Install the approved update." };
+  view(needs([install]));
+  fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+  fireEvent.click(screen.getByRole("button", { name: action }));
+  if (action === "Later") {
+    fireEvent.change(screen.getByLabelText("Next install window"), { target: { value: laterWindow } });
+    fireEvent.click(screen.getByRole("button", { name: "Save window" }));
+  }
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(update).toHaveBeenCalledOnce();
+  const [, patch, options] = update.mock.calls[0];
+  const saved = { ...install, ...patch };
+  expect(saved.status).toBe("todo");
+  expect(saved.metadata.keep).toBe(true);
+  expect(saved.scheduledStart).toBe(action === "Later" ? laterWindow : initialWindow);
+  expect(saved.scheduledEnd).toBe(action === "Later" ? "2099-01-04T20:45" : install.scheduledEnd);
+  expect(options).toMatchObject({ expectedProjectId: "p", expectedUpdatedAt: ticket.updatedAt, updateNote: expect.any(String) });
+  const deadline = new Date(laterWindow).getTime();
+  const read = (now: number, current = saved) => projectActionables({ now, projectId: "p", tickets: [current], discussions: [], decisions: [] });
+  const cached = normalizeActionItem(saved)!;
+  expect(needsYouReason(cached, null, deadline - 1)).toBeNull();
+  expect(needsYouReason(cached, null, deadline)).toBe(action === "Later" ? "owner" : null);
+  expect(read(deadline - 1)).toEqual([]);
+  expect(read(deadline)).toHaveLength(action === "Later" ? 1 : 0);
+  expect(read(deadline - 1, { ...saved, scheduledStart: "2100-01-01T00:00" })).toHaveLength(1);
+  const discussion = { taskId: ticket.id, threadId: "th", state: "open",
+    latest: { id: "e", preview: "Back up first?", author: { kind: "agent" }, createdAt: 3000, addressedToPerson: true } };
+  expect(projectActionables({ now: deadline - 1, projectId: "p", tickets: [saved], discussions: [discussion], decisions: [] }))
+    .toMatchObject([{ kind: "discussion", action: "answer" }]);
 });

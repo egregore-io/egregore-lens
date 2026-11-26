@@ -13,9 +13,10 @@ const ada = { id: "member", linkId: "row", kind: "link", label: "Ada", state: "o
 let links: readonly ProjectRuntimeLink[] = [];
 let members: ProjectFleetLinkMember[] = [];
 let loaded = true;
+const isCurrent = () => loaded;
 vi.mock("@/runtime", () => ({ useLensRuntime: () => runtime }));
 vi.mock("./useProjectLinkedFleet", () => ({
-  useProjectLinkedFleetAndLinks: () => ({ links, members, open, loaded, hasFleetProvider: true }),
+  useProjectLinkedFleetAndLinks: () => ({ links, members, open, loaded, isCurrent, hasFleetProvider: true }),
 }));
 import { ProjectsHomeManagerAvatar, useProjectsHomeFleet } from "./ProjectsHomeFleet";
 

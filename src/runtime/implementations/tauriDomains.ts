@@ -113,6 +113,7 @@ export interface ProjectMeta {
   session_count: number;
   description?: string;
   status?: string;
+  status_revision?: number;
   color?: string | null;
   icon?: string | null;
 }
@@ -134,6 +135,7 @@ export interface Project {
   name: string;
   description: string;
   status: string;
+  status_revision?: number;
   color?: string | null;
   icon?: string | null;
   created_at: number;
@@ -2472,7 +2474,7 @@ export async function updateProject(
       | "trust_policy"
       | "metadata"
     >
-  >,
+  > & { expected_status_revision?: number },
 ): Promise<Project> {
   return invokeBackend<Project>("projects.update_project", { project_id, ...patch });
 }

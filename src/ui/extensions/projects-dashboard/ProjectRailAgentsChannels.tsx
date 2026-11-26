@@ -32,11 +32,13 @@ export function useProjectRailAgentsChannels({
   projectId,
   links,
   refreshLinks,
+  isCurrent,
   home,
 }: {
   projectId: string;
   links: readonly ProjectRuntimeLink[];
   refreshLinks(): void;
+  isCurrent(): boolean;
   /** Restrict a read-only home projection while preserving full open identity. */
   home?: { visibleLinkIds: readonly string[]; managerLinkId: string | null };
 }): { ready: boolean; header: ReactNode; body: ReactNode } {
@@ -72,7 +74,11 @@ export function useProjectRailAgentsChannels({
   const byId = new Map(projectLinks.map(link => [link.id, link]));
   const visibleLinks = home ? home.visibleLinkIds.flatMap(id => byId.get(id) ?? []) : projectLinks;
   const open = (id: string | null) => {
-    if (id !== null && !projectLinks.some((link) => link.id === id)) return;
+    if (!isCurrent()) return;
+    if (id !== null) {
+      if (!visibleLinks.some(link => link.id === id)) return;
+      setSelectedId(id);
+    }
     const result = contract.open({ projectId, selectedId: id, runtimeLinks: projectLinks });
     // null: refused and reported; an acknowledgement: a side target opened.
     if (result && !("status" in result)) navigation.to(projectIntegrationViewRef(result));
@@ -100,11 +106,7 @@ export function useProjectRailAgentsChannels({
           projectId={projectId}
           runtimeLinks={visibleLinks}
           selectedId={selectedId}
-          onSelect={id => {
-            if (!visibleLinks.some(link => link.id === id)) return;
-            setSelectedId(id);
-            open(id);
-          }}
+          onSelect={open}
           {...(!home && contract.runtimeLinkWrite && writer ? { runtimeLinkActions: writer } : {})}
         />
       </ProjectWidgetHeaderContext.Provider>

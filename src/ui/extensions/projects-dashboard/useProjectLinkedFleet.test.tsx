@@ -11,7 +11,7 @@ import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 const { registry, mockTo, runtimeStub } = vi.hoisted(() => ({
   registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
   mockTo: vi.fn(),
-  runtimeStub: { get: vi.fn() },
+  runtimeStub: { getManager: vi.fn(), get: vi.fn() },
 }));
 
 vi.mock("@/ui/extensions/host", () => ({
@@ -26,7 +26,7 @@ vi.mock("@/ui/extensions/host", () => ({
 
 vi.mock("@/runtime", () => {
   const runtime = {
-    projects: { get: (id: string) => runtimeStub.get(id) },
+    projects: { getManager: runtimeStub.getManager, get: (id: string) => runtimeStub.get(id) },
     // Like production: no dedicated "projects_changed" channel ever fires.
     // Project changes reach the app only as LENS_PROJECTS_REFRESH_EVENT from
     // the global AG-UI consumer (see src/runtime/agui/projectsChangedDelivery.test.tsx).
@@ -39,6 +39,7 @@ function projectsChanged(detail: Record<string, unknown>) {
   window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail }));
 }
 
+import * as homeFleet from "./ProjectsHomeFleet";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import {
   useProjectLinkedFleet,
@@ -462,4 +463,59 @@ it("marks retained project links stale after a failed refresh, until a read succ
   expect(result.current.links).toEqual([row]);
   act(() => projectsChanged({ id: "p1" }));
   await waitFor(() => expect(result.current.loaded).toBe(true));
+});
+
+it("retires a published PM callback immediately on reassignment, even when the same links are read again", async () => {
+  const first = link("first");
+  const next = link("next");
+  const links = [first, next];
+  const detail = { project: { id: "p1" }, runtime_links: links };
+  const designation = (row: ProjectRuntimeLink) => ({
+    project_id: "p1", status: "set", link: { link_row_id: row.id, kind: row.kind, source: row.source, target_id: row.target_id },
+  });
+  const open = register(fakeSource());
+  runtimeStub.getManager.mockResolvedValueOnce(designation(first)).mockResolvedValue(designation(next));
+  let finish!: (value: typeof detail) => void;
+  runtimeStub.get.mockResolvedValueOnce(detail).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const hook = renderHook(() => homeFleet.useProjectsHomeFleet("p1"));
+  await waitFor(() => expect(hook.result.current.manager?.linkId).toBe(first.id));
+  const published = hook.result.current;
+  act(() => {
+    projectsChanged({ id: "p1", project_manager: { change: "set", revision: 2 } });
+    published.open(published.manager!);
+  });
+  expect(open).not.toHaveBeenCalled();
+  expect(hook.result.current.manager).toBeNull();
+  await act(async () => finish(detail));
+  await waitFor(() => expect(hook.result.current.manager?.linkId).toBe(next.id));
+  published.open(published.manager!);
+  expect(open).not.toHaveBeenCalled();
+  hook.result.current.open(hook.result.current.manager!);
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ selectedId: next.id }));
+});
+
+it("failed link removal read leaves no actionable Fleet members until an authoritative retry", async () => {
+  const first = link("removed");
+  const live = link("retained");
+  const detail = (links: ProjectRuntimeLink[]) => ({ project: { id: "p1" }, runtime_links: links });
+  const open = register(fakeSource());
+  runtimeStub.getManager.mockResolvedValue({ project_id: "p1", status: "unset" });
+  runtimeStub.get.mockResolvedValueOnce(detail([first, live])).mockRejectedValueOnce(new Error("read failed")).mockResolvedValueOnce(detail([live]));
+  const hook = renderHook(() => homeFleet.useProjectsHomeFleet("p1"));
+  await waitFor(() => expect(hook.result.current.members.map(member => member.linkId)).toContain(first.id));
+  const published = hook.result.current;
+  const removed = published.members.find(member => member.linkId === first.id)!;
+  act(() => projectsChanged({ id: "p1", runtime_link_removed: first.id }));
+  await waitFor(() => expect(hook.result.current.working).toBeNull());
+  published.open(removed);
+  expect(open).not.toHaveBeenCalled();
+  expect(hook.result.current.links).toHaveLength(0);
+  expect(hook.result.current.members).toHaveLength(0);
+  act(() => projectsChanged({ id: "p1" }));
+  await waitFor(() => expect(hook.result.current.members.map(member => member.linkId)).toEqual([live.id]));
+  hook.result.current.open(removed);
+  published.open(removed);
+  expect(open).not.toHaveBeenCalled();
+  hook.result.current.open(hook.result.current.members[0]!);
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ selectedId: live.id }));
 });

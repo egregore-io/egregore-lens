@@ -30,6 +30,7 @@ import {
 } from "./projectFleet";
 
 const NO_LINKS: readonly ProjectRuntimeLink[] = Object.freeze([]);
+const NO_MEMBERS: ProjectFleetLinkMember[] = [];
 const NO_KEYS: ReadonlySet<string> = new Set();
 
 /**
@@ -64,26 +65,27 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
   links: readonly ProjectRuntimeLink[];
   refresh(): void;
   loaded: boolean;
+  isCurrent(): boolean;
 } {
   const runtime = useLensRuntime();
   const [state, setState] = useState<{
     projectId: string | null;
     links: readonly ProjectRuntimeLink[];
-    current: boolean;
-  }>({ projectId: null, links: NO_LINKS, current: false });
+    sequence: number;
+  }>({ projectId: null, links: NO_LINKS, sequence: 0 });
   const request = useRef(0);
 
   const refresh = useCallback(() => {
     if (!projectId) return;
     const sequence = ++request.current;
+    // Retire callbacks immediately, including ones already published to another pane.
+    setState(previous => previous.sequence === 0 ? previous : { ...previous, sequence: 0 });
     runtime.projects.get(projectId).then(
       (detail) => {
         if (sequence !== request.current || detail?.project?.id !== projectId) return;
-        setState({ projectId, links: detail.runtime_links ?? NO_LINKS, current: true });
+        setState({ projectId, links: detail.runtime_links ?? NO_LINKS, sequence });
       },
-      () => {
-        if (sequence === request.current) setState(previous => ({ ...previous, current: false }));
-      },
+      () => { /* A failed read leaves the capture retired. */ },
     );
   }, [projectId, runtime]);
 
@@ -105,7 +107,10 @@ export function useProjectRuntimeLinkState(projectId: string | null): {
   }, [projectId, refresh]);
 
   const matches = projectId !== null && state.projectId === projectId;
-  return { links: matches ? state.links : NO_LINKS, refresh, loaded: matches && state.current };
+  const { sequence } = state;
+  const loaded = matches && sequence !== 0 && request.current === sequence;
+  const isCurrent = useCallback(() => loaded && request.current === sequence, [loaded, sequence]);
+  return { links: matches ? state.links : NO_LINKS, refresh, loaded, isCurrent };
 }
 
 type FleetCapture = {
@@ -294,8 +299,7 @@ function readRows(entry: FleetEntry): readonly ProjectFleetLinkRow[] | null {
 
 /** The rail's entry point: this project's links, read here, as Fleet members. */
 export function useProjectLinkedFleetForProject(projectId: string | null): ProjectLinkedFleet {
-  const links = useProjectRuntimeLinks(projectId);
-  return useProjectLinkedFleet({ projectId, links });
+  return useProjectLinkedFleetAndLinks(projectId);
 }
 
 /** The rail's entry point with the links themselves (agents and channels). */
@@ -303,7 +307,16 @@ export function useProjectLinkedFleetAndLinks(projectId: string | null): Project
   links: readonly ProjectRuntimeLink[];
   refreshLinks(): void;
   loaded: boolean;
+  isCurrent(): boolean;
 } {
-  const { links, refresh, loaded } = useProjectRuntimeLinkState(projectId);
-  return { ...useProjectLinkedFleet({ projectId, links }), links, refreshLinks: refresh, loaded };
+  const { links, refresh, loaded, isCurrent } = useProjectRuntimeLinkState(projectId);
+  const { members, open: openMember, hasFleetProvider } = useProjectLinkedFleet({ projectId, links });
+  const open = useCallback((member: ProjectFleetLinkMember) => {
+    if (isCurrent() && members.includes(member)) openMember(member);
+  }, [isCurrent, members, openMember]);
+  return {
+    members: loaded ? members : NO_MEMBERS,
+    links: loaded ? links : NO_LINKS,
+    hasFleetProvider, open, refreshLinks: refresh, loaded, isCurrent,
+  };
 }

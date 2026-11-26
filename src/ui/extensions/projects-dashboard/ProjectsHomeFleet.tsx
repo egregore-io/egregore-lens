@@ -8,21 +8,27 @@ import "./ProjectsHomeFleet.css";
 /** A designation only identifies today's agent when every part of its link still matches. */
 export function useProjectsHomeFleet(projectId: string) {
   const runtime = useLensRuntime();
-  const { links, members, open, loaded, refreshLinks, hasFleetProvider } = useProjectLinkedFleetAndLinks(projectId);
-  const [designation, setDesignation] = useState<{ links: readonly ProjectRuntimeLink[]; state: ProjectManagerState } | null>(null);
+  const { links, members, open, loaded, isCurrent, refreshLinks, hasFleetProvider } = useProjectLinkedFleetAndLinks(projectId);
+  const [designation, setDesignation] = useState<{
+    links: readonly ProjectRuntimeLink[];
+    isCurrent(): boolean;
+    state: ProjectManagerState;
+  } | null>(null);
   useEffect(() => {
     let current = true;
     if (loaded) {
       runtime.projects.getManager(projectId).then(
-        state => { if (current) setDesignation({ links, state }); },
+        state => {
+          if (current && isCurrent()) setDesignation({ links, isCurrent, state });
+        },
         () => { if (current) setDesignation(null); },
       );
     }
     return () => { current = false; };
-  }, [links, loaded, projectId, runtime]);
+  }, [isCurrent, links, loaded, projectId, runtime]);
 
   return useMemo(() => {
-    const state = loaded && designation?.links === links ? designation.state : null;
+    const state = loaded && designation?.links === links && designation.isCurrent === isCurrent ? designation.state : null;
     const ref = state?.project_id === projectId && state.status === "set" ? state.link : null;
     const link = ref && links.find(row =>
       row.project_id === projectId && row.id === ref.link_row_id &&
@@ -32,8 +38,8 @@ export function useProjectsHomeFleet(projectId: string) {
     const unknown = !loaded || (links.length > 0 && !hasFleetProvider) || members.some(member => member.state === "unavailable" || member.state === "unresolved");
     const confirmed = loaded ? members.filter(member => member.state === "online" && member.activity === "working").length : 0;
     const working = unknown && !confirmed ? null : confirmed;
-    return { members, links, open, manager, working, refreshLinks };
-  }, [designation, hasFleetProvider, links, loaded, members, open, projectId, refreshLinks]);
+    return { members, links, open, manager, working, refreshLinks, loaded, isCurrent };
+  }, [designation, hasFleetProvider, isCurrent, links, loaded, members, open, projectId, refreshLinks]);
 }
 
 export type ProjectsHomeFleet = ReturnType<typeof useProjectsHomeFleet>;

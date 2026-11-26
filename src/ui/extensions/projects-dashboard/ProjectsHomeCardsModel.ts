@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
-  actionItemKind, createExtensionStorage, flushExtensionStorage, getProject, updateProject,
+  actionItemKind, createExtensionStorage, flushExtensionStorage, updateProject,
   type PersistedActionItem, type ProjectMeta,
 } from "@/ui/extensions/host";
 
@@ -32,10 +32,6 @@ export function useProjectsHomeArchiveDeferral(projectId: string) {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-async function setStatus(id: string, status: string) {
-  await updateProject(id, { status });
-}
-
 export type ProjectsHomeArchivePrompt = {
   project: ProjectMeta;
   lastActivityAt: number;
@@ -60,13 +56,12 @@ export function projectsHomeArchivePrompt(
   return {
     project, lastActivityAt, quietDays,
     async archive() {
-      await setStatus(project.id, "archived");
+      const archived = await updateProject(project.id, {
+        status: "archived", expected_status_revision: project.status_revision ?? 0,
+      });
       return async () => {
-        const current = await getProject(project.id);
-        if (current.project.id !== project.id || current.project.status !== "archived") {
-          throw new Error("The project status changed after it was archived.");
-        }
-        await setStatus(project.id, project.status || "active");
+        if (archived.status_revision === undefined) throw new Error("The archive revision is unavailable.");
+        await updateProject(project.id, { status: project.status || "active", expected_status_revision: archived.status_revision });
       };
     },
     async keep() {
@@ -82,6 +77,6 @@ export function projectsHomeArchivePrompt(
   };
 }
 
-export function restoreProjectsHomeProject(project: ProjectMeta): Promise<void> {
-  return setStatus(project.id, "active");
+export async function restoreProjectsHomeProject(project: ProjectMeta): Promise<void> {
+  await updateProject(project.id, { status: "active", expected_status_revision: project.status_revision ?? 0 });
 }

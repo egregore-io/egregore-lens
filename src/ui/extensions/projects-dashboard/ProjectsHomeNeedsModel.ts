@@ -2,6 +2,7 @@ import {
   boardIntentCurrent,
   captureBoardIntent,
   dispatchBoardGesture,
+  installWindowReviewMetadata,
   doneColumnOf,
   firstActionColumnOfKind,
   NO_DONE_COLUMN,
@@ -202,6 +203,23 @@ export async function recordDecision(
   };
 }
 
+function moveInstallWindow(ticket: PersistedActionItem, scheduledStart: string) {
+  const priorEnd = Date.parse(ticket.scheduledEnd);
+  const duration = priorEnd - Date.parse(ticket.scheduledStart);
+  const start = Date.parse(scheduledStart);
+  let scheduledEnd = "";
+  if (Number.isFinite(duration) && duration >= 0) {
+    const end = new Date(start + duration);
+    // The board's datetime-local fields store wall time. Keep the original
+    // duration even if the new window crosses a daylight-saving boundary.
+    const local = new Date(end.getTime() - end.getTimezoneOffset() * 60_000);
+    scheduledEnd = local.toISOString().slice(0, 19).replace(/:00$/, "");
+  } else if (priorEnd >= start) {
+    scheduledEnd = ticket.scheduledEnd;
+  }
+  return { scheduledStart, scheduledEnd };
+}
+
 type TicketChange =
   { kind: "accept" | "approve-install" } | { kind: "return"; reason: string } | { kind: "later"; time: string };
 
@@ -222,8 +240,13 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
     patch = { status: active.id, assignee: { type: "user", id: row.askedBy ?? "" } };
     note = change.reason;
     label = "Sending back";
+  } else if (change.kind === "approve-install") {
+    patch = { metadata: installWindowReviewMetadata(ticket, "approved") };
+    note = "Install window approved.";
+    label = "Approving window";
   } else if (change.kind === "later") {
-    patch = { scheduledStart: change.time };
+    const window = moveInstallWindow(ticket, change.time);
+    patch = { ...window, metadata: installWindowReviewMetadata({ ...ticket, ...window }, "deferred") };
     note = "Install window moved to " + change.time.replace("T", " ");
     label = "Rescheduling";
   } else {
@@ -233,8 +256,7 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: done };
-    if (change.kind === "approve-install") note = "Install window approved.";
-    label = change.kind === "approve-install" ? "Approving window" : "Accepting";
+    label = "Accepting";
   }
   const body = row.body;
   const review = body.kind === "ticket" || body.kind === "install" ? body.review : undefined;

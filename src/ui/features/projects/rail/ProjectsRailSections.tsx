@@ -591,6 +591,7 @@ function ProjectScopedRail({
     projectId: scope.project.id,
     links: linkedFleet.links,
     refreshLinks: linkedFleet.refreshLinks,
+    isCurrent: linkedFleet.isCurrent,
   });
   const openFleetProfile = () => {
     void openProjectProfile({

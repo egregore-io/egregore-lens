@@ -1341,7 +1341,7 @@ and Projects still imports no Action Board or Nexus code.
 The official bundled Action Board contribution can expose `ticketReview`
 to the Projects host. Its `Description` component renders the same Markdown
 as an open ticket. Its `save` operation accepts review changes to status,
-assignment or scheduled start, the displayed project's id and ticket's
+assignment, schedule or install-window metadata, the displayed project’s id and ticket’s
 `updatedAt`, an optional Updates note, and the displayed runtime visit.
 The host checks that the captured contribution still owns the door before
 dispatch. The Action Board store sends the write and applies its result to

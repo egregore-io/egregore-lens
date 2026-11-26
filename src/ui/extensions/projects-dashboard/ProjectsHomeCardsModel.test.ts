@@ -13,6 +13,12 @@ const day = 86_400_000;
 const now = new Date(2026, 10, 26, 12).getTime();
 const project: ProjectMeta = { id: "a", name: "One", updated_at: now - 6 * day, created_at: now - 20 * day, session_count: 0 };
 
+function persisted(status: string, status_revision: number): Awaited<ReturnType<typeof updateProject>> {
+  return { ...project, status, status_revision, description: "", purpose: "", instructions: "", metadata: {},
+    trust_policy: { default_resource_trust: "ask", allow_cross_resource_file_ops: false,
+      allow_shell_in_trusted_repos: false, allow_network_connectors: false, require_review_for_external_write: true } };
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   vi.clearAllMocks();
@@ -68,19 +74,30 @@ describe("Projects Center card metrics and archive prompts", () => {
     expect(result.current).toBeNull();
   });
 
-  it("leaves an intervening lifecycle change intact when Undo is attempted", async () => {
+  it.each([["paused"], ["active", "archived"]])("refuses an old Undo after a newer lifecycle decision (%s)", async (...statuses) => {
+    let status = "active";
+    let revision = 0;
+    vi.mocked(updateProject).mockImplementation(async (_id, patch) => {
+      if (patch.expected_status_revision !== undefined && patch.expected_status_revision !== revision)
+        throw new Error("The project status changed.");
+      status = patch.status!;
+      return persisted(status, ++revision);
+    });
+    readProject.mockImplementation(async () => ({ project: { ...project, status } }));
     const undo = await projectsHomeArchivePrompt(project, [], 0, now)!.archive();
-    readProject.mockResolvedValue({ project: { ...project, status: "paused" } });
+    for (const change of statuses) await updateProject(project.id, { status: change });
     await expect(undo()).rejects.toThrow(/changed/);
-    expect(updateProject).toHaveBeenCalledTimes(1);
+    expect(status).toBe(statuses[statuses.length - 1]);
+    expect(readProject).not.toHaveBeenCalled();
   });
 
-  it("archives through the project store, restores, and undoes the exact prior status", async () => {
-    const undo = await projectsHomeArchivePrompt({ ...project, status: "paused" }, [], 0, now)!.archive();
-    expect(updateProject).toHaveBeenLastCalledWith("a", { status: "archived" });
+  it("sends the displayed revision on archive/restore and the returned revision on Undo", async () => {
+    vi.mocked(updateProject).mockResolvedValue(persisted("archived", 6));
+    const undo = await projectsHomeArchivePrompt({ ...project, status: "paused", status_revision: 5 }, [], 0, now)!.archive();
+    expect(updateProject).toHaveBeenLastCalledWith("a", { status: "archived", expected_status_revision: 5 });
     await undo();
-    expect(updateProject).toHaveBeenLastCalledWith("a", { status: "paused" });
-    await restoreProjectsHomeProject({ ...project, status: "archived" });
-    expect(updateProject).toHaveBeenLastCalledWith("a", { status: "active" });
+    expect(updateProject).toHaveBeenLastCalledWith("a", { status: "paused", expected_status_revision: 6 });
+    await restoreProjectsHomeProject({ ...project, status: "archived", status_revision: 6 });
+    expect(updateProject).toHaveBeenLastCalledWith("a", { status: "active", expected_status_revision: 6 });
   });
 });

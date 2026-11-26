@@ -172,3 +172,73 @@ def test_item_renumbering_cannot_move_a_list_comment_into_a_code_sample():
     for example in ("2. Invoice check", "3. Invoice check"):
         new = ["~~~", example, "~~~", "", "4. Invoice check"]
         assert relocate(old[0], 1, 1, old, new, block="list_item") == Placement(5, 5, "placed")
+
+
+def test_shared_start_nested_item_and_parent_keep_their_distinct_extents():
+    old = ["- - Delta", "  - Echo", "- Ship"]
+    new = ["- - Delta", "    Finish the draft.", "  - Echo", "- Ship"]
+    child = relocate(old[0], 1, 1, old, new, block="list_item")
+    parent = relocate("\n".join(old[:2]), 1, 2, old, new, block="list_item")
+    assert child == Placement(1, 2, "edited")
+    assert parent == Placement(1, 3, "edited")
+
+
+def test_removing_one_same_list_duplicate_does_not_take_the_survivors_thread():
+    old = ["- Alpha", "- Same", "- Bridge", "- Same", "- Omega"]
+    new = ["- Alpha", "- Bridge", "- Same", "- Omega"]
+    removed = relocate("- Same", 2, 2, old, new, block="list_item")
+    survivor = relocate("- Same", 4, 4, old, new, block="list_item")
+    assert removed.state == "drifted"
+    assert survivor == Placement(3, 3, "placed")
+
+
+def test_cropped_item_anchor_never_retains_sibling_lines_after_the_item_shrinks():
+    # The reader keeps complete anchor lines up to 5000 characters. The
+    # first line is all it can store, even though this item's range is 1–4.
+    long_line = "  " + "x" * 5000
+    old = ["- Build", long_line, "  Package.", "  Verify.", "- Ship"]
+    new = ["- Build", long_line, "- Ship", "- Announce", "- Archive"]
+    assert relocate("- Build", 1, 4, old, new, block="list_item") == Placement(1, 2, "edited")
+
+
+def test_item_ranges_exclude_outer_quote_separators_and_include_inner_quote_lines():
+    outer_quote = ["> - A", ">", "> - B"]
+    assert relocate(outer_quote[0], 1, 1, None, outer_quote, block="list_item") == Placement(1, 1, "placed")
+    inner_quote = ["- > A", "  >", "  >"]
+    assert relocate("\n".join(inner_quote), 1, 3, None, inner_quote, block="list_item") == Placement(1, 3, "placed")
+
+
+def test_changing_nested_item_structure_edits_the_parent_even_when_its_extent_matches():
+    old = ["- Parent", "  - Alpha", "    - Delta", "  - Echo"]
+    new = ["- Parent", "  - Alpha", "  - Delta", "  - Echo"]
+    assert relocate("\n".join(old), 1, 4, old, new, block="list_item") == Placement(1, 4, "edited")
+
+
+def test_a_long_single_line_item_can_be_located_from_its_captured_prefix():
+    line = "- " + "x" * 6000
+    assert relocate(line[:5000], 1, 1, None, [line], block="list_item") == Placement(1, 1, "placed")
+
+
+def test_reusing_an_item_title_in_a_different_existing_section_does_not_transfer_a_thread():
+    old = ["# Alpha", "1. Same", "2. Other", "", "# Beta", "- Beta task"]
+    new = ["# Alpha", "1. Different", "2. Other", "", "# Beta", "- Beta task", "", "1. Same"]
+    assert relocate("1. Same", 2, 2, old, new, block="list_item").state != "placed"
+
+
+def test_first_observation_without_the_original_item_does_not_adopt_a_remote_copy():
+    current = ["# Alpha", "- New", "", "# Beta", "- Same"]
+    assert relocate("- Same", 2, 2, None, current, block="list_item").state == "drifted"
+
+
+def test_cropped_item_prefix_survives_renumbering_and_the_following_observation():
+    item = "1. " + "x" * 6000
+    new = ["1. First", "2." + item[2:]]
+    anchor = item[:5000]
+    assert relocate(anchor, 1, 1, [item], new, block="list_item") == Placement(2, 2, "placed")
+    assert relocate(anchor, 2, 2, new, ["# Plan", "", *new], block="list_item") == Placement(4, 4, "placed")
+
+
+def test_prefix_cropped_between_unicode_surrogates_keeps_the_item_placement():
+    line = "- " + "a" * 4997 + "😀"
+    captured = line.encode("utf-16-le")[:10000].decode("utf-16-le", errors="surrogatepass")
+    assert relocate(captured, 1, 1, None, [line], block="list_item") == Placement(1, 1, "placed")

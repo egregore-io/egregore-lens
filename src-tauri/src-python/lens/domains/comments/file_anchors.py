@@ -7,8 +7,7 @@ changes, the comment is located again by its anchor TEXT, never trusted by
 its line numbers:
 
 1. the exact anchor lines (nearest copy to where the old line now is);
-2. the same lines ignoring whitespace differences, and a list item's number
-   (an item inserted above renumbers the items under it; it is the same item);
+2. the same lines ignoring whitespace differences;
 3. for a highlight, its quoted words, as the reader shows them (Markdown
    marks and whitespace set aside, as the reader places a selection): the
    comment is on those words, so it is ``placed`` on the lines holding
@@ -16,6 +15,9 @@ its line numbers:
 4. the most similar window of about the same height (``edited``);
 5. otherwise the comment is ``drifted``: kept, near where its line went, with
    its original anchor shown. A comment is never dropped.
+
+Explicit list-item placements use CommonMark item identity and extent instead
+of line windows. An uncertain match is drifted.
 
 The old position is first mapped through the change (when the previous text
 is known), so a repeated block resolves to the copy that the edit moved.
@@ -25,10 +27,9 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 
-from markdown_it import MarkdownIt
+from .file_list_items import ORDERED_MARKER, ListItemRevisions
 
 #: A window at least this similar to the anchor is the same block, edited.
 EDITED_RATIO = 0.6
@@ -61,20 +62,6 @@ def split_lines(text: str) -> list[str]:
 
 def _normal(line: str) -> str:
     return " ".join(line.split())
-
-
-# An ordered list item's number at the start of a line (inside quotes too).
-_ITEM_NUMBER = re.compile(r"^(\s*(?:>\s?)*)([0-9]{1,9})([.)])(?=\s|$)")
-
-
-def list_item_starts(lines: list[str]) -> set[int]:
-    """Zero-based markdown item starts. Fences and indented examples have no list-item token."""
-    tokens = MarkdownIt("commonmark").disable("inline").parse("\n".join(lines))
-    return {token.map[0] for token in tokens if token.type == "list_item_open" and token.map}
-
-
-def _unnumbered(line: str) -> str:
-    return _normal(_ITEM_NUMBER.sub(r"\g<1>#\g<3>", line))
 
 
 def map_line(old_lines: list[str], new_lines: list[str], line: int) -> int:
@@ -177,7 +164,7 @@ def relocate(
     anchor: str, start_line: int, end_line: int,
     old_lines: list[str] | None, new_lines: list[str],
     *, quote: str | None = None, block: str | None = None,
-    item_starts: Callable[[], set[int]] | None = None,
+    items: ListItemRevisions | None = None, state: str = "placed", captured_height: int | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -200,16 +187,22 @@ def relocate(
     def nearest(indices: list[int]) -> int:
         return min(indices, key=lambda index: (abs(index + 1 - hint), index))
 
-    marker = _ITEM_NUMBER.match(target[0])
+    marker = ORDERED_MARKER.match(target[0])
     # A source selection can include the ordinal itself, including part of a
     # multi-digit ordinal. It is authored text for that highlight.
     quote_at = anchor.find(quote) if quote else -1
     quoted_number = bool(quote and marker and 0 <= quote_at < marker.end(2)
                          and quote_at + len(quote) > marker.start(2))
-    item_anchor = block == "list_item" and (not quote or quoted_number)
-    indices: range | set[int] = range(total - height + 1)
-    if item_anchor:
-        indices = item_starts() if item_starts else list_item_starts(new_lines)
+    if block == "list_item" and (not quote or quoted_number):
+        revisions = items if items is not None else ListItemRevisions(old_lines, new_lines)
+        result = revisions.locate(target, start_line - 1, end_line, hint - 1, state,
+                                  captured_height or end_line - start_line + 1, quoted_number)
+        if result is None:
+            line = _clamp(hint, 1, last)
+            return Placement(line, line, "drifted")
+        start, stop, item_state = result
+        return Placement(start + 1, stop, item_state)
+    indices = range(total - height + 1)
     exact = [i for i in indices if new_lines[i:i + height] == target]
     if exact:
         return at(nearest(exact), "placed")
@@ -218,14 +211,8 @@ def relocate(
     loose = [i for i in indices if normal_lines[i:i + height] == normal_target]
     if loose:
         return at(nearest(loose), "placed")
-    if item_anchor and marker:
-        first = _unnumbered(target[0])
-        renumbered = [i for i in indices if _unnumbered(new_lines[i]) == first
-                      and normal_lines[i + 1:i + height] == normal_target[1:]]
-        if renumbered:
-            return at(nearest(renumbered), "edited" if quoted_number else "placed")
     if quote and quote.strip():
-        numbered_code = block == "code" and any(_ITEM_NUMBER.match(line) for line in split_lines(quote))
+        numbered_code = block == "code" and any(ORDERED_MARKER.match(line) for line in split_lines(quote))
         words = find_quote(quote, new_lines, hint, keep_number=quoted_number or numbered_code)
         if words is not None:
             return Placement(words[0], words[1], "placed")

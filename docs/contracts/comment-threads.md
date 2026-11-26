@@ -158,8 +158,11 @@ derived from the subject at creation that never changes afterwards.
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
   A whole list and a single list item retain distinct kinds even when they
   span identical lines. Existing whole-list subjects keep the `list` kind.
-  Renumbering an ordered item can preserve its placement when its content
-  matches an actual list item. A change to a quoted ordinal or a number
+  On observation, an item comment follows the same Markdown item across
+  renumbering. Its current range ends with that item, including its nested
+  content. Moving a child out of the item marks the parent edited. A repeat
+  of the same text elsewhere cannot establish identity by itself. An
+  ambiguous or missing item is marked drifted. A change to a quoted ordinal or a number
   recorded inside fenced code counts as an edit when the quoted text is lost.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's

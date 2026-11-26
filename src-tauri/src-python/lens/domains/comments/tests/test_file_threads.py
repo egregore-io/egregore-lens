@@ -463,3 +463,56 @@ def test_list_item_kind_round_trips_and_only_its_own_number_can_change(doc):
     subjects = {t.id: t.subject for t in list_file_threads(doc)}
     assert subjects[item.id]["block"] == "list_item"
     assert subjects[whole.id]["block"] == "list"
+
+
+def test_renumbered_alpha_item_stays_under_alpha_after_observe_and_reread(doc):
+    old = "# Alpha\n\n1. Same\n\n# Beta\n\n1. Same"
+    write(doc, old, 4_000_000_000)
+    alpha = open_file_thread(file_subject(doc, 3, 3, "1. Same", "list_item"))
+    beta = open_file_thread(file_subject(doc, 7, 7, "1. Same", "list_item"))
+    assert observe(doc).changed is False
+
+    new = old.replace("1. Same", "1. New\n2. Same", 1)
+    write(doc, new, 5_000_000_000)
+    assert observe(doc).changed
+    alpha_now = anchor_of(doc, alpha.id)
+    beta_now = anchor_of(doc, beta.id)
+    assert (alpha_now.start_line, alpha_now.end_line, alpha_now.state) == (4, 4, "placed")
+    assert (beta_now.start_line, beta_now.end_line, beta_now.state) == (8, 8, "placed")
+
+
+def test_removed_alpha_item_never_recovers_from_the_duplicate_under_beta(doc):
+    old = "# Alpha\n\n1. Same\n\n# Beta\n\n1. Same"
+    write(doc, old, 4_000_000_000)
+    alpha = open_file_thread(file_subject(doc, 3, 3, "1. Same", "list_item"))
+    beta = open_file_thread(file_subject(doc, 7, 7, "1. Same", "list_item"))
+    assert observe(doc).changed is False
+    removed = "# Alpha\n\n# Beta\n\n1. Same"
+
+    for text, beta_line, mtime in ((removed, 5, 5_000_000_000),
+                                   ("A preface\n\n" + removed, 7, 6_000_000_000)):
+        write(doc, text, mtime)
+        assert observe(doc).changed
+        alpha_now = anchor_of(doc, alpha.id)
+        beta_now = anchor_of(doc, beta.id)
+        assert alpha_now.state == "drifted" and alpha_now.change_ref
+        assert (beta_now.start_line, beta_now.end_line, beta_now.state) == (beta_line, beta_line, "placed")
+
+
+def test_outdented_child_is_excluded_from_parent_after_observe_and_reread(doc):
+    old = "- Parent\n  - Child\n- Sibling"
+    captured = file_subject(doc, 1, 2, "- Parent\n  - Child", "list_item")
+    write(doc, old, 4_000_000_000)
+    parent = open_file_thread(captured)
+    assert observe(doc).changed is False
+    outdented = old.replace("  - Child", "- Child")
+
+    for text, parent_line, mtime in ((outdented, 1, 5_000_000_000),
+                                     ("# Changes\n\n" + outdented, 3, 6_000_000_000)):
+        write(doc, text, mtime)
+        assert observe(doc).changed
+        (fresh,) = list_file_threads(doc)
+        assert fresh.id == parent.id and fresh.subject == captured
+        anchor = fresh.file_anchor
+        assert (anchor.start_line, anchor.end_line, anchor.state) == (parent_line, parent_line, "edited")
+        assert anchor.change_ref

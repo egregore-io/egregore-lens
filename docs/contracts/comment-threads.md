@@ -163,7 +163,10 @@ derived from the subject at creation that never changes afterwards.
   content. Moving a child out of the item marks the parent edited. Separate
   Markdown lists under one heading retain their own comments. Each observed
   list matches at most one current list, regardless of how many threads are open.
-  An edit outside a list preserves its unchanged item ranges. Within an
+  An edit outside a list preserves its unchanged item ranges. Unchanged
+  separators and surviving full items identify a list across edits
+  to neighbouring lists or its own siblings. Distinct siblings that move
+  together can identify a moved list. Within an
   identified list, the full item text distinguishes repeated titles. An
   ambiguous or missing item is marked drifted. A change to a quoted ordinal or a number
   recorded inside fenced code counts as an edit when the quoted text is lost.

@@ -184,20 +184,41 @@ class ListItemRevisions:
                     result[a] = b
                     reserved.add(b)
 
-        def evidence(groups: dict[ListBlock, list[Item]], lines: list[str]) -> dict[tuple, list[ListBlock]]:
+        def member_bodies(groups: dict[ListBlock, list[Item]], lines: list[str]):
+            return {block: [tuple(item_text(lines[i.start:i.stop])) for i in members]
+                    for block, members in groups.items()}
+
+        old_bodies = member_bodies(old, self.old_lines)
+        new_bodies = member_bodies(new, self.new_lines)
+
+        def evidence(groups: dict[ListBlock, list[Item]], lines: list[str], bodies: dict) -> dict[tuple, list[ListBlock]]:
             index: dict[tuple, list[ListBlock]] = defaultdict(list)
+            occupied = [i for i, line in enumerate(lines) if line.strip()]
+            counts = Counter(lines[i] for i in occupied)
             for block, items in groups.items():
                 scope = (items[0].section, items[0].parents, block.kind)
                 source = tuple(self._list_source(lines, items))
                 index["scope", scope].append(block)
                 index["body", scope, source].append(block)
                 index["whole", block.kind, source].append(block)
+                # Two intact edges can identify this slot even when a neighbouring
+                # list becomes prose. At least one actual boundary must be unique:
+                # a repeated introduction next to EOF cannot distinguish deleted copies.
+                left = bisect_right(occupied, block.start - 1) - 1
+                right = bisect_right(occupied, items[-1].stop - 1)
+                preceding = lines[occupied[left]] if left >= 0 else None
+                following = lines[occupied[right]] if right < len(occupied) else None
+                for side, boundary in enumerate((preceding, following)):
+                    if counts[boundary] == 1:
+                        index["edges", scope, block.level, preceding, following, side].append(block)
+                for body in set(bodies[block]):
+                    index["member", scope, body].append(block)
                 if block.introduction:
                     index["intro", scope, block.introduction].append(block)
             return index
 
-        before = evidence(old, self.old_lines)
-        after = evidence(new, self.new_lines)
+        before = evidence(old, self.old_lines, old_bodies)
+        after = evidence(new, self.new_lines, new_bodies)
 
         def unique_pairs(kinds: set[str]) -> set[tuple[ListBlock, ListBlock]]:
             return {(blocks[0], after[key][0]) for key, blocks in before.items()
@@ -206,6 +227,23 @@ class ListItemRevisions:
         # Distinct lists can move together with their introduction or full text.
         bind(unique_pairs({"intro", "body"}))
 
+        # A moved list can gain siblings. Track members that distinguish a
+        # single source and destination; a transferred sibling alone is insufficient.
+        distinctive = unique_pairs({"member"})
+        destinations = Counter(a for a, _ in distinctive)
+        origins = Counter(b for _, b in distinctive)
+        intact = set()
+        for a, b in distinctive:
+            if destinations[a] == origins[b] == 1 and len(old_bodies[a]) > 1:
+                remaining = iter(new_bodies[b])
+                if all(body in remaining for body in old_bodies[a]):
+                    intact.add((a, b))
+        bind(intact)
+
+        slots = unique_pairs({"edges"}) | self._separated_lists(before, after)
+        bind({(a, b) for a, b in slots
+              if ((a, b) in distinctive or (not destinations[a] and not origins[b]))
+              and not set(old_bodies[a]).isdisjoint(new_bodies[b])})
         bind(self._unchanged_lists(before, after))
 
         # A sole list can be edited throughout while its container persists.
@@ -217,6 +255,31 @@ class ListItemRevisions:
               and (old[a][0].section not in self.after.sections or
                    new[b][0].section[:len(old[a][0].section)] == old[a][0].section)})
         return result
+
+    def _separated_lists(self, before: dict[tuple, list[ListBlock]],
+                         after: dict[tuple, list[ListBlock]]) -> set[tuple[ListBlock, ListBlock]]:
+        """Match surviving items on the same side of unchanged separators."""
+        assert self.old_lines is not None
+        old, new = self.before.lists, self.after.lists
+
+        def separators(lines: list[str], lists: dict[ListBlock, list[Item]], blocks: list[ListBlock]):
+            for left, right in zip(blocks, blocks[1:]):
+                yield lines[lists[left][-1].stop:right.start]
+
+        pairs = set()
+        for key, blocks in before.items():
+            if key[0] != "scope" or len(blocks) < 2:
+                continue
+            targets = after.get(key, [])
+            if len(blocks) != len(targets) or any(a.level != b.level for a, b in zip(blocks, targets)):
+                continue
+            # Positions alone cannot distinguish copies after a list was inserted,
+            # removed or split. Require the same ordered, nonempty boundaries.
+            gaps = zip(separators(self.old_lines, old, blocks), separators(self.new_lines, new, targets))
+            if any(a != b or not any(line.strip() for line in a) for a, b in gaps):
+                continue
+            pairs.update(zip(blocks, targets))
+        return pairs
 
     def _unchanged_lists(self, before: dict[tuple, list[ListBlock]],
                          after: dict[tuple, list[ListBlock]]) -> set[tuple[ListBlock, ListBlock]]:

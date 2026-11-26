@@ -586,3 +586,33 @@ def test_footer_preserves_both_identical_single_item_lists_across_a_rule(doc):
     assert [(a.start_line, a.end_line, a.state, a.change_ref) for a in (anchors[upper.id], anchors[lower.id])] == [
         (3, 3, "placed", None), (7, 7, "placed", None),
     ]
+
+
+_TWIN_VERIFY_LISTS = "# Plan\n\n- Verify\n\n---\n\n- Verify\n\nFooter."
+
+
+@pytest.mark.parametrize(("original", "thread_line", "edit_line", "replacement"), [
+    pytest.param("# Plan\n\n- Publish\n- Proofread\n- Spellcheck\n\n---\n\n- Deploy\n- Deliver",
+                 3, 5, "- Spellcheck notes", id="edit-sibling-in-publish-list"),
+    pytest.param(_TWIN_VERIFY_LISTS, 3, 7, "- Deliver", id="rewrite-lower-twin"),
+    pytest.param(_TWIN_VERIFY_LISTS, 7, 3, "- Deliver", id="rewrite-upper-twin"),
+])
+def test_editing_another_item_preserves_the_untouched_item(doc, store, original, thread_line, edit_line, replacement):
+    lines = original.splitlines()
+    write(doc, original, 4_000_000_000)
+    subject = file_subject(doc, thread_line, thread_line, lines[thread_line - 1], "list_item")
+    thread = open_file_thread(subject)
+    assert observe(doc).changed is False
+
+    lines[edit_line - 1] = replacement
+    write(doc, "\n".join(lines), 5_000_000_000)
+    assert observe(doc).changed
+
+    with sqlite3.connect(store["db"]) as conn:
+        saved = conn.execute(
+            "SELECT start_line, end_line, state, change_id FROM file_comment_anchors WHERE thread_id = ?",
+            (thread.id,),
+        ).fetchone()
+    anchor = anchor_of(doc, thread.id)
+    assert saved == (thread_line, thread_line, "placed", None)
+    assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id, anchor.change_ref) == (*saved, None)

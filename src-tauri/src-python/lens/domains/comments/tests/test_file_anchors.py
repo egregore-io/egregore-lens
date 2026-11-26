@@ -309,3 +309,28 @@ def test_a_new_unrelated_section_cannot_claim_the_last_list_of_a_surviving_secti
     old = ["# North", "- Confirm", "", "# South", "- Ship"]
     new = ["# North", "Cancelled.", "", "# South", "- Ship", "", "# West", "- Confirm"]
     assert relocate("- Confirm", 2, 2, old, new, block="list_item").state == "drifted"
+
+
+def test_stable_dividers_keep_items_in_their_lists_when_both_lists_are_edited():
+    old = ["# Plan", "- Verify", "- Ship", "", "---", "", "- Verify", "- Proof"]
+    new = ["# Plan", "- Verify", "  First.", "- Ship", "", "---", "", "- Verify", "- Proof later"]
+    assert relocate("- Ship", 3, 3, old, new, block="list_item") == Placement(4, 4, "placed")
+    assert relocate("- Verify", 7, 7, old, new, block="list_item") == Placement(8, 8, "placed")
+
+
+def test_removing_the_other_list_preserves_a_twin_between_unchanged_boundaries():
+    old = ["# Plan", "- Verify", "", "---", "", "- Verify", "", "Footer."]
+    for erased, survivor in ((1, 6), (5, 2)):
+        new = old.copy()
+        new[erased] = "Cancelled."
+        assert relocate("- Verify", survivor, survivor, old, new, block="list_item") == Placement(
+            survivor, survivor, "placed")
+
+
+def test_swapped_then_extended_lists_keep_the_discussion_with_its_distinct_siblings():
+    north = ["- Confirm", "- Alpha", "- North"]
+    south = ["- Confirm", "- Beta", "- South"]
+    old = ["# Plan", "", *north, "", "---", "", *south]
+    new = ["# Plan", "", *south, "- Export", "", "---", "", *north, "- Archive"]
+    for before, after in ((3, 10), (9, 3)):
+        assert relocate("- Confirm", before, before, old, new, block="list_item") == Placement(after, after, "placed")

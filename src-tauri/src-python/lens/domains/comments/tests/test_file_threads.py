@@ -3,6 +3,7 @@ text when the file changes (crit's model), the change log, the agent envelope
 and the agent's history/reply script."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -421,3 +422,112 @@ def test_agent_reads_history_and_replies_on_a_file_comment(doc, store):
     _close(thread.id)
     closed = cli(store["home"], "reply", thread.ref, "Late.", who="bea")
     assert closed.returncode == 1 and "closed" in closed.stderr
+
+
+def test_code_section_with_changed_number_links_to_the_actual_edit(doc):
+    recorded = "42. recorded error"
+    old = f"```text\n{recorded}\n```"
+    write(doc, old, 4_000_000_000)
+    section = open_file_thread(file_subject(doc, 1, 3, old, "code"))
+    number = open_file_thread(file_subject(doc, 2, 2, recorded, "code", quote="42"))
+    line = open_file_thread(file_subject(doc, 2, 2, recorded, "code", quote=recorded))
+    words = open_file_thread(file_subject(doc, 2, 2, recorded, "code", quote="recorded error"))
+    assert observe(doc).changed is False
+    write(doc, old.replace("42.", "17."), 5_000_000_000)
+    change = observe(doc).change
+    assert anchor_of(doc, words.id).state == "placed"
+    for thread in (section, number, line):
+        anchor = anchor_of(doc, thread.id)
+        assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
+
+
+@pytest.mark.parametrize("edit", ["unrelated-footer", "delete-identical-item", "line-endings", "same-stat"])
+def test_external_item_edit_drifts_at_original_range_and_undo_does_not_recover(doc, store, edit):
+    item = "- Verify\n  recorded value"
+    original = f"# Plan\n\n{item}\n\n---\n\n{item}"
+    write(doc, original, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    first = open_file_thread(file_subject(doc, 3, 4, item, "list_item", contentHash=version))
+    picked = file_subject(doc, 8, 9, item, "list_item", quote="Verify", contentHash=version)
+    second = open_file_thread(picked)
+    append(second.id, "Check both entries.", kind="note")
+    assert not observe(doc).changed
+    os.utime(doc, ns=(5_000_000_000, 5_000_000_000))
+    assert not observe(doc).changed
+    assert changes(doc) == []
+    assert all(t.file_anchor.state == "placed" for t in list_file_threads(doc))
+
+    changed_text = {
+        "unrelated-footer": original + "\n\nFooter.",
+        "delete-identical-item": original.split("\n\n---")[0],
+        "line-endings": original.replace("\n", "\r\n"),
+        "same-stat": original.replace("# Plan", "# plan"),
+    }[edit]
+    write(doc, changed_text, 5_000_000_000 if edit == "same-stat" else 6_000_000_000)
+    change = observe(doc).change
+    assert change is not None
+    assert {m.thread_id for m in change.moved} == {first.id, second.id}
+    write(doc, original, 7_000_000_000)
+    undo = observe(doc).change
+    assert undo is not None and undo.moved == []
+    for thread in list_file_threads(doc):
+        anchor = thread.file_anchor
+        assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id) == (
+            thread.subject["startLine"], thread.subject["endLine"], "drifted", change.id,
+        )
+    # The CLI opens the store in a fresh process.
+    history = cli(store["home"], "history", second.ref)
+    assert history.returncode == 0, history.stderr
+    context, note = [json.loads(line) for line in history.stdout.splitlines()]
+    assert (context["start_line"], context["end_line"], context["anchor"], context["quote"], context["drifted"]) == (
+        8, 9, item, "Verify", True,
+    )
+    assert note["payload"]["content"] == "Check both entries."
+
+
+def test_item_polls_and_timestamp_touches_leave_saved_baseline_content_alone(doc, store):
+    item = "- Inspect"
+    write(doc, item, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 1, 1, item, "list_item", contentHash=version))
+    assert not observe(doc).changed
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("""CREATE TRIGGER guard_content BEFORE UPDATE OF content ON file_comment_baselines
+                        BEGIN SELECT RAISE(ABORT, 'unexpected baseline content rewrite'); END""")
+    assert not observe(doc).changed
+    os.utime(doc, ns=(5_000_000_000, 5_000_000_000))
+    assert not observe(doc).changed
+    with sqlite3.connect(store["db"]) as conn:
+        assert conn.execute("SELECT content_hash, mtime_ns FROM file_comment_baselines WHERE path = ?",
+                            (str(doc),)).fetchone() == (version, 5_000_000_000)
+    assert anchor_of(doc, thread.id).state == "placed"
+
+
+def test_preexisting_item_without_capture_hash_uses_its_saved_baseline(doc, store):
+    old = "- Audit"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    subject = file_subject(doc, 1, 1, old, "list_item")
+    thread = open_file_thread({**subject, "contentHash": digest})
+    assert not observe(doc).changed
+    # This is the row an older installation left, with an established baseline.
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("UPDATE comment_threads SET subject_json = ? WHERE id = ?", (json.dumps(subject), thread.id))
+    assert not observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "placed"
+    write(doc, old + "\n\nNotes", 6_000_000_000)
+    change = observe(doc).change
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == (1, 1, "drifted", change.ref)
+
+
+def test_legacy_whole_list_keeps_its_existing_relocation_behavior(doc):
+    old = "1. Check the invoice"
+    write(doc, old, 4_000_000_000)
+    whole = open_file_thread(file_subject(doc, 1, 1, old, "list"))
+    assert not observe(doc).changed
+    write(doc, "# Plan\n\n" + old, 5_000_000_000)
+    assert observe(doc).changed
+    (current,) = list_file_threads(doc)
+    assert (current.id, current.subject["block"]) == (whole.id, "list")
+    assert (current.file_anchor.start_line, current.file_anchor.state) == (3, "placed")

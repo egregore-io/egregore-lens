@@ -93,6 +93,7 @@ export {
 export {
   listProjectDashboardWidgets,
   useOpenExtensionSurface,
+  useOpenTiledExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 // The navigation door (L2): extensions route main-region opens through
 // navigation.to/record/reconcile — this is the sanctioned seam, exposed here
@@ -136,6 +137,7 @@ export {
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
+export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 // The Markdown link that opens a local path in a Files tab (and a web link in
 // the in-app browser), for a renderer that handles some links itself.
@@ -163,6 +165,8 @@ export {
   PersonChip,
   TicketChip,
 } from "@/ui/features/references/chips/kindChips";
+// Open a ticket from anywhere the way the board does (registered by the Action Board).
+export { openTicketAnywhere, registerTicketOpener, type TicketOpenTarget } from "@/plugin/ticketOpenDoor";
 // Open a task (T-24) in a right-panel tab of its own.
 export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 // Actionables: everything waiting on the person for a project, one source for

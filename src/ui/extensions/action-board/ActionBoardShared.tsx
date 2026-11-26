@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
 import { PeekFor } from "@/ui/extensions/host";
-import { STATUS_LABEL, statusLabel, type ActionPriority, type ActionStatus } from "./actionBoardModel";
+import { STATUS_LABEL, statusLabel, type ActionItem, type ActionPriority, type ActionStatus } from "./actionBoardModel";
 import {
   builtInColumns,
   captureBoardIntent,
@@ -14,6 +14,15 @@ import {
   type ActionColumnKind,
   type BoardIntent,
 } from "./actionBoardColumns";
+
+import { boardTags } from "./actionBoardListModel";
+
+export function TicketTags({ item }: { item: ActionItem }) {
+  const tags = boardTags(item);
+  return <span className="lens-board-ticket-tags" title={tags.join(", ")}>
+    {tags.map(tag => <span key={tag}>{tag}</span>)}
+  </span>;
+}
 
 type FieldProps = {
   children: ReactNode;
@@ -245,11 +254,11 @@ const PRIORITY_BARS: Record<ActionPriority, number> = {
   none: 0,
 };
 
-export function PriorityGlyph({ priority }: { priority: ActionPriority }) {
+export function PriorityGlyph({ priority, quiet = false }: { priority: ActionPriority; quiet?: boolean }) {
   if (priority === "none") {
     return <span className="lens-board-priority" data-priority="none" aria-hidden="true" />;
   }
-  if (priority === "urgent") {
+  if (priority === "urgent" && !quiet) {
     return (
       <span
         className="lens-board-priority lens-board-priority-urgent"

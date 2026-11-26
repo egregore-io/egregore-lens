@@ -6,6 +6,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ClickableRow, type ClickableRowProps } from "./ClickableRow";
 import "./styledRows.css";
+import "./widgetPresentation.css";
 
 type RowAppearance = { selected?: boolean; density?: "compact" | "normal" };
 export type StyledRowProps = RowAppearance &

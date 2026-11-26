@@ -68,15 +68,41 @@ describe("design token registry", () => {
       DESIGN_TOKEN_REGISTRY.length,
     );
     expect(DESIGN_TOKEN_AUDIT_ROOTS).toEqual([
-      "src/app",
-      "src/ui/design",
-      "src/ui/extensions/action-board",
-      "src/ui/features/projects",
+      "src",
+      "plugins/lens.nexus/ui",
     ]);
     expect(DESIGN_TOKEN_FOUNDATION_ROOTS).toEqual([
       "src/ui/design/foundations",
     ]);
     expect(DESIGN_TOKEN_LEGACY_SEMANTIC_ALIASES).toContain("background");
+  });
+
+  it("lets the foundation control the UI, chat and code font defaults", () => {
+    const shell = cssTokenDefinitions(readRepoFile("src/app/styles/shell-base.css"));
+    const typography = readRepoFile("src/ui/design/foundations/typography.css");
+    for (const role of ["ui", "chat", "code"]) {
+      expect(shell).not.toContain(`--lens-font-${role}`);
+      expect(shell).not.toContain(`--lens-font-${role}-size`);
+    }
+    expect(typography).toContain("--lens-font-chat: var(--lens-font-ui)");
+    expect(typography).toContain("--lens-font-chat-size: var(--lens-font-ui-size)");
+    expect(typography).toContain(`--lens-font-code-size: ${DEFAULT_APPEARANCE.codeFontSize}px`);
+  });
+
+  it("keeps the public pill radius compatible with the theme’s full radius", () => {
+    expect(tokenByName.get("--lens-radius-pill")).toMatchObject({
+      source: "alias", aliases: ["--lens-radius-full"],
+      foundationFiles: ["src/ui/design/foundations/radius.css"],
+    });
+    expect(readRepoFile("src/ui/design/foundations/radius.css")).toContain(
+      "--lens-radius-pill: var(--lens-radius-full)",
+    );
+  });
+
+  it("renders the composer usage warning in the theme’s warning color", () => {
+    const css = readRepoFile("src/ui/features/chat/composer/composer.css");
+    expect(css.match(/\.lens-composer-usage-fill\[data-level="warn"\]\s*\{([^}]+)/)?.[1])
+      .toContain("var(--lens-warning)");
   });
 
   it("is exhaustive over foundation CSS token definitions", () => {

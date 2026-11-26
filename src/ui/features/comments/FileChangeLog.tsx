@@ -7,7 +7,8 @@ import { History, MoveVertical, PencilLine, TriangleAlert, X } from "lucide-reac
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { CommentFileChangeView, CommentsPort } from "@/ports/comments/CommentsPort";
 import { fullTime } from "./commentFormat";
-import { lineLabel } from "./fileComments";
+import type { FileCommentMark } from "./useFileComments";
+import { detachedListItem, lineLabel } from "./fileComments";
 
 const PAGE = 20;
 
@@ -23,6 +24,8 @@ export type FileChangeLogProps = {
   port: CommentsPort | null;
   /** Scroll to and mark this entry (`FC-<n>`). */
   focusAlias?: string;
+  marks?: readonly FileCommentMark[];
+  contentHash?: string | null;
   onClose: () => void;
   /** Open a moved comment's thread. */
   onOpenThread: (threadAlias: string) => void;
@@ -45,7 +48,7 @@ function diffTone(line: string): "added" | "removed" | "hunk" | "context" {
   return "context";
 }
 
-export function FileChangeLog({ path, port, focusAlias, onClose, onOpenThread }: FileChangeLogProps) {
+export function FileChangeLog({ path, port, focusAlias, marks, contentHash, onClose, onOpenThread }: FileChangeLogProps) {
   const [state, setState] = useState<LogState>({ changes: [], older: null, loading: true, error: null });
   const generation = useRef(0);
 
@@ -101,6 +104,10 @@ export function FileChangeLog({ path, port, focusAlias, onClose, onOpenThread }:
     focused.current?.scrollIntoView?.({ block: "nearest" });
   }, [focusAlias, state.changes]);
 
+  const linked = new Set(state.changes.flatMap(change => change.moved.map(move => move.threadId)));
+  const detached = marks?.filter(({ thread }) =>
+    thread.location?.path === path && detachedListItem(thread.location, contentHash) && !linked.has(thread.id)
+  ) ?? [];
   const now = Date.now();
   return (
     <aside className="lens-file-comment-panel" aria-label="File changes">
@@ -127,6 +134,23 @@ export function FileChangeLog({ path, port, focusAlias, onClose, onOpenThread }:
           No changes yet.
         </p>
       ) : null}
+      {!state.loading && detached.length > 0 && (
+        <section className="lens-file-change" aria-label="Discussions on earlier file revisions">
+          <span className="lens-file-change-head">Discussions on earlier revisions</span>
+          <div className="lens-file-change-moved">
+            {detached.map(({ thread }) => {
+              const location = thread.location!;
+              const lines = lineLabel(location.placedStartLine, location.placedEndLine);
+              return (
+                <button key={thread.id} type="button" className="lens-file-comment-chip" data-state="drifted"
+                  aria-label={`Open ${thread.alias}, originally ${lines}`} onClick={() => onOpenThread(thread.alias)}>
+                  <TriangleAlert aria-hidden="true" />{thread.alias} · {lines}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <ol className="lens-file-changes" aria-label="Changes to this file">
         {state.changes.map((change) => {
           const isFocused = change.alias === focusAlias;
@@ -154,7 +178,10 @@ export function FileChangeLog({ path, port, focusAlias, onClose, onOpenThread }:
                     const Icon = moved.state === "placed"
                       ? MoveVertical
                       : moved.state === "edited" ? PencilLine : TriangleAlert;
-                    const where = `${lineLabel(moved.fromLines[0], moved.fromLines[1])} → ${lineLabel(moved.toLines[0], moved.toLines[1])}`;
+                    const original = moved.state === "drifted" ? marks?.find(mark => mark.thread.id === moved.threadId)?.thread.location : null;
+                    const where = original?.block === "list_item"
+                      ? `from ${lineLabel(original.placedStartLine, original.placedEndLine)}`
+                      : `${lineLabel(moved.fromLines[0], moved.fromLines[1])} → ${lineLabel(moved.toLines[0], moved.toLines[1])}`;
                     return (
                       <button
                         key={moved.threadId}

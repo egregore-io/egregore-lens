@@ -71,7 +71,7 @@ function ActivityList({ projectId, mode, fetcher, open }: {
   const feed = useProjectActivity(projectId, { overview: mode, limit: 50, fetcher });
   const [all, setAll] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const rows = all ? feed.items : feed.items.slice(0, 7);
+  const rows = all ? feed.items : feed.items.slice(0, 6);
   return <>
     {feed.error && <EmptyState className="oa-empty" role="status">{feed.error}
       <Button variant="ghost" size="xs" onClick={() => void feed.refresh()}>Retry</Button>
@@ -84,7 +84,7 @@ function ActivityList({ projectId, mode, fetcher, open }: {
         const batch = entry.batch_id;
         const expandedRow = !!batch && expanded === batch;
         const [mark, Icon] = MARKS[entry.kind] ?? MARKS.minor;
-        const avatar = <span className="oa-avatar" title={entry.actor}><Identicon seed={entry.actor} /></span>;
+        const avatar = <span className="oa-avatar" title={entry.actor}><Identicon tone="neutral" seed={entry.actor} /></span>;
         const glyph = <StatusBadge className="oa-glyph" data-activity-tone={activityTone(entry.kind)} title={mark} aria-label={mark}>
           <Icon aria-hidden="true" />
         </StatusBadge>;
@@ -105,7 +105,7 @@ function ActivityList({ projectId, mode, fetcher, open }: {
         </li>;
       })}
     </ul>}
-    {(feed.items.length > 7 || feed.hasMore || all) && <Button size="xs" variant="ghost" className="oa-more"
+    {(feed.items.length > 6 || feed.hasMore || all) && <Button size="xs" variant="ghost" className="oa-more"
       aria-expanded={all} onClick={() => { setAll(!all); setExpanded(null); }}>
       {all ? "Show less" : feed.hasMore ? "See all" : `See all ${feed.items.length}`}
       {all ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
@@ -122,12 +122,12 @@ function ProjectActivity({ projectId, onOpenDecision, onOpenThread, onOpenTask, 
     else if (entry.target_kind === "thread") onOpenThread?.(entry.target_id);
     else if (entry.target_kind === "ticket" && entry.ticket_ref) (onOpenTask ?? hostOpenTask)?.(entry.ticket_ref);
   }
-  return <PanelSurface className="overview-activity" role="region" aria-label="Activity">
-    <SectionHeaderCount as="header" className="oa-head" title="What changed" titleAs="h2" count={null}
+  return <PanelSurface variant="flush" className="overview-activity" role="region" aria-label="Activity">
+    <SectionHeaderCount variant="widget" as="header" className="oa-head" title="What changed" titleAs="h2" count={null}
       leading={<Clock3 aria-hidden="true" />}>
       <PillGroup className="oa-mode" role="group" aria-label="Activity filter">
         {(["key", "everything"] as const).map(option => <Pill key={option} active={mode === option}>
-          <Button variant="ghost" size="xs" aria-pressed={mode === option} onClick={() => setMode(option)}>
+          <Button variant="quiet" size="xs" aria-pressed={mode === option} onClick={() => setMode(option)}>
             {option === "key" ? "Key" : "Everything"}
           </Button>
         </Pill>)}

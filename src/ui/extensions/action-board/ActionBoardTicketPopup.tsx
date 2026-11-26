@@ -3,8 +3,7 @@
 // reading width, the board dimmed behind. It wears the ONE surface frame
 // (surface header v2): the ticket's own row, and close only; "pop out just
 // pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
-// back in the pane it came from. Below 760 px it
-// is a sheet from the top edge down. One pop-up at a time, drawn by the
+// back in the pane it came from. One centred pop-up at a time, drawn by the
 // latest mounted host (a board instance, the Overview widget).
 import { useCallback, useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
@@ -34,14 +33,14 @@ export function ActionBoardTicketPopupHost() {
 
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const dialog = useRef<HTMLDivElement>(null);
-  const close = useCallback(
-    () => closeTicketPopupToOrigin(popup, dialog.current),
-    [popup],
-  );
+  const trigger = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    if (!popup.origin) trigger.current?.focus({ preventScroll: true });
+    closeTicketPopupToOrigin(popup, dialog.current);
+  }, [popup]);
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
     dialog.current?.focus({ preventScroll: true });
-    return () => before?.focus({ preventScroll: true });
   }, [popup.taskId]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

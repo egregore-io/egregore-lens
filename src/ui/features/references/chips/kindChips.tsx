@@ -3,13 +3,15 @@
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
-import { AgentLaneOpened, useReferenceScope } from "../ReferenceScope";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { AgentLaneOpened, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
+import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
@@ -25,7 +27,7 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import { useReferenceData } from "./referenceData";
-import { aliasKey, aliasLoader, fileKey, fileLoader, type AliasTarget, type FileFacts } from "./referenceLoaders";
+import { useAliasData, fileKey, fileLoader, type FileFacts } from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
@@ -62,7 +64,7 @@ function clickOnly(open: () => void) {
  * The menu key and Shift+F10 open it from the keyboard (the platform's
  * context-menu event on the focused chip).
  */
-function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
+export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
   source: SourceTarget | null;
   openChat?: () => void;
   overlay?: OverlayTarget;
@@ -98,7 +100,7 @@ function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "C
 
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   const task = state?.status === "ready" && state.data.kind === "task" ? state.data.task : null;
   const stage = task ? ticketStage(task) : null;
   const chipState: ChipState | null =
@@ -112,6 +114,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   const open = () => {
     if (!openReferenceOverlay({ kind: "ticket", alias })) openReference(reference, context);
   };
+  const ticketTarget = useContext(TicketReferenceTarget);
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
@@ -130,7 +133,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
         referenceKind={referenceKind}
         className="lens-ref-link"
-        onClick={clickOnly(open)}
+        {...linkActivation((alternate, from) => {
+          if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
+          if (ticketTarget === "rail" && !alternate) {
+            if (openTicketAnywhere(alias, "rail", from) === "fallback" && context.layout) openTaskTab(context.layout, alias);
+          } else open();
+        })}
       />
       </ReferenceMenu>
     </ReferencePeek>
@@ -141,7 +149,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
 
 export function DecisionChip({ alias, written = alias, referenceKind = "decision" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   const chipState: ChipState | null =
     state?.status === "missing" ? "missing"

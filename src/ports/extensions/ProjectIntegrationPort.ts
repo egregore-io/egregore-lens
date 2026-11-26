@@ -317,7 +317,11 @@ export type ProjectIntegrationRenderProps = {
 export type ProjectIntegrationProjectViewProps = {
   projectId: string;
   projectName: string;
+  projectIcon?: string | null;
+  projectColor?: string | null;
   openItemId?: string | null;
+  /** A comment thread on the requested ticket to reveal in its rail tab. */
+  openThreadId?: string;
 };
 
 /**
@@ -327,6 +331,7 @@ export type ProjectIntegrationProjectViewProps = {
  */
 export type ProjectIntegrationHeaderControlsProps = {
   projectId: string;
+  projectName?: string;
   mode: "summary" | "expanded";
   /**
    * Host-only hint, present when the project page has the provider's own

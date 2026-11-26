@@ -1,4 +1,5 @@
 // The destination named by the chip menu and its peek.
+import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -11,10 +12,13 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
+import type { DiscussionReference } from "./discussionReference";
+import { openDiscussionReference } from "../openDiscussionReference";
 import { readReferenceData } from "./referenceData";
 import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
 
 export type SourceTarget =
+  | { kind: "discussion"; written: string; expected?: DiscussionReference }
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
   | { kind: "scoped"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null }
@@ -25,6 +29,23 @@ export type SourceContext = Readonly<{ layout?: LayoutPort; navigation?: Navigat
 
 let landing = 0;
 
+/**
+ * The menu or peek that asked is still closing: it hands focus back to the
+ * chip, inside the surface it was clicked in (an agent's lane in the centre),
+ * and that pane takes the centre back. Navigating before that settles moved
+ * only the left sidebar on the first try (hand check 2026-11-25). Wait one
+ * frame and a task, then go.
+ */
+function afterClosing(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame !== "function") {
+      setTimeout(resolve, 0);
+      return;
+    }
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
+
 /** Files, at that file. */
 export function openFileInApp(path: string): void {
   requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
@@ -32,6 +53,7 @@ export function openFileInApp(path: string): void {
 }
 
 export function sourceLabel(target: SourceTarget): string {
+  if (target.kind === "discussion") return "Open discussion";
   if (target.kind === "file") return "Open file";
   if (target.kind !== "scoped") return "Go to board";
   const style = scopedReferenceStyle(target.reference.kind);
@@ -47,6 +69,8 @@ async function boardRecord(alias: string, kind: "task" | "decision"): Promise<Al
 }
 
 export async function goToSource(target: SourceTarget, context: SourceContext): Promise<boolean> {
+  await afterClosing();
+  if (target.kind === "discussion") return context.layout ? openDiscussionReference(target.written, context.layout, target.expected) : false;
   if (target.kind === "file") {
     openFileInApp(target.path);
     return true;
@@ -62,8 +86,9 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
     if (view.kind !== "extension-surface") return false;
     context.navigation.to({
       ...view,
-      params: { ...view.params, tab: "action-board", ...(task ? { taskId: task.id } : { decisionRef: target.alias }), landing: ++landing },
+      params: { ...view.params, tab: "action-board", ...(decision ? { decisionRef: target.alias } : !context.layout && task ? { taskId: task.id } : {}), landing: ++landing },
     });
+    if (task && context.layout) openTaskTab(context.layout, target.alias);
     return true;
   }
   if (!task) return false;

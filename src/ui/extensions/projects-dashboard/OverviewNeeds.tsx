@@ -127,8 +127,8 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
     if (committed) setExpanded(null);
   }, [committed]);
   return (
-    <PanelSurface className="project-need-panel pov-needs" role="region" aria-label="Needs you">
-      <ProjectNeedHeading count={needs.count} partial={needs.unknown} leading={<MessageSquareWarning aria-hidden="true"/>}/>
+    <PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
+      <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown} leading={<MessageSquareWarning aria-hidden="true"/>}/>
       {needs.rows.length ? (
         <ul>
           {needs.rows.map((row) => (

@@ -1,5 +1,7 @@
 import type { ViewRef } from "@/ui/extensions/host";
 
+export const PROJECTS_CENTER_TITLE = "Projects Center";
+
 export function projectsDashboardViewRef(
   projectId: string | null | undefined,
 ): ViewRef {

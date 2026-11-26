@@ -25,7 +25,10 @@ const list = projectActionables({
   ],
   decisions: [{ id: "d1", ref: "D-45", title: "Which recorder owns the window?", askedBy: { label: "trisha" }, createdAt: NOW - 8 * HOUR }],
   discussions: [{ taskId: "t2", threadId: "th1", state: "open",
-    latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - 3 * HOUR, addressedToPerson: true } }],
+    latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: NOW - 3 * HOUR, addressedToPerson: true } },
+    // An agent's note sent to nobody: never an actionable.
+    { taskId: "t2", threadId: "th2", state: "open",
+      latest: { id: "e2", preview: "Moved: history of T-2", author: { kind: "agent", label: "trisha" }, createdAt: NOW - 6 * HOUR } }],
 });
 
 describe("ActionablesBlock", () => {
@@ -43,6 +46,8 @@ describe("ActionablesBlock", () => {
     expect(rows[1]!.querySelector("[data-action]")!.textContent).toBe("Review");
     expect(rows[2]!.querySelector("[data-action]")!.textContent).toBe("Answer");
     expect(rows[2]!.getAttribute("title")).toMatch(/neon asked: Is 4 GB per agent\?/);
+    // The reason is on the row.
+    expect(rows.map((row) => row.querySelector(".lens-actionables-reason")!.textContent)).toEqual(["Open decision", "In review with you", "Asked you"]);
   });
 
   it("opens a row where it lives", () => {

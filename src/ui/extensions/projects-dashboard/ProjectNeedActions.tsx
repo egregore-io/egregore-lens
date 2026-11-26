@@ -140,7 +140,7 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
                 <KeyboardHint>{option.key}</KeyboardHint>
                 {option.label}
               </strong>
-              {option.description && <span>{option.description}</span>}
+              {option.description && <span className="project-need-option-description">{option.description}</span>}
             </Button>
           ))}
         </div>

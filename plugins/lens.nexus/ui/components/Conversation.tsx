@@ -239,6 +239,16 @@ export function makeConversation(
       ((mode === "session" && !explicitSessionAuthority) ||
         status?.connected !== true ||
         status.gatewayUrl !== linkedGatewayUrl);
+    // A restored exact pane can paint the backend's viewer-checked local
+    // window before its remote roster/status resolves. This grants no live
+    // read, send, queue or model authority.
+    const waitingForRoster = mode === "session" && Boolean(linkedGatewayUrl && explicitSessionAuthority) &&
+      !snapshot.status && (!status || (status.connected && status.gatewayUrl === linkedGatewayUrl));
+    useEffect(() => {
+      if (!waitingForRoster || !explicitSessionAuthority) return;
+      void ui.restoreKeptSession(target, explicitSessionAuthority);
+      void ui.store.refresh();
+    }, [explicitSessionAuthority, snapshot.sourceEpoch, target, ui, waitingForRoster]);
     const sessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {
@@ -1408,6 +1418,11 @@ export function makeConversation(
       ? agentTerminalEndpoint(displayTarget, { ...sessionAuthority, gatewayUrl: status.gatewayUrl }).endpointId
       : null;
 
+    if (waitingForRoster && explicitSessionAuthority) {
+      return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
+        operator={operator} surfaceRole={surfaceRole} />;
+    }
+
     if (linkedGatewayUrl && linkedSourceBlocked) {
       return (
         <div className="nx-main" data-testid="nexus-conversation">
@@ -1601,6 +1616,23 @@ export function makeConversation(
       </div>
     );
   };
+}
+
+function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
+  ui: NexusUi; target: string; authority: NexusSessionLaneAuthority; operator: string; surfaceRole: NexusSurfaceRole;
+}) {
+  const key = ui.sessionLaneKey(target, authority);
+  const state = useSyncExternalStore(ui.sessionStream.subscribe, () => ui.sessionStream.getSnapshot(key));
+  const identity = ui.resolveConversationIdentity("session", target, authority);
+  if (!identity || !state.rows.size) return <div className="nx-main" role="status">Loading conversation…</div>;
+  const contract = buildNexusChatContract({
+    chatPlane: ui.ctx.chatPlane!, mode: "session", target, identity, operatorName: operator, surfaceRole,
+    rows: ui.sessionConversationRows(target, operator, authority), inFlight: false,
+    onSubmit: async () => { throw new Error("The live session is still connecting"); },
+  });
+  return <div className="nx-main" data-testid="nexus-conversation">
+    <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" />
+  </div>;
 }
 
 function useDocumentTitle(mode: string, target: string): void {

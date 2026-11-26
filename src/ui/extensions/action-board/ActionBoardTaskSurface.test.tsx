@@ -61,14 +61,29 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, fr
   const Render = surface.Render;
   const body = <Render {...props} />;
   const placement = framed === "main" ? "main" : "rail";
-  render(framed ? (
+  const view = render(framed ? (
     <SurfaceFrame frameKey="ticket-test" placement={placement} title={task.ref}
       policy={() => ({ placement, title: task.ref, handlers: {} })}>
       {body}
     </SurfaceFrame>
   ) : body);
-  return { close, focus, updateParams };
+  function reopen() {
+    view.rerender(<Render {...props} contract={{
+      ...props.contract, params: { ...props.contract.params, threadOpenRequest: "next" },
+    }} />);
+  }
+  return { close, focus, updateParams, reopen };
 }
+
+it("shows the ticket's tags beside its metadata and labels the description in the rail", async () => {
+  backend.table.set(task.id, { ...task, labels: ["type:bug", "gateway", "release"] });
+  taskTab(undefined, undefined, true);
+  const meta = await screen.findByRole("group", { name: "Task details" });
+  expect(within(meta).getByText("gateway")).toBeTruthy();
+  expect(within(meta).getByText("release")).toBeTruthy();
+  expect(within(meta).queryByText("type:bug")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Description" })).toBeTruthy();
+});
 
 it("returns a popped-out ticket to its exact main pane and discussion", async () => {
   render(<ActionBoardTicketPopupHost />);
@@ -135,6 +150,22 @@ it("opens the independent right surface at its task and thread, with its title, 
   fireEvent.click(screen.getByRole("button", { name: "Close action detail" }));
   expect(close).toHaveBeenCalledOnce();
   expect(readSelectedActionId()).toBe("changed-elsewhere");
+});
+
+it("reselects the addressed thread on a repeat open and retains the sibling’s draft", async () => {
+  const cited = await createThread("Cited thread");
+  const sibling = await createThread("Another thread");
+  const tab = taskTab(cited.ref);
+  await screen.findByRole("textbox", { name: "Comment on " + cited.ref });
+  const showSibling = () => fireEvent.click(screen.getByRole("button", { name: "Show comment thread " + sibling.ref }));
+  showSibling();
+  const draft = await screen.findByRole("textbox", { name: "Comment on " + sibling.ref });
+  fireEvent.change(draft, { target: { value: "A reply for the sibling" } });
+  tab.reopen();
+  await screen.findByRole("textbox", { name: "Comment on " + cited.ref });
+  showSibling();
+  expect((await screen.findByRole("textbox", { name: "Comment on " + sibling.ref }) as HTMLTextAreaElement).value)
+    .toBe("A reply for the sibling");
 });
 
 it("finds the requested alias beyond the first page and selects it for replies", async () => {

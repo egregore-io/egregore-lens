@@ -413,7 +413,8 @@ def test_enqueue_runtime_message_materializes_runtime_session_from_cached_agent(
             assert session_id == "s3"
             return None
 
-        def get_or_create(self, *, session_id, agent, storage_root=None):
+        def get_or_create(self, *, session_id, agent, storage_root=None, file_versioning=False):
+            assert file_versioning is True
             self.created.append((session_id, agent, storage_root))
             return _Session()
 
@@ -479,7 +480,8 @@ def test_notify_runtime_session_materializes_runtime_session_from_cached_agent(m
             assert session_id == "s5"
             return None
 
-        def get_or_create(self, *, session_id, agent, storage_root=None):
+        def get_or_create(self, *, session_id, agent, storage_root=None, file_versioning=False):
+            assert file_versioning is True
             self.created.append((session_id, agent, storage_root))
             return _Session()
 

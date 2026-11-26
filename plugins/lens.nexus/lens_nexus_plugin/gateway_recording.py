@@ -305,7 +305,8 @@ def _recording_warning(status: dict, binding: dict) -> str | None:
     return None if state == "recording" and error is None else f"Gateway recording {state or 'unavailable'}" + (f": {error}" if error else "")
 
 
-async def read_history(binding: dict, bearer: str, *, cursor: str | None, direction: str, limit: int) -> dict:
+async def read_history(binding: dict, bearer: str, *, cursor: str | None, direction: str,
+                       limit: int, with_status: bool = True) -> dict:
     try:
         from egregore_nexus import Client, GatewayError
     except ImportError as error:
@@ -313,15 +314,19 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40.0) as http:
         async with Client(binding["gateway"], bearer, http_client=http) as client:
             session = client.sessions.bind(binding["agentId"], binding["sessionId"])
-            history, status = await asyncio.gather(
-                session.history.page(cursor=cursor, direction=direction, limit=limit),
-                session.recording.status(), return_exceptions=True)
+            reads = [session.history.page(cursor=cursor, direction=direction, limit=limit)]
+            if with_status:
+                reads.append(session.recording.status())
+            history, *health = await asyncio.gather(*reads, return_exceptions=True)
     # Recording health is independent of the ability to read committed data.
     if isinstance(history, BaseException):
         if isinstance(history, GatewayError) and history.status_code == 401:
             raise RecordingReadAuthError("Gateway saved history authentication unavailable: HTTP 401") from history
         raise RuntimeError("Gateway saved history unavailable: " + type(history).__name__) from history
     result = project_history(history, binding)
+    if not health:
+        return result
+    status = health[0]
     if isinstance(status, BaseException):
         warning = "Gateway recording status unavailable: " + type(status).__name__
         status = None

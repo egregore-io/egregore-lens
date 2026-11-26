@@ -618,7 +618,7 @@ function normalizeActionBoardFilter(
     : "all";
 }
 
-function projectIconForValue(value?: string | null): LucideIcon {
+export function projectIconForValue(value?: string | null): LucideIcon {
   return PROJECT_ICONS.find((item) => item.value === value)?.Icon ?? Folder;
 }
 

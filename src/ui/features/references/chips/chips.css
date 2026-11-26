@@ -825,7 +825,7 @@ code .lens-refchip .lens-refchip-avatar {
   color: var(--lens-text-muted);
   cursor: pointer;
 }
-.lens-peek-action:last-child { margin-left: auto; }
+.lens-peek-foot-space { flex: 1 1 auto; }
 .lens-peek-action:hover, .lens-peek-action:focus-visible {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
@@ -1037,4 +1037,15 @@ code .lens-refchip .lens-refchip-avatar {
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+
+.lens-hovercard-content.lens-peek[role="dialog"] {
+  width: min(372px, calc(100vw - 16px));
+  max-height: min(80vh, var(--radix-hover-card-content-available-height, 80vh));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.lens-hovercard-content.lens-peek[role="dialog"][data-expanded="true"] {
+  width: min(500px, calc(100vw - 16px));
 }

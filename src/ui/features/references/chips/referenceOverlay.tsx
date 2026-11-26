@@ -29,8 +29,7 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import { DecisionMark, MessageMark } from "./ReferenceChip";
-import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
-import { useReferenceData } from "./referenceData";
+import { useAliasData } from "./referenceLoaders";
 import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
@@ -101,7 +100,7 @@ export function ReferenceOverlayRoot() {
 /** A ticket: its id from the store, then the Action Board's pop-up; a ticket not on the board opens in the rail. */
 function TicketOpener({ alias }: { alias: string }) {
   const layout = useLayoutPortOptional();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   useEffect(() => {
     if (!state || state.status === "loading") return;
     let live = true;
@@ -190,7 +189,7 @@ const DecisionOverlayCard = lazy(() =>
 const DecisionSummary = lazy(() => import("./peekCards").then((module) => ({ default: module.DecisionSummary })));
 
 function DecisionOverlay({ alias }: { alias: string }) {
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   return (
     <ReferenceOverlayShell

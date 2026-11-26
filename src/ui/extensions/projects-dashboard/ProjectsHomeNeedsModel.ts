@@ -18,9 +18,11 @@ import type { AdmittedDecision, DecisionAnswer } from "./projectDecisions";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
 import { officialProjectIntegration } from "./projectDependencyState";
-type ScopedProject = Pick<ProjectMeta, "id" | "name">;
+import type { ProjectsHomeArchivePrompt } from "./ProjectsHomeCardsModel";
 
-type Undo = (current: ProjectOpenDecisions) => Promise<void>;
+type ScopedProject = Pick<ProjectMeta, "id" | "name" | "icon" | "color">;
+
+type Undo = (current?: ProjectOpenDecisions) => Promise<void>;
 const ticketReview = () => {
   const board = officialProjectIntegration(listRegisteredProjectIntegrations(), "action-board")?.integration;
   if (board?.contract !== "lens.project-action-board" || board.version !== 1) return undefined;
@@ -30,7 +32,8 @@ type Review = ProjectIntegrationContribution["ticketReview"];
 type NeedBody =
   | { kind: "ticket" | "install"; ticket: PersistedActionItem; review: Review }
   | { kind: "decision"; decision: AdmittedDecision; source: ProjectOpenDecisions }
-  | { kind: "discussion"; threadId: string };
+  | { kind: "discussion"; threadId: string }
+  | { kind: "archive"; prompt: ProjectsHomeArchivePrompt };
 
 export type ProjectsHomeNeed = {
   key: string;
@@ -49,11 +52,13 @@ export function buildProjectsHomeNeeds({
   items,
   tickets,
   decisions,
+  archive,
 }: {
   project: ScopedProject;
   items: readonly Actionable[];
   tickets: readonly PersistedActionItem[];
   decisions: ProjectOpenDecisions;
+  archive?: ProjectsHomeArchivePrompt | null;
 }): ProjectsHomeNeed[] {
   const view = decisions.view;
   const choices = view.state === "current" || view.state === "stale" ? view.decisions : [];
@@ -81,6 +86,18 @@ export function buildProjectsHomeNeeds({
     const intent = captureBoardIntent(project.id, ticket?.id ?? item.key, ticket !== null);
     rows.push({ ...item, key: project.id + "/" + item.key, intent, project, body });
   }
+  if (archive)
+    rows.push({
+      key: project.id + "/archive",
+      intent: captureBoardIntent(project.id, project.id),
+      project,
+      since: archive.lastActivityAt,
+      title: `Archive ${project.name}?`,
+      ref: null,
+      askedBy: null,
+      why: `Quiet for ${archive.quietDays} days`,
+      body: { kind: "archive", prompt: archive },
+    });
   return rows;
 }
 
@@ -151,7 +168,7 @@ export async function recordNeed(row: ProjectsHomeNeed, label: string, write: ()
     }
     const receipt = {
       ...initial,
-      undo: async (current: ProjectOpenDecisions) => {
+      undo: async (current?: ProjectOpenDecisions) => {
         if (!receipts.includes(receipt) || !boardIntentCurrent(row.intent)) return;
         clearTimeout(timer);
         replace(receipt, initial);
@@ -186,7 +203,7 @@ export async function recordDecision(
   if (!result.ok) throw new Error(result.message);
   const revision = result.revision;
   if (!body.source.reopen || revision === undefined) return;
-  return async (current) => {
+  return async (current = body.source) => {
     if (!current.reopen || !canUndoDecision(body.source, current))
       throw new Error("Decisions changed in this window. Nothing was recorded.");
     const result = await current.reopen({ id: body.decision.id, ref: body.decision.ref, revision });
@@ -256,6 +273,10 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
     dispatchBoardGesture(intent, () => {
       if (ticketReview() !== review)
         throw new Error("Action Board changed. Open the current ticket and try again.");
+      if (change.kind === "accept" && doneColumnOf(scope) !== patch.status)
+        throw new Error("The board's Done column changed. Open the current ticket and try again.");
+      if (change.kind === "return" && firstActionColumnOfKind(scope, "active")?.id !== patch.status)
+        throw new Error("The board's active column changed. Open the current ticket and try again.");
       return review.save(
         ticket.id,
         patch,

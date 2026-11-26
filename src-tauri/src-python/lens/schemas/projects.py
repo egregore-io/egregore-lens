@@ -19,6 +19,7 @@ class ProjectMeta(BaseModel):
     session_count: int = 0
     description: str = ""
     status: str = "active"
+    status_revision: int = 0
     color: str | None = None
     icon: str | None = None
 
@@ -44,6 +45,7 @@ class Project(BaseModel):
     name: str
     description: str = ""
     status: str = "active"
+    status_revision: int = 0
     color: str | None = None
     icon: str | None = None
     created_at: int
@@ -953,6 +955,7 @@ class ActionDecisionEventsListResult(BaseModel):
 
 class UpdateProjectArgs(BaseModel):
     project_id: str
+    expected_status_revision: StrictInt | None = None
     name: str | None = None
     description: str | None = None
     status: str | None = None

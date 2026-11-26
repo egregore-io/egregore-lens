@@ -1,0 +1,20 @@
+@layer lens-features {
+  .lens-board-new-form { display: grid; align-content: start; gap: .9rem; padding: 1rem; overflow: auto; height: 100%; }
+  .lens-board-new-form label, .lens-board-new-picks legend { display: grid; min-width: 0; gap: .35rem; font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+  .lens-board-new-form :is(input, textarea, select) { width: 100%; min-width: 0; }
+  .lens-board-new-form :is(textarea, select) { color: var(--lens-text-primary); background: var(--lens-bg-secondary); border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-sm); padding: .4rem .5rem; }
+  .lens-board-new-form textarea { min-height: 96px; resize: vertical; }
+  .lens-board-new-pair { display: grid; gap: .65rem; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .lens-board-new-actions, .lens-board-new-picks { display: flex; flex-wrap: wrap; gap: .3rem; }
+  .lens-board-new-actions { justify-content: flex-end; }
+  .lens-board-new-picks { padding: 0; margin: 0; border: 0; }
+  .lens-board-new-picks legend { margin-bottom: .35rem; }
+  .lens-board-new-picks button { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--lens-border-subtle); border-radius: 13px; color: var(--lens-text-muted); font-size: 12.5px; }
+  .lens-board-new-picks button svg { width: 13px; height: 13px; }
+  .lens-board-new-picks button[aria-pressed="true"] { border-color: var(--lens-border-default); background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-board-quick-add-btn { display: inline-grid; flex: none; place-items: center; height: 1.5rem; width: 1.5rem; border-radius: var(--lens-radius-sm); color: var(--lens-text-muted); }
+  .lens-board-quick-add-btn:hover { background: var(--lens-bg-secondary); color: var(--lens-text-primary); }
+  .lens-board-quick-form { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin: .25rem; min-width: 0; }
+  .lens-board-quick-form input { flex: 1 1 7rem; min-width: 0; }
+  .lens-board-quick-form small { color: var(--lens-text-muted); }
+}

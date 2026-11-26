@@ -92,8 +92,8 @@ export function OverviewManagerAvatar({ fleet, projectName }: { fleet: OverviewF
 const trackStatus = { done: "done", review: "in_review", active: "in_progress" } as const;
 
 function Panel({ name, count, partial, icon, children }: { name: string; count?: number | null; partial?: boolean; icon: ReactNode; children: ReactNode }) {
-  return <PanelSurface className="overview-side-panel" role="region" aria-label={name}>
-    <SectionHeaderCount as="header" titleAs="h3" title={name} leading={icon}
+  return <PanelSurface variant="flush" className="overview-side-panel" role="region" aria-label={name}>
+    <SectionHeaderCount variant="widget" as="header" titleAs="h3" title={name} leading={icon}
       count={count !== undefined && <Chip aria-label={count === null ? "Count unavailable" : partial ? `At least ${count}` : String(count)}>
         {count ?? "–"}{partial && count != null ? "+" : ""}
       </Chip>} />
@@ -113,8 +113,8 @@ function Workers({ fleet, actions }: { fleet: OverviewFleet; actions: readonly P
       return <li key={row.id}>
         <StyledRow as="button" density="compact" className="overview-worker" data-state={row.state} type="button" disabled={!row.open} onClick={() => row.open?.()}
           title={[row.name, row.state, row.text, ticket?.ref].filter(Boolean).join(" · ")}>
-          <Identicon seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} aria-label={row.state} />
-          <span>{row.text ?? (row.state === "working" ? "" : row.state)}</span>
+          <Identicon tone="neutral" seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} aria-label={row.state} />
+          <span className="overview-worker-work">{row.text ?? (row.state === "working" ? "" : row.state)}</span>
           {row.id === fleet.manager?.id && <Chip>PM</Chip>}
           {ticket?.ref && <Chip>{ticket.ref}</Chip>}
         </StyledRow>

@@ -8,7 +8,7 @@ import {
 } from "./projectRailScope";
 
 describe("project rail scope", () => {
-  it("detects the aggregate Projects home surface", () => {
+  it("detects the aggregate Projects Center surface", () => {
     expect(
       projectsDashboardHomeActive({
         id: "surface",

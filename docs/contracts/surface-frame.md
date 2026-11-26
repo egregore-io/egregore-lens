@@ -19,7 +19,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 
 ```
 [mark crumb title] [items ...]              [tools ...] | [⤢ ⋯ ×]
- identity (frame)   individual, muted, always shown       general, hover or keyboard focus only
+ identity (frame)   individual, muted, always shown       general, revealed from the header strip
 ```
 
 - The left rail is not a container and has no frame (it opens surfaces;
@@ -66,12 +66,12 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
    explicit Close dismisses it. A locked occupant keeps its slot.
    Pop out makes the floating pane active and focuses its frame. Escape
    or Ctrl+W there returns the pane and focuses its frame in the origin.
-4. **Hidden at rest.** The general controls are transparent at rest and
-   keep their space (opacity only); shown while the pointer is over the
-   pane or the row, while a control in the row has keyboard focus
-   (`:has(:focus-visible)`), while the menu is open, and always on touch.
-   Never revealed because the pane is active. A popped-out surface always
-   shows its close.
+4. **Hidden at rest.** On a fine pointer, general controls keep their space
+   at zero opacity. Hovering the header strip reveals them. Moving the
+   pointer into the pane body hides them unless a control in the strip has
+   keyboard focus or its More menu is open. The same rule applies when
+   the strip sits in the app header. Touch devices always show the controls,
+   and a popped-out surface always shows its Close button.
 5. **Items always shown, muted.** A surface's own items are never hidden
    at rest.
 6. **Folding by the row's own width**, not the window's: ≤520 the crumb

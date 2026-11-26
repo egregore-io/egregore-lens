@@ -196,3 +196,14 @@ design system or runtime appearance model.
 - This contract does not replace
   /home/user/Projects/egregore-lens/docs/contracts/door-symmetry.md or
   other plugin-host contracts.
+
+### Shared project widget presentation (T-348 / T-360)
+
+Project pages use the portable T-360 presentation API: `SectionHeaderCount`
+`variant="widget"`, `PanelSurface` `variant="flush"`, and `Button`
+`variant="quiet"`. The `lens-metrics-row` and `lens-metadata-signal` pattern
+classes own type and semantic metadata paint. Feature CSS keeps layout.
+`SectionHeader as="header"` retains native header attributes and semantics;
+its default remains `div`. Dense Activity, worker and ticket-owner marks opt
+into `Identicon tone="neutral"`; the default identity palette is unchanged.
+Waiting activity uses warning ink and blocked activity uses danger ink.

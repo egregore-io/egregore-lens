@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { Chip, PanelSurface, SectionHeaderCount } from "@/ui/design/patterns";
+import { Chip, PanelSurface, SectionHeader, SectionHeaderCount } from "@/ui/design/patterns";
 import type { ProjectOverviewWidgetId } from "./projectOverviewWidgets";
 
 type WidgetCount = Readonly<{ text: string; name: string }>;
@@ -25,15 +25,15 @@ export function OverviewWidgetFrame({
   const markId = useId();
   const mark = count ?? (emptyMessage ? { text: "0", name: emptyMessage } : null);
   return (
-    <PanelSurface
+    <PanelSurface variant="flush"
       role="region"
       className={`lens-projects-widget-frame${emptyMessage ? " lens-projects-widget-collapsed" : ""}`}
       data-widget={widgetId}
       aria-labelledby={headingId}
       aria-description={emptyMessage}
     >
-      <header className="lens-projects-widget-head" title={emptyMessage}>
-        <SectionHeaderCount
+      <SectionHeader as="header" className="lens-projects-widget-head" title={emptyMessage}>
+        <SectionHeaderCount variant="widget"
           className="lens-projects-widget-heading"
           titleAs="h2"
           titleClassName="lens-projects-widget-title"
@@ -54,7 +54,7 @@ export function OverviewWidgetFrame({
           {adornment}
           {controls && <div className="lens-projects-widget-controls">{controls}</div>}
         </SectionHeaderCount>
-      </header>
+      </SectionHeader>
       {!emptyMessage && <div className="lens-projects-widget-body">{children}</div>}
     </PanelSurface>
   );

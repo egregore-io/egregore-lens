@@ -239,8 +239,9 @@ try {
       for (const [width, view] of [[320, "list"], [360, "list"], [630, "list"], [1400, "list"], [630, "board"], [1400, "board"]]) OPENERS.push([surface, width, view]);
     }
     for (const width of [320, 360, 630, 1400]) OPENERS.push(["companion", width, "list"]);
+    OPENERS.push(["widget", 360, "list", "markdown"]);
     {
-      for (const [surface, width, view] of OPENERS) {
+      for (const [surface, width, view, discussion] of OPENERS) {
         const at = `${surface === "companion" ? "rail" : `${surface} ${view} pop-up`} ${width}px`;
         const page = await browser.newPage({ viewport: { width, height: 900 } });
         page.setDefaultTimeout(8_000);
@@ -256,7 +257,37 @@ try {
             return route.fulfill({ status: 404, body: "" });
           }
         });
-        await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}`);
+        await page.goto(`${ORIGIN}/index.html?surface=${surface}&view=${view}${discussion ? "&markdown=1" : ""}`);
+        if (discussion === "markdown") {
+          await page.getByRole("button", { name: OPEN }).first().click({ modifiers: ["Control"] });
+          const entry = page.locator(".lens-task-open .lens-comments-card-entry").filter({ has: page.getByRole("table") });
+          const body = entry.locator(".lens-comments-card-text");
+          const show = entry.getByRole("button", { name: "Show all", exact: true });
+          await show.waitFor({ state: "visible" });
+          const clipped = await body.evaluate((node) => node.clientHeight <= 4 * parseFloat(getComputedStyle(node).lineHeight) + 1);
+          check(`${at}: the wide discussion table starts as a four-line excerpt`, () => assert.ok(clipped));
+          await show.press("Enter");
+          const bounds = await entry.getByRole("table").evaluate((table) => {
+            const scroll = table.parentElement;
+            scroll.scrollLeft = scroll.scrollWidth;
+            const outside = [];
+            for (let node = scroll.parentElement; node; node = node.parentElement) {
+              if (node.scrollWidth > node.clientWidth + 1) outside.push(node.className || node.tagName);
+            }
+            return {
+              moved: scroll.scrollLeft > 0,
+              lastHeaderVisible: table.rows[0].cells[5].getBoundingClientRect().right <= scroll.getBoundingClientRect().right + 1,
+              outside,
+            };
+          });
+          check(`${at}: only the table scrolls to show the sixth column`, () => {
+            assert.deepEqual(bounds, { moved: true, lastHeaderVisible: true, outside: [] });
+          });
+          const expanded = await body.evaluate((node) => document.activeElement === node && !node.hasAttribute("data-cut"));
+          check(`${at}: Show all leaves focus on the expanded comment`, () => assert.ok(expanded));
+          await page.close();
+          continue;
+        }
         // Closed, every row's marks stay inside the column too (a narrow widget wraps them under the title).
         if (view === "list" && surface === "widget") {
           await page.getByRole("button", { name: OPEN }).first().waitFor({ state: "attached" });

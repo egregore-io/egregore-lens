@@ -4,8 +4,6 @@
     height: auto;
     container-type: inline-size;
     overflow: hidden;
-    border: 1px solid var(--lens-border-default);
-    border-radius: var(--lens-radius-lg);
   }
 
   .oa-head {
@@ -17,11 +15,7 @@
     padding: var(--lens-space-2) var(--lens-space-3);
   }
   .oa-head > svg, .oa-glyph svg { width: 1rem; height: 1rem; }
-  .oa-head h2 { margin: 0; font-size: var(--lens-text-sm); font-weight: 600; }
   .oa-mode { margin-inline-start: auto; }
-  .oa-mode .lens-pill { min-height: 0; padding: 0; border: 0; background: transparent; }
-  .oa-mode .lens-pill[data-active="true"] { background: var(--lens-surface-selected); }
-  .oa-mode .lens-button { font-size: var(--lens-text-micro); border-radius: var(--lens-radius-full); }
 
   .oa-list { margin: 0; padding: 0; list-style: none; }
   .oa-row {

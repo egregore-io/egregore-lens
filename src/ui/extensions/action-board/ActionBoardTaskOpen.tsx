@@ -15,7 +15,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton, Identicon, Input,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { AssistantMarkdown, PeekFor, type AssistantMarkdownComponents } from "@/ui/extensions/host";
+import { AuthoredMarkdown, PeekFor } from "@/ui/extensions/host";
 import {
   PRIORITY_LABEL, actionDisplayTitle, criteriaLines, storyProgress, taskType,
   type ActionItem, type ActionStatus,
@@ -25,6 +25,8 @@ import { ActionStatusChip, Pill, PriorityGlyph, StatusRing } from "./ActionBoard
 import { ActionItemBlockedChip } from "./ActionBoardBlockedMark";
 import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { TicketFrameControls, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { openLinkedTicketPopup } from "./actionBoardTicketOpen";
 import { authoredLineBreaks } from "./taskDescriptionText";
 
 /** Subtasks shown before "Show more". */
@@ -75,7 +77,7 @@ export type TaskOwnerControl = {
 
 /** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
 export function TaskMetaLine({
-  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions,
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions, metadata,
 }: {
   item: ActionItem;
   /** The status shown (the stored one). */
@@ -94,6 +96,7 @@ export function TaskMetaLine({
   onOpenOwn?: (() => void) | null;
   /** Editing in place: Save, Cancel and More fields stand where Edit was. */
   editActions?: ReactNode;
+  metadata?: ReactNode;
 }) {
   const type = typeMark(item);
   const ownerId = item.assignee.id;
@@ -167,6 +170,7 @@ export function TaskMetaLine({
         <span className="lens-task-chip-word">{PRIORITY_LABEL[item.priority]}</span>
       </span>}
       {!framed && ownerPicker}
+      {metadata}
       <span className="lens-task-meta-tail">
         {!framed && <span className="lens-task-chip" title={ageTitle}>
           <Clock aria-hidden="true" className="lens-project-action-glyph" />
@@ -188,13 +192,6 @@ export function TaskMetaLine({
   );
 }
 
-// An image in a description is never loaded: its alt text stands in.
-const DESCRIPTION_COMPONENTS: AssistantMarkdownComponents = {
-  img({ alt }) {
-    return alt ? <span className="lens-task-text-image">{alt}</span> : null;
-  },
-};
-
 /**
  * The description as written, in the chat's Markdown renderer: labels in
  * bold, lists, paragraphs, code, short headings, quotes and links, with its
@@ -206,13 +203,7 @@ export function TaskDescription({ text }: { text: string }) {
   if (!text.trim()) return null;
   return (
     <div className="lens-board-detail-description lens-task-text">
-      <AssistantMarkdown
-        content={authoredLineBreaks(text)}
-        components={DESCRIPTION_COMPONENTS}
-        htmlAsText
-        mode="static"
-        parseIncompleteMarkdown={false}
-      />
+      <AuthoredMarkdown content={authoredLineBreaks(text)} relativeLinksAsText />
     </div>
   );
 }
@@ -260,7 +251,10 @@ export function TaskPath({ path, onOpen, progress = null }: {
         const title = actionDisplayTitle(item);
         const step = (
           <button key={item.id} type="button" className="lens-task-path-step" title={item.ref ? undefined : title}
-            aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`} onClick={() => onOpen(item)}>
+            aria-label={`Open ${item.ref ? `${item.ref} ` : ""}${title}`} {...linkActivation((alternate, from) => {
+              if (alternate && openLinkedTicketPopup(item, from)) return;
+              onOpen(item);
+            })}>
             {item.ref ? <span className="lens-task-ref">{item.ref}</span> : null}
             <span className="lens-task-path-title">{title}</span>
           </button>
@@ -376,7 +370,11 @@ export function TaskSubtasks({
                 title={title}
                 aria-label={`${open ? "Close" : "Open"} ${title}`}
                 aria-expanded={own ? undefined : open}
-                onClick={() => (own ? own(item) : setOpenId(open ? null : item.id))}
+                {...linkActivation((alternate, from) => {
+                  if (alternate && openLinkedTicketPopup(item, from)) return;
+                  if (own) own(item);
+                  else setOpenId(open ? null : item.id);
+                })}
               >
                 <StatusRing status={item.status} scope={item.egregoreProjectId} />
                 {item.ref ? <PeekFor ticket={item.ref}><span className="lens-task-ref">{item.ref}</span></PeekFor> : null}

@@ -18,7 +18,7 @@ function page(items: ProjectActivityEntry[], next_cursor: string|null = null) {
   return {items, actors: [], kinds: [], next_cursor, has_more: !!next_cursor};
 }
 
-it("shows seven key changes, expands the list, pages and switches to Everything", async () => {
+it("shows at most six key changes, expands the list, pages and switches to Everything", async () => {
   const fetcher = vi.fn(async (request: ProjectActivityListInput) => {
     if (request.overview === "everything") return page([{...entry(99), kind: "minor", summary:"Edited title"}]);
     if (request.before_cursor) return page([entry(9)]);
@@ -26,13 +26,18 @@ it("shows seven key changes, expands the list, pages and switches to Everything"
   });
   render(<OverviewActivity projectId="alpha" fetcher={fetcher} />);
   await screen.findByText("Ready for review 1");
+  expect(screen.queryByText("Ready for review 7")).toBeNull();
   expect(screen.queryByText("Ready for review 8")).toBeNull();
+  expect(document.querySelectorAll(".oa-list > li")).toHaveLength(6);
   fireEvent.click(screen.getByRole("button", {name:/See all/}));
   expect(await screen.findByText("Ready for review 8")).toBeTruthy();
   if (!screen.queryByText("Ready for review 9")) fireEvent.click(screen.getByRole("button",{name:"Load older"}));
   expect(await screen.findByText("Ready for review 9")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:/Open T-9/}));
   expect(openTask).toHaveBeenCalledWith("T-9");
+  fireEvent.click(screen.getByRole("button",{name:"Show less"}));
+  expect(document.querySelectorAll(".oa-list > li")).toHaveLength(6);
+  expect(screen.queryByText("Ready for review 9")).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"Everything"}));
   await screen.findByText("Edited title");
   expect(screen.queryByText("Ready for review 1")).toBeNull();
@@ -64,7 +69,7 @@ it("uses shared activity tones and controls and keeps focus on reference control
   expect(screen.getByRole("region", { name: "Activity" }).classList.contains("lens-panel-surface")).toBe(true);
   expect(screen.getByRole("heading", { name: "What changed" }).closest(".lens-section-header-count")).toBeTruthy();
   expect(screen.getByRole("group", { name: "Activity filter" }).classList.contains("lens-pill-group")).toBe(true);
-  for (const [label, tone] of [["Moved to review", "accent"], ["Passed review", "good"], ["Review held", "warning"], ["Moved to a column currently used for waiting tickets", "danger"], ["Change", "neutral"]]) {
+  for (const [label, tone] of [["Moved to review", "accent"], ["Passed review", "good"], ["Review held", "warning"], ["Moved to a column currently used for waiting tickets", "warning"], ["Change", "neutral"]]) {
     const glyph = await screen.findByTitle(label);
     expect(glyph.dataset.activityTone).toBe(tone);
     expect(glyph.closest('[role="button"],button')).toBeNull();

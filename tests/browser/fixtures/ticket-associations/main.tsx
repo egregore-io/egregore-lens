@@ -14,6 +14,7 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ActionDetail } from "@/ui/extensions/action-board/ActionBoardDetail";
+import { BoardTicketCard } from "@/ui/extensions/action-board/ActionBoardTicketCard";
 import { ActionCardFace } from "@/ui/extensions/action-board/ActionBoardCard";
 import { TriageRow } from "@/ui/extensions/action-board/ActionBoardViews";
 import { FileTreePane } from "@/ui/features/explorer/FileTreePane";
@@ -333,6 +334,11 @@ async function seedAndRender() {
             dragProps={{}}
           />
         </article>
+      </section>
+      <section data-fixture="project-card" style={{ maxWidth: 320, minWidth: 0 }}>
+        <BoardTicketCard item={story} subtasks={[sub1, sub2]} now={now} selected={false}
+          signals={{ needsYou: () => null, stale: () => true }} dragProps={{}} onOpen={noop}
+          discussion={{ open: true, count: 123, waitingOnYou: false, preview: null, from: null, latestId: null }} />
       </section>
     </main>,
   );

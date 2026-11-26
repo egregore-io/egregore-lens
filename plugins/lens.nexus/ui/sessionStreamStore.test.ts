@@ -3155,3 +3155,96 @@ describe("NexusSessionStreamStore", () => {
     );
   });
 });
+
+it("rejects replayed START and CONTENT behind a restored finalized occurrence", () => {
+  const store = new NexusSessionStreamStore();
+  const id = "same-occurrence";
+  const final = { id, occurrenceId: id, messageId: "native", role: "agent" as const, when: 1,
+    text: "Fully written response", sourceSeq: "22", settled: true };
+  store.seed("otto", [final], false);
+  store.apply({ session: "otto", op: "upsert", row: { ...final, sourceSeq: "19", text: "", settled: false },
+    sourceSeq: "19", sourceEventId: "replayed-start" });
+  store.apply({ session: "otto", op: "append_text", rowId: id, delta: "Fully",
+    sourceSeq: "20", sourceEventId: "replayed-content" });
+  expect(store.getSnapshot("otto").rows.get(id)).toEqual(final);
+  expect(store.getSnapshot("otto").openRowIds.has(id)).toBe(false);
+});
+
+it("accepts new tool arguments after the saved sequence and rejects replayed ones in the same boot", () => {
+  const store = new NexusSessionStreamStore();
+  const id = "tool-occurrence";
+  store.seed("otto", [{ id, occurrenceId: id, role: "tool", when: 1, text: "", sourceSeq: "boot:22",
+    tool: { id: "native", name: "command", status: "running", args: "saved", result: "" } }], true);
+  store.apply({ session: "otto", op: "append_tool_args", rowId: id, delta: "-replayed", sourceSeq: "boot:9" });
+  store.apply({ session: "otto", op: "append_tool_args", rowId: id, delta: "-new", sourceSeq: "boot:23" });
+  expect(store.getSnapshot("otto").rows.get(id)).toMatchObject({ sourceSeq: "boot:23", tool: { args: "saved-new" } });
+});
+
+it("applies only new content to restored unfinished text and tool arguments", () => {
+  const store = new NexusSessionStreamStore();
+  store.seed("otto", [
+    { id: "text", role: "agent", when: 1, text: "Hello", sourceSeq: "2" },
+    { id: "tool", occurrenceId: "tool", role: "tool", when: 1, text: "", sourceSeq: "4",
+      tool: { id: "write", name: "write", status: "running", args: "ab", result: "" } },
+  ], true);
+  store.applyBatch([
+    { session: "otto", op: "append_text", rowId: "text", delta: "Hello", sourceSeq: 2 },
+    { session: "otto", op: "append_tool_args", rowId: "tool", delta: "ab", sourceSeq: 4 },
+    { session: "otto", op: "append_text", rowId: "text", delta: "!", sourceSeq: "5" },
+    { session: "otto", op: "append_tool_args", rowId: "tool", delta: "c", sourceSeq: "6" },
+  ]);
+  const { rows } = store.getSnapshot("otto");
+  expect(rows.get("text")).toMatchObject({ text: "Hello!", sourceSeq: "5" });
+  expect(rows.get("tool")).toMatchObject({ tool: { args: "abc" }, sourceSeq: "6" });
+});
+
+it.each([null, "reasoning"] as const)("keeps distinct live fragments sharing START's sequence on a %s row", (channel) => {
+  const store = new NexusSessionStreamStore();
+  const row = { id: "occ", occurrenceId: "occ", messageId: "native", role: "agent", when: 1, channel, text: "", sourceSeq: "20" };
+  store.apply({ session: "otto", op: "upsert", row, sourceSeq: "20", sourceEventId: "start" });
+  const first = { session: "otto", op: "append_text" as const, rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" };
+  store.apply(first);
+  store.apply(first);
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello");
+  store.apply({ ...first, delta: " again", sourceEventId: "other-content" });
+  store.apply({ ...first, delta: "!", sourceSeq: "21", sourceEventId: "next-content" });
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello again!");
+});
+
+it("does not erase a restored aggregate when the opening update replays at its exact sequence", () => {
+  const store = new NexusSessionStreamStore();
+  const row = { id: "occ", occurrenceId: "occ", messageId: "native", role: "agent", when: 1, text: "Hello", sourceSeq: "20" };
+  store.seed("otto", [row], false);
+  store.apply({ session: "otto", op: "upsert", row: { ...row, text: "" }, sourceSeq: "20", sourceEventId: "start" });
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello");
+  store.apply({ session: "otto", op: "append_text", rowId: "occ", delta: "Hello", sourceSeq: "20", sourceEventId: "content" });
+  store.apply({ session: "otto", op: "append_text", rowId: "occ", delta: "!", sourceSeq: "21", sourceEventId: "new" });
+  expect(store.getSnapshot("otto").rows.get("occ")?.text).toBe("Hello!");
+});
+
+describe.each(["text", "reasoning", "tool arguments"] as const)("restoring unfinished %s", (kind) => {
+  it.each(["while reading", "after reading"])("paints cached content when START arrives %s", (order) => {
+    const store = new NexusSessionStreamStore();
+    const isTool = kind === "tool arguments";
+    const id = "occ";
+    const row = { id, occurrenceId: id, messageId: isTool ? null : "m", sourceSeq: "1",
+      role: isTool ? "tool" : "agent", channel: kind === "reasoning" ? "reasoning" as const : null,
+      when: 1, text: "", tool: isTool ? { id: "run", name: "run", args: "", result: "", status: "running" } : null };
+    const cached = isTool ? { ...row, tool: { ...row.tool!, args: "start" } } : { ...row, text: "start" };
+    const startRevision = store.getSnapshot("otto").revision;
+    const replayStart = () => store.apply({ session: "otto", op: "upsert", row, sourceEventId: "start", sourceSeq: "1" });
+    const content = () => {
+      const held = store.getSnapshot("otto").rows.get(id);
+      return isTool ? held?.tool?.args : held?.text;
+    };
+    if (order === "while reading") replayStart();
+    store.seed("otto", [cached], true, startRevision);
+    if (order === "after reading") replayStart();
+    expect(content()).toBe("start");
+    const op = isTool ? "append_tool_args" as const : "append_text" as const;
+    store.apply({ session: "otto", op, rowId: id, delta: "start", sourceEventId: "replayed-content", sourceSeq: 1 });
+    expect(content()).toBe("start");
+    store.apply({ session: "otto", op, rowId: id, delta: "+", sourceEventId: "next-content", sourceSeq: 2 });
+    expect(content()).toBe("start+");
+  });
+});

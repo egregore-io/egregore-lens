@@ -1480,6 +1480,25 @@
     color: var(--lens-text-muted);
   }
 
+  /* Measure the footer itself: opening a rail can narrow just one column. */
+  .lens-project-action-card-meta, .lens-abc-foot {
+    container: ticket-footer / inline-size;
+    flex-wrap: wrap;
+  }
+
+  @container ticket-footer (max-width: 14rem) {
+    .lens-project-action-card-meta .lens-project-action-age, .lens-abc-foot .lens-abl-age {
+      display: none;
+    }
+  }
+
+  @container ticket-footer (max-width: 9.5rem) {
+    .lens-project-action-card-meta > :is(.lens-assoc-mark, .lens-task-submark, .lens-comments-discussion-mark),
+    .lens-abc-foot > :is(.lens-abl-sub, .lens-abl-talk) {
+      display: none;
+    }
+  }
+
   .lens-project-action-card-meta .lens-project-action-age {
     margin-inline-start: auto;
   }
@@ -1657,7 +1676,7 @@
   }
 
   .lens-board-cal-item[data-selected="true"] {
-    border-color: var(--lens-accent);
+    border-color: var(--lens-border-default);
     background: var(--lens-row-selected);
   }
 
@@ -1951,6 +1970,7 @@
   .lens-board-tracks {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     gap: var(--lens-space-2);
     padding: var(--lens-space-2) var(--lens-space-4) 0;
     border-bottom: 1px solid var(--lens-border-subtle);
@@ -1961,10 +1981,45 @@
     overflow-x: auto;
     white-space: nowrap;
     gap: var(--lens-space-1);
+    min-width: 0;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+
+  .lens-board-track-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* More tabs beyond an edge: that edge fades (hand check 2026-11-25: "All tasks" cut with no sign). */
+  .lens-board-track-tabs[data-more="end"] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+  }
+
+  .lens-board-track-tabs[data-more="start"] {
+    mask-image: linear-gradient(to left, #000 calc(100% - 2.5rem), transparent);
+  }
+
+  .lens-board-track-tabs[data-more="both"] {
+    mask-image: linear-gradient(to right, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
   }
 
   .lens-board-track-tabs > * {
     flex-shrink: 0;
+  }
+
+  /* A long track name stops at a readable width; the tab's title holds the rest. */
+  .lens-board-track-tabs [role="tab"] {
+    max-width: 16rem;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+
+  .lens-board-track-label {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .lens-board-track-form {
@@ -3760,7 +3815,36 @@
   border-radius: var(--lens-radius-xs, 6px);
 }
 
-.lens-ticket-popup-frame {
-  height: 100%;
+.lens-ticket-popup-frame,
+.lens-ticket-popup-frame > .lens-surface-frame-body,
+.lens-ticket-popup-frame .lens-board-detail-companion,
+.lens-ticket-popup-frame .lens-board-detail-companion > .u-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  height: auto;
   min-height: 0;
 }
+
+.lens-ticket-popup-frame > .lens-surface-frame-body {
+  overflow: hidden;
+}
+
+.lens-ticket-popup-frame .lens-board-detail-body {
+  flex: 0 1 auto;
+}
+
+.lens-board-detail-companion .lens-board-detail-title {
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+}
+.lens-board-detail-companion .lens-task-meta { gap: 6px; }
+.lens-board-detail-companion .lens-task-meta > .lens-task-chip {
+  min-block-size: 24px;
+  padding-inline: 8px;
+  border-color: var(--lens-border-subtle);
+}
+.lens-board-detail-companion .lens-board-ticket-tags { max-inline-size: 100%; flex-wrap: wrap; }
+.lens-board-detail-companion .lens-task-cut-wrap h3,
+.lens-board-detail-companion .lens-task-col-text h3 { margin: 0 0 8px; }

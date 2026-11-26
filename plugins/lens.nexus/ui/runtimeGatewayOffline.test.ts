@@ -19,8 +19,10 @@ function setup() {
   let queueError: Error | null = null;
   let historyError: Error | null = null;
   let members: Promise<unknown> | null = null;
+  let stalledRead: { verb: string; reply: Promise<unknown> } | undefined;
   let changed = false;
   const invoke = vi.fn(async (verb: string, args: Record<string, unknown> = {}) => {
+    if (verb === stalledRead?.verb) return stalledRead.reply;
     if (verb === "status") return status;
     if (verb === "members") return members ?? { members: [member] };
     if (verb === "threads") return { threads: [{ name: "general" }] };
@@ -44,6 +46,7 @@ function setup() {
   instances.push(ui);
   return { ui, invoke, status: (value: NexusStatus) => { status = value; }, queue: (value: Error | null) => { queueError = value; },
     history: (value: Error | null) => { historyError = value; },
+    stall: (verb: string, reply: Promise<unknown>) => { stalledRead = { verb, reply }; },
     roster: (value: Promise<unknown>) => { members = value; }, advance: () => { changed = true; } };
 }
 
@@ -164,4 +167,50 @@ it("a mounted lane's first saved-history SDK transport failure confirms the outa
   expect(h.ui.sessionConversationRows("one", "earl", lane).map(r => r.body)).toEqual(["old", "new"]);
   expect(h.invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toMatchObject({ anchorRowId: "cursor-1" });
   release();
+});
+
+it.each(["thread_history", "session_transcript"])("keeps writes blocked while a failed %s is still recovering", async verb => {
+  const h = setup();
+  await h.ui.store.refresh();
+  const read = () => verb === "thread_history" ? h.ui.syncChannel("general", gateway) : h.ui.refreshSessionDelta("one", lane);
+  await read();
+  const failed = Promise.reject(outage);
+  void failed.catch(() => {});
+  h.stall(verb, failed);
+  await read().catch(() => {});
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  let release!: (value: unknown) => void;
+  h.stall(verb, new Promise(done => { release = done; }));
+  const retry = h.ui.store.refresh();
+  await vi.waitFor(() => expect(h.invoke.mock.calls.filter(([name]) => name === "members")).toHaveLength(2));
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+  await expect(h.ui.send("thread", "general", "unsent")).rejects.toThrow(/read-only/);
+  expect(h.invoke.mock.calls.some(([name]) => name === "post")).toBe(false);
+  expect(h.invoke.mock.calls.filter(([name]) => name === "members").at(-1)?.[1]).toMatchObject({
+    expectedViewer: { localOperatorName: "earl", localOperatorProject: "default" },
+  });
+  release(verb === "thread_history" ? { gatewayUrl: gateway, entries: [] } : { events: [] });
+  await retry;
+  expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+});
+
+it("rechecks the viewer after slow history recovery before republishing the earlier roster", async () => {
+  const h = setup();
+  await h.ui.store.refresh();
+  await h.ui.syncChannel("general", gateway);
+  const failed = Promise.reject(outage);
+  void failed.catch(() => {});
+  h.stall("thread_history", failed);
+  await h.ui.syncChannel("general", gateway).catch(() => {});
+  let release!: (value: unknown) => void;
+  h.stall("thread_history", new Promise(done => { release = done; }));
+  const retry = h.ui.store.refresh();
+  await vi.waitFor(() => expect(h.invoke.mock.calls.filter(([name]) => name === "thread_history").length).toBeGreaterThan(2));
+  h.status({ ...viewer, localOperatorName: "new-operator" });
+  h.roster(Promise.resolve({ members: [] }));
+  release({ entries: [], gatewayUrl: gateway });
+  await retry;
+  expect(h.ui.store.getSnapshot().status?.localOperatorName).toBe("new-operator");
+  expect(h.ui.store.getSnapshot().members).toEqual([]);
+  expect(h.ui.channelLanes.peek(gateway, "general")).toBeNull();
 });

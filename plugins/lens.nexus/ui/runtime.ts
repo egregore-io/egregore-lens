@@ -380,14 +380,19 @@ export class NexusUi {
         throw new Error("Session authentication source changed during read");
       return result;
     } catch (error) {
-      if (!this.disposed) this.store.reportGatewayFailure(error, gateway, epoch,
-        verb === "queue_snapshot" && "sessionId" in args && typeof args.sessionId === "string"
-          ? { sessionId: args.sessionId, read: async () => {
-              const queue = await this.ctx.backend.invoke(verb, args);
-              if (queueSnapshotSessionId(queue) !== args.sessionId)
-                throw new Error("Recovered queue does not match the captured runtime session");
-            } }
-          : undefined);
+      if (!this.disposed) {
+        const sessionId = "sessionId" in args && typeof args.sessionId === "string" ? args.sessionId : undefined;
+        const thread = verb === "thread_history" && "name" in args && typeof args.name === "string" ? args.name : undefined;
+        const checkFailedRead = thread || (sessionId && ["queue_snapshot", "session_transcript", "observe_tail"].includes(verb));
+        this.store.reportGatewayFailure(error, gateway, epoch, checkFailedRead ? {
+          key: JSON.stringify([verb, sessionId, thread]), sessionId, thread,
+          read: async () => {
+            const result = await this.ctx.backend.invoke(verb, args);
+            if (verb === "queue_snapshot" && queueSnapshotSessionId(result) !== sessionId)
+              throw new Error("Recovered queue does not match the captured runtime session");
+          },
+        } : undefined);
+      }
       throw error;
     }
   }

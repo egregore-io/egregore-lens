@@ -45,7 +45,12 @@ export type NexusSnapshot = {
   rosterEpoch?: number | null;
 };
 
-type RecoveryProbe = { sessionId: string; read: () => Promise<unknown> };
+export type RecoveryProbe = {
+  key: string;
+  sessionId?: string;
+  thread?: string;
+  read: () => Promise<void>;
+};
 
 export type ChannelMembershipSource = Readonly<{ gatewayUrl: string; sourceEpoch: number }>;
 
@@ -84,7 +89,8 @@ export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
   private listeners = new Set<() => void>();
   private offlineViewer: NexusStatus | null = null;
-  private recoveryProbe: RecoveryProbe | undefined;
+  private readonly recoveryProbes = new Map<string, RecoveryProbe>();
+  private offlineReadEpoch: number | undefined;
   private refreshInFlight: Promise<void> | null = null;
   private fleetRevision = 0;
   private memberLivePatches = new Map<
@@ -144,15 +150,23 @@ export class NexusStore {
    * must come from this read, and an obsolete request cannot start an outage. */
   reportGatewayFailure(error: unknown, gateway: string | null | undefined,
     epoch: number | undefined, probe?: RecoveryProbe): boolean {
-    if (!gateway || epoch !== this.snapshot.sourceEpoch) return false;
+    if (!gateway || (epoch !== this.snapshot.sourceEpoch &&
+        !(this.offlineViewer && epoch === this.offlineReadEpoch))) return false;
     if (isGatewayTransportFailure(error, gateway)) return this.holdOffline(gateway, String(error), probe);
     // The resolver and the history SDK can report a transport failure without
     // its URL. Let status prove the unavailable source before retaining rows.
     const diagnostic = gatewayDiagnostic(error);
     if (this.snapshot.status?.connected && gateway === this.snapshot.status.gatewayUrl &&
-        (noHealthyGateway(diagnostic) ||
-         diagnostic === "Gateway saved history unavailable: TransportError"))
+        (noHealthyGateway(diagnostic) || diagnostic === "Gateway saved history unavailable: TransportError")) {
+      // The history SDK reports only its exception type. The exact history
+      // request already identified this Gateway. Check its status as well.
+      if (probe && diagnostic === "Gateway saved history unavailable: TransportError" &&
+          this.holdOffline(gateway, diagnostic, probe)) {
+        void this.refresh();
+        return true;
+      }
       void this.refresh();
+    }
     return false;
   }
 
@@ -160,10 +174,11 @@ export class NexusStore {
     const viewer = this.offlineViewer ?? this.snapshot.status;
     if (this.replacingPublishedAuthority || !viewer?.connected || !viewer.writeAuthenticated ||
         !viewer.localOperatorName || !viewer.localOperatorProject || viewer.gatewayUrl !== gateway) return false;
+    if (!this.offlineViewer && this.snapshot.rosterEpoch !== this.snapshot.sourceEpoch) return false;
+    if (probe) this.recoveryProbes.set(probe.key, probe);
     if (!this.offlineViewer) {
-      if (this.snapshot.rosterEpoch !== this.snapshot.sourceEpoch) return false;
+      this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
-      this.recoveryProbe = probe;
       this.commit({ gatewayOffline: true, loading: false, errors: {},
         status: { ...viewer, connected: false, writeAuthenticated: false, error } });
     }
@@ -172,7 +187,8 @@ export class NexusStore {
 
   private revokeOfflineView(): void {
     this.offlineViewer = null;
-    this.recoveryProbe = undefined;
+    this.recoveryProbes.clear();
+    this.offlineReadEpoch = undefined;
     this.commit({ gatewayOffline: false, status: { connected: false, configured: false, writeAuthenticated: false },
       members: [], threads: [], avatars: new Map(),
       conversationRevisions: {}, rosterEpoch: null, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1 });
@@ -319,7 +335,8 @@ export class NexusStore {
     return pending;
   }
 
-  private async refreshOnce(): Promise<void> {
+  private async refreshOnce(confirmedStatus?: NexusStatus): Promise<void> {
+    const recovering = Boolean(this.offlineViewer || confirmedStatus);
     const fleetRevisionAtStart = this.fleetRevision;
     // Only a cold store shows loading. Once a status is shown, a background
     // refresh keeps showing it until the answer arrives (no loading flash).
@@ -327,7 +344,7 @@ export class NexusStore {
     const requestEpoch = this.snapshot.sourceEpoch;
     let status: NexusStatus;
     try {
-      status = await this.ctx.backend.invoke<NexusStatus>("status");
+      status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
       if (requestEpoch !== this.snapshot.sourceEpoch) return;
       if (this.reportGatewayFailure(error, this.snapshot.status?.gatewayUrl, requestEpoch)) return;
@@ -366,11 +383,14 @@ export class NexusStore {
     // Bulk /runtimes has no live route (per-agent only) — sessions derive
     // from members (each member row IS an agent session lane).
     const errors: Record<string, string> = {};
+    const rosterArgs = status.gatewayUrl ? {
+      expectedGatewayUrl: status.gatewayUrl,
+      ...(recovering && status.writeAuthenticated && status.localOperatorName && status.localOperatorProject ? { expectedViewer: { localOperatorName: status.localOperatorName,
+        localOperatorProject: status.localOperatorProject } } : {}),
+    } : undefined;
     const [threads, members] = await Promise.all([
-      this.read<{ threads: NexusThread[] }>("threads", errors,
-        status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
-      this.read<{ members: NexusMember[] }>("members", errors,
-        status.gatewayUrl ? { expectedGatewayUrl: status.gatewayUrl } : undefined),
+      this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs),
+      this.read<{ members: NexusMember[] }>("members", errors, rosterArgs),
     ]);
     if (this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
@@ -387,21 +407,29 @@ export class NexusStore {
         this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: Object.values(errors)[0] }, errors });
         return;
       }
-      const probe = this.recoveryProbe;
-      if (probe && members.members.some(member => member.sessionId === probe.sessionId)) {
-        try {
+      try {
+        for (const probe of this.recoveryProbes.values()) {
+          if (probe.sessionId && !members.members.some(member => member.sessionId === probe.sessionId)) continue;
+          if (probe.thread && !threads.threads.some(thread => thread.name === probe.thread)) continue;
           await probe.read();
-        } catch (error) {
           if (startedUnder !== this.snapshot.sourceEpoch) return;
-          if (gateway && (isGatewayTransportFailure(error, gateway) || noHealthyGateway(error))) return;
-          this.revokeOfflineView();
-          this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: String(error) } });
-          return;
         }
+        // A slow history or roster read can outlive the sign-in that began
+        // recovery. Confirm the viewer immediately before enabling writes.
+        const latest = await this.ctx.backend.invoke<NexusStatus>("status");
         if (startedUnder !== this.snapshot.sourceEpoch) return;
+        if (sourceAuthorityKey(latest) !== sourceAuthorityKey(status)) return this.refreshOnce(latest);
+      } catch (error) {
+        if (startedUnder !== this.snapshot.sourceEpoch) return;
+        if (gateway && (isGatewayTransportFailure(error, gateway) || noHealthyGateway(error) ||
+            gatewayDiagnostic(error) === "Gateway saved history unavailable: TransportError")) return;
+        this.revokeOfflineView();
+        this.commit({ status: { ...status, connected: false, writeAuthenticated: false, error: String(error) } });
+        return;
       }
       this.offlineViewer = null;
-      this.recoveryProbe = undefined;
+      this.recoveryProbes.clear();
+      this.offlineReadEpoch = undefined;
     }
     const refreshedMembers = members?.members ?? this.snapshot.members;
     const reconciledMembers = refreshedMembers.map((member) => {

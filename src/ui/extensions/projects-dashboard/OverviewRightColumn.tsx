@@ -70,7 +70,7 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
     if (session.project_id !== projectId || session.archived_at || (!session.is_running && !session.awaiting_assistant)) continue;
     const label = session.agent_name?.trim() || session.profile_name?.trim() || session.title?.trim() || session.id;
     rows.push({ id: session.id, name: label, text: session.title !== label ? session.title || null : null,
-      taskId: session.active_task_id, state: session.awaiting_assistant ? "waiting" : "working", open: () => onOpenSession(session.id) });
+      taskId: session.active_task_id, state: session.is_running ? "working" : "waiting", open: () => onOpenSession(session.id) });
   }
   if (manager) rows.sort((a, b) => Number(b === manager) - Number(a === manager));
   const working = rows.filter(row => row.state === "working").length;
@@ -140,12 +140,15 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
         const groups = overviewTracks(projectId, tracks, actions);
         if (!groups.length) return <p>No tracks.</p>;
         return <><ul>{groups.map(group => {
-          const breakdown = `${group.name}: ${group.done} done, ${group.review} in review, ${group.active} in progress, ${group.remaining} remaining`;
+          const known = `${group.done} done, ${group.review} in review, ${group.active} in progress, ${group.remaining} remaining`;
+          const breakdown = group.unknown
+            ? `${group.name}: ${known} confirmed, ${group.unknown} unknown`
+            : `${group.name}: ${known}`;
           return <li key={group.id ?? "unassigned"} className="overview-track-row" title={breakdown} aria-label={breakdown}>
             <span>{group.name}</span>
-            <span className="overview-track-bar" aria-hidden="true">{(["done", "review", "active"] as const).map(bucket =>
-              group[bucket] > 0 && <i key={bucket} data-kind={bucket} style={{ width: `${group[bucket] / group.total * 100}%` }} />)}</span>
-            <small>{group.done}/{group.total}</small>
+            {!group.unknown && <span className="overview-track-bar" aria-hidden="true">{(["done", "review", "active"] as const).map(bucket =>
+              group[bucket] > 0 && <i key={bucket} data-kind={bucket} style={{ width: `${group[bucket] / group.total * 100}%` }} />)}</span>}
+            <small>{group.unknown ? "Partial" : `${group.done}/${group.total}`}</small>
           </li>;
         })}</ul>
         <div className="overview-track-legend"><span><i data-kind="done" />done</span><span><i data-kind="review" />in review</span><span><i data-kind="active" />in progress</span></div></>;

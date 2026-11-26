@@ -51,6 +51,8 @@ export type ProjectOpenDecisions = Readonly<{
         onceRecorded?: () => Promise<void>,
       ) => Promise<DecisionWriteOutcome>)
     | null;
+  /** The project visit and writer that may undo an answer. Stable across read page sizes. */
+  undoScope?: object | null;
   /** Reopen a decided or removed decision at the revision given. Null like `answer`. */
   reopen: ((decision: DecisionAtRevision) => Promise<DecisionWriteOutcome>) | null;
   /** Take an open decision off the board at the revision shown; `reopen` puts it back. Null like `answer`. */
@@ -283,6 +285,9 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
   const writer = useDecisionWriter();
   const usable = writer !== null && owner !== null && !faultReason;
   const key = useMemo(() => (usable ? Object.freeze({ writer, owner }) : null), [owner, usable, writer]);
+  // Paging changes the read owner. The same project visit and writer still
+  // own the confirmed answer, including when Overview remounts after another tab.
+  const undoScope = useMemo(() => usable ? Object.freeze({}) : null, [capture, reader, scopeKey, usable, writer]);
   const activeKey = useRef<object | null>(null);
   const [decidedState, setDecidedState] = useState<{ key: object; view: DecidedView } | null>(null);
   const decidedRuns = useRef(new WeakMap<object, { reading: boolean; again: boolean }>());
@@ -391,7 +396,7 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
       onceRecorded?: () => Promise<void>,
       release?: () => void,
     ): Promise<DecisionWriteOutcome> => {
-      if (!forKey || activeKey.current !== forKey) {
+      if (!forKey || activeKey.current !== forKey || !capture || !captureIsCurrent(capture)) {
         release?.();
         return { ok: false, message: "Decisions changed in this window. Nothing was recorded." };
       }
@@ -487,12 +492,13 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, all
       retry: canRetry ? retryBoth : null,
       answer: canWrite ? answer : null,
       reopen: canWrite ? reopen : null,
+      undoScope,
       remove: canWrite ? remove : null,
       decided,
       retryDecided: decidedNeedsRetry ? retryDecided : null,
       notice,
       setNotice,
     }),
-    [answer, canRetry, canWrite, decided, decidedNeedsRetry, notice, remove, reopen, retryBoth, retryDecided, setNotice, shownView],
+    [answer, canRetry, canWrite, decided, decidedNeedsRetry, notice, remove, reopen, retryBoth, retryDecided, setNotice, shownView, undoScope],
   );
 }

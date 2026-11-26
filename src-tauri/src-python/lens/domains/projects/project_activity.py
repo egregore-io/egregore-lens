@@ -309,9 +309,14 @@ def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = Fals
             else "NULL"
         )
         if overview and "comment_entries" in tables:
+            ticket_report = (
+                "WHEN ce.author_type='agent' AND ti.project_id=t.project_id THEN 'agent_ticket_comment'"
+                if has_items else ""
+            )
             branches.append(f"""
                 SELECT 'comment:' || ce.id AS row_id, 'comment_entry' AS source_kind,
                        CASE WHEN ce.author_type='user' AND ce.source='local_user' THEN 'your_comment'
+                            {ticket_report}
                             ELSE 'discussion_entry' END AS kind,
                        0 AS auto, coalesce(nullif(trim(ce.author_label),''),ce.author_id) AS actor,
                        ce.body AS summary, ce.created_at, {target_kind_expr} AS target_kind,

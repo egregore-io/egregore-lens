@@ -1139,10 +1139,26 @@ Needs you and the key-events Activity occupy the left column. Working now,
 Tracks and Trackers occupy the right column and follow Activity when the
 available pane is 880px wide or narrower. The header and the panels share
 the project’s actionable and Fleet reads. An unavailable count shows a dash.
+Local session membership comes from the native catalog. Its running flag and
+active task ID come from the registered turn for that session ID. A running turn
+takes precedence over an awaiting-assistant chat head. Registering or retiring a
+local turn refreshes the roster. Pending or failed reads leave the local count
+unknown. A superseded read cannot add rows to the current visit.
 The blocked and in-review totals use the board’s story and standalone-ticket counting rule.
+Each track uses the same column definitions. If any counted ticket in a track
+has an unknown column kind, the row shows Partial and gives the known counts
+and the number of unknowns in its description. A column refresh restores its
+progress fraction. Other tracks continue to show their own progress.
 Open decisions page through the whole project for this view. Section actions
 carry the identity of their owning project, ticket, discussion or runtime
 link. The board, Fleet provider and runtime remain the data owners.
+
+The official board's ticket review writer accepts the window decision metadata,
+schedule and note in the same version-checked update. Undo of an answered
+decision takes the revision returned by the answer. A tab change replaces
+the paged reader. On return to Overview within five seconds, its current
+reopen writer can use the receipt from the same project visit, runtime and
+board contribution. A new visit or writer retires the receipt.
 
 The tab-row layout control switches between At a glance and Widget layout.
 The preference is stored under `overview:layout:v1` in the projects-dashboard
@@ -1162,11 +1178,18 @@ is not recorded. Column-move history records destination IDs. When only the
 current column mapping is known, the row names the recorded destination and
 its present kind. An auto transition at the same ticket's persisted completion
 instant represents the completion once and retains the recorded author.
+Agent comments on the project’s tickets can report a leading PASS, HOLD, or
+READY. Key and Everything retain the comment’s identity, ticket, author and
+text, with the corresponding verdict, hold or ready mark. An affirmative
+build-ready update is classified from its reporting sentence, so subsequent
+restart notes and questions remain visible as context.
 Only person and agent ticket origins provide creator identity. Everything
 also includes routine events and discussion
 replies. Identity is taken from the stored author, including system-authored
-updates. Both modes fold like operations from the same recorded actor on
-at least three distinct tickets in the same five-minute window. Aggregation
+updates. Both modes fold changes of the same recorded kind and operation (including
+assignment versus unassignment) from the same actor on at least three
+distinct tickets in the same five-minute window. Notes, starts and status
+moves keep separate groups even when the display verb is shared. Aggregation
 and Key filtering precede cursor pagination. A batch row has
 `target_kind: "batch"`, a project-scoped `batch_id` and distinct-ticket
 `batch_size`. Its disclosure pages actual ticket references through the

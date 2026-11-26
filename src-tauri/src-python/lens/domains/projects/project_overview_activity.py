@@ -14,6 +14,11 @@ _READY = re.compile(
     r"^(?:build ready\s*[:.—-]|(?:[\w.-]+\s+){0,2}build(?:\s+[\w.-]+)?\s+"
     r"(?:is\s+)?(?:packaged and )?ready (?:to install|to offer|for installation)\b)", re.I
 )
+# PM protocol tags are standalone, leading words in agent comments on a ticket.
+_REPORT_TAG = re.compile(r"^(PASS|HOLD|READY)(?=$|[\s:.!—–-])")
+_REPORT_SIGNALS = {"PASS": "verdict", "HOLD": "held", "READY": "ready"}
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?=\s|$)|[\r\n]")
+_QUALIFIER = re.compile(r"\b(?:no|not|never|if|when)\b", re.I)
 _TRANSITION = {"review": "column_review", "done": "column_done", "waiting": "column_waiting"}
 _KIND = {"sent_to_review": "review", "ticket_closed": "done", "shipped": "done",
          "blocked": "blocked", "held": "held", "passed": "verdict",
@@ -59,9 +64,16 @@ def overview_cte(
             return _TRANSITION.get(kinds.get(text.rsplit(" -> ", 1)[1], ""), "minor")
         if kind == "ticket_created" and priority == "urgent":
             return "urgent"
-        if (kind in {"note", "shipped", "passed"} and "?" not in text
-                and _READY.match(text) and not re.search(r"\b(?:no|not|never|if|when)\b", text, re.I)):
-            return "ready"
+        if kind == "agent_ticket_comment":
+            tag = _REPORT_TAG.match(text)
+            if tag:
+                return _REPORT_SIGNALS[tag[1]]
+        if kind in {"note", "shipped", "passed"}:
+            # A logistics question or negative in a later sentence doesn't
+            # qualify the readiness assertion. Version numbers keep their dots.
+            statement = _SENTENCE_END.split(text, maxsplit=1)[0]
+            if _READY.match(statement) and "?" not in statement and not _QUALIFIER.search(statement):
+                return "ready"
         return _KIND.get(kind, "minor")
 
     conn.create_function("lens_activity_signal", 5, signal, deterministic=True)
@@ -86,7 +98,7 @@ def overview_cte(
                  WHEN kind IN ('status_change','note','started') THEN 'Updated'
             END END AS verb FROM classified c
     ), keyed AS (
-        SELECT *, CASE WHEN verb IS NOT NULL THEN json_array(?,lower(actor),verb,cast(created_at/300 AS integer)) END AS batch
+        SELECT *, CASE WHEN verb IS NOT NULL THEN json_array(?,lower(actor),verb,kind,cast(created_at/300 AS integer)) END AS batch
         FROM labelled
     ), batches AS (
         SELECT batch, count(DISTINCT ticket_id) AS size, max(created_at) AS latest, min(actor) AS actor, min(row_id) AS row_id

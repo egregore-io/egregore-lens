@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ActionTrack, PersistedActionItem, ProjectStatusDigestResult } from "@/runtime/types/projects";
 import { OverviewRightColumn, type OverviewFleet } from "./OverviewRightColumn";
@@ -7,7 +7,9 @@ import { createActionBoardProjectIntegration } from "../action-board/ActionBoard
 import { overviewTracks } from "./overviewTracks";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
 
-afterEach(cleanup);
+import { __actionColumnsTest, builtInColumns } from "../action-board/actionBoardColumns";
+
+afterEach(() => { cleanup(); __actionColumnsTest.reset(); });
 const work = { id: "a", name: "Ada", text: "Checking T-7", state: "working" as const, open: vi.fn() };
 const idle = { id: "b", name: "Bob", text: null, state: "idle" as const, open: vi.fn() };
 const fleet: OverviewFleet = { rows: [work, idle], working: 1, manager: work, partial: false };
@@ -33,8 +35,8 @@ const integrations = [{ extension: { id: "lens.action-board" }, integration: { .
 it("provides track reads from the official board and counts each story once in the correct track", () => {
   expect(provider.TrackData).toBeTypeOf("function");
   expect(overviewTracks("p1", tracks, items)).toEqual([
-    { id: "t", name: "Daemon", done: 1, review: 1, active: 1, remaining: 0, total: 3 },
-    { id: null, name: "No track", done: 0, review: 0, active: 0, remaining: 1, total: 1 },
+    { id: "t", name: "Daemon", done: 1, review: 1, active: 1, remaining: 0, unknown: 0, total: 3 },
+    { id: null, name: "No track", done: 0, review: 0, active: 0, remaining: 1, unknown: 0, total: 1 },
   ]);
 });
 
@@ -55,4 +57,20 @@ it("opens working and idle agents, shows the PM, track progress and linked plan"
   expect(within(screen.getByRole("region", { name: "Tracks" })).getByText("1/3")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Roadmap/ }));
   expect(onOpenPlan).toHaveBeenCalledWith("roadmap");
+});
+
+it("withholds progress for just the affected track until the custom column kind is available", () => {
+  const actions = [task("one", "shipped", "t"), task("two", "done", null)];
+  render(<OverviewRightColumn projectId="p1" fleet={fleet} actions={actions} actionsUnavailable={false}
+    integrations={integrations} statusDigest={digest} onOpenPlan={vi.fn()} />);
+  const panel = within(screen.getByRole("region", { name: "Tracks" }));
+  expect(panel.queryByText("0/1")).toBeNull();
+  expect(panel.getByText("Partial")).toBeTruthy();
+  expect(panel.getByRole("listitem", { name: /Daemon.*1 unknown/i }).title).not.toContain("1 remaining");
+  expect(panel.getByText("1/1")).toBeTruthy();
+  const base = builtInColumns("p1");
+  const done = base.columns.find(column => column.kind === "done")!;
+  act(() => __actionColumnsTest.publish({ ...base, columns: [...base.columns, { ...done, id: "shipped" }] }));
+  expect(panel.queryByText("Partial")).toBeNull();
+  expect(panel.getAllByText("1/1")).toHaveLength(2);
 });

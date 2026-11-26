@@ -1400,6 +1400,44 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
     });
 
+    it("uses the live local turn in both counts, retires it on refresh and rejects earlier project visits", async () => {
+      storageState.delete("overview:layout:v1");
+      mockGetProject.mockImplementation(async (id: string) => ({ project: { ...project, id }, resources: [], runtime_links: [], sessions: [] }));
+      const local = session("local", { agent_name: "Ada", is_running: true, active_task_id: "send:current", awaiting_assistant: true });
+      mockListSessions.mockResolvedValueOnce({ sessions: [local, { ...local, id: "archived", archived_at: 9 }, { ...local, id: "other", project_id: "project-2" }] });
+      const view = renderProject();
+      const counts = () => within(screen.getByRole("group", { name: "Project counts" }));
+      const workers = () => within(screen.getByRole("region", { name: "Working now" }));
+      expect(await counts().findByLabelText("1 agents working")).toBeTruthy();
+      fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
+      expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
+      expect(mockListSessions).toHaveBeenCalledWith({ fallback: false });
+      const rosterReads = mockListSessions.mock.calls.length;
+      const detailReads = mockGetProject.mock.calls.length;
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "other", turn_changed: true } })));
+      expect(mockListSessions).toHaveBeenCalledTimes(rosterReads);
+      expect(counts().getByLabelText("1 agents working")).toBeTruthy();
+
+      let finish!: (rows: unknown) => void;
+      mockListSessions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "local", turn_changed: true } })));
+      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
+      expect(mockGetProject).toHaveBeenCalledTimes(detailReads);
+
+      mockListSessions.mockResolvedValueOnce({ sessions: [] }).mockRejectedValueOnce(new Error("lost runtime"));
+      view.rerender(projectSurface("project-2"));
+      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      view.rerender(projectSurface("project-1"));
+      await act(async () => finish({ sessions: [local] }));
+      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
+      mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
+      act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
+      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      expect(workers().getByText("No agents working.")).toBeTruthy();
+    });
+
     it("retires the Overview's ticket counts when its board snapshot becomes stale", async () => {
       storageState.delete("overview:layout:v1");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });

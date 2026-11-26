@@ -215,10 +215,13 @@ class SessionsService(CommandService):
                         task_id,
                     )
             finally:
-                runtime_registry.clear_active_task(session_id)
+                if runtime_registry.active_task(session_id) is asyncio.current_task():
+                    runtime_registry.clear_active_task(session_id)
+                    emit_change(app_handle, "sessions_changed", {"id": session_id, "turn_changed": True})
 
         task = asyncio.create_task(_drive(), name=f"send:{task_id[:8]}")
         runtime_registry.set_active_task(session_id, task)
+        emit_change(app_handle, "sessions_changed", {"id": session_id, "turn_changed": True})
         return SendStartResult(task_id=task_id)
 
     @register_command
@@ -268,6 +271,8 @@ class SessionsService(CommandService):
             task.cancel()
             stopped = True
         runtime_registry.clear_active_task(session_id)
+        if stopped:
+            emit_change(app_handle, "sessions_changed", {"id": session_id, "turn_changed": True})
         return StopSendResult(stopped=stopped, task_id=task_name)
 
     @register_command

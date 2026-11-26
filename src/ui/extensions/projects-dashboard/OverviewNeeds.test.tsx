@@ -172,7 +172,7 @@ it("shows install scheduling only for an actual install request", async () => {
   await act(() => vi.advanceTimersByTimeAsync(5001));
   expect(save).toHaveBeenCalledWith(
     "one",
-    { scheduledStart: "2099-03-02T17:20" },
+    expect.objectContaining({ scheduledStart: "2099-03-02T17:20" }),
     expect.objectContaining({ expectedUpdatedAt: 2000 }),
     expect.any(Number),
   );
@@ -227,4 +227,32 @@ it("keeps an unread or stale source distinct from a clear project", () => {
     />,
   );
   expect(screen.getByText("Nothing needs you in Nexus")).toBeTruthy();
+});
+
+it.each(["Go", "Later"])("%s persists the install disposition and keeps the header aligned with the read-back request", async action => {
+  vi.useFakeTimers();
+  const start = "2099-06-30T20:00";
+  const later = "2099-07-02T09:00";
+  const install = { ...ticket, status: "todo", description: "**Now:** Install the package.", scheduledStart: start,
+    scheduledEnd: "2099-06-30T20:30", metadata: {keep: true} };
+  vi.setSystemTime(new Date(later).getTime() - 60_000);
+  const view = render(<Panel {...base} actions={[install]} />);
+  fireEvent.click(screen.getByRole("button", {name: "T-1 Review package"}));
+  fireEvent.click(screen.getByRole("button", {name: action}));
+  if (action === "Later") {
+    fireEvent.change(screen.getByLabelText("Next install window"), {target: {value: later}});
+    fireEvent.click(screen.getByRole("button", {name: "Save window"}));
+  }
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  const [, patch, options] = save.mock.calls[0];
+  const saved = {...install, ...patch};
+  expect(saved.status).toBe("todo");
+  expect(saved.metadata.keep).toBe(true);
+  expect(saved.scheduledEnd).toBe(action === "Later" ? "2099-07-02T09:30" : install.scheduledEnd);
+  expect(options).toMatchObject({expectedUpdatedAt: ticket.updatedAt, expectedProjectId: "p", updateNote: expect.any(String)});
+  view.rerender(<Panel {...base} actions={[saved]} />);
+  expect(screen.queryByRole("button", {name: "T-1 Review package"})).toBeNull();
+  expect(screen.getByTestId("header-count").textContent).toBe("1");
+  await act(() => vi.advanceTimersByTimeAsync(55_000));
+  expect(screen.getByTestId("header-count").textContent).toBe(action === "Later" ? "2" : "1");
 });

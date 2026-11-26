@@ -2,6 +2,7 @@ import {
   boardIntentCurrent,
   captureBoardIntent,
   dispatchBoardGesture,
+  installWindowReviewMetadata,
   doneColumnOf,
   firstActionColumnOfKind,
   NO_DONE_COLUMN,
@@ -19,7 +20,7 @@ import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { officialProjectIntegration } from "./projectDependencyState";
 type ScopedProject = Pick<ProjectMeta, "id" | "name">;
 
-type Undo = () => Promise<void>;
+type Undo = (current: ProjectOpenDecisions) => Promise<void>;
 const ticketReview = () => {
   const board = officialProjectIntegration(listRegisteredProjectIntegrations(), "action-board")?.integration;
   if (board?.contract !== "lens.project-action-board" || board.version !== 1) return undefined;
@@ -86,7 +87,7 @@ export function buildProjectsHomeNeeds({
 /** Transient Undo receipts, shared by the global queue, project cards and the right rail.
  * A deferred write survives leaving the page. Its captured runtime, row and version still
  * have to match before dispatch. Nothing here is a second copy of Action Board state. */
-type Receipt = { row: ProjectsHomeNeed; visit: number; label: string; undo?: () => Promise<void> };
+type Receipt = { row: ProjectsHomeNeed; visit: number; label: string; undo?: Undo };
 let receipts: readonly Receipt[] = [];
 const listeners = new Set<() => void>();
 export const readNeedReceipts = () => receipts;
@@ -150,12 +151,12 @@ export async function recordNeed(row: ProjectsHomeNeed, label: string, write: ()
     }
     const receipt = {
       ...initial,
-      undo: async () => {
+      undo: async (current: ProjectOpenDecisions) => {
         if (!receipts.includes(receipt) || !boardIntentCurrent(row.intent)) return;
         clearTimeout(timer);
         replace(receipt, initial);
         try {
-          await undo();
+          await undo(current);
         } catch (error) {
           report(error, row);
         } finally {
@@ -171,6 +172,11 @@ export async function recordNeed(row: ProjectsHomeNeed, label: string, write: ()
   }
 }
 
+export function canUndoDecision(original: ProjectOpenDecisions, current: ProjectOpenDecisions) {
+  const binding = original.undoScope ?? original.reopen;
+  return !!binding && binding === (current.undoScope ?? current.reopen) && !!current.reopen;
+}
+
 export async function recordDecision(
   body: Extract<NeedBody, { kind: "decision" }>,
   answer: DecisionAnswer,
@@ -178,13 +184,31 @@ export async function recordDecision(
   if (!body.source.answer) throw new Error("This window cannot record an answer.");
   const result = await body.source.answer(body.decision, answer);
   if (!result.ok) throw new Error(result.message);
-  const reopen = body.source.reopen;
   const revision = result.revision;
-  if (!reopen || revision === undefined) return;
-  return async () => {
-    const result = await reopen({ id: body.decision.id, ref: body.decision.ref, revision });
+  if (!body.source.reopen || revision === undefined) return;
+  return async (current) => {
+    if (!current.reopen || !canUndoDecision(body.source, current))
+      throw new Error("Decisions changed in this window. Nothing was recorded.");
+    const result = await current.reopen({ id: body.decision.id, ref: body.decision.ref, revision });
     if (!result.ok) throw new Error(result.message);
   };
+}
+
+function moveInstallWindow(ticket: PersistedActionItem, scheduledStart: string) {
+  const priorEnd = Date.parse(ticket.scheduledEnd);
+  const duration = priorEnd - Date.parse(ticket.scheduledStart);
+  const start = Date.parse(scheduledStart);
+  let scheduledEnd = "";
+  if (Number.isFinite(duration) && duration >= 0) {
+    const end = new Date(start + duration);
+    // The board's datetime-local fields store wall time. Keep the original
+    // duration even if the new window crosses a daylight-saving boundary.
+    const local = new Date(end.getTime() - end.getTimezoneOffset() * 60_000);
+    scheduledEnd = local.toISOString().slice(0, 19).replace(/:00$/, "");
+  } else if (priorEnd >= start) {
+    scheduledEnd = ticket.scheduledEnd;
+  }
+  return { scheduledStart, scheduledEnd };
 }
 
 type TicketChange =
@@ -207,8 +231,13 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
     patch = { status: active.id, assignee: { type: "user", id: row.askedBy ?? "" } };
     note = change.reason;
     label = "Sending back";
+  } else if (change.kind === "approve-install") {
+    patch = { metadata: installWindowReviewMetadata(ticket, "approved") };
+    note = "Install window approved.";
+    label = "Approving window";
   } else if (change.kind === "later") {
-    patch = { scheduledStart: change.time };
+    const window = moveInstallWindow(ticket, change.time);
+    patch = { ...window, metadata: installWindowReviewMetadata({ ...ticket, ...window }, "deferred") };
     note = "Install window moved to " + change.time.replace("T", " ");
     label = "Rescheduling";
   } else {
@@ -218,8 +247,7 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
       return;
     }
     patch = { status: done };
-    if (change.kind === "approve-install") note = "Install window approved.";
-    label = change.kind === "approve-install" ? "Approving window" : "Accepting";
+    label = "Accepting";
   }
   const body = row.body;
   const review = body.kind === "ticket" || body.kind === "install" ? body.review : undefined;

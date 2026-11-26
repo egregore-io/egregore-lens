@@ -833,3 +833,87 @@ def test_overview_only_person_or_agent_origins_supply_a_creator(env):
         rows = query_project_activity(conn, project_id="p", overview="everything").items
         assert len(rows) == 7 and all(row.batch_id is None for row in rows)
         assert [row.actor for row in rows] == ["same-id", "same-id", *(["Unknown"] * 5)]
+
+
+def test_overview_projects_explicit_agent_ticket_reports_in_both_modes(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    _seed_item(db, item_id="t", project_id="p", ref_number=340, title="Lists", created_at=1)
+    _seed_thread(db, thread_id="ticket", ref_number=1, project_id="p", subject_kind="task", subject_key="t", title="Lists", created_at=2)
+    _seed_thread(db, thread_id="project", ref_number=2, project_id="p", subject_kind="project", subject_key="p", title="Project", created_at=2)
+    comments = [
+        ("ticket", "agent", "PASS at 7fdec219. Independent checks passed.", "verdict"),
+        ("ticket", "agent", "HOLD at 2143ab35. Missing evidence.", "held"),
+        ("ticket", "agent", "READY for review at 79e212f2.", "ready"),
+        ("ticket", "agent", "Ready for lens-review on fix/hover.", "minor"),
+        ("ticket", "agent", "Ready for review if the fixtures arrive?", "minor"),
+        ("ticket", "agent", "Waiting for a PASS before shipping.", "minor"),
+        ("ticket", "agent", "PASSING CHECKS: 12", "minor"),
+        ("ticket", "agent", "Hold the screenshot for me.", "minor"),
+        ("project", "agent", "PASS at 7fdec219.", "minor"),
+        ("ticket", "user", "HOLD at 7fdec219.", "your_comment"),
+    ]
+    with sqlite3.connect(db) as conn:
+        for n, (thread_id, author_type, body, _) in enumerate(comments, start=1):
+            agent = author_type == "agent"
+            conn.execute("""
+                INSERT INTO comment_entries (id,thread_id,number,kind,author_type,author_id,author_label,source,
+                                             body,created_at,relay_provider_id,relay_message_id)
+                VALUES (?,?,?,'reply',?,?,?,?,?,?,?,?)""",
+                (f"r{n}", thread_id, n, author_type, "reviewer" if agent else "user", "reviewer" if agent else "User",
+                 "relay" if agent else "local_user", body, 100+n, "nexus" if agent else None, f"m{n}" if agent else None))
+        for mode in ["key", "everything"]:
+            rows = {r.id: r for r in query_project_activity(conn, project_id="p", overview=mode).items}
+            for n, (thread, _, body, signal) in enumerate(comments, start=1):
+                row = rows.get(f"comment:r{n}")
+                if signal == "minor" and mode == "key":
+                    assert row is None
+                else:
+                    assert (row.kind, row.summary) == (signal, body)
+                    if thread == "ticket":
+                        assert row.target_ref == "T-340"
+
+
+def test_overview_evaluates_readiness_in_the_reporting_sentence(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    _seed_item(db, item_id="t", project_id="p", ref_number=1, title="Build", created_at=1)
+    reports = [
+        ("r1", "Daemon build r6a is packaged and ready to install. No restart is required."),
+        ("r2", "Build ready to install. When would you like the restart?"),
+        ("r3", "Build ready: version 1.2.3. No model quota required."),
+        ("n1", "Build ready to install if tomorrow's checks pass."),
+        ("n2", "Build ready to install? Waiting for confirmation."),
+        ("n3", "Build not ready to install. No restart is required."),
+    ]
+    for n, (uid, body) in enumerate(reports):
+        _seed_update(db, update_id=uid, item_id="t", kind="note", body=body, author="neon", created_at=100+n)
+    with sqlite3.connect(db) as conn:
+        actual = query_project_activity(conn, project_id="p", overview="key")
+        assert {row.id for row in actual.items if row.kind == "ready"} == {"upd:r1", "upd:r2", "upd:r3"}
+
+
+def test_overview_only_folds_the_same_recorded_operation(env):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    for i, kind in enumerate(["note", "started", "note"], start=1):
+        _seed_item(db, item_id=f"t{i}", project_id="p", ref_number=i, title="Scope", created_at=i*600)
+        _seed_update(db, update_id=f"u{i}", item_id=f"t{i}", kind=kind, body="Work recorded", author="Bob", created_at=3000+i)
+    with sqlite3.connect(db) as conn:
+        assert not query_project_activity(conn, project_id="p", overview="key").items
+        rows = query_project_activity(conn, project_id="p", overview="everything").items
+        assert {row.id for row in rows if row.source_kind == "action_item_update"} == {"upd:u1","upd:u2","upd:u3"}
+    _seed_update(db, update_id="u4", item_id="t2", kind="note", body="Scope noted", author="Bob", created_at=3004)
+    with sqlite3.connect(db) as conn:
+        rows = query_project_activity(conn, project_id="p", overview="everything").items
+        batch, = [row for row in rows if row.kind == "bulk"]
+        assert batch.batch_size == 3
+        assert any(row.id == "upd:u2" for row in rows)
+        members = query_project_activity(conn, project_id="p", overview="everything", batch_id=batch.batch_id)
+        assert {row.id for row in members.items} == {"upd:u1","upd:u3","upd:u4"}

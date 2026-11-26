@@ -847,6 +847,16 @@ def _meta_to_model(
 # Command implementations
 # ---------------------------------------------------------------------------
 
+def with_live_turn(session: SessionMeta) -> SessionMeta:
+    """Overlay this session's registered turn without mounting an agent or reading history."""
+    from lens.runtime.egregore_adapter import runtime_registry
+
+    task = runtime_registry.active_task(session.id)
+    if task is None:
+        return session
+    return session.model_copy(update={"is_running": True, "active_task_id": task.get_name()})
+
+
 def list_sessions(
     current_session_id: str | None,
 ) -> SessionListResult:
@@ -881,7 +891,7 @@ def list_sessions(
             lightweight=True,
             pact_current_cycle=pact_cycles.get(session_id),
         )
-        sessions.append(session)
+        sessions.append(with_live_turn(session))
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     return SessionListResult(
         sessions=sessions,

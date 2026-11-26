@@ -67,9 +67,9 @@ const OPEN_KINDS: ReadonlySet<ActionColumnKind> = new Set(["not_started", "activ
  * dropped, or an open ticket whose discussion's last entry was addressed to
  * the person and not answered. An agent's note sent to nobody never counts.
  */
-export function needsYouReason(item: ActionItem, discussion: DiscussionState | null | undefined): NeedsYouReason | null {
+export function needsYouReason(item: ActionItem, discussion: DiscussionState | null | undefined, now = Date.now()): NeedsYouReason | null {
   const kind = itemKind(item);
-  if (ticketWaitsOnPerson(kind, item.assignee.id)) return "owner";
+  if (ticketWaitsOnPerson(item, now)) return "owner";
   if (OPEN_KINDS.has(kind) && discussion?.waitingOnYou) return "question";
   return null;
 }
@@ -159,7 +159,7 @@ export type ListSignals = {
 export function listSignals(ctx: ListContext): ListSignals {
   const reasons = new Map<string, NeedsYouReason | null>();
   const needsYou = (item: ActionItem) => {
-    if (!reasons.has(item.id)) reasons.set(item.id, needsYouReason(item, ctx.discussions.get(item.id)));
+    if (!reasons.has(item.id)) reasons.set(item.id, needsYouReason(item, ctx.discussions.get(item.id), ctx.now));
     return reasons.get(item.id)!;
   };
   return { needsYou, stale: (item) => isStale(item, ctx.now, needsYou(item) !== null) };

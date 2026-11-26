@@ -14,6 +14,7 @@ import type { ProjectTaskCommentThread } from "@/ports/comments/CommentsPort";
 import { ProjectNeedActions } from "./ProjectNeedActions";
 import {
   buildProjectsHomeNeeds,
+  canUndoDecision,
   readNeedReceipts,
   subscribeNeedReceipts,
   type ProjectsHomeNeed,
@@ -76,7 +77,8 @@ export function useOverviewNeeds({
   ]);
 
   const receipts = allReceipts.filter(
-    (receipt) => receipt.visit === visit && receipt.row.project.id === projectId,
+    (receipt) => receipt.visit === visit && receipt.row.project.id === projectId &&
+      (receipt.row.body.kind !== "decision" || canUndoDecision(receipt.row.body.source, decisions)),
   );
   const shown = new Map(rows.map((row) => [row.key, row]));
   for (const receipt of receipts) shown.set(receipt.row.key, receipt.row);
@@ -91,6 +93,7 @@ export function useOverviewNeeds({
     count: shown.size - receipts.length,
     rows: [...shown.values()].sort((a, b) => a.since - b.since || a.key.localeCompare(b.key)),
     receipts,
+    decisions,
     now,
   };
 }
@@ -99,12 +102,14 @@ type OverviewNeedsView = ReturnType<typeof useOverviewNeeds>;
 function NeedRow({
   row,
   receipt,
+  decisions,
   open,
   now,
   toggle,
 }: {
   row: ProjectsHomeNeed;
   receipt: OverviewNeedsView["receipts"][number] | undefined;
+  decisions: ProjectOpenDecisions;
   open: boolean;
   now: number;
   toggle(): void;
@@ -119,7 +124,7 @@ function NeedRow({
           {row.ref || row.title} · {receipt.label}
         </span>
         {receipt.undo && (
-          <button type="button" onClick={() => void receipt.undo?.()}>
+          <button type="button" onClick={() => void receipt.undo?.(decisions)}>
             <CornerUpLeft aria-hidden="true" />
             Undo
           </button>
@@ -190,6 +195,7 @@ export function OverviewNeeds({ needs }: { needs: OverviewNeedsView }) {
               key={row.key}
               row={row}
               open={expanded === row.key}
+              decisions={needs.decisions}
               receipt={needs.receipts.find((r) => r.row.key === row.key)}
               now={needs.now}
               toggle={() => setExpanded(expanded === row.key ? null : row.key)}

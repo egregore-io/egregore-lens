@@ -91,7 +91,10 @@ Frame shortcuts follow keyboard focus across panes and menus. Ctrl+W in a tab st
 Project Overview at a glance (T-348) shares project-scoped Action Board and Fleet
 evidence across its header and panels, including bounded Fleet current-work text
 and the Action Board’s read-only track contribution. Its Activity feed groups stored events before
-paging. The previous editable widget layout remains available in the tab row.
+paging. Ticket-thread PASS, HOLD and READY reports appear in Key. The working
+count follows registered local turns. Track progress stays partial while a
+custom column kind is unknown. The previous editable widget layout remains
+available in the tab row.
 See [the Overview contract](./project-runtime-link-port.md#project-overview-at-a-glance).
 
 ## The pipeline — every contract, owner, stage (interlinked)

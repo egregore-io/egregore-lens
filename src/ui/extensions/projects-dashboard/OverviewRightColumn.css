@@ -37,7 +37,7 @@
   }
   .overview-other-workers svg { width: 13px; height: 13px; }
   .overview-track-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(32px, 29%) auto; font-size: var(--lens-text-sm); }
-  .overview-track-row > small { min-width: 3.5ch; border: 0; text-align: right; padding: 0; }
+  .overview-track-row > small { grid-column: -2; min-width: 3.5ch; border: 0; text-align: right; padding: 0; }
   .overview-track-bar { display: flex; height: 5px; border-radius: 3px; background: var(--lens-border-strong); overflow: hidden; }
   .overview-track-legend {
     display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 14px 12px; border-top: 1px solid var(--lens-border-subtle);

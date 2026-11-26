@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime, lensRuntimeVisit } from "@/runtime";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { installWindowReviewMetadata, ticketWaitsOnPerson } from "@/ui/extensions/host";
 import { readActionBoardItems } from "./actionBoardStore";
 import {
   ActionBoardProjectIntegrationView,
@@ -49,6 +50,21 @@ describe("Action Board project integration", () => {
     installLensRuntime(runtime);
     await expect(review.save(item.id, {status:"done"}, options, visit)).rejects.toThrow(/runtime/);
     expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the reviewed install window back from the persisted board cache", async () => {
+    const start = "2099-01-02T18:00";
+    const item = action({ id: "install", title: "Install recorder", egregoreProjectId: "p", status: "todo",
+      description: "**Now:** Install the recorder.", scheduledStart: start, assignee: { type: "user", id: "earl" } });
+    const metadata = installWindowReviewMetadata(item, "deferred");
+    const update = vi.fn().mockResolvedValue({ ...item, metadata, updatedAt: 22001 });
+    installLensRuntime(createTestRuntime({ actionItems: { update } as never }));
+    const review = createActionBoardProjectIntegration().ticketReview!;
+    await review.save(item.id, { metadata }, { expectedProjectId: "p", expectedUpdatedAt: 22000 }, lensRuntimeVisit());
+    const cached = readActionBoardItems().find(ticket => ticket.id === item.id)!;
+    expect(cached.metadata).toEqual(metadata);
+    expect(ticketWaitsOnPerson(cached, new Date(start).getTime() - 1)).toBe(false);
+    expect(ticketWaitsOnPerson(cached, new Date(start).getTime())).toBe(true);
   });
 
   it("projects only non-cancelled actions from the selected project", () => {

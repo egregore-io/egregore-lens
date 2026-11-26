@@ -443,24 +443,28 @@ export function ProjectsDashboardSurface({
       setStatusDigest(null);
       return;
     }
-    // ProjectDetail.sessions is deferred by the host. The rail reads membership
-    // from the session catalog, including sessions with no usage observations.
+    // The native catalog overlays each saved session's registered turn. Its
+    // development fallback only knows saved metadata.
     let projectionRead = 0;
+    const otherSessionIds = new Set<string>();
     const refreshRoster = async (isCurrent: () => boolean) => {
+      setRoster(null);
       try {
-        const { sessions } = await runtime.sessions.list();
-        if (isCurrent()) setRoster({
-          visit,
-          sessions: sessions.filter((row) => row.project_id === visit.projectId && !row.archived_at),
-        });
+        const { sessions } = await runtime.sessions.list({ fallback: false });
+        if (!isCurrent()) return;
+        otherSessionIds.clear();
+        const localSessions: ProjectDetail["sessions"] = [];
+        for (const row of sessions) {
+          if (row.project_id === visit.projectId && !row.archived_at) localSessions.push(row);
+          else otherSessionIds.add(row.id);
+        }
+        setRoster({ visit, sessions: localSessions });
       } catch {
         if (isCurrent()) setRoster(null);
       }
     };
-    const refresh = () => {
-      void loadProjectDetail(visit.projectId).catch((err) => {
-        if (currentProjectGeneration.current === visit) setError(errorMessage(err, "Could not load project."));
-      });
+    const refreshObservations = () => {
+      if (currentProjectGeneration.current !== visit) return;
       const sequence = ++projectionRead;
       const isCurrent = () => currentProjectGeneration.current === visit && sequence === projectionRead;
       void refreshRoster(isCurrent);
@@ -469,16 +473,31 @@ export function ProjectsDashboardSurface({
         () => { if (isCurrent()) setStatusDigest(null); },
       );
     };
+    const refresh = () => {
+      otherSessionIds.clear();
+      void loadProjectDetail(visit.projectId).catch((err) => {
+        if (currentProjectGeneration.current === visit) setError(errorMessage(err, "Could not load project."));
+      });
+      refreshObservations();
+    };
+    const sessionChanged = (event: Event) => {
+      const change = (event as CustomEvent<{ id?: string; turn_changed?: boolean }>).detail;
+      if (change?.turn_changed && change.id) {
+        if (!otherSessionIds.has(change.id)) refreshObservations();
+      } else {
+        refresh();
+      }
+    };
     refresh();
     const changed = (event: Event) => {
       if (projectRefreshConcerns(event, visit.projectId)) refresh();
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
-    window.addEventListener("lens:sessions-refresh", refresh);
+    window.addEventListener("lens:sessions-refresh", sessionChanged);
     return () => {
       projectionRead++;
       window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, changed);
-      window.removeEventListener("lens:sessions-refresh", refresh);
+      window.removeEventListener("lens:sessions-refresh", sessionChanged);
     };
   }, [loadProjectDetail, projectGeneration, runtime]);
 

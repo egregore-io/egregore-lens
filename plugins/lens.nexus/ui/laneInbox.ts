@@ -144,7 +144,7 @@ export type SessionDelivery = {
   body: string;
   /** The daemon's envelope alone. */
   envelope: string;
-  /** What the person typed after it, on its own line, or "". */
+  /** What the person typed beside it, on separate lines, or "". */
   typed: string;
   items: InboxItem[];
 };
@@ -154,10 +154,9 @@ export type SessionDelivery = {
  * (which lists its items). A delivery is input (never the agent's own text),
  * not a tool call, saved evidence, reasoning or a harness notice (a
  * subagent's report or a task notification, even one quoting a nexus tag),
- * whose text, once the paste envelope is removed, IS the daemon's envelope,
- * anchored at its start. Text after it counts as the person's own only when
- * it begins on a new line; anything else keeps the whole turn in the
- * conversation, as typed. */
+ * whose text contains the daemon's envelope. A complete batch at the end
+ * of a queued prompt is also a delivery. Prose, quotes and code containing
+ * inline tags stay in the conversation. */
 export function sessionDelivery(row: NexusConversationRow, mode: ConversationMode = "session"): SessionDelivery | null {
   if (mode !== "session" || !row.mine || row.tool || row.evidence || row.channel === "reasoning") return null;
   // Every transcript change classifies the whole lane (thousands of rows):
@@ -178,8 +177,27 @@ const DELIVERY_CACHE = new Map<string, { body: string; when: number; result: Ses
 function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
   const body = unwrapPastedContent(row.body);
   if (!body.includes("<nexus") || parseHarnessNotice(body)) return null;
-  const end = envelopeEnd(body);
-  if (end < 0) return null;
+  let end = envelopeEnd(body);
+  if (end < 0) {
+    // Claude may append queued bus input to the operator's turn. Only
+    // split a complete trailing batch, on its own line outside code.
+    let fence: string | undefined;
+    for (const line of body.matchAll(/^ {0,3}(`{3,}|~{3,}|<nexus-batch(?=[\s>]))(.*)$/gm)) {
+      const marker = line[1]!;
+      if (marker !== "<nexus-batch") {
+        if (!fence) fence = marker;
+        else if (marker.startsWith(fence) && !line[2]!.trim()) fence = undefined;
+        continue;
+      }
+      if (fence) continue;
+      const start = line.index!;
+      const suffix = body.slice(start).trimEnd();
+      end = envelopeEnd(suffix);
+      if (end !== suffix.length) return null;
+      return { body, envelope: suffix, typed: body.slice(0, start).trimEnd(), items: blockItems(row, suffix) };
+    }
+    return null;
+  }
   const rest = body.slice(end);
   if (rest.trim() && !/^[ \t]*\r?\n/.test(rest)) return null;
   const envelope = body.slice(0, end);

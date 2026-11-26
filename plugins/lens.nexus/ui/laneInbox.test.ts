@@ -134,7 +134,7 @@ describe("classification: message, notification, or neither", () => {
 // Reviewer probes (2d574538, L2 and L3) and the rule they led to: a row is a
 // Nexus delivery only when it IS the envelope the daemon writes (a
 // nexus-batch wrapper, or nothing but nexus elements), after the paste
-// envelope is removed, anchored at its start. Text the person typed after it
+// envelope is removed. Text the person typed beside a complete batch
 // on its own line is cleanly separable and stays theirs; anything else keeps
 // the whole turn in the conversation.
 describe("only the daemon's envelope is a delivery", () => {
@@ -150,7 +150,7 @@ describe("only the daemon's envelope is a delivery", () => {
     ["inside a code block", "```\n" + batch(DM) + "\n```"],
     ["inside an indented code block", "    " + TAG],
     ["inside a quote", "> " + TAG],
-    ["after the person's own words", "look at this:\n" + batch(DM)],
+    ["in an unclosed fence", "look at this:\n~~~xml\n" + batch(DM)],
     ["with words straight after it on the same line", batch(DM) + " and also this"],
   ])("a delivery %s is not one", (_label, body) => {
     expect(rowInboxItems(row(body))).toEqual([]);

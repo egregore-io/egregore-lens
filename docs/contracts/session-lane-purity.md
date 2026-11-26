@@ -30,8 +30,8 @@ tool chip, instead we put it in something like an inbox". This supersedes
 
 - A delivered turn is an input row whose text, once the paste envelope is
   removed, IS the daemon's envelope (a `<nexus-batch>` wrapper, or nothing
-  but `<nexus …>` elements), anchored at its start; text after it counts as
-  the person's own only on a new line. A harness notice, or any row that
+  but `<nexus …>` elements), starting on its own line. Operator text on separate lines
+  after the envelope or before a complete trailing batch keeps its own bubble. A harness notice, or any row that
   merely mentions a tag (prose, a code block, a quote, the agent's own text),
   is not one and stays whole as written. One classification
   (`sessionDelivery`) feeds both the conversation and the inbox. A delivered

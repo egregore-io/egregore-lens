@@ -171,6 +171,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-26 — C10 covers queued operator text before or after a Nexus batch. Each delivery keeps its normal inbox presentation.
+
 - 2026-11-25 — C10 amended (0.b, card T-248): in an agent's session lane a
   turn Nexus delivered leaves the conversation for the floating lane inbox
   (messages and notifications apart, per-viewer read state kept beside the

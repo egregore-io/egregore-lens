@@ -8,11 +8,7 @@
 // following saved history, and returns to live once the stream passes the
 // history's position. Fixture: a real capture (redacted) of her history page
 // and of the lane reader's stuck tail (tests/support/stuck_lane_fixture.py).
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createChatPlaneContract } from "@/plugin/chat-plane";
-import { buildNexusChatContract } from "./chatContract";
-import { inboxItemsFromRows } from "./laneInbox";
-import type { NexusStreamRow } from "./sessionStreamStore";
+import { afterEach, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import fixture from "../tests/fixtures/stuck-lane.json";
@@ -54,70 +50,6 @@ function setup() {
   return { ui, setTail: (value: unknown) => { tail = value; },
     setTranscript: (value: unknown) => { transcript = value; } };
 }
-
-describe.each(["live", "saved"] as const)("%s user input in the lane and inbox", source => {
-  describe.each(["batch first", "batch last"])("%s", order => {
-    const opener = '<nexus from="PA" kind="agent" scope="dm" id="m_marker">';
-    const reports = [
-      "Is the `<nexus>` marker required?",
-      'Does `<nexus from="Bob">` mark the sender?',
-      "Does `</nexus>` close the message?",
-      'The pair is ``<nexus from="Bob">use `x`</nexus>``.',
-      "    `</nexus>`\nKeep these trailing spaces.  ",
-      JSON.stringify({ text: 'How about <nexus from="Bob"> and </nexus>?' }),
-    ];
-    const malformed = [
-      '<nexus from="Bob" kind="agent" scope="dm" id="m_second">next</nexus>',
-      '<nexus\nfrom="Bob" scope="dm">next</nexus>',
-      '<nexus>next</nexus>',
-    ];
-    const example = '<nexus from="Bob">example</nexus>';
-    const examples = [
-      { label: "fenced XML example", body: ["```xml", example, "```"].join("\n") },
-      { label: "unfenced XML example", body: ["Here is the XML:", example, "End of example."].join("\n") },
-    ];
-    const sibling = { id: "m_next", from: "Sam", body: "Independent delivery." };
-    const siblingChild = `<nexus from="${sibling.from}" kind="agent" scope="dm" id="${sibling.id}">${sibling.body}</nexus>`;
-    function delivered(label: string, report: string, withSibling = false) {
-      const children = [opener + report + "</nexus>"];
-      const items = [{ id: "m_marker", from: "PA", body: report }];
-      if (withSibling) {
-        children.push(siblingChild);
-        items.push(sibling);
-      }
-      return { label, children, items };
-    }
-    it.each([
-      ...reports.map(report => delivered(report, report)),
-      ...malformed.map(child => ({ label: child, children: [opener + "unfinished", child], items: [] })),
-      ...examples.flatMap(({ label, body }) => [delivered(label, body), delivered(label + " followed by a sibling", body, true)]),
-    ])("preserves the lane and inbox for $label", ({ children, items }) => {
-      const { ui } = setup();
-      const key = ui.sessionLaneKey("trisha", authority);
-      const batch = [`<nexus-batch total="${children.length}">`, ...children, "</nexus-batch>"].join("\n");
-      const body = order === "batch first" ? `${batch}\na` : `a\n${batch}`;
-      let input: NexusStreamRow = { id: "user", role: "operator", when: 1, text: body };
-      if (source === "saved") {
-        const saved = structuredClone(fixture.transcript.events.find(event =>
-          event.evidence.entry.record.payload.event.document.kind === "user_input",
-        )!);
-        saved.evidence.entry.record.payload.event.document.data.text = body;
-        input = saved;
-      }
-      ui.sessionStream.seed(key, [input], false, ui.sessionStream.getSnapshot(key).revision);
-      ui.sessionStream.setFollowingHistory(key, source === "saved");
-      const rows = ui.sessionConversationRows("trisha", "Earl", authority);
-      const transcript = buildNexusChatContract({
-        chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl",
-        rows, inFlight: false, onSubmit: async () => {},
-      }).core.transcript;
-      expect({
-        bubbles: transcript.rows.flatMap(row => row.kind === "message" ? [{ role: row.role, content: row.content }] : []),
-        inbox: inboxItemsFromRows(rows).map(({ id, from, body }) => ({ id, from, body })),
-      }).toEqual({ bubbles: [{ role: "user", content: items.length ? "a" : body }], inbox: items });
-    });
-  });
-});
 
 const following = (ui: NexusUi, key: string) =>
   (ui as unknown as { sessionFollowingHistory?: (key: string) => boolean }).sessionFollowingHistory?.(key) ?? false;

@@ -134,7 +134,7 @@ describe("classification: message, notification, or neither", () => {
 // Reviewer probes (2d574538, L2 and L3) and the rule they led to: a row is a
 // Nexus delivery only when it IS the envelope the daemon writes (a
 // nexus-batch wrapper, or nothing but nexus elements), after the paste
-// envelope is removed. Text the person typed beside a complete batch
+// envelope is removed, anchored at its start. Text the person typed after it
 // on its own line is cleanly separable and stays theirs; anything else keeps
 // the whole turn in the conversation.
 describe("only the daemon's envelope is a delivery", () => {
@@ -150,7 +150,7 @@ describe("only the daemon's envelope is a delivery", () => {
     ["inside a code block", "```\n" + batch(DM) + "\n```"],
     ["inside an indented code block", "    " + TAG],
     ["inside a quote", "> " + TAG],
-    ["in an unclosed fence", "look at this:\n~~~xml\n" + batch(DM)],
+    ["after the person's own words", "look at this:\n" + batch(DM)],
     ["with words straight after it on the same line", batch(DM) + " and also this"],
   ])("a delivery %s is not one", (_label, body) => {
     expect(rowInboxItems(row(body))).toEqual([]);
@@ -166,50 +166,6 @@ describe("only the daemon's envelope is a delivery", () => {
     expect(rowInboxItems(row(batch(DM, THREAD))).map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
     expect(rowInboxItems(row(`${DM}\n${THREAD}`)).map((item) => item.id)).toEqual(["m_dm1", "m_thread1"]);
     expect(rowInboxItems(row(PASTED_THREAD_TURN)).map((item) => item.category)).toEqual(["channel"]);
-  });
-
-  it.each(["before", "after"])("keeps a literal batch marker in a DM queued %s the human text", position => {
-    const text = "Is the `<nexus-batch>` marker required?";
-    const envelope = batch(bus({ from: "paul", kind: "agent", scope: "dm", id: "m_marker" }, text));
-    const delivery = sessionDelivery(row(position === "before" ? `${envelope}\na` : `a\n${envelope}`));
-    expect(delivery?.typed).toBe("a");
-    expect(delivery?.items).toMatchObject([{ id: "m_marker", body: text }]);
-  });
-
-  it("keeps unmatched backticks in adjacent messages with their own senders", () => {
-    const first = bus({ from: "paul", scope: "dm", id: "m_first" }, "unfinished `command");
-    const second = bus({ from: "Bob", scope: "dm", id: "m_second" }, "another `command");
-    expect(rowInboxItems(row(first + second)).map(item => [item.from, item.body])).toEqual([
-      ["paul", "unfinished `command"], ["Bob", "another `command"],
-    ]);
-  });
-
-  it("preserves an unfinished opener and the words before a real trailing batch", () => {
-    const typed = "Is this valid?\n<nexus-batch\nPlease keep this line.";
-    const delivery = sessionDelivery(row(`${typed}\n${batch(DM)}`));
-    expect(delivery?.typed).toBe(typed);
-    expect(delivery?.items.map(item => item.id)).toEqual(["m_dm1"]);
-  });
-
-  it("keeps a batch with an unclosed child in the person's text", () => {
-    const broken = batch('<nexus from="first" scope="dm">unfinished', DM);
-    expect(sessionDelivery(row(broken))).toBeNull();
-    const delivery = sessionDelivery(row(`${broken}\n${batch(THREAD)}`));
-    expect(delivery?.typed).toBe(broken);
-    expect(delivery?.items.map(item => item.id)).toEqual(["m_thread1"]);
-  });
-
-  it("preserves Markdown indentation and trailing spaces after a leading batch", () => {
-    const typed = "    const x = 1  \r\n\tsecond line  ";
-    expect(sessionDelivery(row(`${batch(DM)}\r\n${typed}`))?.typed).toBe(typed);
-    expect(sessionDelivery(row(`${typed}\r\n\r\n${batch(DM)}`))?.typed).toBe(typed);
-  });
-
-  it("keeps an earlier batch example in the question and extracts the trailing delivery", () => {
-    const typed = `I saw this transcript\n${batch(THREAD)}\nWhy was it rendered?`;
-    const delivery = sessionDelivery(row(`${typed}\n${batch(DM)}`));
-    expect(delivery?.typed).toBe(typed);
-    expect(delivery?.items.map(item => item.id)).toEqual(["m_dm1"]);
   });
 
   // Re-review L3b (6bf68973): only the first batch was taken.

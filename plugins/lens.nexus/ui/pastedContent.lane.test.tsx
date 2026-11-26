@@ -130,22 +130,6 @@ describe.each(SOURCES)("session lane, %s: a paste-wrapped bus turn", (_source, e
     expect(container.querySelector(".lens-chat-user-text")!.textContent).toContain("can you run two subagents?");
   });
 
-  it("splits Earl's 12:06 turn and routes PA's DM through the same inbox as a pure delivery", () => {
-    const sessionId = "s_436c4b27e16f4767ab3ae8e5a93310e1";
-    const id = "m_a0f8740c7b084ea283edb6db29fe457e";
-    const report = "Bug report: headless codex workers never run. nexus launch --headless --detach ... codex starts the session, but every turn ends in about 3 s with no agent message and no tool calls. Seen on my li-watch (s_4d787b69f0ac4cbc8aebe26aabac35bf) and li-watch2 (s_78000dea97164511905e18fce59d684f), and on your 17:57-18:02 UTC builders for action-board and relay-images (same 3 s empty turns). Evidence: /home/user/.codex/sessions/2026/11/26/rollout-2026-11-26T02-02-56-01a213df-fdbe-7e70-8af0-d2baf3b84294.jsonl and /home/user/.codex/sessions/2026/11/26/rollout-2026-11-26T12-04-59-01a21607-2eca-7240-b87d-5e5e2dfb4f69.jsonl (originator codex-acp 0.144.6, task_complete last_agent_message null). Interactive codex sessions (paul, Bob) are fine. Who owns the codex-acp headless path?";
-    const batch = [
-      `<nexus-batch dms="1" thread="0" total="1" receiver="${sessionId}">`,
-      `  <nexus from="PA" kind="agent" scope="dm" id="${id}" target="dm:${sessionId}" receiver="${sessionId}">${report}</nexus>`,
-      "</nexus-batch>",
-    ].join("\n");
-    for (const body of [`a\n\n${batch}`, `${batch}\n\na`]) {
-      expect(projectRows(body, extra).map((r) => [r.role, r.content])).toEqual([["user", "a"]]);
-      expect(rowInboxItems({ key: "r1", author: "Earl Tan", authorKind: "human", sessionId, mine: true, when: 1, body }))
-        .toMatchObject([{ id, from: "PA", scope: "dm", body: report }]);
-    }
-  });
-
   it("shows pasted plain text as the user's own text", () => {
     const row = projectRow(PASTED_PLAIN_TEXT_TURN, extra);
     expect(row).not.toHaveProperty("renderKind");

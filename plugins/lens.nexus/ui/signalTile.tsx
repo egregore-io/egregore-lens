@@ -10,13 +10,75 @@ import type { ReactNode } from "react";
 import { isDecisionDiscussion, parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
 
-import { parseNexusSegments, type NexusBlock } from "./nexusEnvelope";
-export { parseNexusSegments, type NexusBlock, type NexusSegment } from "./nexusEnvelope";
-
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
+
+// (?![\w-]) so <nexus-batch> wrappers do NOT match — otherwise the batch
+// envelope swallows the first inner message and renders garbage attrs.
+// Match a JSON body with its quoted strings intact: a comment can itself
+// contain "</nexus>". Other bus messages end at the ordinary closing tag.
+const NEXUS_BLOCK = /<nexus(?![\w-])([^>]*)>(\s*\{(?:[^"<]|"(?:[^"\\]|\\.)*")*?\}\s*|[\s\S]*?)<\/nexus>/g;
+
+/** One bus block starting exactly at `at` (sticky), or null. */
+export function nexusBlockAt(content: string, at: number): RegExpExecArray | null {
+  const sticky = new RegExp(NEXUS_BLOCK.source, "y");
+  sticky.lastIndex = at;
+  return sticky.exec(content);
+}
 
 export function hasNexusTag(content: string): boolean {
   return /<nexus(?![\w-])[^>]*>[\s\S]*?<\/nexus>/.test(content);
+}
+
+export type NexusBlock = {
+  from: string;
+  kind: string;
+  scope: string;
+  thread: string | null;
+  id: string | null;
+  body: string;
+};
+
+export type NexusSegment =
+  | { type: "nexus"; block: NexusBlock }
+  | { type: "text"; text: string };
+
+/** A turn's bus blocks and the text around them, in order. */
+export function parseNexusSegments(content: string): NexusSegment[] {
+  return parseSegments(content);
+}
+
+function parseSegments(content: string): NexusSegment[] {
+  const segments: NexusSegment[] = [];
+  let cursor = 0;
+  NEXUS_BLOCK.lastIndex = 0;
+  // The paste envelope is removed before the row gets here (chatContract),
+  // and only when well formed; anything left is the person's own text.
+  const stripWrapper = (text: string) =>
+    text.replace(/<\/?nexus-batch[^>]*>/g, "").trim();
+  for (const match of content.matchAll(NEXUS_BLOCK)) {
+    const index = match.index ?? 0;
+    const before = stripWrapper(content.slice(cursor, index));
+    if (before) segments.push({ type: "text", text: before });
+    const attrs: Record<string, string> = {};
+    for (const attr of match[1]!.matchAll(/([\w-]+)="([^"]*)"/g)) {
+      attrs[attr[1]!] = attr[2]!;
+    }
+    segments.push({
+      type: "nexus",
+      block: {
+        from: attrs.from ?? "?",
+        kind: attrs.kind ?? "",
+        scope: attrs.scope ?? "",
+        thread: attrs.thread ?? null,
+        id: attrs.id ?? null,
+        body: match[2]!.trim(),
+      },
+    });
+    cursor = index + match[0]!.length;
+  }
+  const after = stripWrapper(content.slice(cursor));
+  if (after) segments.push({ type: "text", text: after });
+  return segments;
 }
 
 /** Where a bus block "lives": the thread channel, or (for DMs/posts) the
@@ -255,7 +317,7 @@ export function makeNexusSignalTurn(
         </div>
       );
     }
-    const segments = parseNexusSegments(content);
+    const segments = parseSegments(content);
     const laneOwner =
       typeof metadata?.laneOwner === "string" ? metadata.laneOwner : null;
     const when =

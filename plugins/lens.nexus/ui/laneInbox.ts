@@ -14,7 +14,7 @@
 // conversation. Pure: no rendering, no storage.
 import type { NexusConversationRow } from "./chatContract";
 import type { ConversationMode } from "./runtime";
-import { nexusEnvelopeAt, type NexusBlock } from "./nexusEnvelope";
+import { nexusBlockAt, parseNexusSegments, type NexusBlock } from "./signalTile";
 import { unwrapPastedContent } from "./pastedContent";
 import { parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
@@ -101,22 +101,42 @@ export function classifyBusBlock(block: Pick<NexusBlock, "kind" | "scope" | "thr
 /** The envelope the daemon writes at the start of `text`: one or more
  * nexus-batch wrappers (each holding only nexus elements) and bare nexus
  * elements, with only whitespace between them (adjacent batches included).
- * Returns the exact blocks and where the last envelope ends. */
-function readEnvelope(text: string): { end: number; blocks: NexusBlock[] } | null {
+ * Returns where the last one ends, or -1 when the text does not start with
+ * one. */
+function envelopeEnd(text: string): number {
+  const skip = (at: number) => {
+    while (at < text.length && /\s/.test(text[at]!)) at += 1;
+    return at;
+  };
+  /** One whole batch starting at `at`: where it ends, or -1. */
+  const batchEnd = (at: number) => {
+    const opener = /^<nexus-batch(?![\w-])[^>]*>/.exec(text.slice(at, at + 4096));
+    if (!opener) return -1;
+    let cursor = at + opener[0].length;
+    let blocks = 0;
+    for (;;) {
+      cursor = skip(cursor);
+      const block = nexusBlockAt(text, cursor);
+      if (!block) break;
+      cursor += block[0].length;
+      blocks += 1;
+    }
+    return blocks && text.startsWith("</nexus-batch>", cursor) ? cursor + "</nexus-batch>".length : -1;
+  };
   // Blank lines may lead; the envelope's own line may not be indented as
   // code (four spaces or a tab).
   const lead = /^(?:[ \t]*\r?\n)*([ \t]*)/.exec(text)!;
-  if (lead[1]!.includes("\t") || lead[1]!.length >= 4) return null;
+  if (lead[1]!.includes("\t") || lead[1]!.length >= 4) return -1;
   let at = lead[0].length;
-  let end = at;
-  const blocks: NexusBlock[] = [];
-  for (let envelope; (envelope = nexusEnvelopeAt(text, at)); ) {
-    for (const block of envelope.blocks) blocks.push(block);
-    end = envelope.end;
-    at = end;
-    while (at < text.length && /\s/.test(text[at]!)) at++;
+  let end = -1;
+  for (;;) {
+    const batch = batchEnd(at);
+    const block = batch < 0 ? nexusBlockAt(text, at) : null;
+    if (batch < 0 && !block) break;
+    end = batch >= 0 ? batch : at + block![0].length;
+    at = skip(end);
   }
-  return blocks.length ? { end, blocks } : null;
+  return end;
 }
 
 export type SessionDelivery = {
@@ -124,7 +144,7 @@ export type SessionDelivery = {
   body: string;
   /** The daemon's envelope alone. */
   envelope: string;
-  /** What the person typed beside it, on separate lines, or "". */
+  /** What the person typed after it, on its own line, or "". */
   typed: string;
   items: InboxItem[];
 };
@@ -134,9 +154,10 @@ export type SessionDelivery = {
  * (which lists its items). A delivery is input (never the agent's own text),
  * not a tool call, saved evidence, reasoning or a harness notice (a
  * subagent's report or a task notification, even one quoting a nexus tag),
- * whose text contains the daemon's envelope. A complete batch at the end
- * of a queued prompt is also a delivery. Prose, quotes and code containing
- * inline tags stay in the conversation. */
+ * whose text, once the paste envelope is removed, IS the daemon's envelope,
+ * anchored at its start. Text after it counts as the person's own only when
+ * it begins on a new line; anything else keeps the whole turn in the
+ * conversation, as typed. */
 export function sessionDelivery(row: NexusConversationRow, mode: ConversationMode = "session"): SessionDelivery | null {
   if (mode !== "session" || !row.mine || row.tool || row.evidence || row.channel === "reasoning") return null;
   // Every transcript change classifies the whole lane (thousands of rows):
@@ -157,38 +178,12 @@ const DELIVERY_CACHE = new Map<string, { body: string; when: number; result: Ses
 function classifyDelivery(row: NexusConversationRow): SessionDelivery | null {
   const body = unwrapPastedContent(row.body);
   if (!body.includes("<nexus") || parseHarnessNotice(body)) return null;
-  const leading = readEnvelope(body);
-  if (!leading) {
-    // Claude may append queued bus input to the operator's turn. Only
-    // split a complete trailing batch, on its own line outside code.
-    let fence: string | undefined;
-    const trimmed = body.trimEnd();
-    let checkedThrough = 0;
-    for (const line of body.matchAll(/^ {0,3}(`{3,}|~{3,}|<nexus-batch(?=[\s>]))(.*)$/gm)) {
-      const start = line.index!;
-      if (start < checkedThrough) continue;
-      const marker = line[1]!;
-      if (marker !== "<nexus-batch") {
-        if (!fence) fence = marker;
-        else if (marker.startsWith(fence) && !line[2]!.trim()) fence = undefined;
-        continue;
-      }
-      if (fence) continue;
-      const suffix = trimmed.slice(start);
-      const trailing = readEnvelope(suffix);
-      if (!trailing) continue;
-      checkedThrough = start + trailing.end;
-      if (trailing.end !== suffix.length) continue;
-      const typed = body.slice(0, start).replace(/(?:\r?\n[ \t]*)+$/, "");
-      return { body, envelope: suffix, typed, items: blockItems(row, trailing.blocks) };
-    }
-    return null;
-  }
-  const rest = body.slice(leading.end);
+  const end = envelopeEnd(body);
+  if (end < 0) return null;
+  const rest = body.slice(end);
   if (rest.trim() && !/^[ \t]*\r?\n/.test(rest)) return null;
-  const envelope = body.slice(0, leading.end);
-  const typed = rest.trim() ? rest.replace(/^(?:[ \t]*\r?\n)+/, "") : "";
-  return { body, envelope, typed, items: blockItems(row, leading.blocks) };
+  const envelope = body.slice(0, end);
+  return { body, envelope, typed: rest.trim(), items: blockItems(row, envelope) };
 }
 
 /** A turn Nexus delivered into an agent's session (see sessionDelivery). */
@@ -209,10 +204,12 @@ export function parseDeliveryFailure(from: string, kind: string, body: string): 
 
 const QUIET_CHANNELS: ReadonlySet<string> = new Set(["ticket-updates"]);
 
-function blockItems(row: NexusConversationRow, blocks: NexusBlock[]): InboxItem[] {
+function blockItems(row: NexusConversationRow, envelope: string): InboxItem[] {
   const items: InboxItem[] = [];
   let index = 0;
-  for (const block of blocks) {
+  for (const segment of parseNexusSegments(envelope)) {
+    if (segment.type !== "nexus") continue;
+    const { block } = segment;
     if (block.thread && QUIET_CHANNELS.has(block.thread)) continue;
     const failure = parseDeliveryFailure(block.from, block.kind, block.body);
     const discussion = parseTaskDiscussion(block.body);

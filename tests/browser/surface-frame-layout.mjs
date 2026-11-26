@@ -136,27 +136,50 @@ try {
       }
     }
 
-    // Hover and keyboard focus reveal the general controls.
-    await check(`${width}px: hover over the pane shows the controls`, async () => {
-      await page.hover('[data-case="ticket-rail"] .harness-body');
-      await page.waitForTimeout(250);
-      const opacity = await page.$eval('[data-case="ticket-rail"] [data-frame-general]', (el) => Number(getComputedStyle(el).opacity));
-      assert.equal(opacity, 1);
-      await page.mouse.move(width + 30, 5);
-      await page.waitForTimeout(250);
-    });
-    await check(`${width}px: keyboard focus shows the controls`, async () => {
-      await page.keyboard.press("Tab");
-      await page.focus('[data-case="lane-split"] [data-frame-action="more"]');
-      await page.waitForTimeout(250);
-      const visible = await page.evaluate(() => {
-        const row = document.querySelector('[data-case="lane-split"] [data-surface-frame-row]');
-        const active = document.activeElement;
-        return { inRow: row.contains(active), opacity: Number(getComputedStyle(row.querySelector("[data-frame-general]")).opacity) };
+    // Main seats its row in the app header, outside the pane. Other rows
+    // are children of their frame. Body hover must stay quiet in both.
+    for (const name of ["lane-main", "lane-split", "ticket-rail"]) {
+      const box = page.locator(`[data-case="${name}"]`);
+      const row = box.locator("[data-surface-frame-row]");
+      const body = box.locator(".harness-body");
+      const more = row.locator('[data-frame-action="more"]');
+      const opacity = () => row.locator("[data-frame-general]").evaluate(el => Number(getComputedStyle(el).opacity));
+      if (name === "lane-main") {
+        assert.equal(await row.getAttribute("data-seat"), "header");
+        assert.equal(await row.evaluate(el => !!el.closest("[data-surface-frame]")), false);
+      }
+      await check(`${width}px ${name}: hovering the body keeps general controls hidden`, async () => {
+        await body.click();
+        await body.hover();
+        await page.waitForTimeout(250);
+        assert.equal(await opacity(), 0);
       });
-      assert.ok(visible.inRow);
-      assert.equal(visible.opacity, 1);
-    });
+      await check(`${width}px ${name}: hovering the header shows general controls`, async () => {
+        await row.hover();
+        await page.waitForTimeout(250);
+        assert.equal(await opacity(), 1);
+      });
+      await check(`${width}px ${name}: keyboard focus in the header shows general controls`, async () => {
+        await page.mouse.move(width + 30, 5);
+        await row.evaluate(el => { el.tabIndex = -1; el.focus(); });
+        await page.keyboard.press("Tab");
+        assert.ok(await row.evaluate(el => el.contains(document.activeElement) && document.activeElement.matches(":focus-visible")));
+        await page.waitForTimeout(250);
+        assert.equal(await opacity(), 1);
+      });
+      await check(`${width}px ${name}: open More keeps controls visible after leaving the header`, async () => {
+        await more.click();
+        const menu = page.locator('[data-surface-frame-menu="more"]');
+        await menu.waitFor();
+        await page.mouse.move(width + 30, 5);
+        await page.waitForTimeout(250);
+        assert.ok(await menu.isVisible());
+        assert.equal(await row.evaluate(el => el.matches(":hover") || el.contains(document.activeElement)), false);
+        assert.equal(await opacity(), 1);
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+      });
+    }
 
     if (width === 360) {
       const touch = await browser.newPage({ hasTouch: true, viewport: { width, height: 900 } });
@@ -211,9 +234,9 @@ try {
         const handle = await page.$(`[data-case="${name}"]`);
         await handle.screenshot({ path: join(shots, `case-${width}-${name}.png`) });
       }
-      await page.hover('[data-case="lane-split"] .harness-body');
+      await page.hover('[data-case="lane-split"] [data-surface-frame-row]');
       await page.waitForTimeout(250);
-      await page.screenshot({ path: join(shots, `harness-${width}-hover-lane-split.png`), clip: await page.$eval('[data-case="lane-split"]', (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; }) });
+      await page.locator('[data-case="lane-split"]').screenshot({ path: join(shots, `harness-${width}-hover-lane-split.png`) });
     }
     await page.close();
   }

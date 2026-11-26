@@ -715,7 +715,7 @@ export class NexusSessionStreamStore {
       }
     }
     // Events can arrive while the one-time snapshot invoke is in flight. Live
-    // state wins so bootstrap can never rewind a growing row.
+    // content wins over an opening placeholder from the same update in either order.
     for (const [id, row] of current.rows) {
       const snapshot = nextRows.get(id);
       const prevRev = current.rowRevisions.get(id);
@@ -731,6 +731,15 @@ export class NexusSessionStreamStore {
         !page?.headRootId ||
         !current.pactRootId ||
         page.headRootId === current.pactRootId;
+      // A single Gateway update can produce both START and CONTENT. For a
+      // proved occurrence the aggregate already includes that first content.
+      if (sameLedger && snapshot && row.occurrenceId && row.occurrenceId === snapshot.occurrenceId &&
+          row.sourceSeq != null && snapshot.sourceSeq != null && String(row.sourceSeq) === String(snapshot.sourceSeq) &&
+          row.role === snapshot.role && (row.channel ?? null) === (snapshot.channel ?? null) &&
+          isOpeningPlaceholder(row) && hasStreamContent(snapshot)) {
+        if (current.openRowIds.has(id) && !snapshot.settled) openRowIds.add(id);
+        continue;
+      }
       // A cached recording can paint while the latest read is in flight.
       // Its native records cannot survive replacement of that recording.
       if (!sameLedger && row.evidence) continue;
@@ -1678,14 +1687,13 @@ export class NexusSessionStreamStore {
       if (isSourceNewer(retained.sourceSeq, sourceSeq)) return;
       const fragment = mutation.op === "append_text" || mutation.op === "append_tool_args";
       if (sourceSeq != null && String(sourceSeq) === String(retained.sourceSeq)) {
-        const hasContent = retained.tool ? Boolean(retained.tool.args || retained.tool.result) : Boolean(retained.text);
+        const hasContent = hasStreamContent(retained);
         // START and CONTENT can share one update sequence. A blank START
         // contains no fragment; distinct live CONTENT events are deduplicated
         // above by their event IDs. A restored nonempty aggregate has no such
         // receipt history, so replay must neither append to it nor reopen it.
         if (hasContent && fragment && !(sourceIdentity && this.liveFragmentRows.has(retained))) return;
-        const opening = mutation.op === "upsert" && mutation.row && !mutation.row.settled &&
-          !mutation.row.text && (!mutation.row.tool || (mutation.row.tool.status === "running" && !mutation.row.tool.args));
+        const opening = mutation.op === "upsert" && mutation.row && isOpeningPlaceholder(mutation.row);
         if (hasContent && opening) return;
       }
       const alreadyFinal = retained.settled && !isSourceNewer(sourceSeq, retained.sourceSeq);
@@ -2008,6 +2016,14 @@ function historyBreakIds(
     previous = position;
   }
   return breaks;
+}
+
+function hasStreamContent(row: NexusStreamRow): boolean {
+  return Boolean(row.text || row.tool?.args || row.tool?.result);
+}
+
+function isOpeningPlaceholder(row: NexusStreamRow): boolean {
+  return !row.settled && !hasStreamContent(row) && (!row.tool || row.tool.status === "running");
 }
 
 function sameCanonicalContent(

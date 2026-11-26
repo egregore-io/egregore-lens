@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
-import { useProjectFleetSeats } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import * as registry from "@/stores/extensions/extensionHost";
+import { useProjectFleetSeats } from "@/ui/extensions/projects-dashboard/projectFleetSeats";
 import { AgentLaneOpened } from "./ReferenceScope";
 import { ReferencePeek } from "./chips/ReferencePeek";
 import { useReferenceProjectLinks } from "./useProjectReferenceScope";
@@ -11,7 +12,7 @@ const LaneContext = createContext<AuthorLane>(() => undefined);
 /** Read trusted project links through the same official Fleet seat as the project rail. */
 export function ProjectAuthorLanes({ projectId, children }: { projectId: string | null; children: ReactNode }) {
   const links = useReferenceProjectLinks(projectId);
-  const fleet = useProjectFleetSeats({ projectId, links });
+  const fleet = useProjectFleetSeats({ projectId, links }, registry);
   const resolve = useMemo<AuthorLane>(() => {
     const linksById = new Map(links.map((link) => [link.id, link]));
     const candidates = fleet.members.flatMap((member) => {

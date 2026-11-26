@@ -1154,7 +1154,8 @@ and Projects still imports no Action Board or Nexus code.
   A dash denotes unavailable data, a zero denotes a confirmed empty state.
   A channel hover card opens once its current Gateway supplies the channel name,
   member count and latest messages. A successful empty history shows “No messages yet.”
-  Pending, failed or stale reads leave the row without a card.
+  Pending, failed or stale reads leave the row without a card. Each plugin
+  activation owns its preview results, including reads still in flight.
 - **Contributed widgets.** The bento without `onToggle` is a fixed form:
   the integration's title is the section's `h2` heading (the section is
   named by it), there is no expand control and Escape is left to the

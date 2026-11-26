@@ -8,7 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -17,6 +17,8 @@ import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpe
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
+  scopedPeekKey,
+  subscribeScopedReferences,
   type ReferencePeekData,
   type ReferencePeekMessage,
 } from "../references";
@@ -25,7 +27,6 @@ import {
   aliasKey,
   aliasLoader,
   filePeekLoader,
-  scopedPeekKey,
   scopedPeekLoader,
   type AliasTarget,
   type FilePeek,
@@ -424,8 +425,10 @@ const PRESENCE: Record<string, { label: string; tone: string }> = {
 
 function ScopedPeek(props: CardProps) {
   const target = props.target as Extract<PeekTarget, { kind: "scoped" }>;
+  const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
+  const key = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
   const state = useReferenceData<ReferencePeekData>(
-    scopedPeekKey(target.reference.kind, target.entry),
+    key,
     scopedPeekLoader(target.reference, target.entry, target.scope),
     { abortOnRelease: true, ttlMs: 15_000 },
   );

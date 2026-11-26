@@ -161,8 +161,6 @@ export function filePeekLoader(
 }
 
 /** A plugin kind's peek (an agent, a channel, a message): its owner's answer for this scope. */
-export const scopedPeekKey = (kind: string, entry: ScopedReferenceEntry) => `peek:${kind}:${entry.id}`;
-
 export function scopedPeekLoader(
   ref: Reference,
   entry: ScopedReferenceEntry,

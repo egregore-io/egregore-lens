@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerScopedReferenceKind, type ReferencePeekData, type ScopedReferenceProvider } from "@/ui/features/references/references";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
-import type { NexusSnapshot } from "./store";
+import { NexusStore, type NexusSnapshot } from "./store";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
 import type {
+  PluginContext,
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
   RuntimeLinkResult,
@@ -75,6 +76,55 @@ describe("Fleet row hover", () => {
       expect.soft(tooltip.textContent).toMatch(/3 members/);
     }
   }
+
+  it.each(["warm", "pending"])("reads the replacement operator’s own history after a %s Fleet hover", async prior => {
+    async function activate(operator: string) {
+      const reply = readLater<{ entries: { from: string; when: number; summary: null; body: string }[] }>();
+      const history = vi.fn(() => reply.promise);
+      const store = new NexusStore({ backend: { invoke: async (verb: string) => {
+        if (verb === "status") return { configured: true, connected: true, gatewayUrl: GATEWAY, localOperatorName: operator };
+        if (verb === "members") return { members: [] };
+        if (verb === "threads") return { threads: [{ name: "design", members: [operator], lastAt: 100 }] };
+        if (verb === "thread_history") return history();
+        throw Error(verb);
+      } }, fail: vi.fn() } as unknown as PluginContext);
+      await store.refresh();
+      const channel = createNexusReferenceOwners({ store, messages: new NexusLoadedMessages() }).channel;
+      const off = registerScopedReferenceKind({ id: "lens.nexus/channel", grammar: { type: "sigil-name", sigil: "#" },
+        provider: channel, open: () => true });
+      cleanups.push(off);
+      const onSelect = vi.fn();
+      const row = view({ ui: { ...fakeUi(), store }, runtimeLinks: [runtimeLink("nexus-thread", "design")], onSelect });
+      const finish = (body: string) => reply.resolve({ entries: [{ from: operator, when: 100, summary: null, body }] });
+      return { epoch: store.getSnapshot().sourceEpoch, history, off, row, finish, onSelect };
+    }
+    const alice = await activate("alice");
+    const first = render(alice.row);
+    hoverRow();
+    await waitFor(() => expect(alice.history).toHaveBeenCalledOnce(), { timeout: 2500 });
+    if (prior === "warm") {
+      await act(async () => alice.finish("Private to Alice"));
+      expect((await screen.findByRole("tooltip")).textContent).toContain("Private to Alice");
+      first.unmount();
+    }
+    act(() => alice.off());
+    const bea = await activate("bea");
+    expect(bea.epoch).toBe(alice.epoch);
+    if (prior === "warm") render(bea.row);
+    else first.rerender(bea.row);
+    const button = hoverRow();
+    if (prior === "pending") await act(async () => alice.finish("Private to Alice"));
+    await waitFor(() => expect(bea.history.mock.calls.length > 0 || screen.queryByRole("tooltip") !== null).toBe(true), { timeout: 2500 });
+    expect.soft(screen.queryByRole("tooltip")?.textContent ?? "").not.toContain("Private to Alice");
+    expect(bea.history).toHaveBeenCalledOnce();
+    await act(async () => bea.finish("Only Bea can read this"));
+    const card = await screen.findByRole("tooltip");
+    await waitFor(() => expect(card.textContent).toContain("Only Bea can read this"));
+    expect(card.textContent).not.toContain("Private to Alice");
+    fireEvent.click(button);
+    expect(bea.onSelect).toHaveBeenCalledWith("link-design");
+    expect(alice.onSelect).not.toHaveBeenCalled();
+  });
 
   it("shows the linked agent’s roster facts and keeps the Fleet row’s own click", async () => {
     const ui = fakeUi({

@@ -285,6 +285,7 @@ export function registerReferenceKind(kind: ReferenceKind): () => void {
 // ---- Plugin kinds: a declared grammar, resolved per surface scope ---------
 
 type ScopedBehaviour = {
+  activation: number;
   grammar: ReferenceGrammar;
   provider: ScopedReferenceProvider;
   open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry): boolean | void;
@@ -292,6 +293,7 @@ type ScopedBehaviour = {
 
 const scoped = new Map<string, ScopedBehaviour>();
 let scopedRevision = 0;
+let nextScopedActivation = 0;
 const scopedListeners = new Set<() => void>();
 
 function scopedChanged() {
@@ -384,7 +386,7 @@ export function registerScopedReferenceKind(input: {
     },
   };
   const unregister = registerReferenceKind(kind);
-  const behaviour: ScopedBehaviour = { grammar, provider, open };
+  const behaviour: ScopedBehaviour = { activation: ++nextScopedActivation, grammar, provider, open };
   scoped.set(id, behaviour);
   let bound = true;
   // The owner's notifications count only while bound.
@@ -412,6 +414,12 @@ export function registerScopedReferenceKind(input: {
       scopedChanged();
     }
   };
+}
+
+/** Entry IDs belong to the activation that supplied them, including after a plugin restart. */
+export function scopedPeekKey(kind: string, entry: ScopedReferenceEntry): string | null {
+  const owner = scoped.get(kind);
+  return owner ? `peek:${owner.activation}:${kind}:${entry.id}` : null;
 }
 
 /** Whether a kind is a plugin kind (resolved per scope). */
@@ -558,7 +566,7 @@ export async function peekScopedReference(
   if (!now || now.id !== entry.id) return null;
   try {
     const raw = await behaviour.provider.peek(ref.value, now, scope, signal);
-    return signal.aborted ? null : cleanReferencePeek(raw);
+    return signal.aborted || scoped.get(ref.kind) !== behaviour ? null : cleanReferencePeek(raw);
   } catch {
     return null;
   }

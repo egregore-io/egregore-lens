@@ -71,10 +71,27 @@ describe.each(["live", "saved"] as const)("%s user input in the lane and inbox",
       '<nexus\nfrom="Bob" scope="dm">next</nexus>',
       '<nexus>next</nexus>',
     ];
+    const example = '<nexus from="Bob">example</nexus>';
+    const examples = [
+      { label: "fenced XML example", body: ["```xml", example, "```"].join("\n") },
+      { label: "unfenced XML example", body: ["Here is the XML:", example, "End of example."].join("\n") },
+    ];
+    const sibling = { id: "m_next", from: "Sam", body: "Independent delivery." };
+    const siblingChild = `<nexus from="${sibling.from}" kind="agent" scope="dm" id="${sibling.id}">${sibling.body}</nexus>`;
+    function delivered(label: string, report: string, withSibling = false) {
+      const children = [opener + report + "</nexus>"];
+      const items = [{ id: "m_marker", from: "PA", body: report }];
+      if (withSibling) {
+        children.push(siblingChild);
+        items.push(sibling);
+      }
+      return { label, children, items };
+    }
     it.each([
-      ...reports.map(report => ({ label: report, report, children: [opener + report + "</nexus>"] })),
-      ...malformed.map(child => ({ label: child, report: null, children: [opener + "unfinished", child] })),
-    ])("preserves the lane and inbox for $label", ({ children, report }) => {
+      ...reports.map(report => delivered(report, report)),
+      ...malformed.map(child => ({ label: child, children: [opener + "unfinished", child], items: [] })),
+      ...examples.flatMap(({ label, body }) => [delivered(label, body), delivered(label + " followed by a sibling", body, true)]),
+    ])("preserves the lane and inbox for $label", ({ children, items }) => {
       const { ui } = setup();
       const key = ui.sessionLaneKey("trisha", authority);
       const batch = [`<nexus-batch total="${children.length}">`, ...children, "</nexus-batch>"].join("\n");
@@ -94,10 +111,10 @@ describe.each(["live", "saved"] as const)("%s user input in the lane and inbox",
         chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl",
         rows, inFlight: false, onSubmit: async () => {},
       }).core.transcript;
-      expect(transcript.rows.filter(row => row.kind === "message")).toMatchObject([
-        { role: "user", content: report === null ? body : "a" },
-      ]);
-      expect(inboxItemsFromRows(rows)).toMatchObject(report === null ? [] : [{ id: "m_marker", from: "PA", body: report }]);
+      expect({
+        bubbles: transcript.rows.flatMap(row => row.kind === "message" ? [{ role: row.role, content: row.content }] : []),
+        inbox: inboxItemsFromRows(rows).map(({ id, from, body }) => ({ id, from, body })),
+      }).toEqual({ bubbles: [{ role: "user", content: items.length ? "a" : body }], inbox: items });
     });
   });
 });

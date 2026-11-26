@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 import json
 import logging
 import os
@@ -1530,12 +1531,38 @@ class NexusBackend:
         self._host.storage.set("gatewayUrl", url)
         return {"ok": True, "url": url, "source": "storage"}
 
+    @asynccontextmanager
+    async def _roster_source(self, body: NexusThreadsArgs | NexusMembersArgs):
+        gateway = getattr(body, "expected_gateway_url", None)
+        if not gateway:
+            yield await self._nexus(), None
+            return
+
+        client, url, auth = await self._captured_source(gateway)
+        viewer = getattr(body, "expected_viewer", None)
+        generation = self._session_source_generation
+
+        def check_viewer():
+            if viewer is None:
+                return
+            identity = (viewer.local_operator_name, viewer.local_operator_project)
+            if (not auth.bearer or self._scoped_bearer(url) != auth.bearer
+                    or generation != self._session_source_generation or self._channel_history_identity(url) != identity):
+                raise PluginCommandError("Gateway viewer changed; discard recovery roster", kind="user")
+
+        check_viewer()
+        try:
+            yield client, (url, auth)
+        finally:
+            # A denial retires the held viewer even if the HTTP read failed.
+            check_viewer()
+
     async def threads(
         self, body: NexusThreadsArgs, app_handle: "AppHandle"
     ) -> NexusThreadsResult:
         """The thread list. With `expectedGatewayUrl`, only that Gateway's."""
-        client = await self._source_client(body.expected_gateway_url)
-        page = await client.threads.list()
+        async with self._roster_source(body) as (client, _captured):
+            page = await client.threads.list()
         return NexusThreadsResult.model_validate(
             page.model_dump(by_alias=True)
         )
@@ -1839,23 +1866,18 @@ class NexusBackend:
     async def members(
         self, body: NexusMembersArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
-        gateway = getattr(body, "expected_gateway_url", None)
-        captured = None
-        if gateway:
-            client, url, auth = await self._captured_source(gateway)
-            captured = (url, auth)
-        else:
-            client = await self._nexus()
-        portable = await client.members.list()
-        # The rail is live from here on: presence updates arrive as
-        # `nexus:fleet` events (sys.fleet.status), not by re-polling this read.
-        members = [
-            NexusMember.model_validate(row)
-            for row in portable.model_dump(by_alias=True)["members"]
-        ]
-        await asyncio.gather(
-            *(self._enrich_member_affordances(member, captured) for member in members)
-        )
+        async with self._roster_source(body) as (client, captured):
+            portable = await client.members.list()
+            members = [
+                NexusMember.model_validate(row)
+                for row in portable.model_dump(by_alias=True)["members"]
+            ]
+            await asyncio.gather(
+                *(self._enrich_member_affordances(member, captured) for member in members)
+            )
+            if captured:
+                # Enrichment can outlive the list request's own transport check.
+                await self._check_captured_source(*captured)
         for member in members:
             # NEVER fabricate an agent id from the session id: a durable a_*
             # id keeps the FIRST session's suffix, so a_<currentSession> is
@@ -1872,8 +1894,6 @@ class NexusBackend:
                 member.agent = (
                     "human" if _member_has_nature(member, "human") else "other"
                 )
-        if captured:
-            await self._check_captured_source(*captured)
         try:
             if captured:
                 self._ensure_fleet_reader(captured[0], app_handle, auth=captured[1])

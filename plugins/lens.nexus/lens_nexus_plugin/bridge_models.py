@@ -328,11 +328,33 @@ class _ExactSessionMutationArgs(_ExactSessionArgs, _GatewaySelectorArgs):
 # URL, not the same thread: a rename, or a delete and re-create under the same
 # name, is not detected. Omitted: the legacy ambient behaviour. Present: the
 # route refuses unless it is exactly the one Gateway the request resolves to.
-class NexusMembersArgs(_GatewaySelectorArgs):
+class NexusExpectedViewer(_Camel):
+    local_operator_name: StrictStr = Field(alias="localOperatorName")
+    local_operator_project: StrictStr = Field(alias="localOperatorProject")
+
+    @field_validator("local_operator_name", "local_operator_project")
+    @classmethod
+    def _nonempty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("expected viewer identity must be non-empty")
+        return value
+
+
+class _RosterReadArgs(_GatewaySelectorArgs):
+    expected_viewer: NexusExpectedViewer | None = Field(default=None, alias="expectedViewer")
+
+    @model_validator(mode="after")
+    def _require_viewer_gateway(self):
+        if self.expected_viewer is not None and self.expected_gateway_url is None:
+            raise ValueError("expectedViewer requires expectedGatewayUrl")
+        return self
+
+
+class NexusMembersArgs(_RosterReadArgs):
     pass
 
 
-class NexusThreadsArgs(_GatewaySelectorArgs):
+class NexusThreadsArgs(_RosterReadArgs):
     pass
 
 

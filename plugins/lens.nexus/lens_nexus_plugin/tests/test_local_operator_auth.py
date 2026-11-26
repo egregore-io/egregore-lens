@@ -463,3 +463,61 @@ def test_disconnected_status_does_not_project_local_identity(setup):
     status = asyncio.run(setup.backend.status(NexusEmptyArgs(), None))
     assert not status.connected
     assert status.local_operator_name is None and status.local_operator_project is None
+
+
+@pytest.mark.parametrize("route", ["threads", "members"])
+@pytest.mark.parametrize("change", ["same", "other_name", "other_project", "late_identity", "late_outage", "explicit"])
+def test_recovery_roster_is_bound_to_expected_local_viewer(setup, monkeypatch, route, change):
+    from lens_nexus_plugin.bridge_models import NexusMembersArgs, NexusThreadsArgs
+
+    backend = setup.backend
+    calls, subscriptions = [], []
+    identity = [LOGIN["name"], LOGIN["project"]]
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *_args, **_kwargs: subscriptions.append(True))
+
+    def receive(request):
+        if request.url.path == f"/api/v1/{route}":
+            calls.append(request.url.path)
+            if change in {"late_identity", "late_outage"}:
+                identity[1] = "another-project"
+            if change == "late_outage":
+                raise httpx.ConnectError("disconnected", request=request)
+            return httpx.Response(200, json={route: []})
+        return setup.handler(request)
+
+    setup.install(receive)
+    async def run():
+        await backend.status(NexusEmptyArgs(), None)
+        monkeypatch.setattr(backend._control_auth, "identity", lambda _scope: tuple(identity))
+        viewer = {"localOperatorName": LOGIN["name"], "localOperatorProject": LOGIN["project"]}
+        if change == "other_name":
+            viewer["localOperatorName"] = "Another Operator"
+        if change == "other_project":
+            viewer["localOperatorProject"] = "another-project"
+        if change == "explicit":
+            setup.values.update(bearer="another-token", bearerGatewayUrl=GATEWAY)
+        args_type = NexusMembersArgs if route == "members" else NexusThreadsArgs
+        args = args_type(expectedGatewayUrl=GATEWAY, expectedViewer=viewer)
+        if change == "same":
+            result = await getattr(backend, route)(args, None)
+            assert getattr(result, route) == []
+        else:
+            with pytest.raises(backend_module.PluginCommandError, match="viewer changed"):
+                await getattr(backend, route)(args, None)
+    asyncio.run(run())
+    assert len(calls) == int(change in {"same", "late_identity", "late_outage"})
+    assert len(subscriptions) == int(route == "members" and change == "same")
+
+
+@pytest.mark.parametrize("route", ["threads", "members"])
+def test_viewer_scoped_recovery_requires_gateway_and_complete_identity(route):
+    from pydantic import ValidationError
+    from lens_nexus_plugin.bridge_models import NexusMembersArgs, NexusThreadsArgs
+
+    args = NexusMembersArgs if route == "members" else NexusThreadsArgs
+    viewer = {"localOperatorName": "A", "localOperatorProject": "alpha"}
+    with pytest.raises(ValidationError):
+        args(expectedViewer=viewer)
+    for invalid in ({}, {**viewer, "localOperatorName": " "}, {**viewer, "localOperatorProject": ""}):
+        with pytest.raises(ValidationError):
+            args(expectedGatewayUrl=GATEWAY, expectedViewer=invalid)

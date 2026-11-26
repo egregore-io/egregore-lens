@@ -8,7 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -36,6 +36,7 @@ import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
   target: PeekTarget;
+  channelFrame?: (body: ReactElement) => ReactElement;
   actions: PeekActions;
   expanded: boolean;
   onExpand: () => void;
@@ -430,6 +431,8 @@ function ScopedPeek(props: CardProps) {
   );
   const name = target.reference.value;
   const lead = target.style === "agent" ? <AgentMark name={name} /> : target.style === "channel" ? <ChannelMark /> : <MessageMark />;
+  if (target.style === "channel" && (state?.status !== "ready" || state.data.type !== "channel"
+    || state.data.name !== name || state.data.members == null)) return null;
   if (!state || state.status === "loading") return <Loading />;
   if (state.status !== "ready") return <Plain {...props} open={target.style === "agent" ? props.actions.open : undefined} lead={lead} title={target.style === "link" ? target.entry.label : name} />;
   const data = state.data;
@@ -457,7 +460,7 @@ function ScopedPeek(props: CardProps) {
   if (data.type === "channel") {
     const last = data.messages[data.messages.length - 1];
     const senders = [...new Set(data.messages.map((message) => message.from))];
-    return (
+    const card = (
       <>
         <div className="lens-peek-row">
           <span className="lens-peek-lead"><ChannelMark /></span>
@@ -483,6 +486,7 @@ function ScopedPeek(props: CardProps) {
         <Foot {...props} />
       </>
     );
+    return props.channelFrame ? props.channelFrame(card) : card;
   }
   return (
     <>

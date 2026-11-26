@@ -142,6 +142,46 @@ export function ReferencePeek({
     }
   };
 
+  const cardProps = { target, actions, expanded, onExpand: () => setExpanded(value => !value) };
+  const frame = (body: ReactElement) => (
+    <HoverCardContent
+      className="lens-peek"
+      side="top"
+      align="start"
+      sideOffset={6}
+      collisionPadding={8}
+      role="tooltip"
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          returnFocus.current?.focus();
+          close();
+        }
+        if (event.key !== "Tab") return;
+        const buttons = [...event.currentTarget.querySelectorAll<HTMLElement>("button,a[href]")];
+        const position = buttons.indexOf(document.activeElement as HTMLElement);
+        const next = buttons[position + (event.shiftKey ? -1 : 1)];
+        if (next) { event.preventDefault(); next.focus(); }
+        else { returnFocus.current?.focus(); close(); }
+      }}
+      aria-label={label}
+      data-expanded={expanded ? "true" : "false"}
+      data-peek={target.kind === "scoped" ? target.style : target.kind}
+      onEscapeKeyDown={close}
+    >
+      <div ref={content}>
+        <InsidePeek.Provider value>
+          {body}
+        </InsidePeek.Provider>
+      </div>
+    </HoverCardContent>
+  );
+
   return (
     <HoverCard
       open={open}
@@ -166,49 +206,13 @@ export function ReferencePeek({
           <span className="lens-peek-anchor" data-anchor={anchor} onKeyDown={onKeyDown}>{child}</span>
         ) : cloneElement(child as ReactElement<{ onKeyDown?: unknown }>, { onKeyDown })}
       </HoverCardTrigger>
-      <HoverCardContent
-        className="lens-peek"
-        side="top"
-        align="start"
-        sideOffset={6}
-        collisionPadding={8}
-        role="tooltip"
-        onClick={(event) => event.stopPropagation()}
-        onPointerDown={(event) => event.stopPropagation()}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            returnFocus.current?.focus();
-            close();
-          }
-          if (event.key !== "Tab") return;
-          const buttons = [...event.currentTarget.querySelectorAll<HTMLElement>("button,a[href]")];
-          const position = buttons.indexOf(document.activeElement as HTMLElement);
-          const next = buttons[position + (event.shiftKey ? -1 : 1)];
-          if (next) { event.preventDefault(); next.focus(); }
-          else { returnFocus.current?.focus(); close(); }
-        }}
-        aria-label={label}
-        data-expanded={expanded ? "true" : "false"}
-        data-peek={target.kind === "scoped" ? target.style : target.kind}
-        onEscapeKeyDown={close}
-      >
-        <div ref={content}>
-          <InsidePeek.Provider value>
-            <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
-            <PeekCard
-              target={target}
-              actions={actions}
-              expanded={expanded}
-              onExpand={() => setExpanded(value => !value)}
-            />
-            </Suspense>
-          </InsidePeek.Provider>
-        </div>
-      </HoverCardContent>
+      {target.kind === "scoped" && target.style === "channel" ? (
+        open && <Suspense fallback={null}><PeekCard {...cardProps} channelFrame={frame} /></Suspense>
+      ) : frame(
+        <Suspense fallback={<div className="lens-peek-loading" aria-hidden="true" />}>
+          <PeekCard {...cardProps} />
+        </Suspense>,
+      )}
     </HoverCard>
   );
 }

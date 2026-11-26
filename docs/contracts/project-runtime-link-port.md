@@ -1152,6 +1152,9 @@ and Projects still imports no Action Board or Nexus code.
   Thin rules separate adjacent rail widgets. Empty host widgets keep a
   single header with a mark, hover explanation and any available controls.
   A dash denotes unavailable data, a zero denotes a confirmed empty state.
+  A channel hover card opens once its current Gateway supplies the channel name,
+  member count and latest messages. A successful empty history shows “No messages yet.”
+  Pending, failed or stale reads leave the row without a card.
 - **Contributed widgets.** The bento without `onToggle` is a fixed form:
   the integration's title is the section's `h2` heading (the section is
   named by it), there is no expand control and Escape is left to the

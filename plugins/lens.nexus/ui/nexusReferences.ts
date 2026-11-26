@@ -18,7 +18,7 @@ import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
-import type { NexusSnapshot } from "./store";
+import { membershipThread, type NexusSnapshot } from "./store";
 
 type StoreView = {
   getSnapshot(): NexusSnapshot;
@@ -225,7 +225,7 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
 
 function channelsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; names: string[] } | null {
   const gateway = readGateway(snapshot);
-  if (!gateway) return null;
+  if (!gateway || snapshot.errors.threads !== undefined) return null;
   if (scope.gateway !== undefined) {
     if (scope.gateway !== gateway) return null;
     return { gateway, names: snapshot.threads.map((thread) => thread.name).filter(Boolean) };
@@ -365,7 +365,9 @@ export function createNexusReferenceOwners(deps: {
     cached("channel", scope, (snapshot) => {
       const found = channelsFor(snapshot, scope);
       if (!found) return null;
-      const entries = uniqueBy(found.names, (name) => name, (name) => `${found.gateway}\n#${name}`, (name) => title("thread", name));
+      // A different operator can see a different history at the same URL.
+      // The peek cache keys its reads by this entry ID.
+      const entries = uniqueBy(found.names, (name) => name, (name) => `${found.gateway}\n${snapshot.sourceEpoch}\n#${name}`, (name) => title("thread", name));
       return { gateway: found.gateway, entries };
     });
   const channel: ScopedReferenceProvider = {
@@ -379,27 +381,24 @@ export function createNexusReferenceOwners(deps: {
     // The hover peek: the channel's latest two messages, read only when the peek opens.
     async peek(token, entry, scope, signal): Promise<ReferencePeekData | null> {
       const built = channels(scope);
-      if (!built || built.entries.get(token)?.id !== entry.id) return null;
-      const thread = store.getSnapshot().threads.find((candidate) => candidate.name === token);
-      let rows: readonly { from: string; when: number; summary: string | null; body: string }[] = [];
-      if (store.threadHistory) {
-        try {
-          rows = await store.threadHistory(token, 2, built.gateway);
-        } catch {
-          rows = [];
-        }
+      if (signal.aborted || !built || built.entries.get(token)?.id !== entry.id || !store.threadHistory) return null;
+      const source = { gatewayUrl: built.gateway, sourceEpoch: store.getSnapshot().sourceEpoch ?? 0 };
+      let rows: Awaited<ReturnType<typeof store.threadHistory>>;
+      try {
+        rows = await store.threadHistory(token, 2, source.gatewayUrl);
+      } catch {
+        return null;
       }
-      if (signal.aborted) return null;
-      return {
-        type: "channel",
-        name: token,
-        members: thread ? thread.members.length : null,
-        messages: rows.slice(-2).map((row) => ({
-          from: row.from,
-          when: row.when,
-          text: (row.summary?.trim() || row.body).slice(0, PEEK_TEXT),
-        })),
-      };
+      const thread = membershipThread(store.getSnapshot(), token, source);
+      if (signal.aborted || !thread || !Array.isArray(thread.members) || !Array.isArray(rows)) return null;
+      const messages = [];
+      for (const row of rows.slice(-2)) {
+        const from = row?.from;
+        const text = typeof row?.summary === "string" && row.summary.trim() ? row.summary : row?.body;
+        if (typeof from !== "string" || !from.trim() || typeof text !== "string" || !text.trim()) return null;
+        messages.push({ from, when: row.when, text: text.trim().slice(0, PEEK_TEXT) });
+      }
+      return { type: "channel", name: thread.name, members: thread.members.length, messages };
     },
   };
 

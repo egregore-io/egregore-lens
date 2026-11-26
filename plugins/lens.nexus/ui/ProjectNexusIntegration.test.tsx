@@ -2,6 +2,9 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerScopedReferenceKind, type ReferencePeekData, type ScopedReferenceProvider } from "@/ui/features/references/references";
+import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
+import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
 import type { NexusSnapshot } from "./store";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
@@ -27,6 +30,152 @@ afterEach(() => {
 
 const GATEWAY = "http://127.0.0.1:7777";
 const OTHER_GATEWAY = "http://localhost:7777";
+
+describe("Fleet row hover", () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => {
+    cleanups.splice(0).forEach(dispose => dispose());
+    resetReferenceDataForTests();
+  });
+
+  function register(channel: ScopedReferenceProvider) {
+    cleanups.push(registerScopedReferenceKind({ id: "lens.nexus/channel",
+      grammar: { type: "sigil-name", sigil: "#" }, provider: channel, open: () => true }));
+  }
+  function fleet(gateway: string, onSelect = vi.fn()) {
+    const ui = fakeUi({
+      sourceEpoch: 1, rosterEpoch: 1,
+      status: { configured: true, connected: true, gatewayUrl: gateway } as NexusStatus,
+      threads: [{ name: "design", members: ["Ada", "Bob", "Lin"], lastAt: 100 }],
+    });
+    return { ui, row: view({ ui, onSelect, runtimeLinks: [runtimeLink("nexus-thread", "design", { source: gateway })] }) };
+  }
+  function hoverRow() {
+    const row = screen.getByRole("button", { name: /^#design,/ });
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.pointerMove(row, { pointerType: "mouse" });
+    return row;
+  }
+  function readLater<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  }
+  function provider(peek: NonNullable<ScopedReferenceProvider["peek"]>): ScopedReferenceProvider {
+    return {
+      index: scope => new Map([["design", { id: `${scope.gateway}\n#design`, label: "#design" }]]),
+      confirm: () => ({ mode: "thread", target: "design" }), peek,
+    };
+  }
+  function expectChannelFactsOrNoCard() {
+    const tooltip = screen.queryByRole("tooltip");
+    if (tooltip) {
+      expect.soft(tooltip.textContent).toContain("design");
+      expect.soft(tooltip.textContent).toMatch(/3 members/);
+    }
+  }
+
+  it("shows the linked agent’s roster facts and keeps the Fleet row’s own click", async () => {
+    const ui = fakeUi({
+      rosterEpoch: 1, sourceEpoch: 1,
+      members: [member({ name: "Ada", agentId: "a_ada", sessionId: "s_ada", currentWork: "Review the design notes." })],
+    });
+    const { agent } = createNexusReferenceOwners({ store: ui.store, messages: new NexusLoadedMessages() });
+    cleanups.push(registerScopedReferenceKind({ id: "lens.nexus/agent", grammar: { type: "sigil-name", sigil: "@" },
+      provider: agent, open: () => true }));
+    const onSelect = vi.fn();
+    const link = agentLink("a_ada");
+    render(view({ ui, onSelect, runtimeLinks: [link] }));
+    const row = within(screen.getByRole("region", { name: "Linked agents" })).getByRole("button", { name: /^Ada,/ });
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+    fireEvent.pointerMove(row, { pointerType: "mouse" });
+    const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
+    expect(card.textContent).toMatch(/Ada.*codex.*online/i);
+    fireEvent.click(row);
+    expect(onSelect).toHaveBeenCalledWith(link.id);
+  });
+
+  it("waits for channel details and displays the real name, membership and latest message", async () => {
+    const result = readLater<{ from: string; when: number; summary: string | null; body: string }[]>();
+    const threadHistory = vi.fn(() => result.promise);
+    const onSelect = vi.fn();
+    const { ui, row } = fleet(GATEWAY, onSelect);
+    const { channel } = createNexusReferenceOwners({ store: { ...ui.store, threadHistory }, messages: new NexusLoadedMessages() });
+    register(channel);
+    render(row);
+    const button = hoverRow();
+    await waitFor(() => expect(threadHistory).toHaveBeenCalledWith("design", 2, GATEWAY), { timeout: 2000 });
+    expectChannelFactsOrNoCard();
+    await act(async () => result.resolve([
+      { from: "Ada", when: 10, summary: null, body: "Earlier update." },
+      { from: "Lin", when: 20, summary: null, body: "Latest design decision." },
+    ]));
+    const card = await screen.findByRole("tooltip");
+    await waitFor(() => expect(card.textContent).toContain("Latest design decision."));
+    expect(card.textContent).toMatch(/design.*3 members/s);
+    expect(card.textContent).toContain("Lin");
+    fireEvent.click(button);
+    expect(onSelect).toHaveBeenCalledWith("link-design");
+  });
+
+  it.each(["empty", "failed"])("distinguishes %s channel history from a loaded message", async status => {
+    const { ui, row } = fleet(GATEWAY);
+    const result = readLater<[]>();
+    const threadHistory = vi.fn(() => result.promise);
+    register(createNexusReferenceOwners({ store: { ...ui.store, threadHistory }, messages: new NexusLoadedMessages() }).channel);
+    render(row);
+    hoverRow();
+    await waitFor(() => expect(threadHistory).toHaveBeenCalledWith("design", 2, GATEWAY), { timeout: 2000 });
+    await act(async () => {
+      if (status === "empty") result.resolve([]);
+      else result.reject(new Error("Gateway history unavailable"));
+    });
+    expectChannelFactsOrNoCard();
+    if (status === "failed") {
+      expect(screen.queryByRole("tooltip")?.textContent ?? "").not.toMatch(/no messages yet/i);
+    }
+  });
+
+  it.each(["null", "rejection", "other channel", "agent response"])("never paints an empty or mismatched card on %s", async outcome => {
+    const result = readLater<ReferencePeekData | null>();
+    const peek = vi.fn(() => result.promise);
+    register(provider(peek));
+    render(fleet(GATEWAY).row);
+    hoverRow();
+    await waitFor(() => expect(peek).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    await act(async () => {
+      if (outcome === "rejection") result.reject(new Error("history unavailable"));
+      else if (outcome === "null") result.resolve(null);
+      else if (outcome === "other channel") result.resolve({ type: "channel", name: "foreign", members: 99, messages: [] });
+      else result.resolve({ type: "agent", name: "foreign", work: "Another agent’s work" });
+    });
+    expectChannelFactsOrNoCard();
+    expect(screen.queryByRole("tooltip")?.textContent ?? "").not.toContain("foreign");
+  });
+
+  it("keeps a late response from the previous Gateway out of a same-name Fleet row", async () => {
+    const old = readLater<ReferencePeekData>();
+    const current = readLater<ReferencePeekData>();
+    const peek = vi.fn<NonNullable<ScopedReferenceProvider["peek"]>>((_token, _entry, scope) =>
+      scope.gateway === GATEWAY ? old.promise : current.promise);
+    register(provider(peek));
+    const mounted = render(fleet(GATEWAY).row);
+    hoverRow();
+    await waitFor(() => expect(peek.mock.calls.some(call => call[2].gateway === GATEWAY)).toBe(true), { timeout: 2000 });
+    mounted.rerender(fleet(OTHER_GATEWAY).row);
+    hoverRow();
+    await waitFor(() => expect(peek.mock.calls.some(call => call[2].gateway === OTHER_GATEWAY)).toBe(true), { timeout: 2000 });
+    await act(async () => old.resolve({ type: "channel", name: "design", members: 99,
+      messages: [{ from: "Foreign", text: "Old Gateway secret" }] }));
+    expect(screen.queryByRole("tooltip")?.textContent ?? "").not.toContain("Old Gateway secret");
+    await act(async () => current.resolve({ type: "channel", name: "design", members: 3,
+      messages: [{ from: "Lin", text: "Current Gateway update" }] }));
+    await waitFor(() => expect(screen.getByRole("tooltip").textContent).toContain("Current Gateway update"));
+    expect(screen.getByRole("tooltip").textContent).not.toContain("Old Gateway secret");
+  });
+});
 
 describe("Nexus project integration: threads", () => {
   // Changed (was "lists stored thread links as refused"): thread routes are

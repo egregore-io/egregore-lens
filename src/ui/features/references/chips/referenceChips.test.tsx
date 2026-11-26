@@ -322,16 +322,16 @@ describe("the peek: lazy, cached, cancelled", () => {
     });
     render(<Scoped><ReferenceText text="plan in &Nexus" /></Scoped>);
     hover(chip("channel"));
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await waitFor(() => expect(signals).toHaveLength(1));
+    expect(screen.queryByRole("tooltip")).toBeNull();
     leave(chip("channel"));
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    expect(signals[0].aborted).toBe(true);
+    await waitFor(() => expect(signals[0].aborted).toBe(true));
     answer({ type: "channel", name: "Nexus", members: 3, messages: [{ from: "late", text: "late", when: 1 }] });
     await settle();
     hover(chip("channel"));
-    await screen.findByRole("tooltip", {}, { timeout: 2000 });
     await waitFor(() => expect(signals).toHaveLength(2));
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("an agent, a channel and a message peek show their owner's real answer", async () => {

@@ -3,7 +3,7 @@
 // tab label is the pane's instance title (C36 keeps that source); a New pane
 // pick that resolves to an EXISTING pane must not overwrite that title with
 // the picker entry's generic label (C14 I9).
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
@@ -22,6 +22,7 @@ import {
   panePickerOpenInput,
   type PanePickerContribution,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { AppHeader } from "./AppHeader";
 
 const EXTENSION = "lens.tab-title";
@@ -39,7 +40,9 @@ type Layout = ReturnType<typeof useLayoutPort>;
 
 function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout: Layout) => void }) {
   function LayoutReader() {
-    onLayout(useLayoutPort());
+    const layout = useLayoutPort();
+    useSurfaceFrameHotkeys(layout);
+    onLayout(layout);
     return null;
   }
   return (
@@ -201,6 +204,49 @@ describe("side-panel tab titles", () => {
       expect(scrolled.at(-1)).toBe("T-7 · Untitled action");
     } finally {
       HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+});
+
+describe("keyboard focus on an inactive right-rail tab", () => {
+  it.each([
+    { selected: "Logs A", focused: "Terminal B", locked: false },
+    { selected: "Terminal B", focused: "Logs A", locked: false },
+    { selected: "Logs A", focused: "Terminal B", locked: true },
+  ])("keeps $selected when Ctrl+W is pressed on $focused (locked: $locked)", ({ selected, focused, locked }) => {
+    const { view, current } = mount();
+    const ids: Record<string, string> = {};
+    act(() => {
+      ids["Logs A"] = current().openSurface({ kind: "logs", title: "Logs A", regionAffinity: "right", placement: "tab" });
+      ids["Terminal B"] = current().openSurface({
+        kind: "terminal", title: "Terminal B", regionAffinity: "right", placement: "tab",
+        surfaceId: "terminal-b",
+        closePolicy: locked ? "locked" : "close-leaf",
+        exit: locked ? { kind: "close-surface", surfaceId: "terminal-b" } : undefined,
+      });
+    });
+    const selectedTab = view.getByRole("tab", { name: new RegExp(selected) });
+    const focusedTab = view.getByRole("tab", { name: new RegExp(focused) });
+    fireEvent.click(selectedTab);
+    act(() => focusedTab.focus());
+
+    expect(document.activeElement).toBe(focusedTab);
+    expect(selectedTab.getAttribute("aria-selected")).toBe("true");
+    expect(focusedTab.getAttribute("aria-selected")).toBe("false");
+    expect(current().state.activeSurfaceId).toBe(ids[selected]);
+    expect(current().state.regions.right.activeSurfaceId).toBe(ids[selected]);
+    expect(view.queryByRole("menu")).toBeNull();
+    if (locked) expect(current().state.surfaces[ids[focused]].closePolicy).toBe("locked");
+
+    fireEvent.keyDown(document.activeElement!, { key: "w", ctrlKey: true });
+    expect(current().state.surfaces[ids[selected]]).toBeDefined();
+    expect(current().state.regions.right.activeSurfaceId).toBe(ids[selected]);
+    if (locked) {
+      expect(current().state.surfaces[ids[focused]]?.closePolicy).toBe("locked");
+      expect(view.getByRole("tab", { name: new RegExp(focused) })).toBe(focusedTab);
+    } else {
+      expect(current().state.surfaces[ids[focused]]).toBeUndefined();
+      expect(view.queryByRole("tab", { name: new RegExp(focused) })).toBeNull();
     }
   });
 });

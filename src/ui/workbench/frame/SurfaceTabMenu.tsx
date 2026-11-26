@@ -35,7 +35,7 @@ export function SurfaceTabMenu({
     : children;
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
+      <ContextMenuTrigger asChild data-frame-shortcut-owner={surface.id}>{trigger}</ContextMenuTrigger>
       <SurfaceFrameContextMenuContent
         surfaceId={surface.id}
         title={decl?.identity?.title ?? surface.title}

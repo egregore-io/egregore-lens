@@ -15,6 +15,8 @@ import {
   ProjectsHomeNeedsProvider,
 } from "./ProjectsHomeNeeds";
 
+const columns = vi.hoisted(() => ({ done: "finished" as string | null, active: "building" as string | null }));
+beforeEach(() => { columns.done = "finished"; columns.active = "building"; });
 const update = vi.hoisted(() => vi.fn());
 const integrations = vi.hoisted(() => vi.fn());
 beforeEach(() =>
@@ -38,8 +40,8 @@ vi.mock("@/ports/comments/runtimeCommentsPort", async (original) => ({
 vi.mock("@/ui/extensions/host", async (original) => ({
   ...(await original<object>()),
   listRegisteredProjectIntegrations: integrations,
-  doneColumnOf: () => "finished",
-  firstActionColumnOfKind: () => ({ id: "building" }),
+  doneColumnOf: () => columns.done,
+  firstActionColumnOfKind: () => columns.active ? ({ id: columns.active }) : null,
   dispatchBoardGesture: (_intent: unknown, write: () => unknown) => Promise.resolve(write()),
 }));
 const project = { id: "p", name: "Lens" } as ProjectMeta;
@@ -332,4 +334,19 @@ it("uses shared section, count, decision controls and empty state in the queue",
   unmount();
   view([]);
   expect(screen.getByText("Nothing needs you").closest(".lens-empty-state")).toBeTruthy();
+});
+
+it.each(["accept", "return"] as const)("refuses a retired %s destination when the Undo window ends", async kind => {
+  vi.useFakeTimers();
+  view(needs());
+  fireEvent.click(screen.getByRole("button", { name: "Lens, Layouts" }));
+  if (kind === "accept") fireEvent.click(screen.getByText("Accept"));
+  else {
+    fireEvent.click(screen.getByText("Send back"));
+    fireEvent.change(screen.getByRole("textbox", { name: /reason/i }), { target: { value: "Fix spacing" } });
+    fireEvent.click(screen.getByRole("button", { name: /submit reason/i }));
+  }
+  columns[kind === "accept" ? "done" : "active"] = null;
+  await act(() => vi.advanceTimersByTimeAsync(5001));
+  expect(update).not.toHaveBeenCalled();
 });

@@ -265,6 +265,10 @@ export function changeNeedTicket(row: ProjectsHomeNeed, ticket: PersistedActionI
     dispatchBoardGesture(intent, () => {
       if (ticketReview() !== review)
         throw new Error("Action Board changed. Open the current ticket and try again.");
+      if (change.kind === "accept" && doneColumnOf(scope) !== patch.status)
+        throw new Error("The board's Done column changed. Open the current ticket and try again.");
+      if (change.kind === "return" && firstActionColumnOfKind(scope, "active")?.id !== patch.status)
+        throw new Error("The board's active column changed. Open the current ticket and try again.");
       return review.save(
         ticket.id,
         patch,

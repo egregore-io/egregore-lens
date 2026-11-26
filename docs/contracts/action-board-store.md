@@ -855,7 +855,9 @@ assignment or schedule change. A version conflict or invalid note rolls back
 the entire change. The existing project precondition still applies.
 
 Projects Center gives the person five seconds to undo a pending ticket action
-before dispatch. This preserves open discussions when a completion is
+before dispatch. At dispatch it rechecks that the captured Done or active destination
+is still the board’s current destination of that kind; a changed destination
+refuses the write and asks for a fresh click. This preserves open discussions when a completion is
 cancelled. A returned ticket moves to an active column with the reason in
 Updates. Its known originator receives the assignment, or the ticket returns
 unassigned. Go records install permission with its Updates note. The ticket

@@ -55,9 +55,9 @@ type RailDoor = (taskRef: string, replacing: string | null, threadId?: string) =
 const railDoors: RailDoor[] = [];
 
 function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null, threadId?: string): "rail" | "fallback" {
-  closeTicketPopup();
   const surfaceId = threadId ? door(taskRef, railTab, threadId) : door(taskRef, railTab);
   if (!surfaceId) return "fallback";
+  closeTicketPopup();
   railTab = surfaceId;
   publishTicketOpenCue({ taskId: id, taskRef, target: "rail", from, surfaceId });
   return "rail";
@@ -216,7 +216,7 @@ export function openTicket(id: string, target: TicketTarget = "rail", from: Elem
 }
 
 // Every entry point that cannot import the board (the dashboard's Actionables) opens through it.
-registerTicketOpener(openTicket);
+registerTicketOpener(openTicket, closeTicketPopup);
 
 /** Tests only. */
 export function resetTicketOpenForTest(): void {

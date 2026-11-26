@@ -90,7 +90,8 @@ Frame shortcuts follow keyboard focus across panes and menus. Ctrl+W in a tab st
 
 T-314 updates the C35 project view and C37 board instance contracts. Project
 ticket landings and board selections open in the right rail, carrying the
-selected discussion when present. The centre continues showing the board.
+selected discussion when present. A successful rail open also dismisses the source
+ticket popup, including links opened without a mounted board. The centre continues showing the board.
 Project List and Kanban share their filters. Subtasks appear under their own
 status with a parent crumb. New on the tab and Overview opens the project ticket form in the right rail,
 and quick add creates directly in the selected status column.

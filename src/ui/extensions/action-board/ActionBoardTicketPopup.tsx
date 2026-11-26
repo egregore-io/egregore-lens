@@ -33,14 +33,14 @@ export function ActionBoardTicketPopupHost() {
 
 function TicketPopup({ popup }: { popup: TicketPopupState }) {
   const dialog = useRef<HTMLDivElement>(null);
-  const close = useCallback(
-    () => closeTicketPopupToOrigin(popup, dialog.current),
-    [popup],
-  );
+  const trigger = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    if (!popup.origin) trigger.current?.focus({ preventScroll: true });
+    closeTicketPopupToOrigin(popup, dialog.current);
+  }, [popup]);
   useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!trigger.current && document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
     dialog.current?.focus({ preventScroll: true });
-    return () => before?.focus({ preventScroll: true });
   }, [popup.taskId]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

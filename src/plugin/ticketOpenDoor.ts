@@ -10,15 +10,22 @@
 export type TicketOpenTarget = "rail" | "popup";
 export type TicketOpener = (id: string, target?: TicketOpenTarget, from?: Element | null) => TicketOpenTarget | "fallback";
 
-let opener: TicketOpener | null = null;
+type Registration = { open: TicketOpener; onRailOpened?(): void };
+let current: Registration | null = null;
 
-export function registerTicketOpener(next: TicketOpener): () => void {
-  opener = next;
+export function registerTicketOpener(open: TicketOpener, onRailOpened?: () => void): () => void {
+  const registration = { open, onRailOpened };
+  current = registration;
   return () => {
-    if (opener === next) opener = null;
+    if (current === registration) current = null;
   };
 }
 
 export function openTicketAnywhere(id: string, target: TicketOpenTarget = "rail", from: Element | null = null): TicketOpenTarget | "fallback" {
-  return opener ? opener(id, target, from) : "fallback";
+  return current?.open(id, target, from) ?? "fallback";
+}
+
+/** The layout has revealed a ticket. Its owner can now dismiss the source popup. */
+export function notifyTicketRailOpened(): void {
+  current?.onRailOpened?.();
 }

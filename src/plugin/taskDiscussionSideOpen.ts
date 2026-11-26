@@ -1,3 +1,4 @@
+import { notifyTicketRailOpened } from "./ticketOpenDoor";
 import { useCallback } from "react";
 import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensions/taskDiscussionTarget";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
@@ -44,6 +45,7 @@ export function openTaskTab(layout: LayoutPort, taskRef: string): void {
   // the surface it was clicked in (Earl 2026-11-25, T-129 opened under the
   // dashboard from a channel in the rail).
   openTaskDiscussionSide(layout, ACTION_BOARD_EXTENSION_ID, ACTION_BOARD_TASK_SURFACE_ID, { taskRef }, { rail: true });
+  notifyTicketRailOpened();
 }
 
 export function openTaskDiscussionSide(
@@ -138,6 +140,7 @@ export function openTaskTabReplacing(layout: LayoutPort, taskRef: string, replac
   if (region.mode !== "open") layout.restoreRegion(region.id);
   const id = layout.convertSurface(old.id, { ...input, regionAffinity: old.regionAffinity });
   layout.focusSurface(id);
+  notifyTicketRailOpened();
   return id;
 }
 

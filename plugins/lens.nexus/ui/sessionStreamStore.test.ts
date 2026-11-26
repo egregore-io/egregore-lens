@@ -3179,3 +3179,21 @@ it("accepts new tool arguments after the saved sequence and rejects replayed one
   store.apply({ session: "otto", op: "append_tool_args", rowId: id, delta: "-new", sourceSeq: "boot:23" });
   expect(store.getSnapshot("otto").rows.get(id)).toMatchObject({ sourceSeq: "boot:23", tool: { args: "saved-new" } });
 });
+
+it("applies only new content to restored unfinished text and tool arguments", () => {
+  const store = new NexusSessionStreamStore();
+  store.seed("otto", [
+    { id: "text", role: "agent", when: 1, text: "Hello", sourceSeq: "2" },
+    { id: "tool", occurrenceId: "tool", role: "tool", when: 1, text: "", sourceSeq: "4",
+      tool: { id: "write", name: "write", status: "running", args: "ab", result: "" } },
+  ], true);
+  store.applyBatch([
+    { session: "otto", op: "append_text", rowId: "text", delta: "Hello", sourceSeq: 2 },
+    { session: "otto", op: "append_tool_args", rowId: "tool", delta: "ab", sourceSeq: 4 },
+    { session: "otto", op: "append_text", rowId: "text", delta: "!", sourceSeq: "5" },
+    { session: "otto", op: "append_tool_args", rowId: "tool", delta: "c", sourceSeq: "6" },
+  ]);
+  const { rows } = store.getSnapshot("otto");
+  expect(rows.get("text")).toMatchObject({ text: "Hello!", sourceSeq: "5" });
+  expect(rows.get("tool")).toMatchObject({ tool: { args: "abc" }, sourceSeq: "6" });
+});

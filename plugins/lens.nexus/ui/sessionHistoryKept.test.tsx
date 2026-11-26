@@ -332,6 +332,20 @@ it("replaces every former viewer's cold pane before a later cache proof paints a
   expect(screen.queryByText("first preview")).toBeNull();
 });
 
+it("clears the prior viewer's mounted pane when the newly verified viewer has an empty lane", async () => {
+  const remote = deferred<typeof status>();
+  const { ui } = setup((verb, args) => {
+    if (verb === "status") return remote.promise;
+    if (verb === "session_transcript_cached") return args.sessionId === authority.sessionId
+      ? cachedBy("first") : { viewer: cachedBy("next").viewer, events: [] };
+  });
+  const Conversation = makeConversation(ui);
+  render(<Conversation params={params} active updateParams={() => {}} />);
+  expect(await screen.findByText("first preview")).toBeTruthy();
+  render(<Conversation params={{ ...params, target: "second", agentId: "a_2", sessionId: "s_2" }} active updateParams={() => {}} />);
+  await waitFor(() => expect(screen.queryByText("first preview")).toBeNull());
+});
+
 it("restores the confirmed viewer's local copy while first-status history and the old cold read are delayed", async () => {
   const initial = deferred<typeof status>();
   const old = deferred<unknown>();

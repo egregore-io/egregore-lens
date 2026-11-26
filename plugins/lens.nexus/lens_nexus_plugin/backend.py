@@ -2451,9 +2451,9 @@ class NexusBackend:
                                               asyncio.to_thread(store.live_snapshot, lane))
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             logger.exception("lane copy read failed")
-            return None
+            saved, live = None, None
         await check_source()
-        if not current() or not (saved or live):
+        if not current():
             return None
         page = {k: v for k, v in saved.items() if k != "_cuts"} if saved else {
             "events": [], "head": None, "has_before": False, "has_after": False,

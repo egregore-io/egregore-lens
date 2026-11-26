@@ -69,7 +69,7 @@ def fake_server(tmp_path, monkeypatch, lines):
 
 
 def test_stdio_waits_for_handshake_and_correlates_response(tmp_path, monkeypatch):
-    fake_server(tmp_path, monkeypatch, "emit({'id':req['id'],'result':{'rateLimits':{'planType':'plus'}}})\n")
+    fake_server(tmp_path, monkeypatch, "emit({'id':req['id'],'result':{'rateLimits':{'planType':'plus','primary':{'usedPercent':0}}}})\n")
     assert codex.read_codex()["plan"] == "plus"
 
 
@@ -91,3 +91,31 @@ def test_rpc_transient_error_does_not_leak_response(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="^Codex app-server is unavailable") as err:
         codex.read_codex()
     assert "DO-NOT-PERSIST" not in str(err.value)
+
+@pytest.mark.parametrize("before", [None, 61])
+def test_empty_codex_reply_cannot_create_or_replace_quota(tmp_path, monkeypatch, before):
+    from lens.domains.usage.monitor import UsageMonitor
+
+    store = UsageMonitor(tmp_path / "usage.db")
+    if before is not None:
+        monkeypatch.setattr(codex, "_rpc", lambda: {"rateLimits": {"primary": {"usedPercent": before}}})
+        assert store.poll("codex", 1, now=1000)
+    prior = next(row for row in store.snapshot().accounts if row.provider == "codex")
+    monkeypatch.setattr(codex, "_rpc", lambda: {"rateLimits": {"primary": {}}, "rateLimitResetCredits": {}})
+    assert not store.poll("codex", 1, now=1300)
+    row = next(row for row in store.snapshot().accounts if row.provider == "codex")
+    assert row.stale and row.windows == prior.windows and row.observed_at == prior.observed_at
+
+
+@pytest.mark.parametrize("reply", [
+    {"rateLimits": {"primary": {"usedPercent": 100}}},
+    {"rateLimitResetCredits": {"availableCount": 0}},
+])
+def test_zero_remaining_and_credit_only_are_usable(monkeypatch, reply):
+    monkeypatch.setattr(codex, "_rpc", lambda: reply)
+    row = codex.read_codex()
+    assert row["auth_state"] == "ok"
+    if row["windows"]:
+        assert row["windows"][0]["percent_left"] == 0
+    else:
+        assert row["reset_credits"]["available_count"] == 0

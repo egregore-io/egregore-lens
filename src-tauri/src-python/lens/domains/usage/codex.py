@@ -168,7 +168,7 @@ def read_codex() -> dict:
     if not isinstance(limits, dict):
         limits = result.get("rateLimits")
     if not isinstance(limits, dict):
-        raise RuntimeError(_UNAVAILABLE)
+        limits = {}
     plan = limits.get("planType")
     row["plan"] = plan if isinstance(plan, str) and plan in _PLANS else None
     row["windows"] = [
@@ -176,4 +176,6 @@ def read_codex() -> dict:
         if (window := _window(name, limits.get(name))) is not None
     ]
     row["reset_credits"] = _credits(result.get("rateLimitResetCredits"))
+    if not row["windows"] and row["reset_credits"] is None:
+        raise RuntimeError(_UNAVAILABLE)
     return row

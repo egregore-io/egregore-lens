@@ -155,7 +155,7 @@ def test_real_refresh_command_notifies_only_once_across_instances(tmp_path, monk
 
 
 @pytest.mark.parametrize("provider", ["codex", "opencode-go", "glm"])
-def test_same_login_across_lens_homes_shares_admission_and_quota(tmp_path, provider):
+def test_lens_homes_share_only_the_poll_limit(tmp_path, provider):
     first = UsageMonitor(tmp_path / "lens-a" / "subscriptions.sqlite3")
     path_b = tmp_path / "lens-b" / "subscriptions.sqlite3"
     calls = []
@@ -168,7 +168,8 @@ def test_same_login_across_lens_homes_shares_admission_and_quota(tmp_path, provi
     assert not UsageMonitor(path_b).poll(provider, 1, read, 1000)
     second = UsageMonitor(path_b)
     row = next(account for account in second.snapshot().accounts if account.provider == provider)
-    assert row.windows[0].percent_left == 38 and row.next_check_at == 1300
+    assert not row.windows and not row.history and row.observed_at is None
+    assert row.next_check_at == 1300 and not second.claim_alerts(1000)
     assert not second.poll(provider, 1, read, 1299)
     assert second.poll(provider, 1, read, 1300)
     assert not first.poll(provider, 1, read, 1300)
@@ -233,3 +234,109 @@ def test_subsecond_checks_do_not_shorten_five_minute_interval(tmp_path, monkeypa
     assert UsageMonitor(tmp_path / "a.db").poll("glm", 1, lambda *_: observation())
     wall_time[0] = 1300.1
     assert not UsageMonitor(tmp_path / "b.db").poll("glm", 1, lambda *_: pytest.fail("early read"))
+
+
+def test_slow_reader_cannot_overlap_and_cooldown_starts_at_completion(tmp_path, monkeypatch):
+    from lens.domains.usage import monitor
+
+    tick = [1000]
+    monkeypatch.setattr(monitor.time, "time", lambda: tick[0])
+    first = UsageMonitor(tmp_path / "a.db")
+    peer = UsageMonitor(tmp_path / "b.db")
+    entered, finish = Event(), Event()
+    starts = []
+
+    def slow_reader(*_):
+        tick[0] += 12  # native credential lookup before transport dispatch
+        starts.append(tick[0])
+        entered.set()
+        assert finish.wait(3)
+        return observation()
+
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(first.poll, "glm", 1, slow_reader)
+        assert entered.wait(2)
+        tick[0] = 1600
+        try:
+            assert not peer.poll("glm", 1, lambda *_: pytest.fail("overlapping attempt"))
+        finally:
+            finish.set()
+        assert pending.result()
+    assert not peer.poll("glm", 1, lambda *_: pytest.fail("early attempt"), 1899)
+    assert peer.poll("glm", 1, lambda *_: starts.append(1900) or observation(), 1900)
+    assert starts == [1012, 1900]
+
+
+def _exit_during_read(path):
+    import os
+    UsageMonitor(path).poll("glm", 1, lambda *_: os._exit(23), 1000)
+
+
+def test_abandoned_attempt_requires_recovery_cooldown(tmp_path):
+    from multiprocessing import get_context
+
+    child = get_context("spawn").Process(target=_exit_during_read, args=(tmp_path / "a.db",))
+    child.start()
+    child.join(6)
+    assert child.exitcode == 23
+    peer = UsageMonitor(tmp_path / "b.db")
+    assert not peer.poll("glm", 1, lambda *_: pytest.fail("unobserved completion"), 1600)
+    assert not peer.poll("glm", 1, lambda *_: pytest.fail("recovery cooldown"), 1899)
+    assert peer.poll("glm", 1, lambda *_: observation(), 1900)
+
+
+def test_upgrade_discards_unverified_quota_and_alerts_but_keeps_long_backoff(tmp_path):
+    import sqlite3
+    from pathlib import Path
+
+    path = tmp_path / "old-lens.db"
+    store = UsageMonitor(path)
+    assert store.poll("glm", 1, lambda *_: observation(left=9), 1000)
+    assert store.claim_alerts(1000)
+    with store.transaction() as db:
+        db.execute("PRAGMA user_version=0")
+    shared = Path.home() / ".local/state/egregore-lens/subscription-quota/admission.sqlite3"
+    with sqlite3.connect(shared) as gate:
+        gate.execute("DROP TABLE IF EXISTS admission")
+        gate.execute("""CREATE TABLE admission(provider TEXT PRIMARY KEY, next_at INTEGER,
+                    attempt INTEGER, scope TEXT, reading TEXT, stale INTEGER)""")
+        gate.execute("INSERT INTO admission VALUES ('glm',4637,1,'old','{}',0)")
+
+    store = UsageMonitor(path)
+    assert not store.claim_alerts(1600)
+    row = next(account for account in store.snapshot().accounts if account.provider == "glm")
+    assert not row.windows and not row.history and row.observed_at is None
+    assert not store.poll("glm", 1, lambda *_: pytest.fail("lost old deadline"), 1600)
+    assert store.poll("glm", 1, lambda *_: observation(4637), 4637)
+    with sqlite3.connect(shared) as gate:
+        tables = [entry[0] for entry in gate.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        assert tables == ["poll_deadlines"]
+        fields = [entry[1] for entry in gate.execute("PRAGMA table_info(poll_deadlines)")]
+        assert set(fields) == {"provider", "next_at", "in_flight"}
+
+
+def test_go_logout_during_cooldown_cannot_publish_another_homes_alert(tmp_path, monkeypatch):
+    from lens.domains.usage import readers
+
+    data = tmp_path / "native"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    login = data / "opencode" / "auth.json"
+    login.parent.mkdir(parents=True)
+    login.write_text('{"opencode-go":{"type":"api","key":"synthetic-login"}}')
+    calls = []
+
+    def quota(*_):
+        calls.append(1)
+        return 200, {}, b'{"usage":{"weekly":{"percent":98}}}'
+
+    monkeypatch.setattr(readers, "_vendor_get", quota)
+    first = UsageMonitor(tmp_path / "a.db")
+    monkeypatch.setattr(readers.time, "time", lambda: 1000)
+    assert first.poll("opencode-go", 1, now=1000)
+    assert first.claim_alerts(1000)
+    login.write_text("{}")
+    peer = UsageMonitor(tmp_path / "b.db")
+    assert not peer.poll("opencode-go", 1, now=1001)
+    account = next(row for row in peer.snapshot().accounts if row.provider == "opencode-go")
+    assert not account.windows and account.observed_at is None and not peer.claim_alerts(1001)
+    assert len(calls) == 1

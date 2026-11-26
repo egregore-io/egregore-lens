@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
-import os
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from lens.schemas.usage import QuotaReading, UsageAccount, UsageDashboard, UsageThresholds
@@ -18,19 +16,47 @@ from .codex import read_codex
 from .readers import UsageUnavailable, capture_command, read_subscription
 
 PROVIDERS = ("claude", "codex", "agy", "opencode-go", "glm")
+OUTBOUND_PROVIDERS = ("codex", "glm", "opencode-go")
 MIN_INTERVAL = 300
 WEEK = 7 * 86400
 
 
-def _native_scope(provider):
-    """Identify a native source for sharing observations without reading its login."""
-    if provider == "codex":
-        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    elif provider in ("glm", "opencode-go"):
-        root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode"
-    else:
-        return None  # Claude and agy only read passive captures in this Lens home.
-    return hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+def _gate_root():
+    root = Path.home() / ".local/state/egregore-lens/subscription-quota"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return root
+
+
+@contextmanager
+def _provider_lock(provider):
+    """A process-owned SQLite lock independent of the home, settings and deadlines."""
+    db = sqlite3.connect(_gate_root() / f"{provider}.lock.sqlite3", timeout=0)
+    try:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            yield False
+        else:
+            yield True
+    finally:
+        db.close()
+
+
+def _reserve_outbound(db, provider, now, next_at):
+    """With the provider lock held, reserve the attempt or return the existing embargo."""
+    gate = db.execute("SELECT * FROM shared.poll_deadlines WHERE provider=?", (provider,)).fetchone()
+    if gate and gate["in_flight"]:
+        # A former lock owner exited without publishing its completion time.
+        deadline = max(next_at, gate["next_at"])
+        db.execute("UPDATE shared.poll_deadlines SET in_flight=0,next_at=? WHERE provider=?",
+                   (deadline, provider))
+        return deadline
+    if gate and gate["next_at"] > now:
+        return gate["next_at"]
+    db.execute("INSERT OR REPLACE INTO shared.poll_deadlines VALUES (?,?,1)", (provider, next_at))
+    return None
 
 
 def read_profile(provider, slot):
@@ -64,22 +90,33 @@ class UsageMonitor:
                 event_id TEXT, message TEXT, retry_at INTEGER,
                 PRIMARY KEY(provider,slot))""")
 
+            if db.execute("PRAGMA main.user_version").fetchone()[0] == 0:
+                # Earlier builds could import another home's reading or alert. Its
+                # origin cannot be established. Preserve local settings and deadlines.
+                db.executemany("""UPDATE profiles SET reading='{}',history='[]',stale=0,
+                    revision=revision+1 WHERE provider=?""", [(p,) for p in OUTBOUND_PROVIDERS])
+                db.executemany("DELETE FROM marks WHERE provider=?", [(p,) for p in OUTBOUND_PROVIDERS])
+                db.execute("PRAGMA main.user_version=1")
+
     @contextmanager
     def transaction(self, *, outbound=False):
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             if outbound:
-                # Independent Lens homes must take the same gate even for copied logins.
-                root = Path.home() / ".local/state/egregore-lens/subscription-quota"
-                root.mkdir(parents=True, exist_ok=True, mode=0o700)
-                db.execute("ATTACH DATABASE ? AS shared", (str(root / "admission.sqlite3"),))
+                db.execute("ATTACH DATABASE ? AS shared", (str(_gate_root() / "admission.sqlite3"),))
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 if outbound:
-                    db.execute("""CREATE TABLE IF NOT EXISTS shared.admission (
-                        provider TEXT PRIMARY KEY, next_at INTEGER NOT NULL, attempt INTEGER NOT NULL,
-                        scope TEXT, reading TEXT, stale INTEGER NOT NULL DEFAULT 0)""")
+                    db.execute("""CREATE TABLE IF NOT EXISTS shared.poll_deadlines (
+                        provider TEXT PRIMARY KEY, next_at INTEGER NOT NULL, in_flight INTEGER NOT NULL)""")
+                    if db.execute("SELECT 1 FROM shared.sqlite_master WHERE name='admission'").fetchone():
+                        # Keep existing Retry-After deadlines without reading legacy quota payloads.
+                        db.execute("""INSERT INTO shared.poll_deadlines(provider,next_at,in_flight)
+                            SELECT provider,next_at,0 FROM shared.admission WHERE true
+                            ON CONFLICT(provider) DO UPDATE SET next_at=max(next_at,excluded.next_at)""")
+                        db.execute("PRAGMA shared.secure_delete=ON")
+                        db.execute("DROP TABLE shared.admission")
                 yield db
         finally:
             db.close()
@@ -90,66 +127,59 @@ class UsageMonitor:
                 "SELECT provider,slot FROM profiles WHERE enabled AND NOT retired AND next_at<=?", (now,))]
 
     def poll(self, provider, slot, reader=read_profile, now=None):
-        live_clock = now is None
-        scope = _native_scope(provider)
-        outbound = scope is not None
+        outbound = provider in OUTBOUND_PROVIDERS
+        with (_provider_lock(provider) if outbound else nullcontext(True)) as acquired:
+            if not acquired:
+                return False
+            return self._poll_locked(provider, slot, reader, now, outbound)
+
+    def _poll_locked(self, provider, slot, reader, fixed_time, outbound):
         profile = (provider, slot)
         with self.transaction(outbound=outbound) as db:
-            now = time.time() if live_clock else now
-            current = db.execute("""SELECT * FROM profiles WHERE provider=? AND slot=?
+            now = time.time() if fixed_time is None else fixed_time
+            current = db.execute("""SELECT revision FROM profiles WHERE provider=? AND slot=?
                 AND enabled AND NOT retired AND next_at<=?""", (*profile, now)).fetchone()
             if not current:
                 return False
             next_at = math.ceil(now + MIN_INTERVAL)
             if outbound:
-                gate = db.execute("SELECT * FROM shared.admission WHERE provider=?", (provider,)).fetchone()
-                if gate and gate["next_at"] > now:
-                    db.execute("UPDATE profiles SET next_at=? WHERE provider=? AND slot=?",
-                               (gate["next_at"], *profile))
-                    if gate["scope"] == scope and gate["reading"]:
-                        self._record(db, current, QuotaReading.model_validate_json(gate["reading"]),
-                                     now, gate["stale"])
-                    elif gate["stale"]:
-                        db.execute("UPDATE profiles SET stale=1 WHERE provider=? AND slot=?", profile)
+                deadline = _reserve_outbound(db, provider, now, next_at)
+                if deadline is not None:
+                    db.execute("UPDATE profiles SET next_at=?,stale=1 WHERE provider=? AND slot=?",
+                               (deadline, *profile))
                     return False
-                attempt = db.execute("""INSERT INTO shared.admission(provider,next_at,attempt)
-                    VALUES (?,?,1) ON CONFLICT(provider) DO UPDATE SET next_at=excluded.next_at,
-                    attempt=attempt+1 RETURNING attempt""", (provider, next_at)).fetchone()[0]
             db.execute("UPDATE profiles SET next_at=?,revision=revision+1 WHERE provider=? AND slot=?",
                        (next_at, *profile))
             revision = current["revision"] + 1
+        reading = None
+        delay = 0
         try:
             reading = QuotaReading.model_validate(reader(provider, slot))
         except Exception as exc:
-            delay = exc.retry_after if isinstance(exc, UsageUnavailable) else None
-            if delay:
-                received = time.time() if live_clock else now
-                next_at = max(next_at, math.ceil(received + min(delay, 2**45)))
-            with self.transaction(outbound=outbound) as db:
-                # Backoff is a vendor fact even if the local profile changed mid-read.
-                if outbound:
-                    db.execute("""UPDATE shared.admission SET next_at=max(next_at,?),
-                        stale=CASE WHEN attempt=? THEN 1 ELSE stale END WHERE provider=?""",
-                               (next_at, attempt, provider))
-                db.execute("""UPDATE profiles SET next_at=max(next_at,?),
-                    stale=CASE WHEN revision=? THEN 1 ELSE stale END WHERE provider=? AND slot=?""",
-                           (next_at, revision, *profile))
-            return False
+            if isinstance(exc, UsageUnavailable):
+                delay = min(exc.retry_after or 0, 2**45)
+        finished = time.time() if fixed_time is None else fixed_time
         with self.transaction(outbound=outbound) as db:
             if outbound:
-                saved = db.execute("""UPDATE shared.admission SET scope=?,reading=?,stale=0
-                    WHERE provider=? AND attempt=?""", (scope, reading.model_dump_json(), provider, attempt))
-                if not saved.rowcount:
-                    return False
+                # Completion follows transport dispatch, even after a slow key lookup.
+                # Publish the embargo before releasing the process lock.
+                next_at = max(next_at, math.ceil(finished + max(MIN_INTERVAL, delay)))
+                db.execute("""UPDATE shared.poll_deadlines SET in_flight=0,next_at=max(next_at,?)
+                    WHERE provider=?""", (next_at, provider))
+            db.execute("UPDATE profiles SET next_at=max(next_at,?) WHERE provider=? AND slot=?",
+                       (next_at, *profile))
             current = db.execute("SELECT * FROM profiles WHERE provider=? AND slot=? AND revision=?",
                                  (*profile, revision)).fetchone()
             if not current:
                 return False
-            self._record(db, current, reading, now, stale=False)
+            if reading is None:
+                db.execute("UPDATE profiles SET stale=1 WHERE provider=? AND slot=?", profile)
+                return False
+            self._record(db, current, reading, finished)
         return True
 
     @staticmethod
-    def _record(db, current, reading, now, stale):
+    def _record(db, current, reading, now):
         if reading.auth_state != "ok":
             reading.observed_at = QuotaReading.model_validate_json(current["reading"]).observed_at
         hist = [p for p in json.loads(current["history"]) if p["at"] >= now - WEEK]
@@ -159,8 +189,8 @@ class UsageMonitor:
                 if hist and hist[-1]["at"] // 3600 == reading.observed_at // 3600:
                     hist.pop()
                 hist.append({"at": reading.observed_at, "percent_left": weekly.percent_left})
-        db.execute("""UPDATE profiles SET stale=?,reading=?,history=? WHERE provider=? AND slot=?""",
-                   (stale, reading.model_dump_json(), json.dumps(hist[-(7 * 24 + 1):]),
+        db.execute("""UPDATE profiles SET stale=0,reading=?,history=? WHERE provider=? AND slot=?""",
+                   (reading.model_dump_json(), json.dumps(hist[-(7 * 24 + 1):]),
                     current["provider"], current["slot"]))
 
     def snapshot(self):

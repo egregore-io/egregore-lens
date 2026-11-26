@@ -320,3 +320,20 @@ describe("Nexus canonical message order", () => {
     expect(ids(store)).toEqual(["new", "reused", "live-one", "live-two"]);
   });
 });
+
+it("repairs an old insertion-ordered live cache using a complete identity-only replay", () => {
+  const store = new NexusSessionStreamStore();
+  store.seed("Bravo", [row("b"), row("c"), row("a")], false);
+  store.seed("Bravo", [], false, store.getSnapshot("Bravo").revision, undefined, false, ["a", "b", "c"]);
+  expect(ids(store)).toEqual(["a", "b", "c"]);
+});
+
+it("repositions an earlier disjoint observation when a partial replay supplies its anchors", () => {
+  const store = new NexusSessionStreamStore();
+  store.seed("Bravo", ["b", "c", "d"].map(id => row(id)), false);
+  store.seed("Bravo", [row("a")], false, store.getSnapshot("Bravo").revision);
+  expect(ids(store)).toEqual(["b", "c", "d", "a"]);
+  // The observed [a,b,c] now places a before b. The bridge also retains c before d.
+  store.seed("Bravo", [], false, store.getSnapshot("Bravo").revision, undefined, false, ["a", "b", "c", "d"]);
+  expect(ids(store)).toEqual(["a", "b", "c", "d"]);
+});

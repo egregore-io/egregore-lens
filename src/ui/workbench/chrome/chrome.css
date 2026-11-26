@@ -459,3 +459,23 @@
     color: var(--lens-text-primary);
   }
 }
+
+/* The surface frame row seated in the title slot (docs/contracts/surface-frame.md). */
+.lens-header-frame-seat {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  padding-left: var(--lens-space-3);
+  padding-right: var(--lens-space-2);
+  pointer-events: auto;
+}
+
+.lens-header-frame-seat[data-hidden="true"] {
+  display: none;
+}
+
+.lens-header-right-zone[data-seated="true"] {
+  flex: 0 0 auto;
+}

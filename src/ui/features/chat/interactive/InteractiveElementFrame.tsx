@@ -40,6 +40,7 @@ import {
   setInteractiveElementPinned,
   useInteractiveElementPinned,
 } from "./interactiveElementPins";
+import { useInteractiveSender } from "./useInteractiveSender";
 import { interactiveElementPreferences, updateInteractiveElementPreferences } from "./interactiveElementPreferences";
 import { useBoundedLocalRecord } from "./boundedLocalRecords";
 
@@ -50,6 +51,8 @@ type InteractiveElementsContextValue = {
   ownerKey: string;
   elements: readonly InteractiveElementInstance[];
   byId: ReadonlyMap<string, InteractiveElementInstance>;
+  borrowed: { id: string; visit: symbol } | null;
+  borrow(id: string, visit: symbol): () => void;
   dockCurrentId: string | null;
   showInDock(id: string): void;
 };
@@ -67,6 +70,11 @@ export function InteractiveElementsProvider({
   children: ReactNode;
 }) {
   const [dockCurrentId, setDockCurrentId] = useState<string | null>(null);
+  const [borrowed, setBorrowed] = useState<InteractiveElementsContextValue["borrowed"]>(null);
+  const borrow = useCallback((id: string, visit: symbol) => {
+    setBorrowed({ id, visit });
+    return () => setBorrowed(current => current?.visit === visit ? null : current);
+  }, []);
   const [rowReveal] = useState(createChatRowReveal);
   const owned = useMemo(() => elements.filter((element) => element.ownerKey === ownerKey), [elements, ownerKey]);
   const value = useMemo<InteractiveElementsContextValue>(
@@ -74,10 +82,10 @@ export function InteractiveElementsProvider({
       ownerKey,
       elements: owned,
       byId: new Map(owned.map((element) => [element.id, element])),
-      dockCurrentId,
+      borrowed, borrow, dockCurrentId,
       showInDock: setDockCurrentId,
     }),
-    [dockCurrentId, owned, ownerKey],
+    [borrowed, borrow, dockCurrentId, owned, ownerKey],
   );
   return (
     <ChatRowRevealContext.Provider value={rowReveal}>
@@ -86,7 +94,7 @@ export function InteractiveElementsProvider({
   );
 }
 
-function useInteractiveElements(): InteractiveElementsContextValue | null {
+export function useInteractiveElements(): InteractiveElementsContextValue | null {
   return useContext(InteractiveElementsContext);
 }
 
@@ -113,20 +121,11 @@ function FrameView({
   const expansionKey = description.active ? "expanded" : "expandedAfterCompletion";
   const expanded = preferences?.[expansionKey] ?? description.active;
   const setExpanded = (next: boolean) => updateInteractiveElementPreferences(key, { [expansionKey]: next });
+  const borrowed = useInteractiveElements()?.borrowed?.id === instance.id;
   const canSend = Boolean(description.active && description.canSend && instance.host.sendPrompt);
   const mode = canSend ? (preferences?.mode ?? instance.mode ?? "interactive") : "sterile";
   const sender = mode === "interactive" ? instance.host.sendPrompt : undefined;
-  // A handler retained across a mode change, placement change or unmount
-  // loses its capability too.
-  const liveSender = useRef(sender);
-  useLayoutEffect(() => {
-    liveSender.current = sender;
-    return () => { liveSender.current = undefined; };
-  }, [sender]);
-  const sendPrompt = useCallback((text: string) => {
-    if (!liveSender.current) return Promise.reject(new Error("This element is display only."));
-    return liveSender.current(text);
-  }, []);
+  const sendPrompt = useInteractiveSender(borrowed ? undefined : sender);
   const titleId = useId();
   const bodyId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -268,7 +267,7 @@ function FrameView({
         </span>
       </div>
       {showBody ? (
-        <div id={bodyId} className="lens-interactive-body" data-placement={placement}>
+        <div id={bodyId} className="lens-interactive-body" data-placement={placement} ref={node => { if (node) node.inert = borrowed; }}>
           <type.Render
             instance={{
               ...instance,

@@ -44,6 +44,7 @@ import {
   CommentTargetChecklist,
   CommentTargetPicker,
   CommentThreadCard,
+  CommentThreadScope,
   CommentUnavailableLine,
   commentCountLabel,
   focusWithRing,
@@ -107,6 +108,8 @@ export type CommentThreadsProps = {
   marks?: boolean;
   /** Discussion alias to expand and select when this panel opens. */
   initialThreadRef?: string;
+  /** Changes when the same addressed thread is explicitly reopened in this pane. */
+  threadOpenRequest?: string;
   /**
    * Show only these of the subject's threads (the Files reader shows one section's
    * threads of a file). The new-thread composer opens when none is shown.
@@ -190,6 +193,7 @@ function CommentThreadsPanel({
   tight = false,
   marks = false,
   initialThreadRef,
+  threadOpenRequest,
   threadFilter,
   scope,
   newThreadBlocked = null,
@@ -254,6 +258,11 @@ function CommentThreadsPanel({
   const initial = visibleThreads.find(({ thread }) =>
     initialThreadRef ? thread.alias === initialThreadRef : thread.id === contextThreadId,
   );
+  useLayoutEffect(() => {
+    if (!initialThreadRef) return;
+    setReplyThreads(previous => local in previous ? withoutKey(previous, local) : previous);
+    setComposingNew(current => current === local ? null : current);
+  }, [local, initialThreadRef, threadOpenRequest]);
   const selectedId = replyThreads[local] ?? initial?.thread.id;
   // While paging to a requested thread, keep the composer off other threads.
   const replyThread = selectedId || requestedThread
@@ -877,6 +886,7 @@ function CommentThreadsPanel({
         <CommentThreadCard
           preview={compact}
           initiallyExpanded={entry === initial}
+          openRequest={entry === initial ? threadOpenRequest : undefined}
           previewActions={compact && canWrite ? <>{threadAction}{index === 0 && newThreadAction}</> : undefined}
           thread={thread}
           entries={entry.entries}
@@ -932,7 +942,8 @@ function CommentThreadsPanel({
         : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
       const open = thread.state === "open";
       const canAct = canWrite && open && members !== null;
-      const all = earlierShown[thread.id] ?? false;
+      const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
+      const all = addressed || earlierShown[thread.id] === true;
       const latest = all ? entry.entries : entry.entries.slice(-2);
       const earlierCount = Math.max(0, thread.entryCount - latest.length);
       const showEarlier = () => {
@@ -1007,15 +1018,17 @@ function CommentThreadsPanel({
               </button>
             ) : null}
             {latest.length ? (
-              <ol className="lens-comments-card-entries">
-                {latest.map((comment) => (
-                  <CommentCardEntry
-                    key={comment.id}
-                    entry={comment}
-                    delivery={entryDelivery && comment.provenance === "local" ? entryDelivery(comment) : undefined}
-                  />
-                ))}
-              </ol>
+              <CommentThreadScope thread={thread}>
+                <ol className="lens-comments-card-entries">
+                  {latest.map((comment) => (
+                    <CommentCardEntry
+                      key={comment.id}
+                      entry={comment}
+                      delivery={entryDelivery && comment.provenance === "local" ? entryDelivery(comment) : undefined}
+                    />
+                  ))}
+                </ol>
+              </CommentThreadScope>
             ) : null}
             {entry.error ? <CommentNoticeLine notice={entry.error} /> : null}
           {replying ? (

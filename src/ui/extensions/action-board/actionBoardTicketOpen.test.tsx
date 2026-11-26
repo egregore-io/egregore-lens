@@ -3,10 +3,19 @@
 // default, swapping the board's one rail tab; the pop-up on Ctrl or middle
 // click, drawn by a mounted host, else the rail; every open publishes the cue.
 import { act, renderHook } from "@testing-library/react";
+import { openTicketAnywhere } from "@/ui/extensions/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
-vi.mock("@/ui/extensions/host", () => ({ useOpenTaskTabReplacing: () => openInRail }));
+// The host's ticket door is the real one (the board registers its openTicket there).
+const door = vi.hoisted(() => {
+  let opener: ((id: string, target?: "rail" | "popup", from?: Element | null) => string) | null = null;
+  return {
+    registerTicketOpener: (next: typeof opener) => { opener = next; return () => undefined; },
+    openTicketAnywhere: (id: string, target: "rail" | "popup" = "rail", from: Element | null = null) => (opener ? opener(id, target, from) : "fallback"),
+  };
+});
+vi.mock("@/ui/extensions/host", () => ({ useOpenTaskTabReplacing: () => openInRail, ...door }));
 const cached = vi.hoisted(() => ({ items: [] as { id: string; ref: string | null }[] }));
 vi.mock("./actionBoardStore", () => ({ readActionBoardItems: () => cached.items }));
 
@@ -118,6 +127,14 @@ describe("openTicket(id, target): the one entry point for links and other surfac
     unmount();
     // No board mounted: nowhere to open (the caller keeps its own fallback).
     expect(openTicket("a")).toBe("fallback");
+  });
+
+  it("is the door every entry point without the board goes through (the dashboard's Actionables)", () => {
+    const { unmount } = renderHook(() => useOpenTicket({ items: [] }));
+    expect(openTicketAnywhere("a", "rail")).toBe("rail");
+    expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
+    unmount();
+    expect(openTicketAnywhere("a", "rail")).toBe("fallback");
   });
 
   it("asked for the pop-up with no host, opens the rail; an unknown ticket opens nothing", () => {

@@ -3,7 +3,7 @@
 // tab label is the pane's instance title (C36 keeps that source); a New pane
 // pick that resolves to an EXISTING pane must not overwrite that title with
 // the picker entry's generic label (C14 I9).
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType, ReactNode } from "react";
 import type { RegisteredExtension } from "@/ports";
@@ -22,6 +22,8 @@ import {
   panePickerOpenInput,
   type PanePickerContribution,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { AppHeader } from "./AppHeader";
 
 const EXTENSION = "lens.tab-title";
@@ -39,7 +41,9 @@ type Layout = ReturnType<typeof useLayoutPort>;
 
 function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout: Layout) => void }) {
   function LayoutReader() {
-    onLayout(useLayoutPort());
+    const layout = useLayoutPort();
+    useSurfaceFrameHotkeys(layout);
+    onLayout(layout);
     return null;
   }
   return (
@@ -64,7 +68,7 @@ function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout:
   );
 }
 
-function mount() {
+function mount(children?: ReactNode) {
   registered.push(
     registerBundledExtension(
       { id: EXTENSION, name: "Tab title", description: "d", status: "installed", Icon },
@@ -85,6 +89,7 @@ function mount() {
   const view = render(
     <Shell onLayout={(next) => { layout = next; }}>
       <AppHeader />
+      {children}
     </Shell>,
   );
   const current = () => {
@@ -202,5 +207,138 @@ describe("side-panel tab titles", () => {
     } finally {
       HTMLElement.prototype.scrollIntoView = original;
     }
+  });
+});
+
+function LayoutBodies() {
+  const layout = useLayoutPort();
+  return <TiledLayout port={layout} renderSurface={surface => (
+    <article key={surface.id} aria-label={surface.title} data-body-id={surface.id}>{surface.title} body</article>
+  )} />;
+}
+
+type RailTab = "Brief" | "Notes" | "Logs" | "Terminal";
+
+function mountRailTabs(third: "Logs" | "Terminal", locked = false) {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const { view, current } = mount(<LayoutBodies />);
+  const tab = (title: RailTab) => view.getByRole("tab", { name: title === "Brief" ? "Session" : new RegExp(title) });
+  const body = (title: RailTab) => view.getByRole("article", { name: title });
+  act(() => {
+    const mainChat = current().state.regions.main.activeSurfaceId!;
+    current().updateSurfaceParams(mainChat, { sessionId: "s_rail" });
+  });
+  fireEvent.click(tab("Brief"));
+  const brief = current().state.regions.right.activeSurfaceId!;
+  expect(current().state.surfaces[brief]).toMatchObject({ presentation: "inspector", sessionId: "s_rail" });
+  expect(body("Brief").getAttribute("data-body-id")).toBe(brief);
+  const ids: Partial<Record<RailTab, string>> = { Brief: brief };
+  act(() => {
+    ids.Notes = current().openSurface({ kind: "events", title: "Notes", regionAffinity: "right", placement: "tab" });
+    ids[third] = current().openSurface({
+      kind: third === "Logs" ? "logs" : "terminal", title: third, surfaceId: "third-pane",
+      regionAffinity: "right", placement: "tab", ...(locked ? {
+        closePolicy: "locked", exit: { kind: "close-surface", surfaceId: "third-pane" },
+      } : {}),
+    });
+  });
+  expect(surfaceIdsInTree(current().state.regions.right.tree)).toEqual([brief, ids.Notes, ids[third]]);
+  return { current, view, tab, body, ids };
+}
+
+describe("right rail tab shortcuts with three panes open", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["Notes", "Brief", "Logs", false],
+    ["Brief", "Notes", "Logs", false],
+    ["Notes", "Logs", "Logs", false],
+    ["Logs", "Notes", "Logs", false],
+    ["Notes", "Terminal", "Terminal", false],
+    ["Terminal", "Notes", "Terminal", false],
+    ["Notes", "Terminal", "Terminal", true],
+  ] as const)("preserves %s when Ctrl+W targets inactive %s (third %s, locked %s)", (selected, focused, third, locked) => {
+    const { current, view, tab, body, ids } = mountRailTabs(third, locked);
+    fireEvent.click(tab(selected));
+    const selectedBody = body(selected);
+    expect(selectedBody.getAttribute("data-body-id")).toBe(ids[selected]);
+    // JSDOM does not traverse Tab stops. Move DOM focus without activating the tab.
+    const inactiveTab = tab(focused);
+    act(() => inactiveTab.focus());
+    expect(document.activeElement).toBe(inactiveTab);
+    expect(inactiveTab.getAttribute("aria-selected")).toBe("false");
+    expect(tab(selected).getAttribute("aria-selected")).toBe("true");
+    expect(view.queryByRole("menu")).toBeNull();
+    const before = surfaceIdsInTree(current().state.regions.right.tree);
+
+    fireEvent.keyDown(document.activeElement!, { key: "w", ctrlKey: true });
+
+    const state = current().state;
+    const after = surfaceIdsInTree(state.regions.right.tree);
+    expect(after).toEqual(locked ? before : before.filter(id => id !== ids[focused]));
+    if (locked) expect(state.surfaces[ids[focused]!]?.closePolicy).toBe("locked");
+    else expect(state.surfaces[ids[focused]!]).toBeUndefined();
+    expect(state.regions.right.activeSurfaceId).toBe(ids[selected]);
+    expect(state.activeSurfaceId).toBe(ids[selected]);
+    expect(tab(selected).getAttribute("aria-selected")).toBe("true");
+    expect(body(selected)).toBe(selectedBody);
+    expect(selectedBody.textContent).toBe(selected + " body");
+  });
+
+  it("declines the Session launcher shortcut when no inspector exists", () => {
+    const { current, view, body, tab, ids } = mountRailTabs("Logs");
+    fireEvent.click(tab("Brief"));
+    act(() => current().closeSurface(ids.Brief!));
+    fireEvent.click(tab("Notes"));
+    const selectedBody = body("Notes");
+    const launcher = tab("Brief");
+    expect(launcher.hasAttribute("disabled")).toBe(false);
+    act(() => launcher.focus());
+    fireEvent.keyDown(document.activeElement!, { key: "w", ctrlKey: true });
+    expect(view.queryByRole("menu")).toBeNull();
+    expect(surfaceIdsInTree(current().state.regions.right.tree)).toEqual([ids.Notes, ids.Logs]);
+    expect(current().state.regions.right.activeSurfaceId).toBe(ids.Notes);
+    expect(body("Notes")).toBe(selectedBody);
+  });
+
+  it.each(["Brief", "Notes", "Logs", "Terminal"] as const)(
+    "closes the selected %s from New pane while another region is active", (selected) => {
+      const third = selected === "Terminal" ? "Terminal" : "Logs";
+      const { current, view, body, tab, ids } = mountRailTabs(third);
+      fireEvent.click(tab(selected));
+      const main = current().state.regions.main.activeSurfaceId!;
+      act(() => current().focusSurface(main));
+      const add = view.getByRole("button", { name: "New pane" });
+      act(() => add.focus());
+      expect(current().state.activeSurfaceId).toBe(main);
+      expect(current().state.regions.right.activeSurfaceId).toBe(ids[selected]);
+
+      fireEvent.keyDown(add, { key: "w", ctrlKey: true });
+      const state = current().state;
+      const remaining = (["Brief", "Notes", third] as const).filter(title => title !== selected);
+      expect(surfaceIdsInTree(state.regions.right.tree)).toEqual(remaining.map(title => ids[title]));
+      expect(state.surfaces[main]).toBeDefined();
+      expect(state.surfaces[ids[selected]!]).toBeUndefined();
+      const fallback = remaining.find(title => ids[title] === state.regions.right.activeSurfaceId);
+      expect(fallback).toBeDefined();
+      expect(body(fallback!).getAttribute("data-body-id")).toBe(ids[fallback!]);
+    },
+  );
+
+  it("closes the selected pane from neutral focus and displays its surviving replacement", () => {
+    const { current, body, tab, ids } = mountRailTabs("Logs");
+    fireEvent.click(tab("Notes"));
+    expect(body("Notes").getAttribute("data-body-id")).toBe(ids.Notes);
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
+    const state = current().state;
+    expect(surfaceIdsInTree(state.regions.right.tree)).toEqual([ids.Brief, ids.Logs]);
+    expect(state.surfaces[ids.Notes!]).toBeUndefined();
+    const fallback = state.regions.right.activeSurfaceId!;
+    expect([ids.Brief, ids.Logs]).toContain(fallback);
+    const title = fallback === ids.Brief ? "Brief" : "Logs";
+    expect(body(title).getAttribute("data-body-id")).toBe(fallback);
+    expect(tab(title).getAttribute("aria-selected")).toBe("true");
   });
 });

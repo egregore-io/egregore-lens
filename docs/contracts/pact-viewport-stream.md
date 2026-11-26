@@ -15,10 +15,44 @@ Here, **head** means the latest complete context tree, including all mutations
 reachable from it; it does not mean the latest message. Every transcript row
 reachable from that head remains available through bounded back-pagination.
 
-The cache is never written to IndexedDB, SQLite, session metadata, or model
-context. Losing the cache may cost a bounded cold read; it may not lose data.
+Core PACT viewport caches live in memory. The Nexus agent lane also keeps a
+bounded SQLite copy in the plugin’s storage directory. Deleting this copy
+causes a bounded cold read. Session metadata and model context remain under
+their existing owners.
 
 ## Invariants
+
+### Restoring a Nexus agent lane
+
+A kept window belongs to the proved local operator and project on one Gateway,
+one durable agent and one exact runtime session. After establishing that scope,
+Lens can draw prior conversation rows while Gateway history and live observation
+are pending. The cache reply identifies the verified viewer. If the first
+status names a different viewer, Lens retires that preview immediately, even
+when the new roster is still pending. Cold panes share one provisional viewer.
+A confirmed viewer gets a fresh scoped lookup if a pending reply belonged
+to a previous viewer. Explicit credentials and unproved
+viewers use the uncached path.
+Queue state, current activity, command authority and live connection status
+always come from the current runtime. A fresh process first asks the Gateway
+to confirm the local viewer. A cold lane projects supported hook documents as
+user, assistant and tool rows. Shared input or tool identities identify overlap
+with live rows. Ambiguous records remain inspectable and a visible divider
+marks a gap. When the observer replays an earlier row, shared occurrence IDs
+place it relative to rows already displayed. Older partial updates cannot
+replace a later version of the same occurrence in the viewport or on disk. A
+later overlapping window can correct the relative position of formerly
+disjoint runs using only their occurrence IDs.
+
+Gateway recording cursors pin a snapshot. To discover appends Lens reads the
+latest single record, compares its identity with the saved tail and, if needed,
+reads backward within that fresh snapshot to cover the suffix. A checked
+chunk manifest can account for its own preceding fragment ordinals within
+the same revision. Those fragments do not require rereading older revisions. A missing
+overlap or replacement recording uses a bounded window. Older history remains
+available through its own backward cursor. The inbox uses the same transcript
+rows and keeps Gateway creation times locally. When one new message arrives,
+its ID suffices to look up its timestamp.
 
 ### Plain agent-hook evidence reader (2026-10-10)
 
@@ -184,8 +218,7 @@ prefix. The saved history still holds the agent's records. Then:
   history poll keeps it current.
 - It returns to live only when the stream shows the newest saved tool call and
   is not down (with no saved tool call, only an explicitly live stream): the
-  lane never claims live unproved. The history then draws as saved evidence
-  again, as above.
+  current live rows rejoin the saved window under the restore rules above.
 
 Mounted Gateway history polling pauses after a failed read for that exact
 lane/source generation. It does not keep producing failure notifications every
@@ -202,7 +235,7 @@ consumers of one pending read must not report duplicate failure incidents.
    failures, and in-flight requests never cross keys.
 3. A cold lane requests one bounded newest window. It never requests an
    anchorless full transcript.
-4. A warm lane renders cached rows without a blank frame. Refresh and reconnect
+4. A warm lane renders cached rows without a blank frame. Core PACT refresh and reconnect
    request `direction=after` from the cached tail cursor and merge by stable
    `row_id`; they do not rebuild already-cached history.
 5. Near-top pagination requests `direction=before` from the cached head cursor.

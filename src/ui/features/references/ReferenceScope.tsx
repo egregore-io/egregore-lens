@@ -1,0 +1,39 @@
+import { createContext, useContext, type ReactNode } from "react";
+import { ProjectFleetLanes } from "./ProjectFleetLanes";
+import { useProjectReferenceScope } from "./useProjectReferenceScope";
+import type { ReferenceScope as ReferenceScopeValue } from "./references";
+
+/** A modal relinquishes the workbench after an agent link successfully opens its lane. */
+export const AgentLaneOpened = createContext<(() => void) | undefined>(undefined);
+
+export const TicketReferenceTarget = createContext<"rail" | "popup">("popup");
+
+const ScopeContext = createContext<ReferenceScopeValue | null>(null);
+
+/**
+ * The surface a reference appears in (its exact Gateway and project). A
+ * plugin's kind resolves only inside one, against that scope; outside any, or
+ * where its owner does not know the token, it is plain text.
+ */
+export function ReferenceScope({ value, children }: { value: ReferenceScopeValue | null; children: ReactNode }) {
+  return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
+}
+
+/**
+ * A project's surface (a task's description): its references resolve
+ * against that project and its authorized runtime links (its Nexus agents
+ * and channels), read once while it is shown.
+ */
+export function ProjectReferenceScope({ projectId, children, ticketTarget }: { projectId: string | null; children: ReactNode; ticketTarget?: "rail" | "popup" }) {
+  const value = useProjectReferenceScope(projectId);
+  const inheritedTarget = useContext(TicketReferenceTarget);
+  return (
+    <TicketReferenceTarget.Provider value={ticketTarget ?? inheritedTarget}>
+      <ScopeContext.Provider value={value}><ProjectFleetLanes projectId={projectId}>{children}</ProjectFleetLanes></ScopeContext.Provider>
+    </TicketReferenceTarget.Provider>
+  );
+}
+
+export function useReferenceScope(): ReferenceScopeValue | null {
+  return useContext(ScopeContext);
+}

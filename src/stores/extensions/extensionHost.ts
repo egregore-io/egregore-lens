@@ -25,7 +25,7 @@ import {
   assertPluginCommandIdNamespaced,
   assertPluginMainSurfaceManifestBacked,
   assertContributionIdUnique,
-  assertHeaderRightControlsMainSurface,
+  assertSurfaceHeaderControlsDrawable,
   assertPluginNamespaceUnique,
   assertSurfaceDeclaresHeaderInset,
 } from "@/ui/workbench/contracts/conformanceGate";
@@ -134,7 +134,7 @@ export function registerBundledExtension(
           );
         }
         assertSurfaceDeclaresHeaderInset(contribution);
-        assertHeaderRightControlsMainSurface(contribution);
+        assertSurfaceHeaderControlsDrawable(contribution);
         assertSurfaceHeaderDeclaration(meta.id, contribution);
         surfaces.registry.register(contribution);
       },

@@ -17,6 +17,8 @@ import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
+  PeekFor,
+  ProjectReferenceScope,
   TaskDiscussionMark,
   TaskDiscussionSummaries,
   useNavigation,
@@ -133,7 +135,9 @@ function ActionsWidget({
     <TaskDiscussionSummaries tasks={open}>
       {refusal ? <p className="lens-board-columns-error" role="alert">{refusal}</p> : null}
       <div className="lens-projects-list">
-        {scope.kind === "project" ? open.map(actionRow) : groupActionsByProject(open, projects).map((group) => (
+        {scope.kind === "project" ? (
+          <ProjectReferenceScope projectId={scope.projectId}>{open.map(actionRow)}</ProjectReferenceScope>
+        ) : groupActionsByProject(open, projects).map((group) => (
           <div key={group.id} className="lens-projects-action-group">
             <button
               type="button"
@@ -145,7 +149,7 @@ function ActionsWidget({
               <span>{group.label}</span>
               <span className="lens-projects-muted">{group.items.length}</span>
             </button>
-            {group.items.map(actionRow)}
+            <ProjectReferenceScope projectId={group.projectId}>{group.items.map(actionRow)}</ProjectReferenceScope>
           </div>
         ))}
       </div>
@@ -168,6 +172,7 @@ function ActionRow({
   // The row as DISPLAYED: its checkbox carries this visit, scope and ticket.
   const intent = captureBoardIntent(itemScope(item), item.id);
   const title = actionDisplayTitle(item);
+  const agent = actionAgent(item);
   return (
     <div className="lens-projects-action-row" data-done={completed ? "true" : "false"}>
       <input
@@ -195,7 +200,9 @@ function ActionRow({
       >
         {statusLabel(status)}
       </span>
-      <span className="lens-projects-action-col">{actionAgent(item)}</span>
+      <PeekFor openOnClick person={agent ? { name: agent, role: "Owner of this task", projectId: item.egregoreProjectId || null } : undefined}>
+        <span className="lens-projects-action-col">{agent || "—"}</span>
+      </PeekFor>
       <span className="lens-projects-act-when">
         {formatRelativeTime(item.updatedAt)}
       </span>
@@ -245,11 +252,11 @@ function stageTone(status: PersistedActionItem["status"], item: PersistedActionI
   return itemKind(item) === "active" ? "active" : "plain";
 }
 
-function actionAgent(item: PersistedActionItem): string {
+function actionAgent(item: PersistedActionItem): string | null {
   if (item.assignee?.type === "profile" || item.assignee?.type === "squad") {
-    return item.assignee.id || "—";
+    return item.assignee.id || null;
   }
-  return item.owner || "—";
+  return item.owner || null;
 }
 
 function ActionsWidgetDisabled() {

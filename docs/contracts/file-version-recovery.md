@@ -49,7 +49,8 @@ checkpoint record id.
 6. Successful restore returns to current view, preserves every earlier
    checkpoint, and creates a new current checkpoint.
 7. Editing is opt-in. The user enters edit mode, keeps a local draft, requests
-   save, and confirms the named file. The writer is fixed when edit mode
+   save, and confirms the named file. An explicit Vim write command supplies
+   that confirmation itself. The writer is fixed when edit mode
    begins, against the backend's answer for the bound session (C30 "File
    editor application"). A session with a live native `file_manager` seals
    one exact-content `edit`, which is a version this recovery surface can show.
@@ -107,7 +108,8 @@ I12. All version and restore commands live under the `sessions.*` domain and
 carry `session_id`. Raw `workspace.read_workspace_file` remains a current-file
 presentation door, not a temporal authority, not an edit baseline and not a
 write grant; its optional `visit_id` only records, for the host's edit
-admission, that the Files pane read that selected path in this visit. The
+admission, that the Files pane read that selected path in this visit. A
+metadata-only read (`max_bytes=0`) records no visit. The
 workspace edit pair `workspace.begin_file_edit` / `workspace.save_file_edit`
 is outside this contract's version authority: it never reads or writes
 checkpoints, candidates or history, and never carries `session_id`.

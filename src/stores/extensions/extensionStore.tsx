@@ -1,5 +1,7 @@
 import { useCallback } from "react";
 import type {
+  LayoutPort,
+  WindowPort,
   ExtensionRailContribution,
   ExtensionSurfaceContribution,
   RegisteredExtension,
@@ -14,7 +16,7 @@ import type {
 import { chatPaneBindingSurfaceId } from "@/ui/workbench/protocol";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout";
 import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
 import {
   getRegisteredExtensionSurface,
@@ -205,6 +207,17 @@ export function buildExtensionSurfaceOpenInputs(
 export function useOpenExtensionSurface() {
   const windows = useWindowPort();
   const layout = useLayoutPort();
+  return useSurfaceOpener(layout, windows);
+}
+
+/** Embeddable controls can offer a tiled surface when their host provides a workbench layout. */
+export function useOpenTiledExtensionSurface() {
+  const layout = useLayoutPortOptional();
+  const open = useSurfaceOpener(layout, null);
+  return layout ? open : null;
+}
+
+function useSurfaceOpener(layout: LayoutPort | null, windows: WindowPort | null) {
   return useCallback(
     (
       extensionId: string,
@@ -218,6 +231,7 @@ export function useOpenExtensionSurface() {
       const chrome = placement?.chrome ?? match.surface.preferredChrome;
       const paneId = extensionPaneId(extensionId, surfaceId, slot);
       if (shouldOpenAsTiledSurface(chrome)) {
+        if (!layout) return null;
         const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,
           surfaceId,
@@ -242,6 +256,7 @@ export function useOpenExtensionSurface() {
         if (openInputs.length > 1) layout.focusSurface(openedId);
         return openedId || paneId;
       }
+      if (!windows) return null;
       windows.openPane({
         chrome,
         componentId: surfaceId,

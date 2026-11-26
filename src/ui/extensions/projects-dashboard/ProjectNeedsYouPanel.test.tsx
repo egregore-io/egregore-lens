@@ -80,8 +80,8 @@ function decidedRow(ref: string, overrides: Partial<DecidedDecision> = {}): Deci
 describe("ProjectNeedsYouPanel", () => {
   it("shows each open decision as a card: alias, title, options with the recommended one named, age", () => {
     panel(current([admitted("D-3"), admitted("D-5")], 2));
-    const section = screen.getByRole("region", { name: "Needs you" });
-    expect(within(section).getByRole("heading", { level: 2, name: "Needs you" })).toBeTruthy();
+    const section = screen.getByRole("region", { name: "Open decisions" });
+    expect(within(section).getByRole("heading", { level: 2, name: "Open decisions" })).toBeTruthy();
     expect(within(section).getByText("decisions · oldest first")).toBeTruthy();
     expect(within(section).getByRole("img", { name: "2 open decisions" }).textContent).toBe("2 open");
     const list = within(section).getByRole("list", { name: "Open decisions, oldest first" });
@@ -138,13 +138,13 @@ describe("ProjectNeedsYouPanel", () => {
 
   it("shows a confirmed zero as one quiet line with no badge", () => {
     panel(current([], 0));
-    const section = screen.getByRole("region", { name: "Needs you" });
+    const section = screen.getByRole("region", { name: "Open decisions" });
     expect(section.classList.contains("lens-projects-widget-collapsed")).toBe(true);
-    expect(section.querySelector("header")?.title).toMatch(/Nothing needs you/);
+    expect(section.querySelector("header")?.title).toMatch(/No open decisions/);
     expect(section.getAttribute("aria-description")).toBe(section.querySelector("header")?.title);
     expect(section.children).toHaveLength(1);
-    expect(within(section).getByText("Nothing needs you").className).toContain("visually-hidden");
-    expect(screen.queryByRole("img", { name: /open decision/ })).toBeNull();
+    expect(within(section).getByText("No open decisions").className).toContain("visually-hidden");
+    expect(screen.queryByRole("img", { name: /^\d+ open decision/ })).toBeNull();
     expect(section.querySelector("header")?.title).toMatch(/Decisions can't arrive yet/);
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -169,7 +169,7 @@ describe("ProjectNeedsYouPanel", () => {
     );
     fireEvent.click(button);
     expect(retry).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.queryByText("No open decisions")).toBeNull();
   });
 
   it("keeps stale rows and the last total, marked not current, never zero", () => {
@@ -191,7 +191,7 @@ describe("ProjectNeedsYouPanel", () => {
     expect(document.getElementById(stale.getAttribute("aria-describedby")!)?.textContent).toBe("Backend offline");
     fireEvent.click(stale);
     expect(retry).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.queryByText("No open decisions")).toBeNull();
   });
 
   it("shows unavailable as an alert without a number or Retry", () => {

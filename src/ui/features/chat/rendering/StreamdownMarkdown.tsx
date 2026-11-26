@@ -1,7 +1,10 @@
 import { type ComponentProps, type ComponentType, createElement, useMemo, useSyncExternalStore } from "react";
+import type { Root } from "hast";
+import { visit } from "unist-util-visit";
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from "streamdown";
 import { ReferenceBudget, useReferenceSlot } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceAnchor } from "@/ui/features/references/ReferenceLink";
+import { useReferenceScope } from "@/ui/features/references/ReferenceScope";
 import {
   isHomePath,
   OPEN_CODE_MARK,
@@ -9,8 +12,12 @@ import {
   referenceFromHref,
   referenceKindsRevision,
   remarkReferences,
+  resolveScopedReference,
+  scopedReferencesRevision,
   subscribeReferenceKinds,
+  subscribeScopedReferences,
 } from "@/ui/features/references/references";
+import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
@@ -25,8 +32,17 @@ type AnchorProps = ComponentProps<typeof MarkdownPathLink>;
  * while granted, else its plain text); an author's own link is as before.
  */
 function ReferenceAwareLink(props: AnchorProps) {
+  if (referenceMark(props.title) === "bare-agent") return <BareCodeAgentLink {...props} />;
   if (referenceMark(props.title)) return <BudgetedReference {...props} />;
   return <MarkdownPathLink {...props} />;
+}
+
+function BareCodeAgentLink(props: AnchorProps) {
+  const scope = useReferenceScope();
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const ref = referenceFromHref(props.href);
+  if (!ref || !resolveScopedReference(ref, scope)) return <>{props.children}</>;
+  return <BudgetedReference {...props} />;
 }
 
 // A caller's own link renderer (the concierge, the wiki) gets the author's
@@ -37,7 +53,7 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
   let wrapped = withGenerated.get(caller);
   if (!wrapped) {
     wrapped = function CallerLinkAfterReferences(props: AnchorProps) {
-      if (referenceMark(props.title)) return <BudgetedReference {...props} />;
+      if (referenceMark(props.title)) return <ReferenceAwareLink {...props} />;
       return createElement(caller, props);
     };
     withGenerated.set(caller, wrapped);
@@ -45,16 +61,16 @@ function generatedFirst(caller: ComponentType<AnchorProps>): ComponentType<Ancho
   return wrapped;
 }
 
-function BudgetedReference({ href, children, title: _mark, ...anchor }: AnchorProps) {
+function BudgetedReference({ href, children, title, ...anchor }: AnchorProps) {
   const [live, place] = useReferenceSlot<HTMLSpanElement>();
-  void _mark;
   if (!live) return <span ref={place} className="lens-ref-plain">{children}</span>;
   const reference = referenceFromHref(href);
   let link;
   // An absolute path or a web link keeps the anchor it was parsed as; every
   // other reference (a `~/` path, a local address, an id) is drawn by its kind.
   if (reference && (reference.kind !== "path" || isHomePath(reference))) {
-    link = <ReferenceAnchor reference={reference}>{children}</ReferenceAnchor>;
+    const written = referenceMark(title) === "bare-agent" ? { ...reference, text: reference.value } : reference;
+    link = <ReferenceAnchor reference={written}>{children}</ReferenceAnchor>;
   } else link = <MarkdownPathLink {...anchor} href={href}>{children}</MarkdownPathLink>;
   return <span ref={place} className="lens-ref-slot">{link}</span>;
 }
@@ -74,8 +90,10 @@ export type StreamdownMarkdownProps = {
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
   /** Kept for callers; a code span that is exactly a path links everywhere now. */
   referencePathsInCode?: boolean;
-  /** Raw HTML in the source is shown as its text, never parsed (task descriptions). */
-  htmlAsText?: boolean;
+  /** Display raw HTML literally. Discussions can also admit a plain <br> as a line break. */
+  htmlAsText?: boolean | "allow-br";
+  /** Relative destinations have no document base on this surface. */
+  relativeLinksAsText?: boolean;
 };
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
@@ -85,11 +103,27 @@ type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugin
 // links and images are still hardened.
 const HTML_AS_TEXT_REHYPE = [defaultRehypePlugins.harden] as RehypePlugins;
 
+// Before hardening can normalize "./images/1.png" to "/images/1.png", retain
+// the author's label as text. Resolved reference-style links arrive here too.
+function plainRelativeLinks() {
+  return (tree: Root) => visit(tree, "element", (node) => {
+    if (node.tagName !== "a") return;
+    const href = node.properties.href;
+    if (typeof href !== "string" || !href || /^(?:[a-z][a-z0-9+.-]*:|[/?#])/i.test(href)) return;
+    node.tagName = "span";
+    node.properties = {};
+  });
+}
+const PLAIN_LINKS_REHYPE = [plainRelativeLinks, ...Object.values(defaultRehypePlugins)] as RehypePlugins;
+const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REHYPE] as RehypePlugins;
+
 // References are found on the parsed tree, after GFM: prose text and inline
 // code spans only, so the source bytes of URLs, links and code never change.
 // A stable list, so Streamdown's per-block memo holds. The cap is not here:
 // it is the row's budget, at the output (ReferenceBudget).
 const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
+
+const DISCUSSION_PLUGINS: RemarkPlugins = [remarkDiscussionBreaks, ...REMARK_PLUGINS];
 
 // While a message streams, the repair step closes an open inline code span,
 // so a half-written `T-242 r4` is drawn as the code span `T-24`. Around its
@@ -145,7 +179,11 @@ export default function StreamdownMarkdown({
   parseIncompleteMarkdown,
   BlockComponent,
   htmlAsText,
+  relativeLinksAsText,
 }: StreamdownMarkdownProps) {
+  const rehypePlugins = relativeLinksAsText
+    ? (htmlAsText ? PLAIN_LINKS_HTML_AS_TEXT_REHYPE : PLAIN_LINKS_REHYPE)
+    : (htmlAsText ? HTML_AS_TEXT_REHYPE : undefined);
   const markdownContent = linkifyBareLocalFilePaths(content);
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
@@ -166,9 +204,9 @@ export default function StreamdownMarkdown({
         components={merged}
         controls={false}
         plugins={plugins}
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={htmlAsText === "allow-br" ? DISCUSSION_PLUGINS : REMARK_PLUGINS}
         remend={REMEND_OPTIONS}
-        {...(htmlAsText ? { rehypePlugins: HTML_AS_TEXT_REHYPE } : {})}
+        {...(rehypePlugins ? { rehypePlugins } : {})}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined ? {} : { parseIncompleteMarkdown })}
         {...(BlockComponent ? { BlockComponent } : {})}

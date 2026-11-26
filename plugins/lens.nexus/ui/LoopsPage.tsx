@@ -1,0 +1,203 @@
+import { useRef, useState } from "react";
+import { ArrowLeft, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
+import { Delivery, KindMark, LoopInspector, Target, Toggle } from "./LoopInspector";
+import { LoopDialog, LoopEditor } from "./LoopDialog";
+import { loopSchedule, loopTime, useLoopsList, type LoopCandidate, type LoopKind, type LoopRow, type LoopsBackend } from "./loopsApi";
+import "./loops.css";
+
+export type LoopsPageProps = {
+  backend: LoopsBackend;
+  projectId?: string;
+  targets?: readonly string[];
+  gatewayUrl?: string;
+  onDashboard?: () => void;
+};
+
+type Inspect = (log?: boolean) => void;
+type ManagedActions = { edit(): void; remove(): void; toggle(): void; run(): void };
+
+function ManagedRow({ row, selected, inspect, busy, runUnavailable, actions }: {
+  row: LoopRow; selected: boolean; inspect: Inspect; busy: boolean; runUnavailable: boolean; actions: ManagedActions;
+}) {
+  const canRun = !busy && !runUnavailable && (row.kind !== "watcher" || row.enabled === true);
+  return <li className="nxl-grid nxl-row" data-selected={selected} data-attention={!!row.attention} data-off={row.enabled === false}>
+    <span className="nxl-on"><Toggle row={row} toggle={actions.toggle} busy={busy} /></span>
+    <button className="nxl-row-title" onClick={() => inspect()} aria-label={`Inspect ${row.name}`}>
+      <KindMark kind={row.kind} /><span><b>{row.name}</b><code title={row.unit ?? row.id}>{row.scheduler === "systemd" ? "systemd · " : ""}{row.unit ?? row.id}</code>
+        {row.scheduler === "in-process" && <small>Runs while Nexus is running</small>}
+        {row.attention && <small className="nxl-warn">{row.attention}</small>}</span>
+    </button>
+    <span className="nxl-col-target"><Target name={row.target} /></span>
+    <span className="nxl-col-delivery"><Delivery mode={row.delivery} /></span>
+    <span className="nxl-col-when">{loopSchedule(row.schedule)}</span>
+    <span className="nxl-last" title={row.last_run ?? undefined}><time>{loopTime(row.last_run)}</time>
+      <small>{row.result ?? "No result"}</small></span>
+    <span className="nxl-col-history"><button type="button" className="nxl-btn" onClick={() => inspect(true)}>Open log</button></span>
+    <span className="nxl-next" title={row.next_run ?? undefined}>{row.enabled === false ? "Paused" : row.next_run ? loopTime(row.next_run) : "—"}</span>
+    <span className="nxl-col-author">{row.made_by}</span>
+    <span className="nxl-col-changed" title={row.changed_at ?? undefined}>{loopTime(row.changed_at)}</span>
+    <div className="nxl-actions">
+      <button className="nxl-icon" aria-label={`Run ${row.name} now`} title={runUnavailable ? "Nexus loops companion is offline" : !canRun && row.kind === "watcher" ? "Turn on the watcher to run it" : "Run now"} disabled={!canRun} onClick={actions.run}><Play size={14} /></button>
+      <DropdownMenu.Root><DropdownMenu.Trigger asChild>
+        <button className="nxl-icon" disabled={busy} aria-label={`Actions for ${row.name}`}><Ellipsis size={16} /></button>
+      </DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content className="nxl-menu" align="end" sideOffset={4}>
+        <DropdownMenu.Item disabled={!canRun} onSelect={actions.run}><Play />Run now</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={actions.edit}><Pencil />Edit</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={() => inspect(true)}><FileText />Open log</DropdownMenu.Item>
+      </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
+      <button className="nxl-icon" disabled={busy} title="Delete" aria-label={`Delete ${row.name}`} onClick={actions.remove}><Trash2 size={14} /></button>
+    </div>
+  </li>;
+}
+
+function FoundRow({ row, inspect }: { row: LoopCandidate; inspect: Inspect }) {
+  return <li className="nxl-grid nxl-row nxl-found" data-attention={!!row.attention}>
+    <HardDrive size={15} className="nxl-on" />
+    <button className="nxl-row-title" onClick={() => inspect()} aria-label={`Inspect ${row.name}`}>
+      <KindMark kind={row.kind} /><span><b>{row.name}</b><code>{row.unit ? `systemd · ${row.unit}` : "User crontab"} · Read only</code>
+        {row.attention && <small className="nxl-warn">{row.attention}</small>}</span>
+    </button>
+    <span className="nxl-col-target"><Target name={row.target} /></span>
+    <span className="nxl-col-delivery">{row.enabled === null ? "Unknown" : row.enabled ? "On" : "Off"}</span>
+    <span className="nxl-col-when">{loopSchedule(row.schedule)}</span>
+    <span className="nxl-last"><time>{loopTime(row.last_run)}</time><small>{row.result ?? "No result"}</small></span>
+    <span className="nxl-col-history"><button className="nxl-btn" onClick={() => inspect(true)}>Open log</button></span>
+    <span className="nxl-next">{loopTime(row.next_run)}</span>
+    <div className="nxl-actions"><button className="nxl-btn" disabled aria-label={`Adopt ${row.name} later`}>
+      <Download size={13} />Adopt · later</button></div>
+  </li>;
+}
+
+const kinds: readonly LoopKind[] = ["reminder", "script", "watcher"];
+const kindLabels = { reminder: "Reminders", script: "Scripts", watcher: "Watchers" };
+
+export function LoopsPage(props: LoopsPageProps) {
+  return <LoopsView key={JSON.stringify([props.projectId, props.gatewayUrl])} {...props} />;
+}
+
+function LoopsView({ backend, projectId, targets = [], gatewayUrl, onDashboard }: LoopsPageProps) {
+  const { data, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl);
+  const [kind, setKind] = useState<LoopKind | null>(null);
+  const [agent, setAgent] = useState<string | null | undefined>(undefined);
+  const [attentionOnly, setAttentionOnly] = useState(false);
+  const [inspector, setInspector] = useState<{ id: string; logFocus: number } | null>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const [editor, setEditor] = useState<LoopRow | "new" | null>(null);
+  const [deletion, setDeletion] = useState<LoopRow | null>(null);
+  const [busy, setBusy] = useState(false);
+  const writing = useRef(false);
+  const [feedback, setFeedback] = useState({ text: "", failed: false });
+  const [version, setVersion] = useState(0);
+  const loops = data?.loops ?? [];
+  const found = data?.candidates ?? [];
+  const offline = data?.companion_ready === false && (data.scheduler === "in-process" || loops.some(row => row.scheduler === "in-process"));
+  const all = [...loops, ...found];
+  const agentNames = [...new Set(all.map(row => row.target))];
+  const needsAttention = all.filter(row => row.attention).length;
+  const visible = (row: LoopRow | LoopCandidate) => (!kind || row.kind === kind) &&
+    (agent === undefined || agent === row.target) && (!attentionOnly || !!row.attention);
+  const shown = loops.filter(visible);
+  const foundShown = found.filter(visible);
+  const deadlines = loops.filter(row => row.enabled && row.next_run).sort((a, b) => Date.parse(a.next_run!) - Date.parse(b.next_run!));
+  const next = deadlines[0];
+  const inspected = all.find(row => row.id === inspector?.id);
+  const inspect = (id: string, log = false) => {
+    returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setInspector({ id, logFocus: log ? Date.now() : 0 });
+  };
+  const closeInspector = () => {
+    setInspector(null);
+    returnTo.current?.focus();
+  };
+  const mutate = async (action: "run" | "set_enabled" | "delete", row: LoopRow) => {
+    if (writing.current) return;
+    writing.current = true;
+    setBusy(true);
+    setFeedback({ text: "", failed: false });
+    try {
+      await backend.invoke(`loops_${action}`, { loopId: row.id, ...(action === "set_enabled" ? { enabled: !row.enabled } : {}) });
+      if (action === "delete") {
+        setDeletion(null);
+        if (inspector?.id === row.id) closeInspector();
+      }
+      setFeedback({ text: action === "run" ? `Run requested for ${row.name}.` : "", failed: false });
+      setVersion(n => n + 1);
+      await refresh();
+    } catch {
+      setFeedback({ text: `Could not ${action === "set_enabled" ? "change the state of" : action} ${row.name}.`, failed: true });
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+  const actions = (row: LoopRow): ManagedActions => ({
+    run: () => { void mutate("run", row); }, toggle: () => { void mutate("set_enabled", row); },
+    edit: () => setEditor(row), remove: () => { setFeedback({ text: "", failed: false }); setDeletion(row); },
+  });
+  const groups = [
+    { title: "Needs attention", rows: shown.filter(row => !!row.attention) },
+    { title: "Scheduled and always on", rows: shown.filter(row => !row.attention) },
+  ].filter(group => group.rows.length > 0);
+  return <div className="nxl-shell">
+    <div className="nxl-split" data-inspecting={!!inspected}>
+      <main className="nxl-main" aria-label="Loops">
+        <div className="nxl-body">
+          {!projectId && <div className="nxl-crumb">{onDashboard && <button className="nxl-btn" onClick={onDashboard}><ArrowLeft size={13} />Dashboard</button>}<h1>Loops</h1></div>}
+          <div className="nxl-top">
+            {data && <div className="nxl-summary" aria-label="Loop totals">
+              <span><i className="nxl-dot" /><b>{loops.filter(r => r.enabled === true).length}</b> on</span>
+              <span><Circle size={10} /><b>{loops.filter(r => r.enabled === false).length}</b> off</span>
+              <span><SearchCheck size={14} /><b>{found.length}</b> found</span>
+              {needsAttention > 0 && <span className="nxl-warn"><TriangleAlert size={14} />{needsAttention} needs attention</span>}
+              {next && <span className="nxl-next-summary">Next <KindMark kind={next.kind} /><b>{loopTime(next.next_run)}</b> {next.name}</span>}
+            </div>}
+            <button className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New loop</button>
+          </div>
+          {offline && <p role="status" className="nxl-notice">Nexus loops companion is offline. The daemon companion must be running to execute fallback loops.</p>}
+          {error && <p role="alert" className="nxl-error">{error} <button className="nxl-btn" onClick={() => void refresh()}>Retry</button></p>}
+          {feedback.text && !deletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
+          {!data && !error && <p role="status">Reading loops…</p>}
+          {data && <>
+            {all.length > 0 && <div className="nxl-filters">
+              <div role="group" aria-label="Filter by agent"><small>Agent</small>
+                <button aria-pressed={agent === undefined} onClick={() => setAgent(undefined)}>All</button>
+                {agentNames.map(name => <button key={name ?? ""} aria-pressed={agent === name} onClick={() => setAgent(name)}>
+                  <Target name={name} /> <span>{all.filter(row => row.target === name).length}</span></button>)}
+              </div>
+              <div role="group" aria-label="Filter by kind"><small>Kind</small><button aria-pressed={!kind} onClick={() => setKind(null)}>All</button>
+                {kinds.map(k => <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
+                  <KindMark kind={k} />{kindLabels[k]} <span>{all.filter(row => row.kind === k).length}</span></button>)}
+              </div>
+              <button aria-pressed={attentionOnly} className="nxl-attention-filter" onClick={() => setAttentionOnly(!attentionOnly)}>
+                <TriangleAlert size={12} />Needs attention {needsAttention}</button>
+            </div>}
+            {groups.map(({ title, rows }, i) => <section key={title} className="nxl-group"><h2>{title}<small>{rows.length}</small></h2>
+              {i === 0 && <div className="nxl-grid nxl-labels" aria-hidden="true">{["On", "Loop", "Target", "Delivery", "When", "Last run", "History", "Next", "Made by", "Last change", ""].map(text => <span key={text}>{text}</span>)}</div>}
+              <ul>{rows.map(row => <ManagedRow key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={inspected?.id === row.id}
+                inspect={log => inspect(row.id, log)} actions={actions(row)} />)}</ul>
+            </section>)}
+            {foundShown.length > 0 && <section className="nxl-group"><h2>Found on this machine <small>{foundShown.length}</small><span>Read only</span></h2>
+              <ul>{foundShown.map(row => <FoundRow key={row.id} row={row} inspect={log => inspect(row.id, log)} />)}</ul>
+            </section>}
+            {groups.length + foundShown.length === 0 && <p className="nxl-empty">{all.length
+              ? "No loops match these filters." : projectId ? "No loops for this project." : "No loops found on this machine."}</p>}
+          </>}
+        </div>
+      </main>
+      {inspected && <LoopInspector key={inspected.id} backend={backend} item={inspected} busy={busy} runUnavailable={offline && inspected.origin === "managed" && inspected.scheduler === "in-process"} close={closeInspector}
+        logFocus={inspector?.logFocus ?? 0} version={version}
+        edit={() => inspected.origin === "managed" && actions(inspected).edit()}
+        run={() => inspected.origin === "managed" && actions(inspected).run()}
+        toggle={() => inspected.origin === "managed" && actions(inspected).toggle()}
+        remove={() => inspected.origin === "managed" && actions(inspected).remove()} />}
+    </div>
+    {editor && <LoopEditor row={editor === "new" ? undefined : editor} backend={backend} projectId={projectId} targets={targets}
+      scheduler={editor === "new" ? data?.scheduler : editor.scheduler} close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
+    {deletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", deletion); }}
+      footer={<><button className="nxl-btn" type="button" disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>
+        <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Deleting…" : "Delete loop"}</button></>}>
+      <div className="nxl-confirm"><p>Delete {deletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
+    </LoopDialog>}
+  </div>;
+}

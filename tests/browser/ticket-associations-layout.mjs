@@ -203,6 +203,27 @@ try {
       });
 
       if (width === 1400) {
+        // Column width changes independently of the window when the rail opens.
+        for (const [fixture, footer, age, counts] of [
+          ["board-card", ".lens-project-action-card-meta", ".lens-project-action-age", ".lens-assoc-mark, .lens-task-submark"],
+          ["project-card", ".lens-abc-foot", ".lens-abl-age", ".lens-abl-sub, .lens-abl-talk"],
+        ]) {
+          const card = page.locator(`[data-fixture="${fixture}"]`);
+          for (const [width, showTime, showCounts] of [[320, true, true], [195, false, true], [135, false, false], [320, true, true]]) {
+            await card.evaluate((node, width) => { node.style.width = `${width}px`; }, width);
+            const state = await card.locator(footer).evaluate((node, { age, counts }) => ({
+              fits: node.scrollWidth <= node.clientWidth + 1,
+              time: node.querySelector(age).getBoundingClientRect().width > 0,
+              counts: [...node.querySelectorAll(counts)].map(count => count.getBoundingClientRect().width > 0),
+            }), { age, counts });
+            check(`${fixture} at ${width}px: age then counts yield, every mark fits`, () => {
+              assert.ok(state.fits);
+              assert.equal(state.time, showTime);
+              assert.ok(state.counts.length >= 2 && state.counts.every(shown => shown === showCounts));
+            });
+          }
+        }
+
         // Real Playwright drag-and-drop from a real FileTreeRow onto the open ticket card's Documents section.
         const fileRow = page
           .locator('[data-fixture="file-tree-pane"] .file-tree-row', { hasText: "dragged-spec.md" })

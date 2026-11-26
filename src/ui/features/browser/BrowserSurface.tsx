@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, Plus, Refresh
 import { useEffect, useRef, useState } from "react";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
+import { paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import { AddressBar } from "@/ui/features/explorer/AddressBar";
 import {
   browserTabFromSource,
@@ -83,6 +84,21 @@ export function BrowserSurface({
     });
   }
 
+  function closeBrowserTab(id: string) {
+    const current = readBrowserSurfaceState(surfaceContract.instanceState);
+    if (id === NEW_TAB_ID) {
+      if (current.draftOpen) surfaceContract.instanceState.patch({ draftOpen: false });
+      return;
+    }
+    const index = current.tabs.findIndex(tab => tab.id === id);
+    if (index < 0) return;
+    const remaining = current.tabs.filter(tab => tab.id !== id);
+    const activeTabId = current.activeTabId === id
+      ? remaining[Math.min(index, remaining.length - 1)]?.id ?? null
+      : current.activeTabId;
+    surfaceContract.instanceState.patch({ tabs: remaining, activeTabId });
+  }
+
   function openNewTab() {
     surfaceContract.instanceState.patch({ draftOpen: true });
     if (draftOpen) sectionRef.current?.querySelector<HTMLInputElement>("input")?.focus();
@@ -140,6 +156,7 @@ export function BrowserSurface({
         activeId={draftOpen ? NEW_TAB_ID : activeTab?.id ?? null}
         contract={surfaceContract}
         draftOpen={draftOpen}
+        onClose={closeBrowserTab}
         onNewTab={openNewTab}
         onSelect={(id) => id === NEW_TAB_ID ? openNewTab() : setActiveBrowserTab(id)}
         tabs={tabs}
@@ -274,6 +291,7 @@ function BrowserMainTabs({
 function BrowserWebsiteTabs({
   contract,
   draftOpen,
+  onClose,
   onNewTab,
   onSelect,
   activeId,
@@ -281,6 +299,7 @@ function BrowserWebsiteTabs({
 }: {
   contract?: Partial<PaneContributionRenderProps>["contract"];
   draftOpen: boolean;
+  onClose: (id: string) => void;
   onNewTab: () => void;
   onSelect: (id: string) => void;
   activeId: string | null;
@@ -318,11 +337,12 @@ function BrowserWebsiteTabs({
     });
   }
   return (
-    <div className="browser-website-tabs">
+    <div className="browser-website-tabs" {...paneTabStripShortcuts(activeId, onClose)}>
       <TabStrip
         activeId={activeId}
         ariaLabel="Open websites"
         className="file-preview-web-tabs"
+        onClose={onClose}
         items={items}
         onSelect={onSelect}
       />

@@ -38,6 +38,8 @@ export type NexusStreamCursor = {
 };
 
 export type NexusTranscriptPageMeta = {
+  /** A strict forward delta continues the previously held page. */
+  joinsPrevious?: boolean;
   /** Raw observe-tail order, before canonical/live content reconciliation. */
   liveRowIds?: readonly string[];
   /** Local canonical membership, before merging a latest page with live rows. */
@@ -313,6 +315,9 @@ export function isRowMarkdownSettled(
 
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
+  // Only rows assembled from live deltas can accept another distinct event
+  // at the same sequence. A fetched aggregate already includes that sequence.
+  private liveFragmentRows = new WeakSet<NexusStreamRow>();
   // Ordered, disposable membership only; bounded with rows in commit().
   private canonicalRows = new Map<string, Set<string>>();
   // Last saved content is distinct from its ordered slot: a live redraw can
@@ -518,6 +523,24 @@ export class NexusSessionStreamStore {
       ordering.activityRevision === revision;
   }
 
+  /** Revoke display rows on operator/source replacement, independently of queue ownership. */
+  clearTranscriptRows(): void {
+    this.canonicalRows.clear();
+    this.canonicalContent.clear();
+    this.historyGaps.clear();
+    for (const [key, current] of this.sessions) {
+      if (!current.rows.size && !current.pactRootId) continue;
+      this.bumpArtifactRevision(key);
+      this.commit(key, {
+        ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
+        settledRowRevisions: EMPTY.settledRowRevisions, openRowIds: EMPTY.openRowIds,
+        seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
+        pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
+        followingHistory: false, loadingBefore: false,
+      });
+    }
+  }
+
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
     const removed = this.sessions.delete(session);
@@ -673,6 +696,7 @@ export class NexusSessionStreamStore {
     startRevision = 0,
     page?: NexusTranscriptPageMeta,
     replaceSettledRows = false,
+    observedOrder?: readonly string[],
   ): void {
     const current = this.currentState(session);
     const nextRows = new Map<string, NexusStreamRow>();
@@ -691,7 +715,7 @@ export class NexusSessionStreamStore {
       }
     }
     // Events can arrive while the one-time snapshot invoke is in flight. Live
-    // state wins so bootstrap can never rewind a growing row.
+    // content wins over an opening placeholder from the same update in either order.
     for (const [id, row] of current.rows) {
       const snapshot = nextRows.get(id);
       const prevRev = current.rowRevisions.get(id);
@@ -707,6 +731,18 @@ export class NexusSessionStreamStore {
         !page?.headRootId ||
         !current.pactRootId ||
         page.headRootId === current.pactRootId;
+      // A single Gateway update can produce both START and CONTENT. For a
+      // proved occurrence the aggregate already includes that first content.
+      if (sameLedger && snapshot && row.occurrenceId && row.occurrenceId === snapshot.occurrenceId &&
+          row.sourceSeq != null && snapshot.sourceSeq != null && String(row.sourceSeq) === String(snapshot.sourceSeq) &&
+          row.role === snapshot.role && (row.channel ?? null) === (snapshot.channel ?? null) &&
+          isOpeningPlaceholder(row) && hasStreamContent(snapshot)) {
+        if (current.openRowIds.has(id) && !snapshot.settled) openRowIds.add(id);
+        continue;
+      }
+      // A cached recording can paint while the latest read is in flight.
+      // Its native records cannot survive replacement of that recording.
+      if (!sameLedger && row.evidence) continue;
       // Settled means native generation ended, not that recording committed.
       // Absence from a bounded/lagging page cannot delete a live-only fact.
       const uncommitted = !sameCanonicalContent(
@@ -771,18 +807,29 @@ export class NexusSessionStreamStore {
         !sameLedger || replaceSettledRows,
       );
     }
+    const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
+    if (observedOrder) {
+      // A retained tail may predate anchored ordering. Place shared live IDs
+      // in the backend's proved order; native evidence keeps its own order.
+      const shared = observedOrder.filter(id => current.rows.has(id) && !canonicalIds.has(id));
+      const known = new Set(shared);
+      let next = 0;
+      for (let index = 0; index < retainedIds.length; index++) {
+        if (known.has(retainedIds[index])) retainedIds[index] = shared[next++];
+      }
+    }
     const orderedRows = orderRowsByIds(
       nextRows,
       mergeHistoryRowOrder(
         [...canonicalIds],
-        [...current.rows.keys()].filter((id) => nextRows.has(id)),
-        (page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
+        retainedIds,
+        (observedOrder ?? page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
       ),
     );
     if (!sameLedger || (page && replaceSettledRows)) this.historyGaps.delete(session);
     // One page is one contiguous stretch; whether it joins the saved rows the
     // lane already holds is known only by overlap or adjacent positions.
-    if (page) this.recordHistoryPage(session, orderedRows, (id) => current.rows.has(id),
+    if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || current.rows.has(id),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
       settledRowRevisions.delete(evicted),
@@ -1631,6 +1678,28 @@ export class NexusSessionStreamStore {
       });
       return;
     }
+    // A restored row already includes its witnessed source sequence, even
+    // though this process has never seen the individual START/CONTENT IDs.
+    const rowId = mutation.op === "upsert" && mutation.row ? rowIdentity(mutation.row) : mutation.rowId;
+    const retained = rowId ? current.rows.get(rowId) : undefined;
+    const sourceSeq = mutation.sourceSeq ?? mutation.row?.sourceSeq;
+    if (retained && retained.sourceSeq != null) {
+      if (isSourceNewer(retained.sourceSeq, sourceSeq)) return;
+      const fragment = mutation.op === "append_text" || mutation.op === "append_tool_args";
+      if (sourceSeq != null && String(sourceSeq) === String(retained.sourceSeq)) {
+        const hasContent = hasStreamContent(retained);
+        // START and CONTENT can share one update sequence. A blank START
+        // contains no fragment; distinct live CONTENT events are deduplicated
+        // above by their event IDs. A restored nonempty aggregate has no such
+        // receipt history, so replay must neither append to it nor reopen it.
+        if (hasContent && fragment && !(sourceIdentity && this.liveFragmentRows.has(retained))) return;
+        const opening = mutation.op === "upsert" && mutation.row && isOpeningPlaceholder(mutation.row);
+        if (hasContent && opening) return;
+      }
+      const alreadyFinal = retained.settled && !isSourceNewer(sourceSeq, retained.sourceSeq);
+      if (alreadyFinal && (fragment ||
+          (mutation.op === "upsert" && !mutation.row?.settled))) return;
+    }
     if (mutation.op === "settle") {
       // Unstamped terminal / settle markers only close openRowIds; Markdown
       // static settlement requires an accepted final redraw carrying its own
@@ -1671,57 +1740,60 @@ export class NexusSessionStreamStore {
       this.retireCanonicalRow(mutation.session, mutation.rowId);
     } else if (mutation.op === "upsert" && mutation.row) {
       const id = rowIdentity(mutation.row);
-      const previous = rows.get(id);
       const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
-      if (!previous || !isSourceNewer(previous.sourceSeq, incomingSourceSeq)) {
-        // Upsert is an authoritative row snapshot, not a delta. Reconnect and
-        // settled replays redraw incomplete rows by stable message/tool id.
-        const nextRev = current.revision + 1;
-        rows.set(id, {
-          ...mutation.row,
-          sourceSeq: incomingSourceSeq,
-        });
-        rowRevisions.set(id, nextRev);
-        const canAttestSettled =
-          mutation.row.settled === true &&
-          mutation.row.tool?.status !== "running" &&
-          incomingSourceSeq != null &&
-          !(Boolean(mutation.row.messageId) && mutation.row.text === "");
-        if (canAttestSettled) {
+      // Upsert is an authoritative row snapshot, not a delta. Reconnect and
+      // settled replays redraw incomplete rows by stable message/tool id.
+      const nextRev = current.revision + 1;
+      rows.set(id, {
+        ...mutation.row,
+        sourceSeq: incomingSourceSeq,
+      });
+      rowRevisions.set(id, nextRev);
+      const canAttestSettled =
+        mutation.row.settled === true &&
+        mutation.row.tool?.status !== "running" &&
+        incomingSourceSeq != null &&
+        !(Boolean(mutation.row.messageId) && mutation.row.text === "");
+      if (canAttestSettled) {
+        openRowIds.delete(id);
+        const nextSettled = this.writableMap(settledRowRevisions);
+        nextSettled.set(id, nextRev);
+        settledRowRevisions = nextSettled;
+      } else {
+        clearSettled(id);
+        if (
+          mutation.row.tool?.status === "running" ||
+          (Boolean(mutation.row.messageId) && mutation.row.text === "")
+        ) {
+          openRowIds.add(id);
+        } else if (mutation.row.tool) {
           openRowIds.delete(id);
-          const nextSettled = this.writableMap(settledRowRevisions);
-          nextSettled.set(id, nextRev);
-          settledRowRevisions = nextSettled;
-        } else {
-          clearSettled(id);
-          if (
-            mutation.row.tool?.status === "running" ||
-            (Boolean(mutation.row.messageId) && mutation.row.text === "")
-          ) {
-            openRowIds.add(id);
-          } else if (mutation.row.tool) {
-            openRowIds.delete(id);
-          }
         }
-        artifactsChanged = Boolean(mutation.row.tool);
       }
+      artifactsChanged = Boolean(mutation.row.tool);
     } else if (mutation.rowId && typeof mutation.delta === "string") {
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
       if (mutation.op === "append_text") {
-        rows.set(mutation.rowId, {
+        const updated = {
           ...existing,
           text: existing.text + mutation.delta,
+          ...(existing.settled ? { settled: false } : {}),
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
-        });
+        };
+        this.liveFragmentRows.add(updated);
+        rows.set(mutation.rowId, updated);
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
         clearSettled(mutation.rowId);
       } else if (mutation.op === "append_tool_args" && existing.tool) {
-        rows.set(mutation.rowId, {
+        const updated = {
           ...existing,
           sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
+          ...(existing.settled ? { settled: false } : {}),
           tool: { ...existing.tool, args: existing.tool.args + mutation.delta },
-        });
+        };
+        this.liveFragmentRows.add(updated);
+        rows.set(mutation.rowId, updated);
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
         clearSettled(mutation.rowId);
@@ -1944,6 +2016,14 @@ function historyBreakIds(
     previous = position;
   }
   return breaks;
+}
+
+function hasStreamContent(row: NexusStreamRow): boolean {
+  return Boolean(row.text || row.tool?.args || row.tool?.result);
+}
+
+function isOpeningPlaceholder(row: NexusStreamRow): boolean {
+  return !row.settled && !hasStreamContent(row) && (!row.tool || row.tool.status === "running");
 }
 
 function sameCanonicalContent(
@@ -2292,12 +2372,12 @@ export function isSourceNewer(
   baseline: string | number | null | undefined,
 ): boolean {
   if (candidate == null || baseline == null) return false;
-  const candidateNumber = Number(candidate);
-  const baselineNumber = Number(baseline);
-  if (Number.isFinite(candidateNumber) && Number.isFinite(baselineNumber)) {
-    return candidateNumber > baselineNumber;
-  }
-  return String(candidate) > String(baseline);
+  const version = /^(?:(.+):)?(\d+)$/;
+  const next = version.exec(String(candidate));
+  const previous = version.exec(String(baseline));
+  if (next && previous) return next[1] === previous[1] && BigInt(next[2]) > BigInt(previous[2]);
+  // Opaque values identify a particular event but do not prove an order.
+  return false;
 }
 
 function fallbackRow(id: string): NexusStreamRow {

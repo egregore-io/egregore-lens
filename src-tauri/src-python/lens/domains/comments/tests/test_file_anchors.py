@@ -129,3 +129,9 @@ def test_highlighted_words_that_are_gone_still_drift_and_an_intact_anchor_still_
     assert relocate("\n".join(SECTION), 3, 7, old, new, quote="keep saving it in both").state == "drifted"
     moved = ["New top.", *old]
     assert relocate(SECTION[1], 4, 4, old, moved, quote="Gateway") == Placement(5, 5, "placed")
+
+
+def test_bullets_are_not_numbers_and_a_changed_number_inside_the_text_still_counts_as_edited():
+    old = ["- Ship in 2 weeks", "- Then review"]
+    new = ["- Ship in 3 weeks", "- Then review"]
+    assert relocate("- Ship in 2 weeks", 1, 1, old, new).state == "edited"

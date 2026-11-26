@@ -67,7 +67,7 @@ export function exactAgentSideChatBinding(
 export function exactAgentSideChatTarget(
   identity: ExactAgentIdentity,
   name: string,
-  projectId: string,
+  projectId?: string,
 ): ProjectIntegrationOpenTarget {
   return {
     extensionId: NEXUS_PLUGIN_ID,
@@ -78,7 +78,7 @@ export function exactAgentSideChatTarget(
       agentId: identity.agentId,
       sessionId: identity.sessionId,
       gatewayUrl: identity.gatewayUrl,
-      projectId,
+      ...(projectId ? { projectId } : {}),
     },
     title: conversationTitle("session", name),
     chatBinding: exactAgentSideChatBinding(identity, name),

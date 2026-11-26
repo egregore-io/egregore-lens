@@ -16,6 +16,9 @@ its line numbers:
 5. otherwise the comment is ``drifted``: kept, near where its line went, with
    its original anchor shown. A comment is never dropped.
 
+Explicit list-item captures stay at their original lines. The observer
+checks their document version separately before using this text relocator.
+
 The old position is first mapped through the change (when the previous text
 is known), so a repeated block resolves to the copy that the edit moved.
 Pure functions over lists of lines; nothing here reads a file.
@@ -83,6 +86,7 @@ def _clamp(value: int, low: int, high: int) -> int:
 # that render no text only on the source side; code fence lines as shown.
 _INLINE_MARKS = re.compile(r"[\[\]*_`~|\\]")
 _WHITESPACE = re.compile(r"\s+")
+ORDERED_MARKER = re.compile(r"^(\s*(?:>\s?)*)([0-9]{1,9})([.)])(?=\s|$)")
 _QUOTE_MARKERS = re.compile(r"^\s*(?:>\s?)+")
 _LINE_MARKER = re.compile(r"^\s*(?:#{1,6}(?=\s|$)|[-+*](?=\s)(?:\s+\[[ xX]\](?=\s))?|\d+[.)](?=\s))")
 _TEXTLESS_LINE = re.compile(r"^\s*(?:(?:[-*_=]\s*){3,}|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?)\s*$")
@@ -124,14 +128,9 @@ def comparable_lines(lines: list[str], *, tags: bool = False) -> list[str]:
     return out
 
 
-def find_quote(quote: str, lines: list[str], hint: int) -> tuple[int, int] | None:
+def find_quote(quote: str, lines: list[str], hint: int, *, keep_number: bool = False) -> tuple[int, int] | None:
     """The 1-based lines holding ``quote`` (the copy nearest line ``hint``), or None."""
-    shown = comparable_text(quote)
-    # A quote taken in the source view holds its lines' markers too.
-    source = "".join(comparable_lines(split_lines(quote)))
-    needles = [needle for needle in dict.fromkeys((shown, source)) if needle]
-    for tags in (False, True):
-        texts = comparable_lines(lines, tags=tags)
+    def nearest_span(needles: list[str], texts: list[str]) -> tuple[int, int] | None:
         haystack = "".join(texts)
         line_of = [number for number, text in enumerate(texts, start=1) for _ in text]
         for needle in needles:
@@ -142,13 +141,28 @@ def find_quote(quote: str, lines: list[str], hint: int) -> tuple[int, int] | Non
                 at = haystack.find(needle, at + 1)
             if spans:
                 return min(spans, key=lambda span: (abs(span[0] - hint), span[0]))
+        return None
+
+    shown = comparable_text(quote)
+    if keep_number and shown:
+        # A selected ordinal, or one inside literal code, is part of the
+        # quote. Keep the reader's whitespace/inline comparison without
+        # stripping that number as Markdown list syntax.
+        return nearest_span([shown], [comparable_text(line) for line in lines])
+    # A quote taken in the source view holds its lines' markers too.
+    source = "".join(comparable_lines(split_lines(quote)))
+    needles = [needle for needle in dict.fromkeys((shown, source)) if needle]
+    for tags in (False, True):
+        span = nearest_span(needles, comparable_lines(lines, tags=tags))
+        if span is not None:
+            return span
     return None
 
 
 def relocate(
     anchor: str, start_line: int, end_line: int,
     old_lines: list[str] | None, new_lines: list[str],
-    *, quote: str | None = None,
+    *, quote: str | None = None, block: str | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -171,18 +185,27 @@ def relocate(
     def nearest(indices: list[int]) -> int:
         return min(indices, key=lambda index: (abs(index + 1 - hint), index))
 
-    exact = [i for i in range(total - height + 1) if new_lines[i:i + height] == target]
+    marker = ORDERED_MARKER.match(target[0])
+    # A source selection can include the ordinal itself, including part of a
+    # multi-digit ordinal. It is authored text for that highlight.
+    quote_at = anchor.find(quote) if quote else -1
+    quoted_number = bool(quote and marker and 0 <= quote_at < marker.end(2)
+                         and quote_at + len(quote) > marker.start(2))
+    indices = range(total - height + 1)
+    exact = [i for i in indices if new_lines[i:i + height] == target]
     if exact:
         return at(nearest(exact), "placed")
     normal_target = [_normal(line) for line in target]
     normal_lines = [_normal(line) for line in new_lines]
-    loose = [i for i in range(total - height + 1) if normal_lines[i:i + height] == normal_target]
+    loose = [i for i in indices if normal_lines[i:i + height] == normal_target]
     if loose:
         return at(nearest(loose), "placed")
-    words = find_quote(quote, new_lines, hint) if quote and quote.strip() else None
-    if words is not None:
-        return Placement(words[0], words[1], "placed")
-    similar =_most_similar("\n".join(target), height, new_lines, hint - 1)
+    if quote and quote.strip():
+        numbered_code = block == "code" and any(ORDERED_MARKER.match(line) for line in split_lines(quote))
+        words = find_quote(quote, new_lines, hint, keep_number=quoted_number or numbered_code)
+        if words is not None:
+            return Placement(words[0], words[1], "placed")
+    similar = _most_similar("\n".join(target), height, new_lines, hint - 1)
     if similar is not None:
         index, size = similar
         start = index + 1

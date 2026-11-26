@@ -4,17 +4,16 @@ import { describe, expect, it } from "vitest";
 
 const repoRoot = resolve(__dirname, "../../../..");
 
+// Tiles, the expand layer and popped-out overlays wear the ONE surface frame
+// (docs/contracts/surface-frame.md); the left rail and the window's OS bar
+// keep the shared title-bar primitive.
+const framedFiles = [
+  "src/ui/workbench/layout/TileFrame.tsx",
+  "src/ui/workbench/layout/FloatingSurfaceLayer.tsx",
+  "src/ui/workbench/chrome/NativePaneWindow.tsx",
+];
+
 const foldedFiles = [
-  {
-    file: "src/ui/workbench/layout/TileFrame.tsx",
-    minimumUses: 1,
-    oldPatterns: [/<header\s+className="lens-tile-frame-chrome"/],
-  },
-  {
-    file: "src/ui/workbench/layout/FloatingSurfaceLayer.tsx",
-    minimumUses: 1,
-    oldPatterns: [/<header\s+className="lens-floating-surface-bar"/],
-  },
   {
     file: "src/ui/workbench/layout/RailRegion.tsx",
     minimumUses: 1,
@@ -26,6 +25,16 @@ const foldedFiles = [
     oldPatterns: [/<div\s+className="lens-shell-pane-titlebar"/],
   },
 ];
+
+describe("SurfaceFrame adoption", () => {
+  it("frames every placement with the one surface frame, never a hand-rolled bar", () => {
+    for (const file of framedFiles) {
+      const source = readFileSync(resolve(repoRoot, file), "utf8");
+      expect(source, file).toMatch(/<SurfaceFrame\b/);
+      expect(source, file).not.toMatch(/ChromeActionButton/);
+    }
+  });
+});
 
 describe("SurfaceTitleBar adoption", () => {
   it("keeps surface chrome titlebars on the shared primitive", () => {

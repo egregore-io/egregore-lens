@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Button } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
+import { paneTabShortcutTarget, paneTabStripShortcuts } from "./tabShortcuts";
 
 export type TabStripItem = {
   action?: ReactNode;
@@ -18,6 +19,7 @@ export type TabStripProps = {
   activeId: string | null;
   className?: string;
   items: TabStripItem[];
+  onClose?: (id: string) => void;
   onSelect: (id: string) => void;
   trailingAction?: ReactNode;
 };
@@ -27,15 +29,23 @@ export function TabStrip({
   activeId,
   className,
   items,
+  onClose,
   onSelect,
   trailingAction,
 }: TabStripProps) {
+  const selectedTab = items.find((item) => item.id === activeId);
   return (
-    <div aria-label={ariaLabel} className={cn("lens-tab-strip", className)} role="tablist">
+    <div
+      aria-label={ariaLabel}
+      className={cn("lens-tab-strip", className)}
+      role="tablist"
+      {...paneTabStripShortcuts(selectedTab && !selectedTab.disabled ? selectedTab.id : null, onClose)}
+    >
       {items.map((item) => {
         const active = item.id === activeId;
         const node = (
           <div
+            {...paneTabShortcutTarget(item.disabled ? null : item.id)}
             className={cn("lens-tab-strip-item", item.shellClassName)}
             data-active={active ? "true" : "false"}
             key={item.id}

@@ -22,6 +22,11 @@ integration built on that client.
 
 ### Gateway-only recording ownership (2026-10-06)
 
+The Nexus plugin may persist bounded, viewer-scoped display copies in its own
+storage directory. C28 defines agent-lane hydration and reconciliation. Recording
+reads, native cursors and live observations continue to use the Gateway client.
+A display copy confers no input, queue or recording authority.
+
 #### Plain agent-hook observations (2026-10-10)
 
 The forward hook path records `nexus.recording.hook.v1`, not a fabricated
@@ -285,6 +290,18 @@ for remote Gateways.
    compatibility re-export may disguise a reversed dependency.
 8. PACTBIN2 and terminal failures remain independent from ordinary Gateway
    client operations.
+
+### Weekly allowance notifications
+
+`nexus.notify_quota` receives a provider, a threshold message and a stable event
+ID from the Lens usage store. The plugin uses its captured local Gateway and
+write credentials to read the current member roster. It addresses each online
+or busy agent on the subscription’s harness by stable agent ID. OpenCode Go
+and GLM use the OpenCode harness. The portable messages client posts to
+`/api/v1/notifications` with source `lens.usage` and an idempotency key derived
+from the event, provider and recipient. Lens marks delivery complete after
+the Gateway acknowledges every target with a message ID. A missing target,
+changed Gateway authority or partial delivery leaves the event pending.
 
 ## Enforcement
 

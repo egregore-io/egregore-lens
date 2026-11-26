@@ -330,23 +330,25 @@ the same verbs):
   done out of not-dropped subtasks. It reads "all dropped" when every
   subtask is dropped, and shows nothing without subtasks. It never completes
   the story or grants execution.
-- **Counting.** Totals count stories and standalone tickets, never subtasks
-  as well. A subtask appears in Needs-you only through the explicit
-  human-wait signal (`metadata.waiting_on = "user"`). The concierge digest
-  counts the same way, over EVERY ticket of the project (only its examples
-  are bounded): open and in-progress totals are top-level tickets,
-  and a subtask waiting on the user stays in its waiting count.
+- **Counting.** Project List group and Kanban column counts include each matching
+  ticket once, including subtasks. Project rollups and the concierge digest count
+  stories and standalone tickets in their open and in-progress totals. The
+  project board's Needs you count includes a nonterminal subtask assigned to
+  the person, or one with an open discussion explicitly awaiting their reply.
+  The concierge digest counts a subtask with the explicit human-wait signal
+  (`metadata.waiting_on = "user"`) in its waiting total.
 
 **Renderer.**
-- **Cards.** The board's list and kanban show stories and standalone tickets
-  as cards. A subtask whose story is on the board is never its own card,
-  also under a filter; one whose story is gone shows as its own ticket. A
-  filter that keeps only a subtask shows its story with the subtasks revealed.
-- **A story's card or list row** carries a thin progress bar and `done/total` ("All
-  dropped" when every subtask is dropped). The subtasks fold inside it: each
-  row has a stage dot and opens in a task tab of its own, never replacing
-  the board. The Overview's Action Board panel shows the project's own
-  columns and its stories and standalone tickets only.
+- **Project List, Kanban, and Overview.** Each matching ticket has its own
+  row or card, including a subtask whose parent is filtered out. Grouping
+  reads the ticket's own status, assignee, or priority. A subtask's parent
+  reference opens that parent in the right rail. Terminal status groups start
+  folded. The Overview shows a story's subtask progress and open discussion
+  count beside the title.
+- **Global board.** Its list and Kanban continue to group subtasks under
+  their story and show progress as done out of non-dropped subtasks.
+  Filtering for a subtask reveals it under the parent. A ticket with no
+  parent on the board appears independently.
 - **Add subtask** is on any top-level card. It creates the subtask in the
   story's project, in the column the store starts new tickets in (no status
   is sent). It is sent at once through the create door of the visit the
@@ -686,41 +688,29 @@ an instance differs only in where its UI state lives.
   (`globalActionBoardSelection`), its detail is the
   `action-board-detail` companion in the right region, and it still closes
   the right slot on open unless a detail was requested.
-- **Project tab.** Locked to its project: the route always carries that
-  project (a lock mark named "Scoped to <project>" replaces the list glyph;
-  the Projects view, which spans every project, is not offered; the track
-  tabs, Overview and every track tool work as on the surface). Its UI state
-  (route: view, search, filter, track; the selected task) is one in-memory
-  scope per project (`projectTabBoardScope`): nothing is stored, the
-  `selected` key and the pane params are never read or written, the global
-  board never moves it nor it the global board, and the tab gets its state
-  back when it returns within the session. Its task detail is the same
-  detail panel, bound to the tab's selection. List rows and board cards
-  open it directly beneath the selected task. Calendar and tasks outside
-  the current filter retain a detail header in the tab. In all cases it never opens the companion, never navigates and never
-  changes the right slot (the right panel stays the user's, side chats
-  included). Escape inside it closes it unless a picker or popover already
-  consumed the key. Activating the open row or card closes it. A task created on a
-  locked board belongs to its project.
+- **Project tab.** The project owns an in-memory route and ticket selection in
+  `projectTabBoardScope`. Revisiting the tab restores its view, search, track
+  and grouping. List and Kanban share the current quick filter and tag, type,
+  priority and assignee filters. A second click clears the active quick filter.
+  Each ticket appears under its own status, assignee or priority. A subtask's
+  parent crumb opens the parent in the rail. The global board and the Overview
+  maintain their own selections.
+- **Creation.** New opens the registered `action-board-new` right-rail surface
+  with the project and selected track. Create writes the form through the
+  Action Board store and opens the saved ticket in the rail. New and the
+  detail owner picker both store a linked agent as a user with its displayed
+  name as the ticket owner ID. New also offers existing project owners,
+  retaining their stored user, profile or squad type. Cancel discards
+  the form. A status group's or Kanban column's quick add writes directly to
+  that column through the same store. The centre keeps showing the board
+  during creation and ticket navigation.
 - **Overview panel.** A card in the project page's Overview Action Board
-  panel expands its task in place with the same `ActionBoardDetailPanel`
-  (C35 "Cards expand in place"), bound to the panel's own in-memory
+  panel opens its ticket in the right rail (C35 "Ticket activation"), using the panel's own in-memory
   selection per project (`projectPanelSelection`): nothing is stored, and
   it never reads or writes the tab's scope or the `selected` key, nor do
-  they move it. The panel's List or Board view (C35 "Panel views") is its
-  own stored choice, one for every project's panel: the text key
-  `overview-panel:view:v1` (`readOverviewPanelView`,
-  `writeOverviewPanelView`), read validated (`list` or `kanban`; any other
-  value, or a storage that cannot be read, is Board) and written only by
-  the panel's switch. Below 28rem the widget temporarily displays List and
-  preserves that stored choice. A write the storage refuses keeps the choice for the
-  session and is logged. Its subscribers are notified in memory (no window
-  listener). It is never the surface's pane params nor a tab's scope, and
-  neither moves it. The panel's Calendar link (C35 "Panel views") is the
-  one write from the panel to the tab: it sets the tab's in-memory route to
-  `view: calendar` (`projectTabBoardScope(projectId).writeParams`, nothing
-  stored) and asks the host to select the tab; the panel's own view is
-  unchanged.
+  they move it. The Overview widget uses a compact list. Open board selects the
+  project's Action Board tab with its ticket, where the user can switch
+  views.
 - **Data** is shared: every instance reads the one item and track cache
   under the store's one window listener (C38).
 

@@ -47,7 +47,7 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
 
   return (
     <div className="terminal-pane" data-testid="terminal-pane">
-      <div ref={hostRef} className="terminal-pane-host-slot" />
+      <div ref={hostRef} className="terminal-pane-host-slot" data-lens-terminal-input />
     </div>
   );
 }

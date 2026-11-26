@@ -12,7 +12,7 @@ function blockedRefsText(refs?: readonly string[]): string {
   return `${clean[0]} +${clean.length - 1}`;
 }
 
-function blockedTitle(refs?: readonly string[]): string {
+export function blockedTitle(refs?: readonly string[]): string {
   const clean = (refs ?? []).filter(Boolean);
   if (clean.length === 0) return "Blocked by an unfinished ticket";
   return `Blocked by ${clean.join(", ")}. Clears when done.`;

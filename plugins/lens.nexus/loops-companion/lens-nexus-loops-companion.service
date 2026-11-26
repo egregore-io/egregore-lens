@@ -1,0 +1,15 @@
+[Unit]
+Description=Nexus Loops fallback scheduler
+BindsTo=nexus-daemon.service
+PartOf=nexus-daemon.service
+After=nexus-daemon.service
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/bin/python3 -I "%h/.local/share/nexus/loops-companion/start.py"
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+StandardOutput=null
+StandardError=null

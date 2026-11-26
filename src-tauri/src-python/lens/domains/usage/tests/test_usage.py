@@ -1,13 +1,8 @@
-"""Guard test for usage.get_subscription_usage.
-
-Exercises the command against a faked ``provider_catalog`` (the live OAuth
-extension seam) — no real provider call, no egregore. Covers: registry wiring,
-the populated-success path, the no-extension default, and the empty-provider_id
-fallback through the active profile.
-"""
+"""Compatibility of usage.get_subscription_usage with native and extension-backed profiles."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,20 +18,6 @@ class _AppHandle:
 
 def _run(coro: Any) -> Any:
     return asyncio.new_event_loop().run_until_complete(coro)
-
-
-class _Bucket:
-    def __init__(self, label: str, pct: float) -> None:
-        self.label = label
-        self.utilization_pct = pct
-        self.resets_at = "2026-06-15T00:00:00Z"
-
-
-class _Snapshot:
-    def __init__(self) -> None:
-        self.plan = "pro"
-        self.buckets = [_Bucket("5h", 42.0)]
-        self.extra = None
 
 
 @pytest.fixture
@@ -63,36 +44,70 @@ def test_unknown_provider_returns_unavailable(svc: UsageService) -> None:
     assert result.buckets == []
 
 
-def test_missing_extension_returns_default(svc: UsageService, monkeypatch: pytest.MonkeyPatch) -> None:
-    import lens.provider_catalog as pc
-    monkeypatch.setattr(pc, "_codex", None, raising=False)
+@pytest.fixture
+def native_monitor(tmp_path, monkeypatch):
+    from lens.domains.usage import credential_store, service
+    from lens.domains.usage.monitor import UsageMonitor
+
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    credential_store.replace_oauth("claude", 1, "fixture-access", None, None, None)
+    store = UsageMonitor(tmp_path / "quota.sqlite3")
+    calls = []
+    now = 1810000000
+    reading = {"auth_state": "ok", "observed_at": now - 12, "plan": "pro", "windows": [
+        {"key": "weekly", "label": "Weekly limit", "percent_left": 71.5, "resets_at": now + 3600},
+        {"key": "expired", "label": "Elapsed", "percent_left": 4, "resets_at": now - 1},
+        {"key": "missing", "label": "Count only", "remaining_amount": 2},
+    ]}
+    def reader(provider, slot):
+        calls.append((provider, slot))
+        return reading
+
+    poll = store.poll
+    monkeypatch.setattr(store, "poll", lambda provider, slot: poll(provider, slot, reader, now=now))
+    monkeypatch.setattr(service, "_monitor", lambda: store)
+    monkeypatch.setattr(service, "time", SimpleNamespace(time=lambda: now))
+    return store, reading, calls
+
+
+@pytest.mark.parametrize(("provider", "native"), [("codex", "codex"), ("claude-code", "claude")])
+def test_projects_native_windows_through_existing_wire(svc, native_monitor, provider, native):
+    from datetime import datetime, timezone
+
+    _, reading, calls = native_monitor
+    for _ in range(2):
+        result = _run(svc.get_subscription_usage(UsageArgs(provider_id=provider + ":model"), _AppHandle()))
+        assert result.available
+        assert result.provider == provider and result.plan == "pro" and result.extra is None
+        assert len(result.buckets) == 1
+        assert result.buckets[0].label == "Weekly limit"
+        assert result.buckets[0].utilization_pct == 28.5
+        reset = reading["windows"][0]["resets_at"]
+        assert datetime.fromisoformat(result.buckets[0].resets_at) == datetime.fromtimestamp(reset, timezone.utc)
+        assert datetime.fromisoformat(result.fetched_at) == datetime.fromtimestamp(reading["observed_at"], timezone.utc)
+    assert calls == [(native, 1)]
+
+
+@pytest.mark.parametrize("state", ["disabled", "stale", "expired", "no_access", "not_seen", "no_windows", "undated_old_window"])
+def test_hides_unavailable_native_bars(svc, native_monitor, state):
+    store, reading, calls = native_monitor
+    if state == "disabled":
+        store.set_enabled("codex", 1, False)
+    elif state == "stale":
+        store.poll("codex", 1)
+        with store.transaction() as db:
+            db.execute("UPDATE profiles SET stale=1 WHERE provider='codex'")
+    elif state == "undated_old_window":
+        reading["observed_at"] -= 300
+        reading["windows"] = [{"key": "weekly", "label": "Weekly limit", "percent_left": 15}]
+    elif state == "no_windows":
+        reading["windows"] = []
+    else:
+        reading["auth_state"] = state
     result = _run(svc.get_subscription_usage(UsageArgs(provider_id="codex"), _AppHandle()))
-    assert result.available is False
-    assert result.provider == "codex"
-    assert "not installed" in (result.error or "")
-
-
-def test_success_path_consumes_extension(svc: UsageService, monkeypatch: pytest.MonkeyPatch) -> None:
-    import lens.provider_catalog as pc
-
-    class _CC:
-        @staticmethod
-        def read_claude_code_credentials() -> dict[str, str]:
-            return {"accessToken": "tok"}
-
-        @staticmethod
-        def fetch_usage(token: str) -> _Snapshot:
-            assert token == "tok"
-            return _Snapshot()
-
-    monkeypatch.setattr(pc, "_cc", _CC, raising=False)
-    result = _run(svc.get_subscription_usage(UsageArgs(provider_id="claude-code"), _AppHandle()))
-    assert result.available is True
-    assert result.provider == "claude-code"
-    assert len(result.buckets) == 1
-    assert result.buckets[0].label == "5h"
-    assert result.buckets[0].utilization_pct == 42.0
-    assert result.fetched_at is not None
+    assert not result.available and result.provider == "codex" and not result.buckets
+    if state == "disabled":
+        assert calls == []
 
 
 def test_empty_provider_id_falls_back_to_active_profile(svc: UsageService, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -7,10 +7,8 @@ const baseProps = {
   freezeSideHeader: false,
   isSideHeaderClosing: false,
   onToggleSide: () => {},
-  onToggleSideMaximized: () => {},
   sideHeaderMinWidth: "16rem",
   sideHeaderWidth: "var(--lens-header-side-width)",
-  sideIsMaximized: false,
 };
 
 describe("HeaderSideControls a11y", () => {
@@ -36,5 +34,10 @@ describe("HeaderSideControls a11y", () => {
     const hide = screen.getByRole("button", { name: /hide side panel/i });
     const slot = hide.closest(".lens-header-side-slot")!;
     expect(slot.getAttribute("aria-hidden")).not.toBe("true");
+  });
+
+  it("draws no panel-wide expand: the frame row's expand is the one per pane", () => {
+    render(<HeaderSideControls {...baseProps} sideOpen={true} />);
+    expect(screen.queryByRole("button", { name: /maximize side panel|restore side panel/i })).toBeNull();
   });
 });

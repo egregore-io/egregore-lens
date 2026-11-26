@@ -42,7 +42,7 @@ describe("pane contribution scaffold associations", () => {
     expect(input?.associations).toEqual(pane?.associations);
   });
 
-  it("rejects HeaderRightControls on non-main native pane contributions", () => {
+  it("accepts HeaderRightControls on non-main native pane contributions (the frame draws them in every placement)", () => {
     const contribution: PaneContribution = {
       id: "phase6-side-header-right",
       kind: "native",
@@ -55,8 +55,6 @@ describe("pane contribution scaffold associations", () => {
       Render: () => null,
     };
 
-    expect(() => registerPaneContribution(contribution)).toThrow(
-      /surface "phase6-side-header-right" declares HeaderRightControls but does not occupy main/,
-    );
+    expect(() => registerPaneContribution(contribution)).not.toThrow();
   });
 });

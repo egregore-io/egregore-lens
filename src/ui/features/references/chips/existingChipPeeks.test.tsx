@@ -46,7 +46,7 @@ describe("existing chips peek on hover, keeping their own click", () => {
     render(<CopyAlias alias="T-242" what="task" />);
     const control = screen.getByRole("button", { name: "Copy task alias T-242" });
     hover(control);
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
     await waitFor(() => expect(peek.textContent).toContain("Message to an agy agent refused"));
     fireEvent.click(control);
     expect(writeText).toHaveBeenCalledWith("T-242");

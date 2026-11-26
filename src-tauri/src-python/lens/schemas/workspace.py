@@ -10,10 +10,14 @@ from pydantic import BaseModel
 class ReadWorkspaceFileArgs(BaseModel):
     path: str
     cwd: str | None = None
+    # Zero requests metadata without opening the file or admitting an edit.
     max_bytes: int | None = None
     # Set only by the Files pane: the host records that this visit read this
     # selected path, which a later workspace edit must show (C30 admission).
     visit_id: str | None = None
+    # A hover read must still reach the canonical target from its metadata probe.
+    expected_path: str | None = None
+    preview_project_id: str | None = None
 
 
 class WorkspaceFileReadResult(BaseModel):
@@ -24,6 +28,19 @@ class WorkspaceFileReadResult(BaseModel):
     size_bytes: int
     truncated: bool = False
     binary: bool = False
+    automatic_preview: bool = False
+    content_hash: str | None = None
+
+
+class WorkspaceImageThumbnailArgs(BaseModel):
+    path: str
+    expected_path: str | None = None
+    preview_project_id: str | None = None
+    max_bytes: int = 25_000_000
+
+
+class WorkspaceImageThumbnailResult(BaseModel):
+    data_url: str
 
 
 class ReadWorkspaceTreeArgs(BaseModel):

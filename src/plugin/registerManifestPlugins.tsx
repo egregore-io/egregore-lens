@@ -40,6 +40,8 @@ import {
   copyBoundedChatBinding,
   openDeclaredSideSurface,
   openProjectIntegrationSide,
+  type ProjectSideOpenOutcome,
+  type ProjectSideOpenRequest,
 } from "./projectIntegrationSideOpen";
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
 import {
@@ -224,16 +226,27 @@ function unbindReferenceKinds(pluginId: string): void {
   }
 }
 
-// Only plain values open a surface: never a function, an object or a reference to one.
-function plainParams(value: unknown): Record<string, string | number | boolean | null> | null {
+// Ordinary references carry flat params. A bound side chat uses the same
+// copied and bounded target as a project integration's open seat.
+function readReferenceOpen(value: unknown):
+  | { params: Record<string, string | number | boolean | null> }
+  | { sideChat: ProjectSideOpenRequest }
+  | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const fields = Object.entries(value);
+  const only = fields.length === 1 ? fields[0] : undefined;
+  if (only && only[0] === "sideChat" && only[1] && typeof only[1] === "object") {
+    const read = readProviderOpenTarget(only[1]);
+    if (!read.ok || !read.target.chatBinding) return null;
+    return { sideChat: { ...read.target, chatBinding: read.target.chatBinding } };
+  }
   const out: Record<string, string | number | boolean | null> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, item] of fields) {
     if (item === null || typeof item === "string" || typeof item === "boolean") out[key] = item;
     else if (typeof item === "number" && Number.isFinite(item)) out[key] = item;
     else return null;
   }
-  return out;
+  return { params: out };
 }
 
 function grammarOf(kind: PluginReferenceKindContribution): ReferenceGrammar {
@@ -244,8 +257,8 @@ function grammarOf(kind: PluginReferenceKindContribution): ReferenceGrammar {
 
 /**
  * Register a ready activation's reference kinds: each resolves and opens only
- * while that activation is current and its plugin enabled, and opens only its
- * declared surface with the plain params its owner confirms.
+ * while that activation is current and its plugin enabled. Both flat params
+ * and bound side chats can open only the reference's declared surface.
  */
 function bindReferenceKinds(
   manifest: PluginManifest,
@@ -272,14 +285,26 @@ function bindReferenceKinds(
           ...(owner.peek ? { peek: (token, entry, scope, signal) => (live() ? owner.peek!(token, entry, ownScope(scope), signal) : null) } : {}),
           ...(owner.context ? { context: (token, entry, scope, signal) => (live() ? owner.context!(token, entry, ownScope(scope), signal) : null) } : {}),
         },
-        open: (params, entry) => {
-          const plain = live() ? plainParams(params) : null;
-          if (!plain || !getExtensionSurface(manifest.id, kind.surface)) return false;
+        open: (confirmed, entry) => {
+          if (!live()) return false;
+          let request: ReturnType<typeof readReferenceOpen>;
+          try {
+            request = readReferenceOpen(confirmed);
+          } catch {
+            return false;
+          }
+          if (!request || !live() || !getExtensionSurface(manifest.id, kind.surface)) return false;
+          if ("sideChat" in request) {
+            const target = request.sideChat;
+            if (target.extensionId !== manifest.id || target.surfaceId !== kind.surface) return false;
+            const surface = manifest.contributes.surfaces?.find(item => item.id === kind.surface && item.slot === "right");
+            return admitSideChat(target, surface && (surface.restorableParams ?? [])).status !== "refused";
+          }
           const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
           return dispatchPluginNavOpenSurface({
             extensionId: manifest.id,
             surfaceId: kind.surface,
-            params: plain,
+            params: request.params,
             ...(title ? { placement: { title } } : {}),
           });
         },
@@ -1733,6 +1758,20 @@ function resolverOwnedByCurrentActivation(pluginId: string, resolverId: string):
   );
 }
 
+function admitSideChat(
+  request: ProjectSideOpenRequest,
+  restorable: readonly string[] | undefined,
+): ProjectSideOpenOutcome {
+  if (!restorable) return { status: "refused", reason: "named a chat binding for a surface outside the right panel" };
+  if (Object.keys(request.params).some(key => !restorable.includes(key))) {
+    return { status: "refused", reason: "named a param its side surface does not restore" };
+  }
+  if (!resolverOwnedByCurrentActivation(request.extensionId, request.chatBinding.resolverId)) {
+    return { status: "refused", reason: "named a chat resolver its activation does not own" };
+  }
+  return openProjectIntegrationSide(request);
+}
+
 function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
   if (typeof raw !== "object" || raw === null) return raw as ProjectRuntimeLinkRemoveInput;
   return Object.freeze({ id: (raw as Record<string, unknown>).id }) as ProjectRuntimeLinkRemoveInput;
@@ -1754,7 +1793,7 @@ function makeLazyProjectIntegration(
   const declaredRightSurfaceParams = new Map(
     declaredSurfaces
       .filter((surface) => surface.slot === "right")
-      .map((surface) => [surface.id, new Set(surface.restorableParams ?? [])] as const),
+      .map((surface) => [surface.id, surface.restorableParams ?? []] as const),
   );
   // C35: ONE host-owned, visible report per refused open; the caller gets
   // null and opens, records and reports nothing.
@@ -1821,14 +1860,7 @@ function makeLazyProjectIntegration(
     if (chatBinding) {
       // Side target: the host opens it in the right panel and acknowledges.
       const restorable = declaredRightSurfaceParams.get(target.surfaceId);
-      if (!restorable) return refuseOpen("named a chat binding for a surface outside the right panel");
-      if (Object.keys(target.params).some((key) => !restorable.has(key))) {
-        return refuseOpen("named a param its side surface does not restore");
-      }
-      if (!resolverOwnedByCurrentActivation(manifest.id, chatBinding.resolverId)) {
-        return refuseOpen("named a chat resolver its activation does not own");
-      }
-      const outcome = openProjectIntegrationSide({ ...openTarget, chatBinding });
+      const outcome = admitSideChat({ ...openTarget, chatBinding }, restorable);
       if (outcome.status === "refused") return refuseOpen(outcome.reason);
       return outcome;
     }

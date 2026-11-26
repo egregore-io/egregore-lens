@@ -39,7 +39,7 @@ export function ActionItemMeta({ item, ownerLabelId, ageLabelId, subtasks, varia
       ) : null}
       <ActionItemAssociationMeta item={item} variant={variant} />
       {assignee && (
-        <PeekFor person={{ name: assignee, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
+        <PeekFor openOnClick person={{ name: assignee, role: "Owner of this task", projectId: item.egregoreProjectId || null }}>
           <span className="lens-project-action-avatar" title={assignee}>
             <Identicon seed={assignee} className="lens-project-action-avatar-mark" />
             <span id={ownerLabelId} className="lens-project-action-sr">{assignee}</span>

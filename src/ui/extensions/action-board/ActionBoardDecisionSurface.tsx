@@ -33,7 +33,7 @@ export function ActionBoardDecisionSurface({ contract }: ExtensionSurfaceRenderP
   if (!refs) return <p role="alert">Decision discussion unavailable.</p>;
   return (
     <BoundDecisionDiscussion
-      key={refs.decisionRef + "/" + (refs.threadRef ?? "")}
+      key={refs.decisionRef}
       {...refs}
       contract={contract}
     />
@@ -43,12 +43,12 @@ export function ActionBoardDecisionSurface({ contract }: ExtensionSurfaceRenderP
 /** The decision as read for this alias: undefined while reading, null when it cannot be had. */
 function useDecisionByRef(decisionRef: string): ActionDecision | null | undefined {
   const runtime = useLensRuntimeOptional();
-  const [read, setRead] = useState<{ ref: string; decision: ActionDecision | null }>();
+  const [read, setRead] = useState<{ runtime: typeof runtime; ref: string; decision: ActionDecision | null }>();
   useEffect(() => {
     let active = true;
     const lookup = runtime?.projects?.lookupRef;
     const settle = (decision: ActionDecision | null) => {
-      if (active) setRead({ ref: decisionRef, decision });
+      if (active) setRead({ runtime, ref: decisionRef, decision });
     };
     if (typeof lookup !== "function") {
       settle(null);
@@ -66,7 +66,7 @@ function useDecisionByRef(decisionRef: string): ActionDecision | null | undefine
       active = false;
     };
   }, [runtime, decisionRef]);
-  return read?.ref === decisionRef ? read.decision : undefined;
+  return read?.runtime === runtime && read.ref === decisionRef ? read.decision : undefined;
 }
 
 function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
@@ -104,6 +104,7 @@ function BoundDecisionDiscussion({ decisionRef, threadRef, contract }: {
         label={`Comments on ${decision.ref}`}
         delivery={delivery}
         initialThreadRef={threadRef}
+        threadOpenRequest={typeof contract.params.threadOpenRequest === "string" ? contract.params.threadOpenRequest : undefined}
       />
     </section>
   );

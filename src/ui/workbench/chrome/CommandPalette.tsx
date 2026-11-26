@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const commandChosen = useRef(false);
 
   const chat = useChatPort();
   const profilePort = useProfilePort();
@@ -61,10 +63,26 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   const runtime = useLensRuntime();
   const navigation = useNavigation();
 
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const dialog = inputRef.current?.closest('[role="dialog"]');
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (
+        !commandChosen.current &&
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        dialog?.contains(document.activeElement)
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
   useEffect(() => {
     setQuery("");
     setActiveIndex(0);
-    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     archivePort
       .listSessions()
       .then((list) =>
@@ -83,7 +101,6 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         });
         setSessions([]);
       });
-    return () => window.cancelAnimationFrame(frame);
   }, [archivePort]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
@@ -187,6 +204,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   const runCommand = useCallback(
     (command: PaletteCommand | undefined) => {
       if (!command) return;
+      commandChosen.current = true;
       close();
       command.run();
     },

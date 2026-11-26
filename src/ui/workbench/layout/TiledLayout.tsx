@@ -85,6 +85,21 @@ export function TiledLayout({
   const showRight = right.mode === "open" && right.tree != null;
   const showBottom = bottom.mode === "open" && bottom.tree != null;
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { activeSurfaceId, floating } = port.state;
+  const previousFloating = useRef(floating);
+  useLayoutEffect(() => {
+    const wasFloating = previousFloating.current.some(item => item.ref.surfaceId === activeSurfaceId);
+    const isFloating = floating.some(item => item.ref.surfaceId === activeSurfaceId);
+    previousFloating.current = floating;
+    if (wasFloating === isFloating) return;
+    // A move remounts the pane. Put keyboard focus on its frame, leaving
+    // terminal/editor input to an explicit focus inside the pane.
+    const frames = rootRef.current?.querySelectorAll<HTMLElement>("[data-surface-frame][data-surface-id]");
+    const moved = Array.from(frames ?? []).find(frame => frame.dataset.surfaceId === activeSurfaceId);
+    moved?.focus({ preventScroll: true });
+  }, [activeSurfaceId, floating]);
+
   const railRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
   usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
@@ -102,6 +117,7 @@ export function TiledLayout({
 
   return (
     <div
+      ref={rootRef}
       className="lens-tiled-root"
       data-header-mode={chrome.header.mode}
       style={appHeaderStyleVars(chrome) as CSSProperties}

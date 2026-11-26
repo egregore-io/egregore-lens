@@ -58,6 +58,32 @@ afterEach(async () => {
 });
 
 describe("file comment panel", () => {
+  it("opens only the detached discussion with its original excerpt, range and recorded change", async () => {
+    const anchor = "- Original item\n  saved detail";
+    const thread = await domain.openCommentThread({
+      kind: "file", v: 1, path: PATH, block: "list_item", startLine: 3, endLine: 4, anchor,
+    });
+    await domain.appendComment(thread.id, { kind: "note", body: "Discuss the original item" });
+    await fileThread(3, 4, "A different discussion here today");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const listed = await port.listThreads({ kind: "file", path: PATH });
+    const item = listed.threads.find(row => row.thread.id === thread.id)!.thread;
+    const marks = [{ thread: { ...item, location: { ...item.location!, state: "drifted" as const, changeAlias: "FC-1" } }, latest: null }];
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place", path: PATH, blocks: [], block: { start: 3, end: 4, kind: "list_item" },
+      placement: { block: "list_item", startLine: 3, endLine: 4, anchor },
+      originalOnly: true, threadAlias: item.alias, threadAliases: [item.alias], intent: "open",
+    };
+    const onFocus = vi.fn();
+    render(<FileCommentPanel focus={focus} marks={marks} port={port} contents="Changed" onClose={() => undefined} onFocus={onFocus} />);
+    expect(screen.getByText("Originally L3–4")).toBeTruthy();
+    expect(screen.getByRole("blockquote").textContent).toBe(anchor);
+    expect((await screen.findByRole("article")).textContent).toContain("Discuss the original item");
+    expect(screen.queryByText("A different discussion here today")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show change FC-1" }));
+    expect(onFocus).toHaveBeenCalledWith({ kind: "changes", path: PATH, changeAlias: "FC-1" });
+  });
+
   it("review: the header range and the whole table have independent drafts", async () => {
     const port = createRuntimeCommentsPort(domainCommentsRuntime());
     const base = focusOn({start:3,end:7,kind:"table"});

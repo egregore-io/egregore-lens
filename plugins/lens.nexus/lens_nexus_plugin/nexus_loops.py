@@ -1,0 +1,345 @@
+"""Durable loop manifests and the plugin-owned registered-source/systemd adapter."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import uuid
+
+from .nexus_loops_runner import bus_context
+from .nexus_loops_systemd import SystemdAdapter, change_source, status
+
+FIELDS = ("name", "kind", "target", "delivery", "schedule", "command", "project")
+ID = re.compile(r"[0-9a-f]{32}\Z")
+CREDENTIAL = re.compile(
+    r"(?i)-----BEGIN [^-]*PRIVATE KEY-----|\bBearer\s+[\w.+/-]{8,}|"
+    r"\b(?:[\w-]*(?:token|password|secret|api[_-]?key|credential))\s*(?:=|:)\s*[\"']?(?!\$)[^\s'\"$]{4,}|"
+    r"(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[\w-]{16,}|\bAKIA[A-Z0-9]{16}\b"
+)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def atomic_write(path, data):
+    item = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(item.name)
+    try:
+        with item:
+            item.write(data)
+            item.flush()
+            os.fsync(item.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _systemd_arg(value):
+    # Unit directives are never built from an executable command or a message.
+    if any(ord(c) < 32 for c in value):
+        raise ValueError("Invalid installation path.")
+    value = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return '"' + value + '"'
+
+
+def _validate(draft):
+    out = {}
+    for key in FIELDS:
+        value = draft.get(key)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"Invalid {key}.")
+        if isinstance(value, str):
+            value = value.strip() or None
+        if value and (len(value) > (8192 if key == "command" else 256)
+                      or any(ord(c) < 32 and (key != "command" or c not in "\n\t") for c in value)):
+            raise ValueError(f"Invalid {key}.")
+        if value and CREDENTIAL.search(value):
+            raise ValueError("Use a local script or an environment reference for credentials.")
+        out[key] = value
+    if not out["name"] or not out["command"]:
+        raise ValueError("Enter a loop name and a message or command.")
+    if out["kind"] not in ("script", "reminder", "watcher") or out["delivery"] not in ("quiet", "wake"):
+        raise ValueError("Invalid loop kind or delivery.")
+    if out["delivery"] == "wake" and not out["target"]:
+        raise ValueError("Select a target for wake delivery.")
+    if (out["kind"] == "watcher") != (out["schedule"] is None):
+        raise ValueError("Enter a calendar schedule for a reminder or script; watchers are always on.")
+    # Never let a directive continue onto an adjacent generated unit line.
+    if out["schedule"] and ("\\" in out["schedule"] or "%" in out["schedule"]):
+        raise ValueError("Invalid calendar schedule.")
+    return out
+
+
+def belongs_to_project(row, project, targets):
+    if not project:
+        return True
+    if row.get("project"):
+        return row["project"] == project
+    target = row.get("target")
+    if not target:
+        return False
+    return target in targets or (
+        ":" not in target and any(f"{kind}:{target}" in targets for kind in ("thread", "agent"))
+    )
+
+
+class LoopService:
+    def __init__(self, state_dir=None, adapter=None):
+        root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+        self.state_dir = Path(state_dir or root / "nexus-loops")
+        self.adapter = adapter or SystemdAdapter()
+
+    @contextmanager
+    def _mutation(self):
+        import fcntl
+        self.state_dir.mkdir(exist_ok=True, parents=True, mode=0o700)
+        with (self.state_dir / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    @contextmanager
+    def _view(self):
+        # The first visit to an empty catalog is strictly read-only.
+        if not (self.state_dir / ".lock").exists():
+            yield
+            return
+        import fcntl
+        with (self.state_dir / ".lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            yield
+
+    def _manifest(self, loop_id):
+        if not isinstance(loop_id, str) or not ID.fullmatch(loop_id):
+            raise ValueError("Only a loop created here can be changed.")
+        return self.state_dir / (loop_id + ".json")
+
+    def owns(self, loop_id):
+        return isinstance(loop_id, str) and bool(ID.fullmatch(loop_id)) and self._manifest(loop_id).is_file()
+
+    def _read(self, loop_id):
+        path = self._manifest(loop_id)
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("Loop manifest is unavailable.")
+        try:
+            record = json.loads(path.read_text())
+            # Stored filenames, unit names and source identities cannot be overridden.
+            if record["id"] != loop_id or record["source"] != self._source(loop_id):
+                raise ValueError
+            return {**record, **_validate(record)}
+        except (TypeError, KeyError, ValueError):
+            raise ValueError("Loop manifest could not be read.") from None
+
+    @staticmethod
+    def _source(loop_id):
+        return "lens-loop-" + loop_id
+
+    def _units(self, record):
+        base = "lens-nexus-loop-" + record["id"]
+        service = base + ".service"
+        activation = base + ".timer" if record["schedule"] else service
+        return service, activation
+
+    def _managed(self, record):
+        service, activation = self._units(record)
+        return {**{key: record[key] for key in FIELDS},
+                "id": record["id"], "made_by": record["made_by"], "origin": "managed",
+                "scheduler": "systemd", "unit": activation, "changed_at": record["changed_at"], "_service": service}
+
+    def snapshot(self, project=None, targets=()):
+        bound = set(targets or ())
+        rows = []
+        with self._view():
+            for path in sorted(self.state_dir.glob("*.json")):
+                if ID.fullmatch(path.stem):
+                    rows.append(self._managed(self._read(path.stem)))
+        rows.extend(self.adapter.discover())
+        if project:
+            rows = [row for row in rows if belongs_to_project(row, project, bound)]
+        units = [unit for row in rows for unit in (row["unit"], row["_service"]) if unit]
+        states = self.adapter.states(units)
+        result = dict(loops=[], candidates=[])
+        for row in rows:
+            row.update(status(row, states))
+            del row["_service"]
+            result["loops" if row["origin"] == "managed" else "candidates"].append(row)
+        return result
+
+    def history(self, loop_id):
+        if ID.fullmatch(loop_id):
+            service, _ = self._units(self._read(loop_id))
+            return self.adapter.history(service)
+        for row in self.adapter.discover():
+            if row["id"] == loop_id:
+                return self.adapter.history(row["_service"]) if row["_service"] else []
+        raise ValueError("Job is no longer present on this machine.")
+
+    def _unit_files(self, record):
+        service, activation = self._units(record)
+        marker = self._marker(record["id"])
+        program = self.state_dir / "runner-v1.py"
+        # The runner and CLI must remain reachable outside Lens's process.
+        python = shutil.which("python3", path=os.defpath) or os.path.realpath(sys.executable)
+        argv = (python, "-I", str(program), str(self._manifest(record["id"])))
+        path = os.environ.get("PATH") or os.defpath
+        body = (marker + "[Unit]\nDescription=Lens Nexus loop " + record["id"] + "\n"
+                "[Service]\nUMask=0077\nStandardOutput=null\nStandardError=null\n"
+                "Environment=" + _systemd_arg("PATH=" + path) + "\nExecStart=" +
+                " ".join(_systemd_arg(word).replace("$", "$$") for word in argv) + "\n")
+        if activation == service:
+            body += "Type=simple\nRestart=always\nRestartSec=15s\n[Install]\nWantedBy=default.target\n"
+        else:
+            body += "Type=oneshot\n"
+        files = {self.adapter.unit_dir / service: body.encode()}
+        if activation != service:
+            files[self.adapter.unit_dir / activation] = (
+                marker + "[Unit]\nDescription=Schedule for Lens Nexus loop " + record["id"] +
+                "\n[Timer]\nOnCalendar=" + record["schedule"] + "\nPersistent=true\nUnit=" + service +
+                "\n[Install]\nWantedBy=timers.target\n").encode()
+        return files
+
+    @staticmethod
+    def _marker(loop_id):
+        return f"# Lens Nexus loop {loop_id}\n"
+
+    def _owned_files(self, record, *, require):
+        service, _ = self._units(record)
+        service_file = self.adapter.unit_dir / service
+        paths = [service_file, service_file.with_suffix(".timer")]
+        prior = {}
+        for path in paths:
+            if path.is_symlink():
+                raise ValueError("Loop unit ownership could not be verified.")
+            if path.exists():
+                body = path.read_bytes()
+                if not body.startswith(self._marker(record["id"]).encode()):
+                    raise ValueError("Loop unit ownership could not be verified.")
+                prior[path] = body
+        if require and not set(self._unit_files(record)) <= prior.keys():
+            raise ValueError("A managed loop unit is missing.")
+        return prior
+
+    def _enabled(self, record):
+        row = self._managed(record)
+        states = self.adapter.states([row["unit"]])
+        enabled = status(row, states)["enabled"]
+        if enabled is None:
+            raise ValueError("The user service manager is unavailable.")
+        return enabled
+
+    def _replace(self, before, after):
+        for path, data in after.items():
+            if data != before.get(path):
+                atomic_write(path, data)
+        for path in before.keys() - after.keys():
+            path.unlink(missing_ok=True)
+
+    def _enable(self, record, enabled):
+        _, activation = self._units(record)
+        self.adapter.control("enable" if enabled else "disable", "--now", "--", activation)
+        if not enabled and activation.endswith(".timer"):
+            service, _ = self._units(record)
+            self.adapter.control("stop", "--", service)
+
+    def save(self, draft, loop_id=None):
+        data = _validate(draft)
+        if data["schedule"]:
+            self.adapter.checked(["systemd-analyze", "calendar", "--", data["schedule"]], "validate the calendar schedule")
+        with self._mutation():
+            old = self._read(loop_id) if loop_id is not None else None
+            loop_id = loop_id or uuid.uuid4().hex
+            record = dict(**data, id=loop_id, bus=bus_context(old), scheduler="systemd", source=self._source(loop_id), changed_at=now(),
+                          made_by=old["made_by"] if old else getpass.getuser())
+            manifest = self._manifest(loop_id)
+            self.adapter.unit_dir.mkdir(parents=True, exist_ok=True)
+            before = self._owned_files(old or record, require=bool(old))
+            if not old and (before or manifest.exists()):
+                raise ValueError("Loop ID is already in use.")
+            enabled = self._enabled(old) if old else True
+            after = self._unit_files(record)
+            if old:
+                before[manifest] = manifest.read_bytes()
+            after[manifest] = json.dumps(record, ensure_ascii=False, indent=2).encode()
+            # Deploy beside the manifests so moving the checkout does not break existing units.
+            program = self.state_dir / "runner-v1.py"
+            code = Path(__file__).with_name("nexus_loops_runner.py").read_bytes()
+            if not program.exists() or program.read_bytes() != code:
+                atomic_write(program, code)
+            registered = False
+            try:
+                if old and enabled:
+                    self._enable(old, False)
+                if not old:
+                    change_source(record, "register", self.adapter.runner)
+                    registered = True
+                self._replace(before, after)
+                self.adapter.control("daemon-reload")
+                if enabled:
+                    self._enable(record, True)
+            except Exception:
+                if registered or old:
+                    self._rollback(before, after, record, old, enabled, registered)
+                raise
+            return {"id": loop_id}
+
+    def _rollback(self, before, after, record, old, enabled, registered):
+        _, activation = self._units(record)
+        if (self.adapter.unit_dir / activation).exists():
+            self.adapter.runner(["systemctl", "--user", "disable", "--now", "--", activation])
+        self._replace({}, before)
+        for path in after.keys() - before.keys():
+            path.unlink(missing_ok=True)
+        self.adapter.control("daemon-reload")
+        if old and enabled:
+            self._enable(old, True)
+        if registered:
+            change_source(record, "rm", self.adapter.runner)
+
+    def set_enabled(self, loop_id, enabled):
+        with self._mutation():
+            record = self._read(loop_id)
+            self._owned_files(record, require=True)
+            previous = self._enabled(record)
+            try:
+                self._enable(record, enabled)
+                record["changed_at"] = now()
+                atomic_write(self._manifest(loop_id), json.dumps(record, indent=2).encode())
+            except Exception:
+                self._enable(record, previous)
+                raise
+            return {"id": loop_id}
+
+    def run_now(self, loop_id):
+        with self._mutation():
+            record = self._read(loop_id)
+            self._owned_files(record, require=True)
+            service, _ = self._units(record)
+            if record["kind"] == "watcher" and not self._enabled(record):
+                raise ValueError("Turn on the watcher to start listening.")
+            action = "restart" if record["kind"] == "watcher" else "start"
+            self.adapter.control(action, "--no-block", "--", service)
+            return {"id": loop_id}
+
+    def delete(self, loop_id):
+        with self._mutation():
+            record = self._read(loop_id)
+            before = self._owned_files(record, require=True)
+            manifest = self._manifest(loop_id)
+            before[manifest] = manifest.read_bytes()
+            enabled = self._enabled(record)
+            try:
+                self._enable(record, False)
+                self._replace(before, {})
+                self.adapter.control("daemon-reload")
+                change_source(record, "rm", self.adapter.runner)
+            except Exception:
+                self._rollback(before, {}, record, record, enabled, False)
+                raise
+            return {"id": loop_id}

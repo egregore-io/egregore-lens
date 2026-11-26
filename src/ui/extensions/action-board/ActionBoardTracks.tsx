@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Disclosure, Input, Meter, Textarea } from "@/ui/design/primitives";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
@@ -10,6 +10,7 @@ import {
 import type { ActionBoardTracks } from "./actionBoardStore";
 import { itemKind } from "./actionBoardColumns";
 import { Pill } from "./ActionBoardShared";
+import { keepActiveTabInView, markEdges } from "./actionBoardTrackStrip";
 
 type TracksApi = Pick<ActionBoardTracks, "create" | "update" | "reorder" | "remove" | "status">;
 
@@ -43,6 +44,7 @@ function progressText(items: readonly ActionItem[], trackId: string) {
  * No track, All tasks), the Add track form and the track notices.
  */
 export function ActionBoardTrackBar({
+  allTasksFirst = false,
   api,
   activeTab,
   onSelectTab,
@@ -53,6 +55,7 @@ export function ActionBoardTrackBar({
   onNotice,
   onError,
 }: {
+  allTasksFirst?: boolean;
   api: TracksApi;
   activeTab: ActionTrackTab;
   onSelectTab: (tab: ActionTrackTab) => void;
@@ -103,22 +106,40 @@ export function ActionBoardTrackBar({
     }
   };
 
+  // The active tab stays whole in view when the tabs scroll; the edges fade where more lie beyond.
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const trackNames = visible.map((track) => track.name).join("\n");
+  useLayoutEffect(() => {
+    const strip = barRef.current?.querySelector<HTMLElement>(".lens-board-track-tabs");
+    if (!strip) return;
+    keepActiveTabInView(strip);
+    const onScroll = () => markEdges(strip);
+    strip.addEventListener("scroll", onScroll, { passive: true });
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => keepActiveTabInView(strip));
+    resize?.observe(strip);
+    return () => {
+      strip.removeEventListener("scroll", onScroll);
+      resize?.disconnect();
+    };
+  }, [activeTab, trackNames]);
+
   return (
-    <div className="lens-board-tracks">
+    <div className="lens-board-tracks" ref={barRef}>
       <TabStrip
         ariaLabel="Project tracks"
         className="lens-board-track-tabs"
         activeId={activeTab}
         onSelect={(id) => onSelectTab(id)}
         items={[
-          { id: "overview", label: "Overview" },
+          allTasksFirst ? { id: "all", label: "All tasks" } : { id: "overview", label: "Overview" },
           ...visible.map((track) => ({
             id: track.id,
-            label: track.state === "archived" ? `${track.name} (archived)` : track.name,
-            title: track.ref,
+            label: <span className="lens-board-track-label">{track.state === "archived" ? `${track.name} (archived)` : track.name}</span>,
+            // The full name (a long one is cut on the tab) after its alias.
+            title: track.ref ? `${track.ref}: ${track.name}` : track.name,
           })),
           { id: "none", label: "No track" },
-          { id: "all", label: "All tasks" },
+          allTasksFirst ? { id: "overview", label: "Overview" } : { id: "all", label: "All tasks" },
         ]}
         trailingAction={
           adding ? null : (

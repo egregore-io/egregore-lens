@@ -36,7 +36,17 @@ export async function createWtermGhosttyAdapter(
     onResize: options.onResize,
     onTitle: options.onTitle,
   });
+  // WTerm.init focuses its textarea. The WASM load may have completed
+  // after Pop out focused the frame or the user moved to another control.
+  const doc = host.ownerDocument;
+  const previousFocus = doc.activeElement;
   await terminal.init();
+  if (
+    previousFocus instanceof HTMLElement && previousFocus !== doc.body &&
+    previousFocus.isConnected && !host.contains(previousFocus) && host.contains(doc.activeElement)
+  ) {
+    previousFocus.focus({ preventScroll: true });
+  }
   if (options.autoResize === false) {
     // WTerm locks an inline row-height-derived height when autoResize is off.
     // Lens owns pane geometry, so keep the host governed by terminal.css and

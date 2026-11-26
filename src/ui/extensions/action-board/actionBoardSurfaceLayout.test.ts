@@ -2,14 +2,37 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./action-board.css", import.meta.url), "utf8");
+const listCss = readFileSync(new URL("./action-board-list.css", import.meta.url), "utf8");
 
-function cssRule(selector: string): string {
+function cssRule(selector: string, source = css): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = css.match(new RegExp(`^[ \t]*${escaped}\\s*\\{([^}]*)\\}`, "ms"));
+  const match = source.match(new RegExp(`^[ \t]*${escaped}\\s*\\{([^}]*)\\}`, "ms"));
   return match?.[1] ?? "";
 }
 
 describe("Action Board surface layout", () => {
+  it("centres the ticket dialog and keeps scrolling inside its body at every window width", () => {
+    const layer = cssRule(".lens-ticket-popup-layer", listCss);
+    expect(layer).toContain("justify-content: center");
+    expect(layer).toContain("align-items: center");
+    const popup = cssRule(".lens-ticket-popup", listCss);
+    expect(popup).toContain("max-block-size: min(78dvh, 720px)");
+    expect(popup).toContain("overflow: hidden");
+    expect(cssRule(".lens-board-detail-body")).toContain("overflow-y: auto");
+    expect(listCss).not.toMatch(/\.lens-ticket-popup-layer\s*\{[^}]*align-items:\s*(?:stretch|flex-start)/);
+    expect(listCss).not.toMatch(/\.lens-ticket-popup\s*\{[^}]*max-block-size:\s*none/);
+  });
+
+  it.each([
+    ".lens-abl-row[data-selected]", ".lens-abc[data-selected]",
+    '.lens-abl .lens-abl-smc[aria-pressed="true"]', ".lens-abl .lens-abl-fl[data-set]",
+  ])("uses a fill and a single quiet hairline for %s", (selector) => {
+    const rule = cssRule(selector, listCss);
+    expect(rule).toMatch(/background: var\(--lens-/);
+    expect(rule).toMatch(/(?:border-color: |inset 0 0 0 1px )var\(--lens-border-(?:default|subtle)\)/);
+    expect(rule).not.toMatch(/box-shadow: 0 0 0|border-color: var\(--lens-(?:border-focus|text-primary)\)/);
+  });
+
   it("anchors the new-action controls in the board flow", () => {
     expect(cssRule(".lens-board-fab-layer")).not.toMatch(
       /position:\s*absolute/,

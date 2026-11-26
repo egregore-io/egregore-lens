@@ -12,6 +12,13 @@
 // Shift on another row's mark (Shift+Enter from the keyboard), comments on
 // those rows' lines; from a header row down the comment shows on its table.
 //
+// Each list item (with its continuation lines and the lists nested in it), a
+// quote's paragraph and an item's later paragraph are sections of their own
+// too ("parts"), inside their block: the pointer shows the innermost one's
+// add mark, and the whole block's moves to its bottom edge when its first
+// line is a part's. An item's lead paragraph is the item itself, and the
+// item and list keep distinct marks even when the list has only one item.
+//
 // What a person picks gets an identity of its own (a choice): exact rows of
 // one table, a whole section, or words in a block, with the text that proves
 // it. Drafts and recipient choices are kept by that identity, never by line
@@ -43,16 +50,22 @@ import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights"
 import {
   SOURCE_BLOCK_SELECTOR,
   SOURCE_END_ATTRIBUTE,
+  SOURCE_PART_END_ATTRIBUTE,
+  SOURCE_PART_SELECTOR,
+  SOURCE_PART_START_ATTRIBUTE,
   SOURCE_ROW_ATTRIBUTE,
   SOURCE_ROW_SELECTOR,
   SOURCE_START_ATTRIBUTE,
   SOURCE_TABLE_END_ATTRIBUTE,
   SOURCE_TABLE_START_ATTRIBUTE,
+  detachedListItem,
   blockForLine,
   blockKey,
   blockPlacement,
+  innermostPart,
   lineLabel,
   readSourceBlock,
+  readSourcePart,
   readSourceRow,
   sectionName,
   selectionPlacement,
@@ -67,8 +80,10 @@ import type { FileCommentMark } from "./useFileComments";
  * A rendered section with where it sits in the document. A table row, and a
  * table inside a quote or a list, also name their section's key (`parent`);
  * rows, and a table section, name their table by its source lines (`table`).
+ * A part (a list item, an inner paragraph) names its block as `parent` too,
+ * and how deep it is among the parts around it (`depth`, 1 for the outermost).
  */
-type MeasuredBlock = SourceBlock & { key: string; top: number; height: number; parent?: string };
+type MeasuredBlock = SourceBlock & { key: string; top: number; height: number; parent?: string; depth?: number };
 
 type PlaceFocus = Extract<FileCommentFocus, { kind: "place" }>;
 
@@ -155,6 +170,7 @@ function spanOf(section: SourceBlock): SourceBlock {
   const span: SourceBlock = { start: section.start, end: section.end, kind: section.kind };
   if (section.row) span.row = section.row;
   if (section.inner) span.inner = true;
+  if (section.part) span.part = true;
   return span;
 }
 
@@ -165,19 +181,23 @@ function entryOf(section: SourceBlock): SourceBlock {
   return span;
 }
 
-type Shape = Pick<SourceBlock, "start" | "end" | "row" | "inner">;
+type Shape = Pick<SourceBlock, "start" | "end" | "row" | "inner" | "part">;
 
 function sameSection(a: Shape, b: Shape): boolean {
-  return a.start === b.start && a.end === b.end && Boolean(a.row) === Boolean(b.row) && Boolean(a.inner) === Boolean(b.inner);
+  return a.start === b.start && a.end === b.end && Boolean(a.row) === Boolean(b.row) && Boolean(a.inner) === Boolean(b.inner)
+    && Boolean(a.part) === Boolean(b.part);
 }
 
 function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolean {
   return a.startLine === b.startLine && a.endLine === b.endLine && a.block === b.block
-    && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
+    && a.contentHash === b.contentHash && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
 }
 
-/** The rendered element of a section (a row, or rows and tables inside a block, by their first row). */
+/** The rendered element of a section (a row, or rows and tables inside a block, by their first row; a part by its lines). */
 function sectionSelector(section: Shape): string {
+  if (section.part) {
+    return `[${SOURCE_PART_START_ATTRIBUTE}="${section.start}"][${SOURCE_PART_END_ATTRIBUTE}="${section.end}"]`;
+  }
   return section.row || section.inner
     ? `[${SOURCE_ROW_ATTRIBUTE}="${section.start}"]`
     : `[${SOURCE_START_ATTRIBUTE}="${section.start}"][${SOURCE_END_ATTRIBUTE}="${section.end}"]`;
@@ -187,7 +207,7 @@ function sameLayout(a: readonly MeasuredBlock[], b: readonly MeasuredBlock[]): b
   return a.length === b.length && a.every((entry, index) => {
     const other = b[index];
     return entry.key === other.key && entry.kind === other.kind && entry.row === other.row && entry.inner === other.inner
-      && entry.parent === other.parent && entry.table?.start === other.table?.start && entry.table?.end === other.table?.end
+      && entry.part === other.part && entry.depth === other.depth && entry.parent === other.parent && entry.table?.start === other.table?.start && entry.table?.end === other.table?.end
       && Math.abs(entry.top - other.top) < 0.5 && Math.abs(entry.height - other.height) < 0.5;
   });
 }
@@ -202,6 +222,7 @@ export type FileCommentMarksProps = {
   path: string;
   /** The source text the rendered blocks were made from. */
   contents: string;
+  contentHash?: string | null;
   marks: readonly FileCommentMark[];
   focus: FileCommentFocus | null;
   onFocus: (focus: FileCommentFocus) => void;
@@ -216,18 +237,23 @@ export type FileCommentMarksProps = {
 export function FileCommentMarks({
   path,
   contents,
+  contentHash,
   marks,
-  focus,
+  focus: requestedFocus,
   onFocus,
   scrollClassName,
   readOnly = false,
   children,
 }: FileCommentMarksProps) {
+  const selected = requestedFocus?.kind === "place" && requestedFocus.threadAlias
+    ? marks.find(mark => mark.thread.alias === requestedFocus.threadAlias)?.thread.location : null;
+  const focus = detachedListItem(selected, contentHash) ? null : requestedFocus;
   const contentRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<readonly MeasuredBlock[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [hoveredTable, setHoveredTable] = useState<string | null>(null);
+  const [hoveredPart, setHoveredPart] = useState<string | null>(null);
   // A margin control's drawn height (0 until one is drawn, and without layout).
   const [controlHeight, setControlHeight] = useState(0);
   const lines = useMemo(() => sourceLines(contents), [contents]);
@@ -244,6 +270,7 @@ export function FileCommentMarks({
       const key = blockKey(span);
       const own: MeasuredBlock = { ...span, key, top: rect.top - origin.top, height: rect.height };
       next.push(own);
+      next.push(...measureParts(element, own, origin.top));
       // Its tables' rows, each one line inside it, table by table.
       const tables = new Map<Element | null, MeasuredBlock[]>();
       const seen = new Set<number>();
@@ -313,12 +340,12 @@ export function FileCommentMarks({
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location || location.path !== path) continue;
-      const home = threadHome(layout, location);
+      const home = threadHome(layout, location, contentHash);
       if (!home) continue;
       groups.set(home.key, [...(groups.get(home.key) ?? []), mark]);
     }
     return groups;
-  }, [layout, marks, path]);
+  }, [contentHash, layout, marks, path]);
 
   const blocks = useMemo<SourceBlock[]>(() => layout.map(entryOf), [layout]);
 
@@ -368,8 +395,8 @@ export function FileCommentMarks({
   const store = own.current.store;
 
   /** The section a whole-section choice is, now. */
-  const sectionAt = useCallback((choice: Pick<Choice, "stored" | "inner" | "start" | "end">) => layout.find((entry) => (
-    !entry.row && entry.start === choice.start && entry.end === choice.end
+  const sectionAt = useCallback((choice: Pick<Choice, "stored" | "inner" | "part" | "start" | "end">) => layout.find((entry) => (
+    !entry.row && entry.start === choice.start && entry.end === choice.end && Boolean(entry.part) === Boolean(choice.part)
       && (choice.inner ? entry.inner === true : !entry.inner && entry.kind === choice.stored)
   )) ?? null, [layout]);
 
@@ -406,6 +433,10 @@ export function FileCommentMarks({
     store.provedOn = lines;
     for (const choice of store.choices.values()) {
       if (choice.lost) continue;
+      if (choice.stored === "list_item" && choice.contentHash !== (contentHash ?? undefined)) {
+        Object.assign(choice, { proved: false, lost: true });
+        continue;
+      }
       let start = choice.start;
       let end = choice.end;
       if (map) {
@@ -429,7 +460,7 @@ export function FileCommentMarks({
       choice.proved = structure !== null;
       if (structure?.table) choice.table = structure.table;
     }
-  }, [layout.length, lines, store, structureAt]);
+  }, [contentHash, layout.length, lines, store, structureAt]);
 
   /**
    * The identity of what a person picks now (only ever called for a click
@@ -441,8 +472,8 @@ export function FileCommentMarks({
   const pickChoice = useCallback((picked: Omit<Choice, "id" | "proved" | "lost">): Choice => {
     const lost: Choice[] = [];
     for (const choice of store.choices.values()) {
-      if (choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
-        || choice.evidence !== picked.evidence || (choice.quote ?? "") !== (picked.quote ?? "")) continue;
+      if (choice.contentHash !== picked.contentHash || choice.kind !== picked.kind || choice.stored !== picked.stored || Boolean(choice.inner) !== Boolean(picked.inner)
+        || Boolean(choice.part) !== Boolean(picked.part) || choice.evidence !== picked.evidence || (choice.quote ?? "") !== (picked.quote ?? "")) continue;
       if (choice.lost) {
         lost.push(choice);
         continue;
@@ -475,12 +506,14 @@ export function FileCommentMarks({
       const section = sectionAt(choice);
       if (!section) return null;
       return {
-        kind: "place", path, block: spanOf(section), blocks, placement: blockPlacement(lines, section),
+        kind: "place", path, block: spanOf(section), blocks, placement: { ...blockPlacement(lines, section), ...(choice.contentHash ? { contentHash: choice.contentHash } : {}) },
         choice: mark, choices: store, threadAlias,
       };
     }
-    const holder = blockForLine(layout.filter((entry) => !entry.parent), choice.start);
-    if (!holder) return null;
+    // Words show on the innermost part holding them (an item), else their block.
+    const block = blockForLine(layout.filter((entry) => !entry.parent), choice.start);
+    if (!block) return null;
+    const holder = innermostPart(layout, block, choice.start, choice.end) ?? block;
     const placement: CommentFilePlacement = {
       startLine: choice.start, endLine: choice.end, block: choice.stored, anchor: choice.anchor ?? choice.evidence,
       ...(choice.quote ? { quote: choice.quote } : {}),
@@ -497,10 +530,10 @@ export function FileCommentMarks({
         ...(section.table ? { table: section.table } : {}),
       }
       : {
-        kind: "section", stored: section.kind, ...(section.inner ? { inner: true } : {}),
-        start: section.start, end: section.end, evidence,
+        kind: "section", stored: section.kind, ...(section.kind === "list_item" && contentHash ? { contentHash } : {}), ...(section.inner ? { inner: true } : {}),
+        ...(section.part ? { part: true } : {}), start: section.start, end: section.end, evidence,
       };
-  }, [lines]);
+  }, [contentHash, lines]);
 
   /** The person picked a section (its mark, its add mark, highlighted words in it). */
   const pickSection = useCallback((section: MeasuredBlock): Choice => pickChoice(sectionPick(section)), [pickChoice, sectionPick]);
@@ -515,7 +548,8 @@ export function FileCommentMarks({
     const wanted = sectionPick(section);
     for (const choice of store.choices.values()) {
       if (!choice.lost && choice.kind === wanted.kind && choice.stored === wanted.stored
-        && Boolean(choice.inner) === Boolean(wanted.inner) && choice.evidence === wanted.evidence && !choice.quote
+        && Boolean(choice.inner) === Boolean(wanted.inner) && Boolean(choice.part) === Boolean(wanted.part)
+        && choice.contentHash === wanted.contentHash && choice.evidence === wanted.evidence && !choice.quote
         && choice.start === wanted.start && choice.end === wanted.end) return choice;
     }
     return keepChoice(store, { ...wanted, proved: true });
@@ -537,7 +571,7 @@ export function FileCommentMarks({
       if (!layout.length) return;
       // Another view (the change log) asked for a thread: open its section.
       const location = locate(current.threadAlias);
-      const home = location ? threadHome(layout, location) : null;
+      const home = location ? threadHome(layout, location, contentHash) : null;
       const next = home ? focusFor(followSection(home), current.threadAlias) : null;
       if (next) onFocus(next);
       return;
@@ -551,7 +585,7 @@ export function FileCommentMarks({
       // Opened on a thread: the display follows the thread by its alias. A
       // new draft in that panel keeps the panel's own pick, held or not by
       // that pick's own proof: following never picks, proves or revives.
-      const home = threadHome(layout, thread);
+      const home = threadHome(layout, thread, contentHash);
       if (!home) return;
       const own = store.choices.get(current.choice.id);
       const target = own?.proved ? focusFor(own, current.threadAlias) : null;
@@ -579,7 +613,7 @@ export function FileCommentMarks({
     // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
     if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
     onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
-  }, [blocks, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
+  }, [blocks, contentHash, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
 
   /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
   const open = (section: MeasuredBlock, threadAlias?: string) => {
@@ -631,7 +665,7 @@ export function FileCommentMarks({
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location?.quote || location.path !== path || location.state === "drifted" || mark.thread.state !== "open") continue;
-      const home = threadHome(layout, location);
+      const home = threadHome(layout, location, contentHash);
       const element = home ? elementFor(home) : null;
       // Words may run on into later sections: found from the one they start in.
       const range = element ? findTextRange(content, location.quote, element) : null;
@@ -647,7 +681,7 @@ export function FileCommentMarks({
       clearSaved();
       clearPending();
     };
-  }, [contents, focus, layout, marks, path]);
+  }, [contentHash, contents, focus, layout, marks, path]);
 
   // Opening a comment keeps its section in view while the panel takes its room.
   const shown = useRef<string | null>(null);
@@ -656,7 +690,7 @@ export function FileCommentMarks({
       shown.current = null;
       return;
     }
-    const kind = focus.block.row ? "row:" : focus.block.inner ? "table:" : "";
+    const kind = focus.block.row ? "row:" : focus.block.inner ? "table:" : focus.block.part ? "part:" : "";
     const key = `${kind}${blockKey(focus.block)}|${focus.threadAlias ?? ""}|${focus.placement.quote ?? ""}`;
     if (key === shown.current) return;
     shown.current = key;
@@ -818,7 +852,7 @@ export function FileCommentMarks({
     for (const entry of layout) {
       if (entry.parent) continue;
       const parts = inside.get(entry.key) ?? [];
-      const atEnd = parts.some((part) => part.row && part.start === entry.start);
+      const atEnd = parts.some((part) => (part.row || part.part) && part.start === entry.start);
       if (!atEnd) out.push({ section: entry, top: entry.top });
       for (const part of parts) {
         out.push(part.inner ? { section: part, top: edgeOf(part), edge: "end" } : { section: part, top: part.top });
@@ -849,9 +883,16 @@ export function FileCommentMarks({
     const under = layout.find((entry) => !entry.parent && over(entry));
     const row = under ? layout.find((entry) => entry.parent === under.key && entry.row && over(entry)) : undefined;
     const table = under ? layout.find((entry) => entry.parent === under.key && entry.inner && over(entry)) : undefined;
+    // The innermost part under the pointer: a nested item, not the item around it.
+    let part: MeasuredBlock | undefined;
+    for (const entry of under ? layout : []) {
+      if (entry.parent !== under!.key || !entry.part || !over(entry)) continue;
+      if (!part || (entry.depth ?? 0) > (part.depth ?? 0)) part = entry;
+    }
     setHovered(under?.key ?? null);
     setHoveredRow(row?.key ?? null);
     setHoveredTable(table?.key ?? null);
+    setHoveredPart(part?.key ?? null);
   };
 
   const placed = focus?.kind === "place" && focus.path === path ? focus : null;
@@ -890,6 +931,7 @@ export function FileCommentMarks({
         setHovered(null);
         setHoveredRow(null);
         setHoveredTable(null);
+        setHoveredPart(null);
       }}
       onPointerUp={() => window.setTimeout(readSelection, 0)}
       onKeyUp={(event) => {
@@ -951,7 +993,7 @@ export function FileCommentMarks({
             }
             if (readOnly) return null;
             const label = `Comment on this ${sectionName(section)} (${lineLabel(section.start, section.end)})`;
-            const hover = section.row ? hoveredRow : section.inner ? hoveredTable : hovered;
+            const hover = section.row ? hoveredRow : section.inner ? hoveredTable : section.part ? hoveredPart : hovered;
             return (
               <button
                 key={section.key}
@@ -973,6 +1015,42 @@ export function FileCommentMarks({
       </div>
     </div>
   );
+}
+
+/**
+ * A block's parts, in reading order: its list items (each with its
+ * continuation lines and nested lists), its quotes' paragraphs and its items'
+ * later paragraphs. An item's lead paragraph is the item, a paragraph outside
+ * any item or quote is its block, and a part over all of the lines of the
+ * section around it is that section.
+ */
+function measureParts(element: Element, block: MeasuredBlock, originTop: number): MeasuredBlock[] {
+  const out: MeasuredBlock[] = [];
+  const kept = new Map<Element, MeasuredBlock>();
+  for (const node of element.querySelectorAll(SOURCE_PART_SELECTOR)) {
+    const lines = readSourcePart(node);
+    if (!lines || lines.start < block.start || lines.end > block.end) continue;
+    const item = node.tagName === "LI";
+    if (!item) {
+      const holder = node.parentElement?.closest("li, blockquote") ?? null;
+      if (!holder || !element.contains(holder)) continue;
+      if (holder.tagName === "LI" && node.parentElement === holder && holder.firstElementChild === node) continue;
+    }
+    let around: MeasuredBlock | undefined;
+    for (let up = node.parentElement; up && up !== element && !around; up = up.parentElement) around = kept.get(up);
+    const enclosing = around ?? block;
+    const sameRange = enclosing.start === lines.start && enclosing.end === lines.end;
+    // A one-item list has two distinct margin actions at the same source range.
+    if (sameRange && (!item || around)) continue;
+    const box = node.getBoundingClientRect();
+    const part: MeasuredBlock = {
+      start: lines.start, end: lines.end, kind: item ? "list_item" : "paragraph", part: true, depth: (around?.depth ?? 0) + 1,
+      key: `${block.key}/part${lines.start}-${lines.end}`, top: box.top - originTop, height: box.height, parent: block.key,
+    };
+    kept.set(node, part);
+    out.push(part);
+  }
+  return out;
 }
 
 function firstOpen(threads: readonly FileCommentMark[]): string | undefined {

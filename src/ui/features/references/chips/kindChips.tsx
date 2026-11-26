@@ -2,13 +2,16 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import type { MouseEvent, ReactElement } from "react";
+import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { AgentLaneOpened, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
+import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
-import { openExternalEditor } from "@/runtime/implementations/tauriCommands";
-import { goToSource, openFileInApp, type SourceTarget } from "./referenceSource";
+import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
+import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
@@ -17,12 +20,14 @@ import {
   openScopedReference,
   resolveScopedName,
   scopedReferenceStyle,
+  subscribeScopedReferences,
+  scopedReferencesRevision,
   type Reference,
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
 import { useReferenceData } from "./referenceData";
-import { aliasKey, aliasLoader, fileKey, fileLoader, type AliasTarget, type FileFacts } from "./referenceLoaders";
+import { useAliasData, fileKey, fileLoader, type FileFacts } from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
@@ -59,8 +64,9 @@ function clickOnly(open: () => void) {
  * The menu key and Shift+F10 open it from the keyboard (the platform's
  * context-menu event on the focused chip).
  */
-function ReferenceMenu({ source, overlay, rail, link, id, idLabel = "Copy id", children }: {
+export function ReferenceMenu({ source, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
   source: SourceTarget | null;
+  openChat?: () => void;
   overlay?: OverlayTarget;
   rail?: string;
   link: string;
@@ -78,7 +84,8 @@ function ReferenceMenu({ source, overlay, rail, link, id, idLabel = "Copy id", c
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
       <ContextMenuContent>
-        {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>Go to source</ContextMenuItem> : null}
+        {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
+        {source ? <ContextMenuItem onSelect={() => void goToSource(source, context)}>{sourceLabel(source)}</ContextMenuItem> : null}
         {overlay ? <ContextMenuItem onSelect={() => void openReferenceOverlay(overlay)}>Open in overlay</ContextMenuItem> : null}
         {rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
         <ContextMenuSeparator />
@@ -93,7 +100,7 @@ function ReferenceMenu({ source, overlay, rail, link, id, idLabel = "Copy id", c
 
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   const task = state?.status === "ready" && state.data.kind === "task" ? state.data.task : null;
   const stage = task ? ticketStage(task) : null;
   const chipState: ChipState | null =
@@ -107,11 +114,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   const open = () => {
     if (!openReferenceOverlay({ kind: "ticket", alias })) openReference(reference, context);
   };
+  const ticketTarget = useContext(TicketReferenceTarget);
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
       target={{ kind: "ticket", alias }}
-      actions={{ place: "Overlay", open, copy: written, source: () => void goToSource(source, context) }}
+      actions={{ label: "Go to board", open: () => void goToSource(source, context) }}
       label={`${alias} preview`}
       anchor="text"
     >
@@ -125,7 +133,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
         referenceKind={referenceKind}
         className="lens-ref-link"
-        onClick={clickOnly(open)}
+        {...linkActivation((alternate, from) => {
+          if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
+          if (ticketTarget === "rail" && !alternate) {
+            if (openTicketAnywhere(alias, "rail", from) === "fallback" && context.layout) openTaskTab(context.layout, alias);
+          } else open();
+        })}
       />
       </ReferenceMenu>
     </ReferencePeek>
@@ -136,7 +149,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
 
 export function DecisionChip({ alias, written = alias, referenceKind = "decision" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   const chipState: ChipState | null =
     state?.status === "missing" ? "missing"
@@ -149,7 +162,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
   };
   const source: SourceTarget = { kind: "decision", alias };
   return (
-    <ReferencePeek target={{ kind: "decision", alias }} actions={{ place: "Overlay", open, copy: written, source: () => void goToSource(source, context) }} label={`${alias} preview`} anchor="text">
+    <ReferencePeek target={{ kind: "decision", alias }} actions={{ label: "Go to board", open: () => void goToSource(source, context) }} label={`${alias} preview`} anchor="text">
       <ReferenceMenu source={source} overlay={{ kind: "decision", alias }} link={written} id={alias}>
       <ReferenceChip
         kind="decision"
@@ -168,13 +181,6 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
 }
 
 // ---- file ------------------------------------------------------------------
-
-/** The old file card's second action, kept on the pinned peek: the external editor. */
-export function openFileExternally(path: string): void {
-  void openExternalEditor(path).catch((error: unknown) => {
-    console.error("Failed to open local path externally", error);
-  });
-}
 
 export { openFileInApp } from "./referenceSource";
 
@@ -201,21 +207,17 @@ export function FileChip({
   className?: string;
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
+  const projectId = useReferenceScope()?.projectId ?? null;
   const state = useReferenceData<FileFacts>(fileKey(path), fileLoader(path));
-  // A path outside the project folders draws the unavailable chip: nothing was read.
-  const blocked = state?.status === "blocked";
-  const missing = state?.status === "missing" || blocked;
+  const missing = state?.status === "missing";
   const folder = state?.status === "ready" && state.data.folder;
-  // Unavailable (missing, or outside the project folders): the chip opens nothing.
   const open = missing ? () => undefined : () => openFileInApp(path);
   return (
     <ReferencePeek
-      target={{ kind: "file", path, ...(line ? { line } : {}) }}
-      actions={missing
-        ? { place: "File unavailable" }
-        : { place: line ? `Files, line ${line}` : "Files", open, copy: written, extra: { label: "External", run: () => openFileExternally(path) } }}
+      key={JSON.stringify([path, line, projectId])}
+      target={{ kind: "file", path, projectId, ...(line ? { line } : {}) }}
+      actions={missing ? {} : { open }}
       label={`${path} preview`}
-      pinnable={!missing}
       anchor="text"
     >
       <ReferenceMenu source={missing ? null : { kind: "file", path, ...(line ? { line } : {}) }} link={written} id={path} idLabel="Copy path">
@@ -226,8 +228,8 @@ export function FileChip({
         label={label ?? fileChipLabel(path)}
         {...(line && !label ? { suffix: `:${line}` } : {})}
         mark={<FileMark type={missing ? "missing" : folder ? "folder" : fileMarkType(path)} />}
-        state={blocked ? "blocked" : missing ? "missing" : null}
-        description={blocked ? "not readable here" : missing ? "not found" : undefined}
+        state={missing ? "missing" : null}
+        description={missing ? "not found" : undefined}
         className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
         data-lens-local-path-link="true"
         {...(missing ? { "aria-disabled": true } : { href: href ?? path })}
@@ -260,6 +262,7 @@ export function ScopedChip({
   entry: ScopedReferenceEntry;
   scope: ReferenceScope | null;
 }) {
+  const laneOpened = useContext(AgentLaneOpened);
   const style = scopedReferenceStyle(reference.kind) ?? "link";
   const context = useOpenContext();
   const overlay: OverlayTarget | undefined = style === "link" ? { kind: "message", reference, entry, scope } : undefined;
@@ -268,16 +271,12 @@ export function ScopedChip({
   // window with the messages around it (else where it was said).
   const open = () => {
     if (overlay && openReferenceOverlay(overlay)) return;
-    openScopedReference(reference, entry, scope);
+    if (openScopedReference(reference, entry, scope) && style === "agent") laneOpened?.();
   };
   const name = reference.value;
   const label = style === "link" ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}` : name;
-  const place =
-    style === "agent" ? `${name}’s lane`
-      : style === "channel" ? `&${name}`
-        : `${entry.label.replace(/^#\s*/, "&").replace(/^✉\s*/, "DM with ")}, at the message`;
   return (
-    <ReferencePeek target={{ kind: "scoped", style, reference, entry, scope }} actions={{ place: overlay ? "Overlay" : place, open, copy: reference.text, source: () => void goToSource(source, context) }} label={`${reference.text} preview`} anchor="text">
+    <ReferencePeek target={{ kind: "scoped", style, reference, entry, scope }} actions={{ label: style === "agent" ? "Open chat" : style === "channel" ? "Open channel" : "Open", open, conversation: overlay ? () => void goToSource(source, context) : undefined }} label={`${reference.text} preview`} anchor="text">
       <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
       <ReferenceChip
         kind={style === "agent" ? "agent" : style === "channel" ? "channel" : "link"}
@@ -299,16 +298,90 @@ export function ScopedChip({
  * (its peek, its lane on click); otherwise an avatar chip whose peek says
  * who it is here.
  */
-export function PersonChip({ name, scope = null, role }: { name: string; scope?: ReferenceScope | null; role?: string }) {
-  const inside = useInsidePeek();
-  const known = inside ? null : resolveScopedName("agent", name, scope);
-  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
-  const chip = (
-    <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />
-  );
+export function ProjectPersonPeek({ identity, name, role, openOnClick, anchor, chip, children }: {
+  identity: FleetIdentity; name: string; role?: string; openOnClick: boolean;
+  anchor?: "inline" | "row"; chip?: boolean; children: ReactElement;
+}) {
+  const laneOpened = useContext(AgentLaneOpened);
+  const lane = useFleetLane(identity);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const preview = lane?.preview;
+  const known = preview && resolveScopedName("agent", lane.name, preview.scope, preview.provider);
+  const open = lane ? () => { if (lane.open()) laneOpened?.(); } : undefined;
+  let trigger = children;
+  if (open && chip) {
+    trigger = (
+      <ReferenceMenu source={null} openChat={open} link={`@${name}`} id={name}>
+        <ReferenceChip kind="agent" written={`@${name}`} label={name} mark={<AgentMark name={name} />}
+          referenceKind={known?.reference.kind} className="lens-ref-link" onClick={clickOnly(open)} />
+      </ReferenceMenu>
+    );
+  } else if (open && openOnClick) {
+    trigger = <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`}
+      onClick={clickOnly(open)}>{children}</button>;
+  }
   return (
-    <ReferencePeek target={{ kind: "person", name, ...(role ? { role } : {}) }} actions={{ place: role ?? name, copy: name }} label={`${name} preview`}>
-      {chip}
+    <ReferencePeek anchor={chip && open ? "text" : anchor}
+      target={known && preview ? { kind: "scoped", style: "agent", ...known, scope: preview.scope } : { kind: "person", name, role }}
+      actions={open ? { label: "Open chat", open } : {}} label={`${name} preview`}>
+      {trigger}
+    </ReferencePeek>
+  );
+}
+
+function usePersonScope(projectId?: string | null, supplied?: ReferenceScope | null) {
+  const ambient = useReferenceScope();
+  if (supplied) return supplied;
+  if (projectId && (ambient?.projectId !== projectId || ambient.gateway)) return { projectId };
+  return ambient;
+}
+
+export function PersonChip({ name, scope: supplied, role, projectId, agent = true }: {
+  name: string; scope?: ReferenceScope | null; role?: string; projectId?: string | null; agent?: boolean;
+}) {
+  const scope = usePersonScope(projectId, supplied);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  const chip = <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />;
+  if (agent && scope?.projectId && !scope.gateway) {
+    return <ProjectFleetLanes projectId={scope.projectId}>
+      <ProjectPersonPeek name={name} role={role} identity={{ name, links: scope.links }} openOnClick chip>{chip}</ProjectPersonPeek>
+    </ProjectFleetLanes>;
+  }
+  const known = agent && resolveScopedName("agent", name, scope);
+  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
+  return <ReferencePeek target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>{chip}</ReferencePeek>;
+}
+
+type NamedPerson = { name: string; role?: string; projectId?: string | null };
+
+function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, children }: {
+  person: NamedPerson; scope?: ReferenceScope | null; openOnClick: boolean; anchor?: "inline" | "row"; children: ReactElement;
+}) {
+  const { name, role, projectId } = person;
+  const scope = usePersonScope(projectId, supplied);
+  const laneOpened = useContext(AgentLaneOpened);
+  useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
+  if (scope?.projectId && !scope.gateway) {
+    return <ProjectFleetLanes projectId={scope.projectId}>
+      <ProjectPersonPeek name={name} role={role} identity={{ name, links: scope.links }}
+        openOnClick={openOnClick} anchor={anchor}>{children}</ProjectPersonPeek>
+    </ProjectFleetLanes>;
+  }
+  const known = resolveScopedName("agent", name, scope);
+  if (!known) return (
+    <ReferencePeek anchor={anchor} target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>
+      {children}
+    </ReferencePeek>
+  );
+  const open = () => {
+    if (openScopedReference(known.reference, known.entry, scope)) laneOpened?.();
+  };
+  return (
+    <ReferencePeek anchor={anchor} target={{ kind: "scoped", style: "agent", ...known, scope }}
+      actions={{ label: "Open chat", open }} label={`${name} preview`}>
+      {openOnClick
+        ? <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`} onClick={clickOnly(open)}>{children}</button>
+        : children}
     </ReferencePeek>
   );
 }
@@ -325,6 +398,7 @@ export function PeekFor({
   person,
   channel,
   scope = null,
+  openOnClick = false,
   anchor,
   children,
 }: {
@@ -332,7 +406,9 @@ export function PeekFor({
   decision?: string;
   file?: { path: string; line?: number };
   /** `projectId`: the project whose Nexus agents may know this name (read when the peek opens). */
-  person?: { name: string; role?: string; projectId?: string | null };
+  person?: NamedPerson;
+  /** Make a passive agent face a lane button. Controls with their own click keep it. */
+  openOnClick?: boolean;
   /** A channel by name, read as a plugin's channel in `scope` (its latest messages). */
   channel?: string;
   scope?: ReferenceScope | null;
@@ -341,29 +417,29 @@ export function PeekFor({
   children: ReactElement;
 }) {
   const context = useOpenContext();
+  const ambientScope = useReferenceScope();
   if (ticket) {
-    const reference: Reference = { kind: "ticket", text: ticket, value: ticket, alias: ticket };
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
-        actions={{ place: "Overlay", open: () => { if (!openReferenceOverlay({ kind: "ticket", alias: ticket })) openReference(reference, context); }, copy: ticket, source: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
+        actions={{ label: "Go to board", open: () => void goToSource({ kind: "ticket", alias: ticket }, context) }}
         label={`${ticket} preview`}>
         {children}
       </ReferencePeek>
     );
   }
   if (decision) {
-    const reference: Reference = { kind: "decision", text: decision, value: decision, alias: decision };
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "decision", alias: decision }}
-        actions={{ place: "Overlay", open: () => { if (!openReferenceOverlay({ kind: "decision", alias: decision })) openReference(reference, context); }, copy: decision, source: () => void goToSource({ kind: "decision", alias: decision }, context) }}
+        actions={{ label: "Go to board", open: () => void goToSource({ kind: "decision", alias: decision }, context) }}
         label={`${decision} preview`}>
         {children}
       </ReferencePeek>
     );
   }
   if (file) {
+    const projectId = (scope ?? ambientScope)?.projectId ?? null;
     return (
-      <ReferencePeek anchor={anchor} target={{ kind: "file", ...file }} actions={{ place: "Files", open: () => openFileInApp(file.path), copy: file.path }} label={`${file.path} preview`}>
+      <ReferencePeek key={JSON.stringify([file.path, file.line, projectId])} anchor={anchor} target={{ kind: "file", ...file, projectId }} actions={{ open: () => openFileInApp(file.path) }} label={`${file.path} preview`}>
         {children}
       </ReferencePeek>
     );
@@ -375,37 +451,13 @@ export function PeekFor({
       <ReferencePeek
           anchor={anchor}
         target={{ kind: "scoped", style: "channel", reference: known.reference, entry: known.entry, scope }}
-        actions={{ place: `&${channel}`, open: () => void openScopedReference(known.reference, known.entry, scope), copy: `&${channel}` }}
+        actions={{ label: "Open channel", open: () => void openScopedReference(known.reference, known.entry, scope) }}
         label={`&${channel} preview`}
       >
         {children}
       </ReferencePeek>
     );
   }
-  if (person) {
-    const known = resolveScopedName("agent", person.name, scope);
-    if (known) {
-      return (
-        <ReferencePeek
-          anchor={anchor}
-          target={{ kind: "scoped", style: "agent", reference: known.reference, entry: known.entry, scope }}
-          actions={{ place: `${person.name}’s lane`, open: () => void openScopedReference(known.reference, known.entry, scope), copy: `@${person.name}` }}
-          label={`${person.name} preview`}
-        >
-          {children}
-        </ReferencePeek>
-      );
-    }
-    return (
-      <ReferencePeek
-          anchor={anchor}
-        target={{ kind: "person", name: person.name, ...(person.role ? { role: person.role } : {}), projectId: person.projectId ?? null, scope }}
-        actions={{ place: person.role ?? person.name, copy: person.name }}
-        label={`${person.name} preview`}
-      >
-        {children}
-      </ReferencePeek>
-    );
-  }
+  if (person) return <PersonReferencePeek person={person} scope={scope} anchor={anchor} openOnClick={openOnClick}>{children}</PersonReferencePeek>;
   return children;
 }

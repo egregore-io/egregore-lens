@@ -1,0 +1,162 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { createDefaultLayout, createIdFactory, floatSurface, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { TiledLayout } from "../TiledLayout";
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function mountPanes(placement: "tab" | "split" = "tab", floatTerminal = false) {
+  const regionAffinity = placement === "tab" ? "right" : "bottom";
+  const ids = createIdFactory();
+  const logs = openSurface(createDefaultLayout(ids), {
+    kind: "logs", title: "Logs A", regionAffinity, placement,
+  }, ids);
+  const terminal = openSurface(logs.state, {
+    kind: "terminal", title: "Terminal B", regionAffinity, placement,
+  }, ids);
+  const initialLayout = floatTerminal ? floatSurface(terminal.state, terminal.surfaceId, ids) : terminal.state;
+  let layout!: ReturnType<typeof useLayoutPort>;
+  function Workbench() {
+    layout = useLayoutPort();
+    useSurfaceFrameHotkeys(layout);
+    const tab = layout.state.surfaces[terminal.surfaceId];
+    return <>
+      {tab && layout.state.regions.right.activeSurfaceId === tab.id && (
+        <SurfaceTabMenu surface={tab} port={layout}>
+          <button type="button">Terminal tab</button>
+        </SurfaceTabMenu>
+      )}
+      <TiledLayout port={layout} renderSurface={surface => <input aria-label={surface.title} />} />
+    </>;
+  }
+  render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={initialLayout}>
+          <Workbench />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+  return { get state() { return layout.state; }, terminal: terminal.surfaceId, logs: logs.surfaceId };
+}
+
+it.each([
+  ["row", "Escape"],
+  ["menu", "Control+w"],
+  ["tab menu", "Escape"],
+  ["chord", "Escape"],
+])("moves actual focus through %s Pop out and %s return without touching the sibling", async (entry, close) => {
+  const panes = mountPanes();
+  const row = document.querySelector<HTMLElement>('[data-surface-frame="rail"]')!;
+  if (entry === "row") {
+    const button = within(row).getByRole("button", { name: "Pop out" });
+    button.focus();
+    fireEvent.click(button);
+  } else if (entry === "menu" || entry === "tab menu") {
+    if (entry === "menu") {
+      const more = within(row).getByRole("button", { name: "More for Terminal B" });
+      more.focus();
+      fireEvent.keyDown(more, { key: "Enter" });
+    } else {
+      fireEvent.contextMenu(screen.getByRole("button", { name: "Terminal tab" }));
+    }
+    const menu = await screen.findByRole("menu");
+    const pop = within(menu).getByText("Pop out").closest<HTMLElement>('[role="menuitem"]')!;
+    pop.focus();
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    // Radix returns focus when its menu's focus scope unmounts on the next task.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  } else {
+    screen.getByRole("textbox", { name: "Terminal B" }).focus();
+    fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: "f", ctrlKey: true });
+  }
+  const floating = document.querySelector<HTMLElement>("[data-floating-overlay]")!;
+  expect(floating?.dataset.surfaceId).toBe(panes.terminal);
+  expect(floating.contains(document.activeElement)).toBe(true);
+  expect(panes.state.activeSurfaceId).toBe(panes.terminal);
+
+  fireEvent.keyDown(document.activeElement!, close === "Escape" ? { key: "Escape" } : { key: "w", ctrlKey: true });
+  expect(panes.state.floating).toHaveLength(0);
+  expect(panes.state.activeSurfaceId).toBe(panes.terminal);
+  expect(surfaceIdsInTree(panes.state.regions.right.tree)).toEqual(expect.arrayContaining([panes.terminal, panes.logs]));
+  expect(document.activeElement?.closest<HTMLElement>('[data-surface-frame="rail"]')?.dataset.surfaceId).toBe(panes.terminal);
+});
+
+it.each([
+  ["Logs A", "Terminal B", false],
+  ["Terminal B", "Logs A", false],
+  ["Logs A", "Terminal B", true],
+  ["Terminal B", "Logs A", true],
+] as const)("clicking %s then focusing %s directs Close to the focused pane (terminal floated: %s)", (clicked, keyboard, floating) => {
+  const panes = mountPanes("split", floating);
+  const body = screen.getByRole("textbox", { name: clicked });
+  const clickedId = clicked === "Logs A" ? panes.logs : panes.terminal;
+  const keyboardId = keyboard === "Logs A" ? panes.logs : panes.terminal;
+  fireEvent.mouseDown(body);
+  act(() => body.focus());
+  expect(panes.state.activeSurfaceId).toBe(clickedId);
+
+  const frame = document.querySelector<HTMLElement>(`[data-surface-frame][data-surface-id="${keyboardId}"]`)!;
+  const overlay = keyboard === "Terminal B" && floating;
+  // JSDOM does not perform the browser's Tab traversal. Focus the control
+  // directly without firing a pointer event, then dispatch to the focused node.
+  const button = within(frame).getByRole("button", { name: overlay ? "Close" : `More for ${keyboard}` });
+  act(() => button.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "w", ctrlKey: true });
+  expect(panes.state.surfaces[clickedId]).toBeDefined();
+  if (overlay) {
+    expect(panes.state.floating).toHaveLength(0);
+    expect(surfaceIdsInTree(panes.state.regions.bottom.tree)).toContain(keyboardId);
+  } else {
+    expect(panes.state.surfaces[keyboardId]).toBeUndefined();
+    expect(panes.state.floating).toHaveLength(floating ? 1 : 0);
+  }
+});
+
+it("expands the pane whose More button received keyboard focus when starting a chord", () => {
+  const panes = mountPanes("split");
+  const body = screen.getByRole("textbox", { name: "Logs A" });
+  fireEvent.mouseDown(body);
+  act(() => body.focus());
+  const more = screen.getByRole("button", { name: "More for Terminal B" });
+  act(() => more.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(document.activeElement!, { key: "m", ctrlKey: true });
+  expect(panes.state.maximized?.surfaceId).toBe(panes.terminal);
+});
+
+it.each([
+  ["Logs A", "Terminal B"],
+  ["Terminal B", "Logs A"],
+])("keeps the shortcut on %s's sibling %s after its More menu takes focus", async (clicked, keyboard) => {
+  const panes = mountPanes("split");
+  const body = screen.getByRole("textbox", { name: clicked });
+  fireEvent.mouseDown(body);
+  act(() => body.focus());
+  const more = screen.getByRole("button", { name: `More for ${keyboard}` });
+  act(() => more.focus());
+  fireEvent.keyDown(more, { key: "Enter" });
+  const menu = await screen.findByRole("menu");
+  const item = within(menu).getAllByRole("menuitem")[0];
+  act(() => item.focus());
+  expect(item.closest("[data-surface-frame]")).toBeNull();
+  fireEvent.keyDown(document.activeElement!, { key: "w", ctrlKey: true });
+  const clickedId = clicked === "Logs A" ? panes.logs : panes.terminal;
+  const keyboardId = keyboard === "Logs A" ? panes.logs : panes.terminal;
+  expect(panes.state.surfaces[clickedId]).toBeDefined();
+  expect(panes.state.surfaces[keyboardId]).toBeUndefined();
+});

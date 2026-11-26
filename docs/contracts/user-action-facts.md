@@ -74,7 +74,22 @@ context.
 Files has no path authority of its own: its path bar opens any absolute
 path, and `workspace.read_workspace_file` follows links and decodes with
 `errors="replace"`, so its preview is neither a write grant nor an edit
-baseline. The host admits a file for a workspace edit only when both hold:
+baseline. File chips request `max_bytes=0` to display file metadata across
+project boundaries. A zero-byte request never opens the file or records an
+edit visit. On hover or focus the host permits a content preview only for a
+regular file inside a C44 folder linked to the reference’s captured project.
+Both the written and resolved paths must lie within the linked folder and
+contain no dot-prefixed segment. Their filenames are checked case-insensitively.
+Names ending in `.key`, `.pem` or `.p12`, containing `token`, `secret` or
+`credential`, or starting with `.env`, `id_rsa` or `id_ed25519` require an
+explicit preview. This filename check also applies to source files such as
+`designTokenRegistry.ts`. A file such as `tokens/palette.ts` stays eligible.
+A missing project or link policy yields metadata only. Expand requests the bounded preview for this visit, including
+outside and hidden files. Open takes the file to Files. Text and thumbnail
+reads must reach the same canonical target as the probe. The
+`workspace.read_image_thumbnail` command bounds raster input and returns only
+the first frame, scaled to fit 256 × 256 pixels. The host admits a
+file for a workspace edit only when both hold:
 
 1. **Exactly what Files showed in this visit.** Every Files read sends the
    pane's visit id (one per pane mount and bound session), and the host

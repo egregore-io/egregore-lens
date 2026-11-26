@@ -1,0 +1,73 @@
+// The ticket's INDIVIDUAL header (docs/contracts/surface-frame.md; surface
+// header v2, screens 1, 3 and 8). The frame draws it in the rail tab and in
+// the pop-up: status ring and number as identity, then the title (it leaves
+// first when narrow), the assignee chip, the priority and Edit. Pop out is
+// the frame's control; the ticket supplies only what it does.
+import { createContext, type ReactNode } from "react";
+import { Clock, Pencil, User } from "lucide-react";
+import { Identicon } from "@/ui/design/primitives";
+import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { actionDisplayTitle, assigneeLabel, type ActionItem } from "./actionBoardModel";
+import { PriorityGlyph, StatusRing } from "./ActionBoardShared";
+
+/** Only the ticket that owns this frame publishes its metadata. Subtask cards keep their own controls. */
+export const TicketFrameControls = createContext<{
+  taskId: string;
+  popOut?: () => void;
+  keepOpen?: { kept: boolean; onToggle: () => void };
+} | null>(null);
+
+export function ticketHeaderDeclaration({
+  task,
+  onEdit,
+  editDisabled,
+  ownerPicker,
+  ownerChoices,
+  age,
+  popOut,
+  keepOpen,
+}: {
+  task: ActionItem;
+  onEdit: () => void;
+  editDisabled?: string;
+  ownerPicker?: ReactNode;
+  ownerChoices?: ReactNode;
+  age?: { label: string; title: string };
+  popOut?: () => void;
+  keepOpen?: { kept: boolean; onToggle: () => void };
+}): SurfaceHeaderDeclaration {
+  const owner = assigneeLabel(task.assignee);
+  const title = actionDisplayTitle(task);
+  return {
+    identity: {
+      mark: <StatusRing status={task.status} scope={task.egregoreProjectId} />,
+      title: task.ref ?? title,
+    },
+    items: [
+      { id: "title", label: title, display: "text", fold: 1, grow: true },
+      {
+        id: "assignee",
+        label: owner || "no owner",
+        content: ownerPicker,
+        menuContent: ownerChoices,
+        display: "chip",
+        fold: 4,
+        icon: owner ? <Identicon seed={owner} className="lens-ticket-frame-avatar" /> : <User aria-hidden="true" />,
+      },
+      {
+        id: "priority",
+        label: task.priority,
+        display: "text",
+        fold: 4,
+        tone: task.priority === "urgent" || task.priority === "high" ? "danger" : "neutral",
+        icon: <PriorityGlyph priority={task.priority} />,
+      },
+      ...(age ? [{ id: "age", label: age.title, fold: 2, icon: <Clock aria-hidden="true" />,
+        content: <span title={age.title}>{age.label}</span> }] : []),
+      { id: "edit", disabled: editDisabled, label: "Edit ticket", kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
+    ],
+    ...(task.ref ? { link: task.ref } : {}),
+    ...(popOut ? { popOut } : {}),
+    ...(keepOpen ? { keepOpen } : {}),
+  };
+}

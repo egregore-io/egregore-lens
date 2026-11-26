@@ -577,9 +577,25 @@
 
   .lens-comments-body {
     margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    font-size: inherit;
     line-height: var(--lens-line-normal);
+  }
+
+  /* Keep prose and controls in the pane. Only the table pans, with long
+     cells wrapping at a readable measure even on a narrow task card. */
+  .lens-comments-markdown .lens-chat-table {
+    max-inline-size: 100%;
+    overflow-x: auto;
+  }
+
+  .lens-comments-markdown table {
+    inline-size: max-content;
+    min-inline-size: 100%;
+  }
+
+  .lens-comments-markdown :is(th, td) {
+    max-inline-size: 32ch;
+    vertical-align: top;
   }
 
   .lens-comments-composer {
@@ -1048,26 +1064,13 @@
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
     line-height: 1.5;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  /* Inline code in a comment, as in the task's description. */
-  :is(.lens-comments-body, .lens-comments-card-text) code {
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-xs);
-    background: var(--lens-surface-raised);
-    color: var(--lens-md-code);
-    font-family: var(--lens-font-code);
-    font-size: 0.8667em;
-    font-weight: 500;
-    padding: 0 var(--lens-space-1);
-    white-space: break-spaces;
   }
 
   .lens-comments-card-text[data-cut="true"] {
     display: -webkit-box;
     overflow: hidden;
+    /* A nested scrollable table is one box to line-clamp, however tall. */
+    max-block-size: 4lh;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 4;
     line-clamp: 4;

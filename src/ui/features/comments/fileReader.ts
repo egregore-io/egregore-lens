@@ -16,6 +16,7 @@ export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks
 export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel";
 export { useFileComments, type FileCommentMark, type FileCommentsState } from "./useFileComments";
 export {
+  detachedListItem,
   BLOCK_KIND_ATTRIBUTE,
   SOURCE_END_ATTRIBUTE,
   SOURCE_START_ATTRIBUTE,

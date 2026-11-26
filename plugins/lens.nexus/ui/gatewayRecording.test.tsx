@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
@@ -246,6 +246,7 @@ it("discards a late Gateway history response after Gateway replacement", async (
   const original = invoke.getMockImplementation()!;
   invoke.mockImplementation((verb, args) => verb === "session_transcript" ? new Promise(resolve => { complete = resolve; }) : original(verb, args));
   const pending = ui.refreshSessionDelta("one", { agentId: "a_one", sessionId: "s_one" });
+  await waitFor(() => expect(complete).toBeTypeOf("function"));
   setGateway("http://replacement");
   await ui.store.refresh();
   complete({ events: [row] });
@@ -268,7 +269,7 @@ it("does not accept a conflicting immutable record on an overlapping page", asyn
   ui.dispose();
 });
 
-it("refreshes a new snapshot without a cursor while retaining loaded old evidence and its pinned before cursor", async () => {
+it("appends newer records while retaining the oldest pinned before cursor", async () => {
   vi.useFakeTimers();
   const { ui, invoke } = setup();
   await ui.store.refresh();
@@ -281,7 +282,7 @@ it("refreshes a new snapshot without a cursor while retaining loaded old evidenc
   invoke.mockImplementation((verb, args) => {
     if (verb !== "session_transcript") return original(verb, args);
     const input = args as { anchorRowId?: string; direction?: string };
-    if (input.direction === "after") return Promise.resolve({ ...page([], 6), events: [], cursors: {}, has_before: false });
+    if (input.direction === "after") return Promise.resolve({ ...page([7], 7), mode: "append" });
     if (input.anchorRowId) return Promise.resolve(page([3, 4], 6));
     return Promise.resolve(++latest === 1 ? page([5, 6], 6) : page([6, 7], 7));
   });
@@ -294,7 +295,7 @@ it("refreshes a new snapshot without a cursor while retaining loaded old evidenc
   await vi.advanceTimersByTimeAsync(2100);
   expect(ui.sessionConversationRows("one", "me", authority).filter(row => row.evidence).map(row => row.key)).toEqual(["e3", "e4", "e5", "e6", "e7"]);
   expect(ui.sessionStream.getSnapshot(key).beforeCursor).toEqual(before);
-  expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({ name: "one", ...authority, expectedGatewayUrl: binding.gateway, direction: "before", limit: 80 });
+  expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1]).toEqual({ name: "one", ...authority, expectedGatewayUrl: binding.gateway, direction: "after", limit: 80, syncLatest: true, anchorRowId: "snapshot6:after6", anchorSeq: 6 });
   release(); ui.dispose();
 });
 
@@ -310,7 +311,7 @@ it("backfills a disjoint latest window in native order without stranding the mid
   invoke.mockImplementation((verb, args) => {
     if (verb !== "session_transcript") return original(verb, args);
     const input = args as { anchorRowId?: string; direction?: string };
-    if (input.direction === "after") return Promise.resolve({ ...page([], 6), events: [], cursors: {} });
+    if (input.direction === "after") return Promise.resolve({ ...page([9, 10], 10), mode: "replace" });
     if (input.anchorRowId === "s10:b9") return Promise.resolve(page([6, 7, 8], 10));
     if (input.anchorRowId === "s10:b6") return Promise.resolve(page([3, 4, 5], 10));
     if (input.anchorRowId === "s10:b3") return Promise.resolve(page([1, 2], 10));
@@ -340,7 +341,7 @@ it("finishes pinned older traversal before newest refresh, without regressing co
   let finishOlder!: (value: unknown) => void;
   invoke.mockImplementation((verb, args) => {
     if (verb !== "session_transcript") return original(verb, args);
-    if ((args as { anchorRowId?: string }).anchorRowId)
+    if ((args as { anchorRowId?: string; direction?: string }).anchorRowId && (args as { direction?: string }).direction === "before")
       return new Promise(resolve => { finishOlder = resolve; });
     return Promise.resolve(++latestReads === 1 ? page([5, 6], 6) : page([6, 7], 7));
   });
@@ -367,7 +368,7 @@ it("keeps evicted earlier evidence reachable and visible through bounded before 
     if (verb === "observe_tail") return Promise.resolve({ events: [] });
     if (verb !== "session_transcript") return original(verb, args);
     const anchor = (args as { anchorRowId?: string }).anchorRowId;
-    const end = anchor ? Number(anchor.slice(1)) - 1 : 5060;
+    const end = anchor && (args as { direction?: string }).direction === "before" ? Number(anchor.slice(1)) - 1 : 5060;
     const start = Math.max(1, end - 79);
     const events = Array.from({ length: end - start + 1 }, (_, i) => event(start + i));
     return Promise.resolve({ events, head: { root_id: "file", revision: 5060 },
@@ -456,7 +457,9 @@ it("releases the stale earlier-read loading flag after same-lane authentication 
   await old;
   expect(ui.sessionStream.getSnapshot(key).loadingBefore).toBe(false);
   await ui.loadEarlierSessionPage("one", authority);
-  expect(reads).toBe(2);
+  // A replacement operator must hydrate its own cursor before paging backward.
+  expect(reads).toBe(1);
+  expect(ui.sessionStream.getSnapshot(key).beforeCursor).toBeNull();
   expect(ui.sessionStream.getSnapshot(key).loadingBefore).toBe(false);
   ui.dispose();
 });

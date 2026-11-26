@@ -1,0 +1,54 @@
+.lens-peek-discuss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: var(--lens-radius-md);
+  color: var(--lens-text-muted);
+  font: 600 12px var(--lens-font-mono);
+}
+.lens-peek-discuss:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--lens-text-primary);
+  background: var(--lens-bg-hover);
+}
+.lens-peek-discuss svg, .lens-peek-discussion button svg { width: 15px; height: 15px; }
+.lens-peek-discussion {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px 6px;
+  border-top: 1px solid var(--lens-border-default);
+  color: var(--lens-text-secondary);
+  font-size: 13px;
+}
+.lens-peek-discussion ol { list-style: none; display: grid; gap: 8px; padding: 0; margin: 0; }
+.lens-peek-discussion p { margin: 0; }
+.lens-peek-comment {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+.lens-peek-comment .lens-comments-avatar { width: 16px; height: 16px; margin-top: 2px; }
+.lens-peek-comment small { display: flex; align-items: center; gap: 4px; color: var(--lens-text-muted); }
+.lens-peek-comment small b { font-weight: 580; color: var(--lens-text-secondary); }
+.lens-peek-comment p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: auto; }
+.lens-peek-comment [role="status"] { display: inline-flex; align-items: center; gap: 2px; color: var(--lens-good); }
+.lens-peek-comment [role="status"] svg { width: 12px; height: 12px; }
+.lens-peek-discussion form {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--lens-border-default);
+  background: var(--lens-bg-primary);
+  border-radius: var(--lens-radius-control);
+}
+.lens-peek-discussion form:focus-within { border-color: var(--lens-border-strong); }
+.lens-peek-discussion input { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 0; background: transparent; color: var(--lens-text-primary); }
+.lens-peek-discussion form button { width: 28px; height: 28px; display: grid; place-items: center; }
+.lens-peek-discussion form button:disabled { color: var(--lens-text-faint); }
+.lens-peek-discussion [role="alert"] { color: var(--lens-danger); }
+.lens-peek-discussion select { width: 100%; min-width: 0; height: 28px; background: var(--lens-bg-primary); color: var(--lens-text-secondary); }

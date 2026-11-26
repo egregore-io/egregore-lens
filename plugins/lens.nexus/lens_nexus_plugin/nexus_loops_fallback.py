@@ -1,0 +1,313 @@
+"""Portable scheduler for Nexus installations without a native scheduler adapter.
+
+Lens writes manifests and requests. Only the daemon-lifetime worker runs serve().
+SQLite serializes edits against claims and elects one worker per state directory.
+"""
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+
+from .nexus_loops import ID, _validate, atomic_write, belongs_to_project, now
+from .nexus_loops_runner import bus_context
+from .nexus_loops_systemd import change_source, run_quietly
+
+
+_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_DAILY = re.compile(r"(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?(?:\*-\*-\*\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?")
+_INTERVAL = re.compile(r"(?:\*-\*-\*\s+)?\*:(?:00?|\*)/(\d{1,2})(?::00)?")
+_STATE = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, next_run REAL,
+    requested INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0,
+    last_run REAL, result TEXT
+);
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY, job TEXT NOT NULL, at REAL NOT NULL,
+    result TEXT NOT NULL, message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_by_job ON history(job,id);
+"""
+
+
+def next_run(schedule: str | None, after: float) -> float | None:
+    if schedule is None:
+        return None
+    local = datetime.fromtimestamp(after)
+    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    if schedule == "monthly":
+        return (day.replace(day=28) + timedelta(days=4)).replace(day=1).timestamp()
+    schedule = {"daily": "00:00", "weekly": "Mon 00:00", "minutely": "*:0/1:00"}.get(schedule, schedule)
+    interval = _INTERVAL.fullmatch(schedule)
+    if interval or schedule == "hourly":
+        every = int(interval[1]) if interval else 60
+        if 1 <= every <= 60:
+            # Walk real minute boundaries so repeated hours at DST end still run.
+            stamp = (int(after) // 60 + 1) * 60
+            while datetime.fromtimestamp(stamp).minute % every:
+                stamp += 60
+            return float(stamp)
+    match = _DAILY.fullmatch(schedule)
+    if match:
+        try:
+            at = day.replace(hour=int(match[2]), minute=int(match[3]), second=int(match[4] or 0))
+        except ValueError:
+            at = None
+        if at is not None:
+            if match[1]:
+                at += timedelta(days=(_DAYS.index(match[1]) - day.weekday()) % 7)
+            if at.timestamp() <= after:
+                at += timedelta(days=7 if match[1] else 1)
+            return at.timestamp()
+    raise ValueError("Use hourly, daily, weekly, monthly, a local time, or *:0/N:00 for minute intervals.")
+
+
+def _stamp(value):
+    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else None
+
+
+def _stop_process(proc):
+    # Child scripts may start grandchildren. Stop the run's entire process tree.
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        _kill_group(proc.pid)
+    proc.wait()
+    if proc.stdin is not None:
+        proc.stdin.close()
+
+
+def _kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+class FallbackLoopService:
+    def __init__(self, state_dir, runner=run_quietly, *, clock=time.time):
+        self.state_dir = Path(state_dir)
+        self.runner = runner
+        self.clock = clock
+        self.db = self.state_dir / "schedule.sqlite3"
+
+    @contextmanager
+    def _transaction(self):
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.db, timeout=20)) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript(_STATE)
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                yield db
+
+    def _path(self, loop_id):
+        if not isinstance(loop_id, str) or not ID.fullmatch(loop_id):
+            raise ValueError("Only a loop created here can be changed.")
+        return self.state_dir / f"{loop_id}.json"
+
+    def owns(self, loop_id):
+        return bool(isinstance(loop_id, str) and ID.fullmatch(loop_id) and self._path(loop_id).is_file())
+
+    def _record(self, loop_id):
+        path = self._path(loop_id)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Loop manifest is unavailable.")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("id") != loop_id or record.get("source") != f"lens-loop-{loop_id}":
+            raise ValueError("Loop identity mismatch.")
+        return {**_validate(record), "id": loop_id, "source": record["source"], "bus": bus_context(record),
+                "scheduler": "in-process", "changed_at": record.get("changed_at"),
+                "made_by": record.get("made_by") or "Unknown"}
+
+    def save(self, draft, loop_id=None):
+        data = _validate(draft)
+        following = next_run(data["schedule"], self.clock())
+        new = loop_id is None
+        key = uuid.uuid4().hex if new else loop_id
+        path = self._path(key)
+        with self._transaction() as db:
+            old = None if new else self._record(key)
+            if new and path.exists():
+                raise ValueError("Loop ID already exists.")
+            record = dict(**data, id=key, source=f"lens-loop-{key}", bus=bus_context(old), changed_at=now(),
+                          made_by=old["made_by"] if old else getpass.getuser(), scheduler="in-process")
+            if new:
+                change_source(record, "register", self.runner)
+            try:
+                db.execute("""INSERT INTO jobs(id,enabled,next_run) VALUES(?,1,?)
+                    ON CONFLICT(id) DO UPDATE SET next_run=excluded.next_run,
+                    requested=0, revision=revision+1""", (key, following))
+                atomic_write(path, json.dumps(record).encode())
+                db.commit()
+            except BaseException:
+                if new:
+                    path.unlink(missing_ok=True)
+                    change_source(record, "rm", self.runner)
+                else:
+                    atomic_write(path, json.dumps(old).encode())
+                raise
+        return {"id": key}
+
+    def snapshot(self, project=None, targets=()):
+        rows = []
+        if not self.db.is_file():
+            return {"loops": rows, "candidates": []}
+        targets = set(targets or ())
+        with self._transaction() as db:
+            for job in db.execute("SELECT * FROM jobs ORDER BY id"):
+                row = self._record(job["id"])
+                if not belongs_to_project(row, project, targets):
+                    continue
+                enabled = bool(job["enabled"])
+                following = job["next_run"] if enabled and row["schedule"] else None
+                attention = None
+                if job["result"] == "failed":
+                    attention = "Last run failed"
+                elif following is not None and following < self.clock() - 60:
+                    attention = "Scheduled run is overdue"
+                row.pop("source")
+                row.pop("bus")
+                rows.append(dict(**row, origin="managed", unit=None, enabled=enabled,
+                                 next_run=_stamp(following), last_run=_stamp(job["last_run"]),
+                                 result=job["result"], attention=attention))
+        return {"loops": rows, "candidates": []}
+
+    def history(self, loop_id):
+        with self._transaction() as db:
+            self._record(loop_id)
+            return [dict(at=_stamp(row["at"]), result=row["result"], message=row["message"])
+                    for row in db.execute("SELECT * FROM history WHERE job=? ORDER BY id DESC LIMIT 20", (loop_id,))]
+
+    def set_enabled(self, loop_id, enabled):
+        with self._transaction() as db:
+            record = self._record(loop_id)
+            following = next_run(record["schedule"], self.clock()) if enabled else None
+            db.execute("UPDATE jobs SET enabled=?,next_run=?,requested=0,revision=revision+1 WHERE id=?",
+                       (bool(enabled), following, loop_id))
+            record["changed_at"] = now()
+            atomic_write(self._path(loop_id), json.dumps(record).encode())
+        return {"id": loop_id}
+
+    def run_now(self, loop_id):
+        with self._transaction() as db:
+            record = self._record(loop_id)
+            job = db.execute("SELECT enabled FROM jobs WHERE id=?", (loop_id,)).fetchone()
+            if record["kind"] == "watcher" and not job["enabled"]:
+                raise ValueError("Turn on the watcher to start listening.")
+            restart = int(record["kind"] == "watcher")
+            db.execute("UPDATE jobs SET requested=1,revision=revision+? WHERE id=?", (restart, loop_id))
+        return {"id": loop_id}
+
+    def delete(self, loop_id):
+        with self._transaction() as db:
+            record = self._record(loop_id)
+            change_source(record, "rm", self.runner)
+            db.execute("DELETE FROM history WHERE job=?", (loop_id,))
+            db.execute("DELETE FROM jobs WHERE id=?", (loop_id,))
+            self._path(loop_id).unlink()
+        return {"id": loop_id}
+
+    @staticmethod
+    def _event(db, key, at, result, message):
+        db.execute("UPDATE jobs SET result=? WHERE id=?", (result, key))
+        db.execute("INSERT INTO history(job,at,result,message) VALUES(?,?,?,?)",
+                   (key, at, result, message))
+        db.execute("""DELETE FROM history WHERE job=? AND id NOT IN
+                   (SELECT id FROM history WHERE job=? ORDER BY id DESC LIMIT 20)""", (key, key))
+
+    def _launch(self, key):
+        kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        return subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("nexus_loops_runner.py")),
+                                 str(self._path(key)), "--parent-pipe"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, **kwargs)
+
+    def _tick(self, running):
+        at = self.clock()
+        with self._transaction() as db:
+            jobs = {job["id"]: job for job in db.execute("SELECT * FROM jobs")}
+            for key, (proc, revision) in list(running.items()):
+                job = jobs.get(key)
+                changed = job is None or job["revision"] != revision
+                if changed:
+                    _stop_process(proc)
+                elif proc.poll() is None:
+                    continue
+                elif os.name != "nt":
+                    # A shell can exit leaving a background child in its group.
+                    _kill_group(proc.pid)
+                if proc.stdin is not None:
+                    proc.stdin.close()
+                del running[key]
+                if job is not None:
+                    result = "stopped" if changed else ("success" if proc.returncode == 0 else "failed")
+                    self._event(db, key, at, result, f"Run {result}.")
+            for key, job in jobs.items():
+                if key in running or not (job["enabled"] or job["requested"]):
+                    continue
+                if not job["requested"] and job["next_run"] is not None and job["next_run"] > at:
+                    continue
+                try:
+                    record = self._record(key)
+                    # Repeated early exits of an always-on command are rate limited.
+                    following = next_run(record["schedule"], at) if record["schedule"] else at + 15
+                    proc = self._launch(key)
+                except (ValueError, OSError):
+                    self._event(db, key, at, "failed", "Could not start run.")
+                    db.execute("UPDATE jobs SET next_run=?,requested=0 WHERE id=?", (at + 60, key))
+                    continue
+                running[key] = (proc, job["revision"])
+                result = "listening" if record["kind"] == "watcher" else "running"
+                self._event(db, key, at, result, "Run started.")
+                db.execute("UPDATE jobs SET last_run=?,next_run=?,requested=0 WHERE id=?", (at, following, key))
+
+    def serve(self, stop_event, *, poll_interval=1.0, on_ready=None):
+        """Run only from the process whose lifetime is tied to the Nexus daemon."""
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        running = {}
+        with closing(sqlite3.connect(self.state_dir / "worker.sqlite3", timeout=0)) as owner:
+            while not stop_event.is_set():
+                try:
+                    owner.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as error:
+                    if "locked" not in str(error):
+                        raise
+                    stop_event.wait(poll_interval)
+            if stop_event.is_set():
+                return
+            try:
+                with self._transaction() as db:
+                    # An interrupted one-shot has an unknown outcome; preserve that
+                    # fact and resume ordinary scheduling. Watchers can restart now.
+                    for row in db.execute("SELECT id,result FROM jobs WHERE result IN ('running','listening')").fetchall():
+                        self._event(db, row["id"], self.clock(), "interrupted", "Worker stopped during run.")
+                        if row["result"] == "listening":
+                            db.execute("UPDATE jobs SET next_run=NULL WHERE id=?", (row["id"],))
+                if on_ready:
+                    on_ready()
+                while not stop_event.is_set():
+                    self._tick(running)
+                    stop_event.wait(poll_interval)
+            finally:
+                for proc, _ in running.values():
+                    _stop_process(proc)
+                with self._transaction() as db:
+                    for key in running:
+                        row = db.execute("SELECT result FROM jobs WHERE id=?", (key,)).fetchone()
+                        if row:
+                            self._event(db, key, self.clock(), "interrupted", "Worker stopped during run.")
+                            if row["result"] == "listening":
+                                db.execute("UPDATE jobs SET next_run=NULL WHERE id=?", (key,))

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
+import { openSearchPanel } from "@codemirror/search";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   EditorView,
@@ -39,25 +40,44 @@ const VIM_RECOVERY: Record<VimRecovery, string> = {
     "Editing works as usual. Save your draft before anything else. Vim keys need this checkout's own verified install (never reinstall an install other sessions share); once it is in place, restart the dev server and reload Lens.",
 };
 
+function bufferAccess(path: string, editable: boolean, savePending: boolean): Extension {
+  const writable = editable && !savePending;
+  return [
+    EditorState.readOnly.of(!writable),
+    EditorView.editable.of(writable),
+    EditorView.contentAttributes.of({ "aria-label": writable ? `Edit ${path}` : `View ${path}` }),
+    // Pending writes keep their Vim adapter and marks. Only host refreshes
+    // may change the buffer until the write settles.
+    savePending ? EditorState.changeFilter.of(tr => Boolean(tr.annotation(Transaction.remote))) : [],
+  ];
+}
+
 export default function CodeMirrorViewer({
   contents,
   editable = false,
+  savePending = false,
   dirty,
   onChange,
   onClose,
   onCursorChange,
+  onFindReady,
   onSave,
+  onVimWrite,
   path,
   lineComments,
   onLineRangeComment,
 }: {
   contents: string;
   editable?: boolean;
+  savePending?: boolean;
   dirty?: boolean;
   onChange?: (contents: string) => void;
   onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
-  onSave?: (contents: string) => void | Promise<void>;
+  onFindReady?: (find: (() => void) | null) => void;
+  onSave?: (contents: string) => void | boolean | Promise<void | boolean>;
+  /** Hosts with a separate confirmed writer handle the whole Ex command. */
+  onVimWrite?: (contents: string, closeAfter: boolean) => void | Promise<void>;
   path: string;
   /** Comment threads drawn on their lines, and why new ones are off now (absent: comments off). */
   lineComments?: LineComments;
@@ -70,10 +90,14 @@ export default function CodeMirrorViewer({
   const dirtyPropRef = useRef(dirty);
   dirtyPropRef.current = dirty;
   const localDirtyRef = useRef(false);
+  const savePendingRef = useRef(savePending);
+  savePendingRef.current = savePending;
   const onChangeRef = useRef(onChange);
   const onCloseRef = useRef(onClose);
   const onCursorChangeRef = useRef(onCursorChange);
   const onSaveRef = useRef(onSave);
+  const onVimWriteRef = useRef(onVimWrite);
+  onVimWriteRef.current = onVimWrite;
   const onLineRangeCommentRef = useRef(onLineRangeComment);
   onLineRangeCommentRef.current = onLineRangeComment;
   const applyingExternalContentRef = useRef(false);
@@ -87,12 +111,26 @@ export default function CodeMirrorViewer({
   const vimMode = useMemo(
     () =>
       new VimMode({
-        save: () => {
-          localDirtyRef.current = false;
-          return onSaveRef.current?.(docRef.current);
+        write: (closeAfter) => {
+          if (savePendingRef.current) return;
+          const text = docRef.current;
+          if (onVimWriteRef.current) {
+            return onVimWriteRef.current(text, closeAfter);
+          }
+          const save = onSaveRef.current;
+          if (!save) return;
+          const view = viewRef.current;
+          const finish = (saved: boolean | void) => {
+            if (saved === false || viewRef.current !== view || docRef.current !== text) return;
+            localDirtyRef.current = false;
+            if (closeAfter) onCloseRef.current?.(false);
+          };
+          const result = save(text);
+          if (typeof result === "object" && result !== null) return result.then(finish);
+          finish(result);
         },
         close: (force?: boolean) => {
-          onCloseRef.current?.(force);
+          if (!savePendingRef.current) onCloseRef.current?.(force);
         },
         isDirty: () => dirtyPropRef.current ?? localDirtyRef.current,
       }),
@@ -124,13 +162,7 @@ export default function CodeMirrorViewer({
     // A new file starts with its own separator; only same-file refreshes inherit it.
     fileLineBreakRef.current = fileLineBreakFor(contents, "\n");
     const extensions: Extension[] = [
-      editableCompartment.of([
-        EditorState.readOnly.of(!editable),
-        EditorView.editable.of(editable),
-        EditorView.contentAttributes.of({
-          "aria-label": editable ? `Edit ${path}` : `View ${path}`,
-        }),
-      ]),
+      editableCompartment.of(bufferAccess(path, editable, savePending)),
       compositionKeysStayWithTheIme,
       appearanceCompartment.of(
         EditorView.darkTheme.of(document.documentElement.dataset.theme !== "light"),
@@ -190,14 +222,16 @@ export default function CodeMirrorViewer({
     docRef.current = contents;
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
     vimMode.attach(view);
+    if (editorFindEnabled) onFindReady?.(() => { openSearchPanel(view); });
 
     return () => {
+      onFindReady?.(null);
       host.removeEventListener("keydown", handleKeyDown);
       vimMode.detach(view);
       viewRef.current = null;
       view.destroy();
     };
-  }, [appearanceCompartment, editableCompartment, language, path, vimMode]);
+  }, [appearanceCompartment, editableCompartment, language, onFindReady, path, vimMode]);
 
   useEffect(() => {
     vimMode.setEditable(editable);
@@ -278,20 +312,14 @@ export default function CodeMirrorViewer({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: editableCompartment.reconfigure([
-        EditorState.readOnly.of(!editable),
-        EditorView.editable.of(editable),
-        EditorView.contentAttributes.of({
-          "aria-label": editable ? `Edit ${path}` : `View ${path}`,
-        }),
-      ]),
+      effects: editableCompartment.reconfigure(bufferAccess(path, editable, savePending)),
     });
-  }, [editable, editableCompartment, path]);
+  }, [editable, editableCompartment, path, savePending]);
 
   return (
     <>
       <EditorContextMenu
-        editable={editable}
+        editable={editable && !savePending}
         enabled={editorMenuEnabled}
         findEnabled={editorFindEnabled}
         getLineBreak={() => fileLineBreakRef.current}

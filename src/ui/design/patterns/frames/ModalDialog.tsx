@@ -1,3 +1,4 @@
+import { FocusScope } from "@radix-ui/react-focus-scope";
 import { X } from "lucide-react";
 import type {
   FormHTMLAttributes,
@@ -30,6 +31,8 @@ type ModalDialogProps = {
   onClose?: () => void;
   closeLabel?: string;
   closeDisabled?: boolean;
+  /** A dialog opened from a menu traps focus and returns it to the surviving trigger. */
+  returnFocusTo?: HTMLElement | null;
   closeButtonClassName?: string;
   closeIconClassName?: string;
   closeOnOverlayMouseDown?: boolean;
@@ -56,6 +59,7 @@ export function ModalDialog({
   onClose,
   closeLabel = "Close",
   closeDisabled = false,
+  returnFocusTo,
   closeButtonClassName,
   closeIconClassName,
   closeOnOverlayMouseDown = false,
@@ -136,7 +140,17 @@ export function ModalDialog({
     </section>
   );
 
-  if (!overlay) return panel;
+  const scopedPanel = returnFocusTo === undefined ? panel : (
+    <FocusScope asChild trapped loop onUnmountAutoFocus={(event) => {
+      if (returnFocusTo?.isConnected) {
+        event.preventDefault();
+        returnFocusTo.focus({ preventScroll: true });
+      }
+    }}>
+      {panel}
+    </FocusScope>
+  );
+  if (!overlay) return scopedPanel;
 
   return (
     <div
@@ -153,7 +167,7 @@ export function ModalDialog({
         }
       }}
     >
-      {panel}
+      {scopedPanel}
     </div>
   );
 }

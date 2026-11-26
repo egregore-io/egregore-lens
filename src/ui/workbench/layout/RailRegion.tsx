@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { X } from "lucide-react";
+import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type {
   RailContract,
   RailPaneSeed,
@@ -67,13 +68,19 @@ function renderRailComposition(
         data-rail-backdrop={composition.backdrop}
       >
         {showTabs ? (
-          <div className="lens-rail-tab-bar" role="tablist">
+          <div className="lens-rail-tab-bar" role="tablist"
+            {...paneTabStripShortcuts(railPaneId(activePane), (id) => {
+              const pane = composition.panes.find((candidate) => railPaneId(candidate) === id);
+              if (pane && pane.closable !== false && !pane.pinned) contract.actions.closePane?.(id);
+            })}
+          >
             {composition.panes.map((pane) => {
               const id = railPaneId(pane);
               const active = id === railPaneId(activePane);
               const canClose = pane.closable !== false && !pane.pinned;
               return (
                 <button
+                  {...paneTabShortcutTarget(id)}
                   aria-selected={active}
                   className="lens-rail-tab"
                   data-active={active ? "true" : "false"}

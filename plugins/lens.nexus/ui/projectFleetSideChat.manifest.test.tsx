@@ -31,7 +31,13 @@ import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
+import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
+import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
+import { ProjectReferenceScope } from "@/ui/features/references/ReferenceScope";
+import { PersonChip } from "@/ui/features/references/chips/kindChips";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import { openScopedReference, referenceFor, resolveScopedReference } from "@/ui/features/references/references";
 import {
   useProjectLinkedFleet,
   type ProjectLinkedFleet,
@@ -43,10 +49,13 @@ import {
   registerManifestPlugins,
 } from "@/plugin/registerManifestPlugins";
 import type { LensPlugin } from "@/plugin/plugin";
+import type { CommentEntryView, CommentThreadView } from "@/ports/comments/CommentsPort";
+import { CommentCardEntry, CommentEntryRow, CommentRecipientSelection, CommentThreadScope } from "@/ui/features/comments/CommentThreadParts";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import manifest from "../lens-plugin.json";
 import nexus from "./index";
 
-const A = "http://127.0.0.1:7777";
+const A = "http://127.0.0.1:4100";
 const fake = vi.hoisted(() => ({
   members: [] as Record<string, unknown>[],
 }));
@@ -100,7 +109,8 @@ const THREAD_LINK: ProjectRuntimeLink = {
 };
 const LINKS = [LINK, THREAD_LINK];
 
-const runtime = createTestRuntime();
+const getProject = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["get"]>();
+const runtime = createTestRuntime({ projects: { ...createTestRuntime().projects, get: getProject } });
 const dashboards: RegisteredExtension[] = [];
 const Icon: ComponentType<{ className?: string }> = ({ className }) => <svg className={className} />;
 
@@ -110,12 +120,12 @@ type Probe = {
   fleet: ProjectLinkedFleet;
 };
 
-function Shell({ children, onProbe }: { children?: ReactNode; onProbe: (probe: Probe) => void }) {
+function Shell({ children, links, onProbe }: { children?: ReactNode; links: ProjectRuntimeLink[]; onProbe: (probe: Probe) => void }) {
   function ProbeReader() {
     onProbe({
       layout: useLayoutPort(),
       navigation: useNavigation(),
-      fleet: useProjectLinkedFleet({ projectId: PROJECT, links: LINKS }),
+      fleet: useProjectLinkedFleet({ projectId: PROJECT, links }),
     });
     return null;
   }
@@ -172,12 +182,12 @@ function registerDashboard() {
   );
 }
 
-async function mountOnDashboard(children?: ReactNode) {
+async function mountOnDashboard(children?: ReactNode, links = LINKS) {
   let probe: Probe | null = null;
   const spies = { to: vi.fn(), record: vi.fn() };
   const wrapped = new WeakSet<object>();
   render(
-    <Shell
+    <Shell links={links}
       onProbe={(next) => {
         probe = next;
         if (wrapped.has(next.navigation)) return;
@@ -245,11 +255,217 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   cleanup();
+  vi.restoreAllMocks();
   await unregisterExtension("lens.nexus");
   while (dashboards.length > 0) await dashboards.pop()?.dispose();
 });
 
 describe("Fleet pick with the real Nexus provider and the real host adapter", () => {
+  // T-294 / TH-159. The comments adapter projects a legacy lens.thread-script
+  // relay (message id = entry id) as a script. Both persisted times arrive in ms.
+  const scriptAuthorLink: ProjectRuntimeLink = {
+    ...LINK, id: "65e64845d5764b30814d456c66b6d995", target_id: "a_s_0123456777b3191ca1fbe08d84b9d3eb",
+    role: "pm", metadata: { label: "triage" }, provider_id: null, integration_id: null,
+    created_at: 1795253261942, updated_at: 1795615435684,
+  };
+  const entry: CommentEntryView = {
+    id: "reply", threadId: "thread", alias: "TH-159#1", number: 1, body: "A comment",
+    author: { kind: "agent", id: "triage", label: "triage" }, createdAt: 1795604168190,
+    provenance: "script", delivery: [],
+  };
+  const thread: CommentThreadView = {
+    id: "thread", alias: "TH-159", state: "open", title: null, subjectAlias: "T-294",
+    projectId: PROJECT, entryCount: 1, createdAt: entry.createdAt, closedAt: null,
+  };
+  async function mountAuthors(comment: CommentEntryView, getLinks: () => ProjectRuntimeLink[]) {
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockImplementation(async () => ({
+      project: { id: PROJECT }, runtime_links: getLinks(),
+    } as Awaited<ReturnType<typeof runtime.projects.get>>));
+    return mountOnDashboard(<CommentThreadScope thread={thread}>
+      <CommentEntryRow entry={comment} /><CommentCardEntry entry={comment} />
+    </CommentThreadScope>, getLinks());
+  }
+  function laneButtons() { return screen.queryAllByRole("button", { name: "Open triage’s lane" }); }
+  function withScriptAuthor(id: string) {
+    fake.members.push({ ...fake.members[0], name: "triage", agentId: id, sessionId: "s_triage" });
+  }
+  it("opens a script comment's author through the trusted Fleet link from both the full and card rows", async () => {
+    withScriptAuthor(scriptAuthorLink.target_id);
+    const { current, dashboardId } = await mountAuthors(entry, () => [scriptAuthorLink]);
+    await waitFor(() => expect(laneButtons()).toHaveLength(4));
+    // The unowned project link is still unavailable to plugin reference kinds.
+    expect(resolveScopedReference(referenceFor("@triage")!, {
+      projectId: PROJECT, links: [{ kind: scriptAuthorLink.kind, source: A, targetId: scriptAuthorLink.target_id, provider: null }],
+    })).toBeNull();
+    const member = current().fleet.members.find((candidate) => candidate.linkId === scriptAuthorLink.id)!;
+    act(() => current().fleet.open(member));
+    const [fleetTab] = rightSideChats(current);
+    expect(fleetTab).toBeTruthy();
+    fireEvent.pointerEnter(laneButtons()[0]!, { pointerType: "mouse" });
+    fireEvent.pointerMove(laneButtons()[0]!, { pointerType: "mouse" });
+    const peek = await screen.findByRole("tooltip", { name: "triage preview" }, { timeout: 2500 });
+    const peekButtons = await Promise.all(["Open triage’s lane", "triage", "Open chat"].map((name) => within(peek).findByRole("button", { name })));
+    for (const button of [...laneButtons().filter((item) => !peek.contains(item)), ...peekButtons]) {
+      act(() => current().layout.focusSurface(dashboardId));
+      fireEvent.click(button);
+      const [tab] = rightSideChats(current);
+      expect(rightSideChats(current)).toEqual([fleetTab]);
+      expect(current().layout.state.activeSurfaceId).toBe(tab);
+      expect(current().layout.state.surfaces[tab!]?.chatBinding?.target).toEqual({
+        mode: "session", gatewayUrl: A, agentId: scriptAuthorLink.target_id, sessionId: "s_triage",
+      });
+    }
+  });
+
+  it.each(["relay", "script"] as const)("a %s comment stays display-only after a different agent links under the same name", async (provenance) => {
+    const first = { ...scriptAuthorLink, provider_id: "lens.nexus", integration_id: "nexus" };
+    let links = [first];
+    withScriptAuthor(first.target_id);
+    const { current } = await mountAuthors({
+      ...entry, provenance, author: { ...entry.author, id: provenance === "script" ? "triage" : first.target_id },
+    }, () => links);
+    await waitFor(() => expect(laneButtons()).toHaveLength(4));
+    fake.members.pop();
+    withScriptAuthor("a_replacement");
+    links = [{ ...first, id: "later", target_id: "a_replacement", created_at: entry.createdAt + 1 }];
+    await act(async () => { await nexusIntegration().fleet!.refresh(links); });
+    act(() => window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: PROJECT } })));
+    await waitFor(() => expect(laneButtons()).toHaveLength(0));
+    for (const label of screen.getAllByText("triage")) fireEvent.click(label);
+    for (const mark of document.querySelectorAll('[data-avatar="identicon"]')) fireEvent.click(mark);
+    expect(rightSideChats(current)).toEqual([]);
+  });
+
+  it.each(["same identity on another source", "foreign provider stamp"] as const)(
+    "keeps a relay author display-only for %s", async (conflict) => {
+      withScriptAuthor(scriptAuthorLink.target_id);
+      const links = conflict === "foreign provider stamp"
+        ? [{ ...scriptAuthorLink, provider_id: "third-party", integration_id: "custom" }]
+        : [scriptAuthorLink, { ...scriptAuthorLink, id: "elsewhere", source: "http://other.example" }];
+      const { current } = await mountAuthors({
+        ...entry, provenance: "relay", author: { ...entry.author, id: scriptAuthorLink.target_id },
+      }, () => links);
+      await waitFor(() => expect(current().fleet.members.some((row) => row.linkId === scriptAuthorLink.id && row.live)).toBe(true));
+      for (const label of screen.getAllByText("triage")) fireEvent.click(label);
+      for (const mark of document.querySelectorAll('[data-avatar="identicon"]')) fireEvent.click(mark);
+      expect(laneButtons()).toEqual([]);
+      expect(rightSideChats(current)).toEqual([]);
+    },
+  );
+
+  it("the Board owner, Activity actor and project person chip open the same trusted Fleet lane", async () => {
+    withScriptAuthor(scriptAuthorLink.target_id);
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockResolvedValue({
+      project: { id: PROJECT }, runtime_links: [scriptAuthorLink],
+    } as Awaited<ReturnType<typeof runtime.projects.get>>);
+    const task = normalizeActionItem({
+      id: "ticket", title: "Review the report", ref: "T-294", egregoreProjectId: PROJECT,
+      assignee: { type: "profile", id: "triage" },
+    })!;
+    const openTask = vi.fn();
+    const { current, dashboardId, spies } = await mountOnDashboard(<>
+      <section aria-label="Board owner"><Owner item={task} reviewing={false} /></section>
+      <section aria-label="Project Activity"><ProjectActivityPanel projectId={PROJECT} members={[]} actions={[]}
+        onOpenSession={vi.fn()} onOpenTask={openTask}
+        fetcher={async () => ({ actors: [], kinds: [], has_more: false, next_cursor: null, items: [{
+          id: "update", source_kind: "action_item_update", kind: "started", auto: false,
+          actor: "triage", summary: "Started work on the report", created_at: entry.createdAt,
+          target_kind: "ticket", target_id: task.id, target_ref: "T-294", ticket_id: task.id, ticket_ref: "T-294",
+        }] })} /></section>
+      <section aria-label="Project person chip"><PersonChip name="triage" projectId={PROJECT} /></section>
+    </>, [scriptAuthorLink]);
+    const member = current().fleet.members.find((candidate) => candidate.linkId === scriptAuthorLink.id)!;
+    act(() => current().fleet.open(member));
+    const [tab] = rightSideChats(current);
+    expect(tab).toBeTruthy();
+    for (const region of ["Board owner", "Project Activity", "Project person chip"]) {
+      const trigger = await within(screen.getByRole("region", { name: region })).findByRole("button", { name: /trisha/i });
+      act(() => current().layout.focusSurface(dashboardId));
+      fireEvent.click(trigger);
+      expect(current().layout.state.activeSurfaceId).toBe(tab);
+      expect(rightSideChats(current)).toEqual([tab]);
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+      expect(openTask).not.toHaveBeenCalled();
+    }
+    expect(spies.to).not.toHaveBeenCalled();
+    expect(spies.record).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Started work on the report"));
+    expect(openTask).toHaveBeenCalledOnce();
+  });
+
+  it("requires a saved recipient’s exact project, source and target even when another Fleet link has its name", async () => {
+    withScriptAuthor(scriptAuthorLink.target_id);
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockImplementation(async (projectId) => ({
+      project: { id: projectId }, runtime_links: projectId === PROJECT ? [scriptAuthorLink] : [],
+    } as Awaited<ReturnType<typeof runtime.projects.get>>));
+    const recipient = { id: "r1", kind: scriptAuthorLink.kind, projectId: PROJECT, source: A, targetId: scriptAuthorLink.target_id,
+      label: "triage", removed: false };
+    const { current } = await mountOnDashboard(<ProjectReferenceScope projectId={PROJECT}>
+      <CommentRecipientSelection error={null} recipients={[
+        recipient, { ...recipient, id: "r2", targetId: "old" }, { ...recipient, id: "r3", source: "other" },
+        { ...recipient, id: "r4", projectId: "other" },
+      ]} />
+    </ProjectReferenceScope>, [scriptAuthorLink]);
+    await waitFor(() => expect(laneButtons()).toHaveLength(1));
+    const marks = screen.getAllByTitle(scriptAuthorLink.target_id);
+    for (const mark of [screen.getByTitle("old"), ...marks.slice(1)]) {
+      fireEvent.click(mark);
+      expect(rightSideChats(current)).toEqual([]);
+    }
+    fireEvent.click(marks[0]!);
+    expect(rightSideChats(current)).toHaveLength(1);
+  });
+
+  it("keeps the stamped project chip's provider preview and context menu while opening through Fleet", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockResolvedValue({ project: { id: PROJECT }, runtime_links: [LINK] } as Awaited<ReturnType<typeof runtime.projects.get>>);
+    const { current } = await mountOnDashboard(<PersonChip name="alpha" projectId={PROJECT} />);
+    const chip = await screen.findByRole("button", { name: /ada/i });
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
+    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
+    expect(await within(peek).findByText("Online", {}, { timeout: 2000 })).toBeTruthy();
+    fireEvent.pointerLeave(chip);
+    fireEvent.contextMenu(chip);
+    expect(await screen.findByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy id" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open chat" }));
+    await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
+  });
+
+  it("an agent chip opens the Fleet's exact chat tab and refocuses it from either entry point", async () => {
+    await registerAndActivateNexus();
+    registerDashboard();
+    const { current, spies, dashboardId } = await mountOnDashboard();
+    const scope = { gateway: A, projectId: PROJECT };
+    const ref = referenceFor("@alpha")!;
+    await waitFor(() => expect(resolveScopedReference(ref, scope)).not.toBeNull());
+    const entry = resolveScopedReference(ref, scope)!;
+    const clickChip = () => act(() => { expect(openScopedReference(ref, entry, scope)).toBe(true); });
+    clickChip();
+    expect(rightSideChats(current)).toHaveLength(1);
+    const [tab] = rightSideChats(current);
+    expect(current().layout.state.surfaces[tab!]?.chatBinding?.target).toEqual({
+      mode: "session", gatewayUrl: A, agentId: "a_alpha", sessionId: "s_1",
+    });
+    for (const open of [() => pickFirstAgent(current), clickChip]) {
+      act(() => current().layout.focusSurface(dashboardId));
+      open();
+      expect(rightSideChats(current)).toEqual([tab]);
+      expect(current().layout.state.activeSurfaceId).toBe(tab);
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
+    }
+    expect(spies.record).not.toHaveBeenCalled();
+    expect(spies.to).not.toHaveBeenCalled();
+  });
+
   it("opens the exact agent session as a right-panel tab, then refocuses it; the dashboard stays and history does not grow", async () => {
     await registerAndActivateNexus();
     registerDashboard();

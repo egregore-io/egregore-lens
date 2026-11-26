@@ -843,6 +843,29 @@ describe("persistent mode bar, capture-phase Cmd/Ctrl+K, and Ex commands (:q, :q
     expect(overlays.opened).toBe(1);
   });
 
+  it.each(["refused", "retargeted"] as const)("an async :wq keeps the tab open when %s", async scenario => {
+    let settleWrite!: (value: boolean) => void;
+    const save = () => new Promise<boolean>(resolve => { settleWrite = resolve; });
+    const close = vi.fn();
+    const props = { contents: "draft", editable: true, dirty: true, onSave: save, onClose: close };
+    const { container, rerender } = render(<CodeMirrorViewer {...props} path="/a" />);
+    await settle();
+    act(() => Vim.handleEx(getCM(viewOf(container))! as never, "wq"));
+    if (scenario === "retargeted") rerender(<CodeMirrorViewer {...props} path="/b" />);
+    await act(async () => settleWrite(scenario === "retargeted"));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("a rejected :wq reports the write failure and keeps the draft open", async () => {
+    const close = vi.fn();
+    const { container } = render(<CodeMirrorViewer contents="draft" editable dirty path="/draft"
+      onSave={async () => { throw new Error("Disk full"); }} onClose={close} />);
+    await settle();
+    await act(async () => { Vim.handleEx(getCM(viewOf(container))! as never, "wq"); });
+    expect(container.textContent).toContain("Disk full");
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it(":q closes when clean, refuses when dirty; :q! force-closes; :wq saves and closes; :x saves only if dirty", async () => {
     const onSave = vi.fn();
     const onClose = vi.fn();

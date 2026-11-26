@@ -186,12 +186,12 @@ describe("Needs you through the real path", () => {
         <Tab scope={p1} />
       </LensRuntimeProvider>,
     );
-    await screen.findByText("Nothing needs you");
+    await screen.findByText("No open decisions");
     backend.state.holdDecisionReads = false;
     act(() => backend.releaseHeldDecisionReads());
     await flush();
     expect(screen.queryByText("From R1 1")).toBeNull();
-    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+    expect(screen.getByText("No open decisions")).toBeTruthy();
   });
 
   it("keeps a failed refresh visibly stale and tells confirmed zero from unknown", async () => {
@@ -203,12 +203,12 @@ describe("Needs you through the real path", () => {
     );
     await screen.findByRole("alert");
     expect(screen.getByRole("img", { name: "Open decisions unknown" })).toBeTruthy();
-    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.queryByText("No open decisions")).toBeNull();
 
     backend.state.failDecisionList = null;
     act(() => screen.getByRole("button", { name: "Retry" }).click());
-    await screen.findByText("Nothing needs you");
-    expect(screen.queryByRole("img", { name: /open decision/ })).toBeNull();
+    await screen.findByText("No open decisions");
+    expect(screen.queryByRole("img", { name: /^\d+ open decision/ })).toBeNull();
 
     seed(3);
     act(() => {
@@ -222,7 +222,7 @@ describe("Needs you through the real path", () => {
     });
     await screen.findByRole("img", { name: "3 open decisions, not current" });
     expect(screen.getAllByRole("article")).toHaveLength(3);
-    expect(screen.queryByText("Nothing needs you")).toBeNull();
+    expect(screen.queryByText("No open decisions")).toBeNull();
   });
 
   it("goes unavailable when the Action Board is retired mid-read, and never renders the late rows", async () => {

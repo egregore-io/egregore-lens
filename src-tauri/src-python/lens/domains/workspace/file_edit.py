@@ -56,6 +56,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from contextlib import closing
 from pathlib import Path
 
 from lens.schemas import (
@@ -178,8 +179,8 @@ def record_visit_read(
             _state.visits.popitem(last=False)
 
 
-def linked_workspace_roots() -> list[tuple[str, str]]:
-    """(canonical folder, trust) for every folder or repo currently linked to a project (C44).
+def workspace_folder_links(project_id: str | None = None) -> list[tuple[str, str]]:
+    """Stored spelling and trust of currently linked C44 folders and repositories.
 
     Fails closed: an unreadable link policy raises PolicyUnavailable. It is
     never taken as "no links" (which could hide a read-only restriction).
@@ -189,17 +190,26 @@ def linked_workspace_roots() -> list[tuple[str, str]]:
     from lens.stores import scaffold_cache
 
     try:
-        with scaffold_cache._connect_ui_cache_db() as conn:
-            rows = conn.execute(
-                "SELECT kind, role, path, trust_level, metadata_json FROM project_resources WHERE path IS NOT NULL"
-            ).fetchall()
+        query = "SELECT kind, role, path, trust_level, metadata_json FROM project_resources WHERE path IS NOT NULL"
+        if project_id is None:
+            with closing(scaffold_cache._connect_ui_cache_db()) as conn:
+                rows = conn.execute(query).fetchall()
+        else:
+            # Hover only reads existing C44 state. It must not initialise or migrate the store.
+            uri = scaffold_cache.UI_CACHE_DB_PATH.absolute().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                rows = conn.execute(query + " AND project_id = ?", (project_id,)).fetchall()
     except sqlite3.Error as error:
         raise PolicyUnavailable(str(error)) from error
     return [
-        (os.path.realpath(str(path)), str(trust or "ask"))
+        (str(path), str(trust or "ask"))
         for kind, role, path, trust, metadata in rows
         if _is_workspace_row(str(kind), str(role or ""), metadata)
     ]
+
+
+def linked_workspace_roots() -> list[tuple[str, str]]:
+    return [(os.path.realpath(path), trust) for path, trust in workspace_folder_links()]
 
 
 def _link_reason(canonical: str) -> str | None:

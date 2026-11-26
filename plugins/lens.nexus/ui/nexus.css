@@ -365,25 +365,25 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 22px 30px;
+  padding: var(--lens-space-6) var(--lens-space-8);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--lens-space-5);
   max-width: 72rem;
 }
 .nx-dash-cards {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  gap: var(--lens-space-3);
 }
 .nx-card {
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xl);
+  padding: var(--lens-space-3) var(--lens-space-4);
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  background: var(--lens-surface-raised, #0c0c0c);
+  gap: var(--lens-space-1);
+  background: var(--lens-surface-raised);
   text-align: left;
   font: inherit;
   color: inherit;
@@ -393,32 +393,32 @@
     border-color 150ms cubic-bezier(0.25, 1, 0.5, 1);
 }
 .nx-card:hover {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
 }
 .nx-card-label {
-  font-size: var(--lens-font-ui-size);
+  font-size: var(--lens-text-base);
   font-weight: 600;
-  color: var(--lens-text-normal, #fff);
+  color: var(--lens-text-normal);
 }
 .nx-card-sub {
-  font-size: calc(var(--lens-font-ui-size) * 0.85);
+  font-size: var(--lens-text-xs);
   color: var(--lens-text-muted);
 }
 .nx-dash-sect {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--lens-space-2);
 }
 .nx-dash-sect > h3 {
-  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  font-size: var(--lens-text-micro);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--lens-text-secondary);
   font-weight: 600;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--lens-space-2);
   margin: 0;
 }
 .nx-feed-row {
@@ -452,45 +452,46 @@
 .nx-admin-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 12px;
-  padding: 9px 13px;
-  font-size: calc(var(--lens-font-ui-size) * 0.85);
+  gap: var(--lens-space-3);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xl);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  font-size: var(--lens-text-xs);
   color: var(--lens-text-secondary);
 }
 .nx-admin-row .nx-soon {
   margin-left: auto;
-  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  font-size: var(--lens-text-micro);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--lens-text-muted);
-  border: 1px solid var(--lens-border-subtle, #2c2c31);
-  border-radius: 5px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
   padding: 0 6px;
 }
 .nx-admin-row code {
   font-family: var(--lens-font-mono, ui-monospace, monospace);
-  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  font-size: var(--lens-text-micro);
   color: var(--lens-text-muted);
 }
 .nx-admin-row b {
+  overflow-wrap: anywhere;
   font-weight: 600;
-  color: var(--lens-text-normal, #fff);
+  color: var(--lens-text-normal);
 }
 .nx-admin-agent {
   width: 100%;
   text-align: left;
   background: transparent;
-  font: inherit;
+  font-family: inherit;
   cursor: pointer;
   transition:
     background 0.13s,
     border-color 0.13s;
 }
 .nx-admin-agent:hover {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
 }
 .nx-admin-spacer {
   flex: 1;
@@ -1156,6 +1157,23 @@
   display: flex;
   flex-direction: column;
   padding: 2px 6px 4px;
+}
+.nx-rail-loops {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  margin-inline: 4px;
+  padding: 5px 10px 5px 14px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  color: var(--lens-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.nx-rail-loops:hover {
+  background: var(--lens-bg-tertiary);
+  color: var(--lens-text-primary);
 }
 /* "+ New agent" — the wire's dashed ghost affordance pinned above the first
    agent row (variants/nexus-new-agent.payload.html .nxna-rail-btn). */
@@ -2832,124 +2850,6 @@ button.nx-project-link-main:focus-visible {
   font-size: var(--lens-text-sm);
 }
 
-/* Project Nexus tab (C35 "Project tab"): visual hub over linked channels and agents. */
-.nx-project-hub {
-  display: grid;
-  gap: var(--lens-space-4);
-}
-
-.nx-project-hub-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--lens-space-3);
-  padding: var(--lens-space-2) var(--lens-space-3);
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-md);
-  background: var(--lens-bg-secondary);
-}
-
-.nx-project-hub-stats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--lens-space-4);
-  font-size: var(--lens-text-sm);
-  color: var(--lens-text-secondary);
-}
-
-.nx-project-hub-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lens-space-2);
-  font-weight: 500;
-  color: var(--lens-text-primary);
-}
-
-.nx-project-hub-stat {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--lens-space-1);
-  font-variant-numeric: tabular-nums;
-}
-
-.nx-project-hub-stat strong {
-  color: var(--lens-text-primary);
-  font-weight: 600;
-}
-
-.nx-project-hub-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--lens-space-2);
-}
-
-.nx-project-hub-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-  gap: var(--lens-space-4);
-  align-items: start;
-}
-
-.nx-project-hub-card {
-  display: grid;
-  gap: var(--lens-space-2);
-  min-width: 0;
-  padding: var(--lens-space-3);
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-md);
-  background: var(--lens-bg-secondary);
-}
-
-.nx-project-hub-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--lens-space-2);
-}
-
-.nx-project-hub-count {
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.nx-project-hub-row-body {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-  gap: 2px;
-}
-
-.nx-project-hub-row-top {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: var(--lens-space-2);
-}
-
-.nx-project-hub-work {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nx-project-harness {
-  flex: none;
-  border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-sm);
-  background: var(--lens-bg-tertiary);
-  padding-inline: var(--lens-space-1);
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-  line-height: var(--lens-line-tight);
-}
-
 .nx-project-picker {
   /* Beside the + (T-201): the room below the button when it was pressed
      (set inline when usable), never more than the window allows now. */
@@ -3069,4 +2969,167 @@ button.nx-project-link-main:focus-visible {
 .lens-rail-agents-channels .nx-project-notice {
   padding-inline: var(--lens-space-1);
   font-size: var(--lens-text-xs);
+}
+
+/* Surface frame: the lane's header items and in-place terminal face
+   (laneHeader.tsx, docs/contracts/surface-frame.md). */
+.nx-lane-face {
+  display: contents;
+}
+
+.nx-lane-face[hidden] {
+  display: none;
+}
+
+.nx-lane-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+
+.nx-lane-state-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+[data-frame-item="state"][data-tone="neutral"] .nx-lane-state-dot {
+  background: var(--lens-text-muted);
+}
+
+.nx-lane-harness-text {
+  font-size: 11px;
+}
+
+.nx-lane-terminal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.nx-lane-terminal-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-muted);
+  font-size: 12px;
+}
+
+.nx-lane-terminal-strip strong {
+  color: var(--lens-text-primary);
+  font-weight: 600;
+}
+
+.nx-lane-terminal-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.nx-lane-terminal-spacer {
+  flex: 1 1 auto;
+}
+
+.nx-lane-terminal-detach {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.nx-lane-terminal-detach svg {
+  width: 13px;
+  height: 13px;
+}
+
+.nx-lane-terminal > .terminal-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.nx-lane-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-lane-details-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.nx-lane-details-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.nx-lane-details-who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.nx-lane-details-name {
+  font-weight: 600;
+  color: var(--lens-text-primary);
+}
+
+.nx-lane-details-sub {
+  color: var(--lens-text-muted);
+  font-size: 12px;
+}
+
+.nx-lane-details-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.nx-lane-details-key {
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lens-text-muted);
+}
+
+.nx-lane-details-value {
+  font-family: var(--lens-font-mono, monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--lens-text-primary);
+}
+
+.nx-lane-details-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: none;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+}
+
+.nx-lane-details-copy svg {
+  width: 13px;
+  height: 13px;
 }

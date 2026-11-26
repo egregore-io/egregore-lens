@@ -60,7 +60,6 @@ describe("Action Board project integration", () => {
       <ActionBoardProjectIntegrationView items={items} mode="expanded" projectId="project-7"
         runtimeLinks={[]} selectedId={null} onSelect={() => undefined} />,
     );
-    expect(createActionBoardProjectIntegration().HeaderControls).toBeUndefined();
     expect(screen.queryByRole("button", { name: /^(List|Board|Calendar) view$/ })).toBeNull();
     const strip = screen.getByRole("toolbar", { name: "Summary and filters" });
     expect(strip.textContent).toContain("1need you");
@@ -68,7 +67,7 @@ describe("Action Board project integration", () => {
     // No filter chips in the widget (the tab has them).
     expect(within(strip).queryByRole("button", { name: /Type|Assignee|Priority/ })).toBeNull();
     const groups = Array.from(document.querySelectorAll<HTMLElement>(".lens-abl-group"), (group) => group.querySelector(".lens-abl-gn")!.textContent);
-    expect(groups).toEqual(["Needs you", "In Progress", "Blocked", "Todo", "Done"]);
+    expect(groups).toEqual(["In Review", "In Progress", "Blocked", "Todo", "Done"]);
     // Done is folded: its row is not drawn.
     expect(screen.queryByText("Ship docs")).toBeNull();
   });

@@ -113,15 +113,10 @@ async function readWorkspaceImageDataUrl(filePath, options = {}) {
   return `data:${mimeType};base64,${bytes.toString("base64")}`;
 }
 
-async function readToolImageThumbnail(filePath, options = {}) {
-  return readWorkspaceImageDataUrl(filePath, options);
-}
-
 module.exports = {
   IMAGE_MIME_BY_EXT,
   assertAllowedImageReadPath,
   imageMimeTypeForDataUrlRead,
   readImageDataUrl,
   readWorkspaceImageDataUrl,
-  readToolImageThumbnail,
 };

@@ -284,6 +284,15 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
+  it("keeps the fixed plan grouping tabs open on Ctrl+W", async () => {
+    renderWiki();
+    const group = await screen.findByRole("button", { name: "repo" });
+    group.focus();
+    expect(fireEvent.keyDown(group, { key: "w", ctrlKey: true })).toBe(false);
+    expect(document.activeElement).toBe(group);
+    expect(screen.getByRole("button", { name: /Roadmap/ })).toBeTruthy();
+  });
+
   it("opens a document in a tab of its own and keeps the index", async () => {
     renderWiki();
     fireEvent.click(await screen.findByRole("button", { name: /Roadmap/ }));

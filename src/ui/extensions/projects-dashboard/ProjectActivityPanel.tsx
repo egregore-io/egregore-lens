@@ -25,6 +25,8 @@ import { cn } from "@/lib/utils";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
+  PeekFor,
+  ProjectReferenceScope,
   actionItemKind,
   isActionItemDone,
   useOpenTaskTabOptional,
@@ -313,7 +315,7 @@ export function ProjectActivityPanel({
 
   const hasFilters = actors.length > 0 || kinds.length > 0 || Boolean(actorFilter || kindFilter);
 
-  return (
+  const panel = (
     <div className="lens-act-panel" data-activity-panel="true">
       {workingNow.length > 0 ? (
         <div className="lens-act-working" data-activity-section="working-now">
@@ -330,44 +332,46 @@ export function ProjectActivityPanel({
                 .join(", ");
               return (
                 <li key={member.key} className="lens-act-working-item">
-                  <button
-                    type="button"
-                    className="lens-act-working-main"
-                    aria-label={ariaName}
-                    disabled={!member.openable}
-                    onClick={() => {
-                      if (member.sessionMember) {
-                        onOpenSession(member.sessionMember.id);
-                      } else if (member.linkMember) {
-                        onOpenLinkMember?.(member.linkMember);
-                      }
-                    }}
-                  >
-                    <Identicon seed={member.name} className="lens-projects-avatar" />
-                    <span className="lens-projects-activity-name">{member.name}</span>
-                    {member.subagent ? (
-                      <GitBranch aria-hidden="true" className="lens-projects-row-glyph" />
-                    ) : null}
-                    <span
-                      className={cn(
-                        "lens-act-state-pill",
-                        member.state === "waiting"
-                          ? "lens-act-state-waiting"
-                          : "lens-act-state-working",
-                      )}
+                  <PeekFor person={member.linkMember ? { name: member.name, role: member.linkMember.kindLabel, projectId } : undefined}>
+                    <button
+                      type="button"
+                      className="lens-act-working-main"
+                      aria-label={ariaName}
+                      disabled={!member.openable}
+                      onClick={() => {
+                        if (member.sessionMember) {
+                          onOpenSession(member.sessionMember.id);
+                        } else if (member.linkMember) {
+                          onOpenLinkMember?.(member.linkMember);
+                        }
+                      }}
                     >
-                      {member.stateLabel}
-                    </span>
-                    <span className="lens-act-working-what" title={member.what}>
-                      {member.what}
-                    </span>
-                    {age ? (
-                      <span className="lens-projects-row-age">
-                        <Clock aria-hidden="true" className="lens-projects-row-glyph" />
-                        {age}
+                      <Identicon seed={member.name} className="lens-projects-avatar" />
+                      <span className="lens-projects-activity-name">{member.name}</span>
+                      {member.subagent ? (
+                        <GitBranch aria-hidden="true" className="lens-projects-row-glyph" />
+                      ) : null}
+                      <span
+                        className={cn(
+                          "lens-act-state-pill",
+                          member.state === "waiting"
+                            ? "lens-act-state-waiting"
+                            : "lens-act-state-working",
+                        )}
+                      >
+                        {member.stateLabel}
                       </span>
-                    ) : null}
-                  </button>
+                      <span className="lens-act-working-what" title={member.what}>
+                        {member.what}
+                      </span>
+                      {age ? (
+                        <span className="lens-projects-row-age">
+                          <Clock aria-hidden="true" className="lens-projects-row-glyph" />
+                          {age}
+                        </span>
+                      ) : null}
+                    </button>
+                  </PeekFor>
                   {member.ticketRef ? (
                     <button
                       type="button"
@@ -452,14 +456,16 @@ export function ProjectActivityPanel({
                         data-activity-kind={entry.kind}
                         data-activity-auto={isAuto ? "true" : undefined}
                       >
+                        <PeekFor openOnClick person={entry.actor ? { name: entry.actor, role: "Activity author", projectId } : undefined}>
+                          <span className="lens-act-avatar" title={entry.actor}>
+                            <Identicon seed={entry.actor} className="lens-act-avatar-svg" />
+                          </span>
+                        </PeekFor>
                         <button
                           type="button"
                           className="lens-act-row"
                           onClick={() => handleEntryClick(entry)}
                         >
-                          <span className="lens-act-avatar" title={entry.actor}>
-                            <Identicon seed={entry.actor} className="lens-act-avatar-svg" />
-                          </span>
                           <span
                             className={cn("lens-act-mark", spec.className)}
                             title={spec.label}
@@ -497,4 +503,5 @@ export function ProjectActivityPanel({
       </div>
     </div>
   );
+  return <ProjectReferenceScope projectId={projectId}>{panel}</ProjectReferenceScope>;
 }

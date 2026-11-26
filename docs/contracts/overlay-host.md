@@ -123,3 +123,11 @@ ModalDialog extraction A4).
 - Toast CONTENT/duration policy (`toasts.ts` keeps its semantics).
 - Control-request host (`ControlRequestsHost`, separate authority for
   approval flows — sibling, not folded here).
+
+## Note (2026-11-25): popped-out surfaces wear the surface frame
+
+A popped-out surface (the layout's floating overlay, and the Action Board
+ticket pop-up) wears the surface frame ([surface-frame.md](./surface-frame.md))
+with close only; closing or Esc puts it back where it came from. The ticket
+pop-up still portals its own dialog (the L7 boundary issue recorded in the
+surface architecture review is unchanged by this step).

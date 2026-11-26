@@ -2,6 +2,7 @@
 import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { getCM, Vim } from "@replit/codemirror-vim";
 import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
@@ -60,6 +61,94 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe("Vim file commands", () => {
+  afterEach(() => {
+    window.localStorage.removeItem("lens.experimental.v1");
+    Vim.resetVimGlobalState_();
+  });
+
+  it(":w stays in Edit and writes again against the freshly saved workspace bytes", async () => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    const file = fileOf("/repo/app.ts", "before");
+    const reopen = vi.fn(async (saved: WorkspaceFileReadResult): Promise<FileEditBinding> => ({
+      writer: "workspace", path: saved.path, grantId: "renewed", baseContents: saved.contents,
+    }));
+    const save = vi.fn(async (_binding: FileEditBinding, contents: string, _actionId: string) => ({ ...file, contents }));
+    const { container } = render(<FileViewer {...baseProps} activePath={file.path} file={file} openPaths={[file.path]}
+      onOpenFileEdit={workspaceOpen} onOpenWorkspaceFileEdit={reopen} onSaveFile={save} />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await typeInEditor(container, "!");
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    await waitFor(() => expect(getCM(view)).toBeTruthy());
+    await act(async () => { Vim.handleEx(getCM(view)! as never, "w"); });
+    expect(screen.getByRole("button", { name: "Edit file" }).getAttribute("aria-pressed")).toBe("true");
+    await typeInEditor(container, "?");
+    await act(async () => { Vim.handleEx(getCM(view)! as never, "wq"); });
+    expect(save).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      writer: "workspace", grantId: "renewed", baseContents: "before!",
+    }), "before!?", expect.any(String));
+    expect(save.mock.calls[0]![2]).not.toBe(save.mock.calls[1]![2]);
+  });
+
+  it("records a separate cancelled attempt when :q! discards changes made after :w", async () => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    const file = fileOf("/repo/app.ts", "before");
+    const save = vi.fn(async (_binding: FileEditBinding, contents: string) => ({ ...file, contents }));
+    const close = vi.fn();
+    const facts: UserActionFact[] = [];
+    const off = subscribeUserActions(fact => facts.push(fact));
+    try {
+      const { container } = render(<FileViewer {...baseProps} activePath={file.path} file={file} openPaths={[file.path]}
+        onOpenFileEdit={workspaceOpen} onOpenWorkspaceFileEdit={workspaceOpen} onSaveFile={save} onCloseFile={close} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+      await typeInEditor(container, " first");
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+      await waitFor(() => expect(getCM(view)).toBeTruthy());
+      await act(async () => { Vim.handleEx(getCM(view)! as never, "w"); });
+      await typeInEditor(container, " discarded");
+      await act(async () => { Vim.handleEx(getCM(view)! as never, "q!"); });
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledWith(file.path);
+      expect(facts.map(fact => fact.phase)).toEqual(["intent", "started", "succeeded", "intent", "cancelled"]);
+      expect(facts[4]).toMatchObject({ action_id: facts[3]!.action_id, target: { id: file.path }, details: { mode: "workspace", reason: "discarded" } });
+      expect(facts[3]!.action_id).not.toBe(facts[0]!.action_id);
+    } finally {
+      off();
+    }
+  });
+
+  it.each(["w", "wq", "x", "q!"])(":%s uses the open file's writer or explicitly discards", async command => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: true }));
+    const file = fileOf("/repo/app.ts", "before");
+    const save = vi.fn(async (_binding: FileEditBinding, contents: string) => ({ ...file, contents }));
+    const close = vi.fn();
+    const facts: UserActionFact[] = [];
+    const off = subscribeUserActions(fact => facts.push(fact));
+    try {
+      const { container } = render(<FileViewer {...baseProps} activePath={file.path} file={file}
+        openPaths={[file.path]} onOpenFileEdit={workspaceOpen} onSaveFile={save} onCloseFile={close} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+      await typeInEditor(container, "!");
+      const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+      await waitFor(() => expect(getCM(view)).toBeTruthy());
+      await act(async () => { Vim.handleEx(getCM(view)! as never, command); });
+
+      if (command === "q!") {
+        expect(save).not.toHaveBeenCalled();
+        expect(facts.map(f => f.phase)).toContain("cancelled");
+      } else {
+        expect(save).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ path: file.path }), "before!", expect.any(String),
+        );
+        expect(facts.map(f => f.phase)).toContain("succeeded");
+      }
+      expect(close.mock.calls).toEqual(command === "w" ? [] : [[file.path]]);
+    } finally {
+      off();
+    }
+  });
 });
 
 describe("FileViewer visible Read | Edit switch", () => {

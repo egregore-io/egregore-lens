@@ -31,6 +31,8 @@ import {
 
   statusLabel,
   assigneeLabel,
+  linkedTicketOwnerNames,
+  normalizeAssignee,
   normalizeStringArray,
   projectTracks,
   waitingOnLabel,
@@ -41,7 +43,7 @@ import {
 import { columnsFor, type BoardIntent } from "./actionBoardColumns";
 import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
-import { CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
+import { TicketTags, CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
 import {
   CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks,
   TaskTextField, TaskTitleField, type TaskOwnerControl,
@@ -123,6 +125,7 @@ const editTabs = ["Details", "Planning", "Links", "More"].map((label) => ({ id: 
 export function ActionDetail({
   placement = "companion",
   initialThreadRef,
+  threadOpenRequest,
   editing,
   pendingSave,
   changingStatus,
@@ -193,6 +196,7 @@ export function ActionDetail({
   onAssign?: (id: string) => void;
   placement?: ActionDetailPlacement;
   initialThreadRef?: string;
+  threadOpenRequest?: string;
   editing: boolean;
   pendingSave: boolean;
   changingStatus: boolean;
@@ -259,7 +263,7 @@ export function ActionDetail({
     return null;
   }
   // The owner changes in place only where the board can name who to give it to: the project's linked agents.
-  const ownerNames = [...new Set((commentDelivery?.targets ?? []).map((target) => target.label).filter(Boolean))];
+  const ownerNames = linkedTicketOwnerNames(commentDelivery?.targets ?? []);
   // An owned task can always be given to nobody, also with no other name to offer.
   const ownerControl: TaskOwnerControl | null = onAssign && (ownerNames.length > 0 || Boolean(stored.assignee.id))
     ? { candidates: ownerNames.filter((name) => name !== stored.assignee.id), busy: changingOwner, assign: onAssign }
@@ -271,6 +275,7 @@ export function ActionDetail({
         (track) => track.state === "active" || track.id === draft.trackId,
       )
     : [];
+  const storedTrack = tracks.find(track => track.id === stored.trackId && track.project_id === stored.egregoreProjectId);
   const trackKnown = !draft.trackId || trackOptions.some((track) => track.id === draft.trackId);
   // The stored task, not the unsaved draft, is what the threads are about.
   const commentSubject: CommentSubjectInput = {
@@ -303,7 +308,7 @@ export function ActionDetail({
     }
   };
 
-  return (
+  const detail = (
     <aside
       ref={detailRef}
       className={cn("lens-board-detail-aside lens-task-open", inline ? "lens-board-detail-inline" : "lens-board-detail-companion")}
@@ -510,7 +515,7 @@ export function ActionDetail({
                         placeholder="Unassigned"
                         value={assigneeLabel(draft.assignee)}
                         onChange={(event) =>
-                          onChange({ assignee: { type: "user", id: event.target.value } })
+                          onChange({ assignee: normalizeAssignee(event.target.value) })
                         }
                       />
                     </Field>
@@ -759,6 +764,10 @@ export function ActionDetail({
                 item={{ ...selected, ...stored, id: selected.id, createdAt: selected.createdAt, updatedAt: selected.updatedAt }}
                 status={stored.status}
                 busy={changingStatus || pendingSave}
+                metadata={placement === "companion" ? <>
+                  {storedTrack && <span className="lens-task-chip">{storedTrack.name}</span>}
+                  <TicketTags item={selected} />
+                </> : undefined}
                 editBusy={changingStatus}
                 showStatus={placement !== "card"}
                 dirty={dirty && !form && !inPlace}
@@ -779,10 +788,8 @@ export function ActionDetail({
                       onChange={(description) => onChange({ description })} onSave={onSave} onCancel={escape} />
                   ) : stored.description.trim() ? (
                     <TaskCut cut={placement === "card" || placement === "nested"}>
-                      {/* Its @agents and &channels resolve against the task's project (chips with peeks). */}
-                      <ProjectReferenceScope projectId={stored.egregoreProjectId || null}>
-                        <TaskDescription text={stored.description} />
-                      </ProjectReferenceScope>
+                      {placement === "companion" && <h3 className="lens-task-section-label">Description</h3>}
+                      <TaskDescription text={stored.description} />
                     </TaskCut>
                   ) : null}
                   {inPlace && stored.acceptance_criteria.trim() ? (
@@ -836,6 +843,7 @@ export function ActionDetail({
                   <ActionBoardUpdates item={selected} />
                   <ActionBoardDiscussion
                     initialThreadRef={initialThreadRef}
+                    threadOpenRequest={threadOpenRequest}
                     presentation="card"
                     tight={placement === "card"}
                     label="Task comments"
@@ -873,4 +881,5 @@ export function ActionDetail({
       </div>
     </aside>
   );
+  return <ProjectReferenceScope ticketTarget="rail" projectId={stored.egregoreProjectId || null}>{detail}</ProjectReferenceScope>;
 }

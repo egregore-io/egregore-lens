@@ -20,8 +20,12 @@ export type Choice = {
   kind: "rows" | "section" | "words";
   /** The kind it is stored with: "table" for rows, else its section's. */
   stored: CommentFileBlockKind;
+  /** Whole-file revision at the explicit list-item pick. */
+  contentHash?: string;
   /** A whole table inside a quote or a list. */
   inner?: boolean;
+  /** A list item or an inner paragraph (a part of its block). */
+  part?: boolean;
   start: number;
   end: number;
   /** The full source text of its lines when picked: its proof, never the (possibly cut) stored anchor. */

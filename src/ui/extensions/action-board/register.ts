@@ -8,6 +8,7 @@ import {
 } from "./ActionBoardSurface";
 import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
 import { ActionBoardDecisionSurface } from "./ActionBoardDecisionSurface";
+import { ActionBoardNewSurface } from "./ActionBoardCreation";
 import { ActionBoardRail } from "./ActionBoardRail";
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
 
@@ -50,6 +51,17 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     // panel) and must NOT be restorable.
     restorableParams: ["filter", "project", "projectId", "q", "track", "view", "taskRef"],
     Render: ActionBoardSurface,
+  });
+  host.surfaces.register({
+    id: "action-board-new",
+    label: "New ticket",
+    description: "Create a ticket on the current project board.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    regionClaim: "shared",
+    restorableParams: ["projectId", "project", "trackId"],
+    Render: ActionBoardNewSurface,
   });
   host.surfaces.register({
     id: "action-board-task",

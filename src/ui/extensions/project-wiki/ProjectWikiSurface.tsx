@@ -11,7 +11,7 @@ import {
   Search,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import { LoadingPlaceholder } from "@/ui/design/patterns";
+import { LoadingPlaceholder, paneTabStripShortcuts } from "@/ui/design/patterns";
 import {
   indexProjectDocs,
   listProjectDocs,
@@ -404,7 +404,7 @@ function WikiIndex({
       <div className="lens-project-wiki-index">
         <div className="lens-project-wiki-index-header">
           <span className="lens-project-wiki-path">= plans/index.md</span>
-          <div className="lens-project-wiki-subtabs">
+          <div className="lens-project-wiki-subtabs" {...paneTabStripShortcuts()}>
             {(["recent", "category", "repo"] as const).map((subtab) => (
               <button
                 key={subtab}

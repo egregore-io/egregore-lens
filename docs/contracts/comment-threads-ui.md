@@ -152,8 +152,13 @@ It must behave as follows; each line is tested.
 2. Threads for the subject, newest first: an open thread is expanded, a
    closed thread is folded and read-only. Each thread shows its `TH-<n>`
    alias (copyable) and its comments in order with author, time and the
-   comment alias `TH-<n>#<m>`. Comment bodies render as plain text, never as
-   HTML or markdown.
+   comment alias `TH-<n>#<m>`. Comment bodies in the Threads tab, ticket Discussion and card discussion
+   use the ticket description's static Markdown renderer with scoped reference
+   chips. Headings, emphasis, lists, code and GFM tables retain their structure.
+   Saved prose keeps its authored line breaks. A plain HTML break tag also
+   works before another Markdown block. Links can use a reference definition
+   anywhere in the same comment. Other HTML displays literally, and images
+   display their alt text. Wide tables scroll inside the comment.
 3. One composer action, Send (Ctrl or Cmd+Enter), with no note/ask split.
    Close comment thread, Reopen and New comment thread. A closed thread has no composer; if
    the backend refuses an append because the thread was closed elsewhere, the
@@ -651,6 +656,12 @@ this window.", "No agent is linked to this project yet."
 
 ## Tests
 
+The Threads tab, ticket Discussion and open card tests render the saved body
+of T-245/TH-128#3. They check the six-column table, emphasis, line breaks,
+links, code and reference navigation. At a 360px viewport,
+`tests/browser/task-open.mjs` checks the four-line card excerpt, keyboard
+expansion and scrolling the last table column into view inside the comment.
+
 - `src/ui/features/comments/DecisionDiscussion.test.tsx`: the decision
   Discuss over the real port, bindings, decoder and bridge with the fake
   backend: the open-thread count, nothing while reading, unknown on a
@@ -668,7 +679,7 @@ this window.", "No agent is linked to this project yet."
   drafts surviving refresh and never crossing threads, subjects or panels;
   Ctrl+Enter, saved-not-sent wording and zero send/admit/relay calls; closed
   thread refusal shown with the text kept; reopen sends nothing; New thread
-  after close and focus; plain-text bodies; script and relay agent rows; selection
+  after close and focus; Markdown bodies and literal raw HTML; script and relay agent rows; selection
   recipients; receipt wording; thread and comment paging; late pages dropped
   after a subject change; unavailable states; failing, throwing and malformed
   ports; the read-only list. Visual rows: avatar and name for every kind (the
@@ -927,6 +938,18 @@ this window.", "No agent is linked to this project yet."
   (the provider's reason, or no recipient: "Saved as TH-n#m. Not sent to an
   agent…"); `{ok: false, saved: false, message}` when nothing was saved
   (`useDecisionNoteSender.test.tsx`).
+- A ticket or decision discussion can be opened from prose or an inline code
+  span using its address, such as `T-355/TH-194` or `D-8/TH-9`. A bare
+  `TH-194` opens the discussion when the alias resolves to a ticket or decision.
+  The chip verifies the thread’s stored owner and opens that owner’s side tab
+  with the requested thread selected, including above a maximized chat.
+  Reopening an address selects its thread and expands its history. Switching
+  between threads of the same decision preserves each thread’s unsent reply.
+  When opens overlap, the latest click selects the thread. The hover preview
+  follows new comments in the active runtime. A failed read shows that the
+  latest comment is unavailable. A successful read with no authored comments
+  shows the empty state. Fenced code, Markdown links and relative filenames
+  keep their original meaning.
 - Decision comments in the Nexus chat: a `message-thread` envelope of type
   `decision` with id `D-<n>/TH-<m>` draws as the task's comment tile (same
   glyph, "comment" lane, sender, `D-<n> · TH-<m>` tag, Markdown body, no
@@ -972,7 +995,16 @@ this window.", "No agent is linked to this project yet."
   reader's right gutter (absolutely placed, never moving the document), a
   counted mark beside each block with comments (avatar of an agent's last
   word, warning tone when drifted or edited) and an add mark on the block
-  under the pointer. A Markdown table row is one source line, so each
+  under the pointer. Each Markdown list item also has its own margin control.
+  It saves the item's source lines, including continuations and nested items,
+  as `list_item`. The whole-list control saves `list`. On the captured
+  revision, each discussion opens on its own target, including when both
+  cover the same lines. Existing whole-list discussions stay on the list
+  as it grows. A drifted item discussion is available by its thread and
+  change history, with the original excerpt and line range. It has no
+  badge or highlight on a current item. Highlighted words retain their
+  quote and exact source range.
+  A Markdown table row is one source line, so each
   rendered row (the header row and body rows, never the delimiter; in a list
   or quote too; not an HTML table's) also carries `data-source-row` (its line,
   from the renderer's position of the row in its block) and is a section of
@@ -1087,3 +1119,27 @@ this window.", "No agent is linked to this project yet."
 - The copy is the owner's except one new short string, provisional:
   `STORE_DETAILS_LABEL` ("Why comments are read-only"), in
   `commentFormat.ts`.
+
+In full and card discussions, a recognised agent’s name, avatar and preview actions open the thread project’s Fleet chat. The stored relay author ID must match a single project Fleet target, including across Gateway sources. For a local script that recorded its speaker name as its ID, the stored link label and live Fleet label must both match that name uniquely. In both cases the link must already have existed when the comment was written. Missing, ambiguous or replaced links leave the author display-only. A stored recipient also requires its exact source and target. Provenance and recipient-editing controls retain their own actions.
+
+### Ticket and decision reference peeks
+
+A resolved ticket or decision peek reads the subject’s summary for its comment count.
+Opening Discussion reads up to two newest entries per thread through the comments
+port. Multiple threads offer an explicit thread choice and older-thread paging.
+The selected thread’s last two entries show their stored author and time. The
+single reply field appends a local comment to the exact thread. On an open subject
+with no threads, the first Post starts the discussion. Opening a peek or its
+discussion never creates a thread. A closed subject or thread retains readable
+history. Posting requires an open destination. A committed append shows Posted.
+The full discussion owns recipient selection, explicit agent sending and delivery
+receipts. A failed append retains its draft. If the first thread opened before
+the append failed, retry uses that thread. Switching subjects or comment-store
+owners starts a separate visit. Clicking the Discussion toggle, tabbing out
+with a draft, or a temporary alias lookup failure preserves the text for the
+same resolved subject and runtime. Escape in an open discussion discards
+its active unsent reply and returns focus to Discussion. A second Escape
+returns focus to the chip. Other threads keep their drafts. A pending post
+retains its text until its receipt arrives. If a peer opens the first thread
+while a reply has no destination, its author must choose a thread before
+posting the draft.

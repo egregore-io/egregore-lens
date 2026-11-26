@@ -52,6 +52,7 @@ import { useProjectLinkedFleet } from "./useProjectLinkedFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
   isHiddenByDefault,
+  isInProjectsBar,
   isProjectOverviewWidgetId,
   PROJECT_OVERVIEW_WIDGETS,
   projectOverviewSlotWidgets,
@@ -73,6 +74,7 @@ type DashboardSessionCapability = ExtensionSurfaceRenderProps["contract"]["capab
 
 export type ProjectOverviewProps = {
   projectId: string;
+  projectName?: string;
   detail: ProjectDetail | null;
   sessions: ProjectDetail["sessions"] | null;
   statusDigest: ProjectStatusDigestResult | null;
@@ -364,7 +366,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
     // shows when the page is narrow, where that bar is squeezed (CSS decides).
     const narrowOnly = props.editing
       ? []
-      : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isHiddenByDefault(widget.id));
+      : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isInProjectsBar(widget.id));
     if (shown.length === 0 && narrowOnly.length === 0) return null;
     return (
       <div className={`lens-projects-overview-${name}`} data-slot={name} id={name === "rail" ? railId : undefined}>
@@ -508,6 +510,7 @@ function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode; a
       state={state}
       expanded
       projectId={projectId}
+      projectName={props.projectName}
       runtimeLinks={props.detail?.runtime_links ?? []}
       selectedId={props.selectedActionId}
       runtimeLinkActions={writer}
@@ -567,7 +570,8 @@ function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecision
     <TooltipProvider>
       <OverviewWidgetFrame
         widgetId="needs-you"
-        title="Needs you"
+        // Decisions only: "Needs you" is the Actionables' count of everything waiting on the person.
+        title="Open decisions"
         adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
         controls={control}
       >

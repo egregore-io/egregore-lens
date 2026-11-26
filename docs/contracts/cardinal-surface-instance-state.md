@@ -20,8 +20,13 @@ session selector, and `SurfaceInstance.params` are not state authority.
    `ExtensionSurfaceContribution`.
 2. `SurfaceOpenInput` callers cannot override registered cardinality.
 3. A second open at capacity focuses the existing instance and returns its id.
-4. Moving or docking into a region at capacity throws
+4. A floating singleton reserves its origin for return. Moving or docking
+   into a different region at capacity throws
    `SurfaceCardinalityConflict` before either layout or state changes.
+   Returning from a legacy layout with an occupied origin relocates the
+   conflicting tile to an available region. If all regions are full, that
+   tile stays open as an extra popup with an explicit Close. A locked tile
+   retains its slot and the returning popup takes the spare region instead.
 5. State exists before the first renderer mount.
 6. Hide, remount, collapse, restore, move, float, and dock retain state while
    the same `SurfaceInstance.id` remains reachable.

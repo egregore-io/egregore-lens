@@ -7,8 +7,8 @@
  *    and does NOT call openContributionPane directly.
  *  - Selecting a session calls navigation.to({ kind:"session", sessionId }).
  */
-import { vi, describe, it, expect, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import React from "react";
 
 // ── mock port hooks ────────────────────────────────────────────────────────────
@@ -96,9 +96,12 @@ vi.mock("@/stores/workbench/windows", () => ({
   }),
 }));
 
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => ({}) }));
+
 vi.mock("@/ui/design/primitives", () => ({
-  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) =>
-    React.createElement("input", { ...props, "data-testid": "palette-input" }),
+  Input: React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
+    (props, ref) => React.createElement("input", { ...props, ref }),
+  ),
 }));
 
 // ── mock useNavigation ─────────────────────────────────────────────────────────
@@ -118,7 +121,16 @@ vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
 
 // ── import AFTER mocks ─────────────────────────────────────────────────────────
 
+import type { LayoutPort } from "@/ports";
+import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { __resetOverlaysForTest, useOverlays } from "@/stores/workbench/overlays/overlayStore";
+import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { CommandPalette } from "./CommandPalette";
+import { OverlayHost } from "../overlays/OverlayHost";
+
+afterEach(cleanup);
 
 // jsdom stubs for missing browser APIs
 beforeEach(() => {
@@ -134,6 +146,28 @@ beforeEach(() => {
 
 const overlayRef = { kind: "command-palette" as const };
 const closeMock = vi.fn();
+
+it("returns focus to the editor when Escape dismisses the command palette", () => {
+  registerOverlay("command-palette", CommandPalette, { escape: true, backdrop: true });
+  function Harness() {
+    useCommandPaletteHotkey();
+    return (
+      <>
+        <div contentEditable tabIndex={0} aria-label="Editor" data-lens-editor-scope />
+        <OverlayHost />
+      </>
+    );
+  }
+  render(<Harness />);
+  const editor = screen.getByLabelText("Editor");
+  editor.focus();
+  fireEvent.keyDown(editor, { key: "k", ctrlKey: true });
+  const input = screen.getByTestId("palette-input");
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByTestId("palette-input")).toBeNull();
+  expect(document.activeElement).toBe(editor);
+});
 
 describe("CommandPalette app-page navigation", () => {
   it("calls navigation.to with app-page ref when Extensions is opened", () => {
@@ -239,4 +273,43 @@ describe("CommandPalette error surfacing", () => {
       }),
     );
   });
+});
+
+it("gives the palette standalone keys and dispatches an explicit frame chord", () => {
+  registerOverlay("command-palette", CommandPalette);
+  const ids = createIdFactory();
+  const first = openSurface(createDefaultLayout(ids), { kind: "logs", regionAffinity: "right" }, ids);
+  const { state } = openSurface(first.state, { kind: "files", regionAffinity: "right" }, ids);
+  const port = { state, closeSurface: vi.fn(), splitSurface: vi.fn(), floatSurface: vi.fn() } as unknown as LayoutPort;
+  function Host() {
+    useCommandPaletteHotkey();
+    useSurfaceFrameHotkeys(port);
+    const open = useOverlays().length > 0;
+    return <>
+      <section data-frame-shortcut-owner={first.surfaceId}><button>More for Logs</button></section>
+      {open && <div data-overlay-kind="command-palette"><CommandPalette close={closeMock} overlayRef={overlayRef} /></div>}
+    </>;
+  }
+  const view = render(<Host />);
+  try {
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const input = view.container.querySelector<HTMLInputElement>('[data-testid="palette-input"]')!;
+    input.focus();
+    for (const key of ["w", "\\", "w"]) fireEvent.keyDown(input, { key, ctrlKey: true });
+    expect(port.closeSurface).not.toHaveBeenCalled();
+    expect(port.splitSurface).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    expect(view.container.querySelector("input")).toBeNull();
+    const more = view.getByRole("button", { name: "More for Logs" });
+    more.focus();
+    fireEvent.keyDown(more, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(view.getByTestId("palette-input"), { key: "f", ctrlKey: true });
+    expect(port.floatSurface).toHaveBeenCalledWith(first.surfaceId);
+    expect(view.container.querySelector("input")).toBeNull();
+  } finally {
+    view.unmount();
+    __resetOverlaysForTest();
+  }
 });

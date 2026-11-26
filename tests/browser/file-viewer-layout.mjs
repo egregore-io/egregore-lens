@@ -5,6 +5,7 @@
 //
 // Run: node tests/browser/file-viewer-layout.mjs
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -94,7 +95,7 @@ try {
     logLevel: "error",
     plugins: [react()],
     resolve: { alias: { "@": join(root, "src") } },
-    define: { __LENS_VERSION__: JSON.stringify("fixture") },
+    define: { __LENS_VERSION__: JSON.stringify("fixture"), __LENS_EDITOR_PREVIEW__: "false" },
     build: {
       outDir: out,
       emptyOutDir: true,
@@ -199,6 +200,42 @@ try {
         assert.equal(m.markdownScrolls, true);
       });
       await page.close();
+    }
+    // Physically open an item or the encompassing list from the Preview margin,
+    // then submit in the actual comment panel. Assert the subject at the bridge.
+    const decisionBytes = await readFile(join(fixture, "editor-decisions.md"));
+    const decisionHash = "sha256:" + createHash("sha256").update("\n".repeat(29)).update(decisionBytes).digest("hex");
+    const decisionLines = decisionBytes.toString("utf8").split("\n");
+    for (const [label, startLine, endLine, block] of [
+      ["Comment on this item (L36–38)", 36, 38, "list_item"],
+      ["Comment on this list (L32–42)", 32, 42, "list"],
+    ]) {
+      const page = await openScenario(browser, `?scenario=list-comments&contentHash=${encodeURIComponent(decisionHash)}`);
+      try {
+        await page.getByText("Open files with mixed line endings", { exact: false }).first().hover();
+        const control = page.getByRole("button", { name: label, exact: true });
+        await control.and(page.locator('[data-visible="true"]')).waitFor({ state: "visible" });
+        await control.click();
+        await page.getByRole("textbox", { name: "Start a comment thread" }).fill("Verify placement.");
+        await page.getByRole("button", { name: "Save comment", exact: true }).click();
+        await page.getByRole("article", { name: "Comment thread TH-1" })
+          .getByTitle("Verify placement.", { exact: true }).waitFor({ state: "visible" });
+        const subjects = await page.evaluate(() => window.openedFileThreads());
+        check(label, () => {
+          assert.equal(subjects.length, 1);
+          const [subject] = subjects;
+          assert.equal(subject.path, "/repo/editor-decisions.md");
+          assert.equal(subject.startLine, startLine);
+          assert.equal(subject.endLine, endLine);
+          assert.equal(subject.anchor, decisionLines.slice(startLine - 30, endLine - 29).join("\n"));
+          assert.equal(subject.block, block, `saved block was ${subject.block}, expected ${block}`);
+          assert.equal(subject.quote ?? null, null);
+          if (block === "list_item") assert.equal(subject.contentHash, decisionHash);
+          else assert.equal(Object.hasOwn(subject, "contentHash"), false);
+        });
+      } finally {
+        await page.close();
+      }
     }
   } finally {
     await browser.close();

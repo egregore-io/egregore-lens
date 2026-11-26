@@ -9,6 +9,8 @@ import {
   createIdFactory,
   dockFloatingSurface,
   floatSurface,
+  focusFloatingSurface,
+  restoreRegion,
   moveSurface,
   openSurface,
   replaceRegionSurface,
@@ -253,6 +255,72 @@ describe("surface cardinality", () => {
     expect(
       surfaceIdsInTree(reopened.state.regions.right.tree),
     ).not.toContain(opened.surfaceId);
+  });
+
+  it("reserves a floating singleton's origin even when siblings keep the region open", () => {
+    const ids = createIdFactory();
+    const right = openSurface(createDefaultLayout(ids), nativeInput("right"), ids);
+    const sibling = openSurface(right.state, { kind: "events", regionAffinity: "right", placement: "tab" }, ids);
+    const floated = floatSurface(sibling.state, right.surfaceId, ids);
+    const reopened = openSurface(floated, nativeInput("right"), ids);
+    expect(reopened.surfaceId).toBe(right.surfaceId);
+    expect(reopened.state.activeSurfaceId).toBe(right.surfaceId);
+    expect(surfaceIdsInTree(reopened.state.regions.right.tree)).not.toContain(right.surfaceId);
+    const main = openSurface(reopened.state, nativeInput("main"), ids);
+    expect(() => moveSurface(main.state, main.surfaceId, "right", ids)).toThrow(/cardinality/i);
+    const returned = dockFloatingSurface(main.state, floated.floating[0]!.id, "right", ids);
+    expect(surfaceIdsInTree(returned.regions.right.tree)).toContain(right.surfaceId);
+    expect(returned.floating).toHaveLength(0);
+  });
+
+  it("reopening a vacated rail does not tile a duplicate of the floating pane", () => {
+    const ids = createIdFactory();
+    const right = openSurface(createDefaultLayout(ids), nativeInput("right"), ids);
+    const floated = floatSurface(right.state, right.surfaceId, ids);
+    const reopened = restoreRegion(floated, "right", ids);
+    expect(reopened.floating.map((overlay) => overlay.ref.surfaceId)).toContain(right.surfaceId);
+    expect(surfaceIdsInTree(reopened.regions.right.tree)).not.toContain(right.surfaceId);
+  });
+
+  it("moving a sole singleton releases its former region for an independent open", () => {
+    const ids = createIdFactory();
+    const right = openSurface(createDefaultLayout(ids), nativeInput("right"), ids);
+    const moved = moveSurface(right.state, right.surfaceId, "main", ids);
+    const reopened = openSurface(moved, nativeInput("right"), ids);
+    expect(reopened.surfaceId).not.toBe(right.surfaceId);
+    expect(surfaceIdsInTree(reopened.state.regions.main.tree)).toContain(right.surfaceId);
+    expect(surfaceIdsInTree(reopened.state.regions.right.tree)).not.toContain(right.surfaceId);
+  });
+
+  it.each([false, true])("returns an older singleton without stranding its conflicting occupant (full=%s)", (full) => {
+    const ids = createIdFactory();
+    const right = openSurface(createDefaultLayout(ids), nativeInput("right"), ids);
+    const sibling = openSurface(right.state, { kind: "events", regionAffinity: "right", placement: "tab" }, ids);
+    const floated = floatSurface(sibling.state, right.surfaceId, ids);
+    // Older layouts allowed a replacement singleton after the original floated.
+    const replaced = openSurface({ ...floated, floating: [] }, nativeInput("right"), ids);
+    let legacy = { ...replaced.state, floating: floated.floating };
+    if (full) {
+      legacy = openSurface(legacy, nativeInput("main"), ids).state;
+      legacy = openSurface(legacy, nativeInput("bottom"), ids).state;
+    }
+    const result = dockFloatingSurface(legacy, floated.floating[0]!.id, "right", ids);
+    expect(result.regions.right.activeSurfaceId).toBe(right.surfaceId);
+    expect(surfaceIdsInTree(result.regions.right.tree)).toContain(sibling.surfaceId);
+    expect(result.surfaces[replaced.surfaceId]).toBeDefined();
+    expect(assertLayoutCardinality(result)).toBe(result);
+    if (full) {
+      const extra = result.floating[0]!;
+      expect(extra.ref.surfaceId).toBe(replaced.surfaceId);
+      const focused = focusFloatingSurface(result, extra.id);
+      const closed = dockFloatingSurface(focused, extra.id, "right", ids);
+      expect(closed.activeSurfaceId).toBe(right.surfaceId);
+      expect(closed.floating).toHaveLength(0);
+      expect(closed.surfaces[right.surfaceId]).toBeDefined();
+    } else {
+      expect(result.floating).toHaveLength(0);
+      expect(surfaceIdsInTree(result.regions.main.tree)).toContain(replaced.surfaceId);
+    }
   });
 
   it("rejects a restored snapshot with duplicate cardinal ownership", () => {

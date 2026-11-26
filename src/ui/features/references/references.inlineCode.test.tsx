@@ -8,8 +8,8 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { ReferenceText } from "./ReferenceLink";
-import { codeSpanReferences } from "./references";
+import { ReferenceScope, ReferenceText } from "./ReferenceLink";
+import { codeSpanReferences, registerScopedReferenceKind } from "./references";
 
 afterEach(cleanup);
 
@@ -34,6 +34,45 @@ const SCREENSHOT = [
   "",
   "Ready to launch `T-242 r4 Builder` the moment `T-156 r2 Builder` (`c8b81b14`) clears the Rust slot.",
 ].join("\n");
+
+it.each(["Markdown", "plain text"])("%s links inline references and a whole roster name, keeping fenced code literal", async format => {
+  const bind = (style: "agent" | "channel", sigil: "@" | "#", name: string) => registerScopedReferenceKind({
+    id: `inline/${style}`, grammar: { type: "sigil-name", sigil },
+    provider: {
+      index: scope => scope.gateway === "g" ? new Map([[name, { id: name, label: name }]]) : null,
+      confirm: () => ({}),
+    },
+    open: () => true,
+  });
+  const agent = bind("agent", "@", "lens-fixes");
+  const channel = bind("channel", "#", "ops");
+  try {
+    const text = [
+      "Ask `@lens-fixes`, ``lens-fixes``, `&ops` or `#ops` about `T-123`, `!T-123`, `D-8` and `/tmp/a.ts`.",
+      "`unknown-agent` and `ask lens-fixes` stay code.",
+      "",
+      "````markdown",
+      "`lens-fixes` `T-7`",
+      "```",
+      "/tmp/fenced.ts",
+      "`@lens-fixes` `D-9`",
+      "````",
+    ].join("\n");
+    const { container } = render(<ReferenceScope value={{ gateway: "g" }}>
+      {format === "Markdown"
+        ? <StreamdownMarkdown content={text} parseIncompleteMarkdown={false} mode="static" />
+        : <ReferenceText text={text} code />}
+    </ReferenceScope>);
+    await waitFor(() => expect([...container.querySelectorAll("[data-chip]")].map(node => node.getAttribute("data-chip")))
+      .toEqual(["agent", "agent", "channel", "channel", "ticket", "ticket", "decision", "file"]));
+    expect(container.textContent).toContain("unknown-agent");
+    expect([...container.querySelectorAll("[data-chip=agent]")].map(chip => chip.textContent)).toEqual(["@lens-fixes", "lens-fixes"]);
+    expect(container.textContent).not.toContain("[/tmp/fenced.ts]");
+  } finally {
+    agent();
+    channel();
+  }
+});
 
 describe("a reference inside an inline code span links, still code", () => {
   for (const [label, props] of [["with the streaming repair", {}], ["without the streaming repair", { parseIncompleteMarkdown: false }]] as const) {
@@ -119,6 +158,13 @@ describe("streaming: a code span still open links nothing", () => {
 });
 
 describe("plain text (comments, board cards) does the same", () => {
+  it.each(["", " plus `ordinary`"])("keeps authored links opaque regardless of adjacent code (%s)", (extra) => {
+    const text = "[see T-242 here](https://example.org/) and T-156" + extra;
+    const { container } = render(<ReferenceText text={text} />);
+    expect(buttonTexts(container)).toEqual(["T-156"]);
+    expect(container.textContent).toBe(text);
+  });
+
   it("a backticked span with a reference keeps its code look and links only the reference", () => {
     const { container } = render(
       <p><ReferenceText text="Done: `T-242 r4 Research Scout` (`f483b093`) and `vte 0.11.1`." /></p>,

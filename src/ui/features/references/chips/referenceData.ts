@@ -13,15 +13,13 @@
 // chip's own small read is never cancelled (a chip that remounts while a
 // message streams must not start it again).
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { LENS_ACTION_ITEMS_REFRESH_EVENT, LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
+import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 
 export type ReferenceDataState<T> =
   | { status: "loading" }
   | { status: "ready"; data: T }
   /** The thing does not exist (any more): the chip's unavailable state. */
   | { status: "missing" }
-  /** Lens does not read this (a path outside the project folders): unavailable, nothing was read. */
-  | { status: "blocked" }
   /** It could not be read here (no runtime, a transport failure): drawn plainly, no error. */
   | { status: "unavailable" };
 
@@ -186,22 +184,36 @@ export function readReferenceData<T>(key: string): ReferenceDataState<T> | null 
   return (entries.get(key)?.state as ReferenceDataState<T> | undefined) ?? null;
 }
 
-/** Mark every answer whose key starts with one of `prefixes` as stale: its readers read again. */
-export function invalidateReferenceData(prefixes: readonly string[]): void {
-  for (const [key, entry] of [...entries]) {
-    if (!prefixes.some((prefix) => key.startsWith(prefix))) continue;
-    entries.set(key, { ...entry, at: 0, generation: entry.generation + 1 });
+/** Re-read an exact alias after a write; a read started before the commit cannot settle over it. */
+export function refreshReferenceData<T>(key: string, confirmed?: T): void {
+  const flight = flights.get(key);
+  if (flight) {
+    flights.delete(key);
+    flight.controller.abort();
+    // An initial lookup has no cached row yet. Give its subscribers a
+    // generation to invalidate so they start a post-change lookup as well.
+    if (!entries.has(key)) putEntry(key, { status: "loading" }, DEFAULT_TTL_MS, false);
+  }
+  if (confirmed !== undefined) putEntry(key, { status: "ready", data: confirmed }, DEFAULT_TTL_MS, false);
+  const entry = entries.get(key);
+  if (entry) {
+    entries.set(key, { ...entry, at: -Infinity, generation: entry.generation + 1 });
     notify(key);
   }
 }
 
-// A ticket or decision changed on the board, or the projects (their folders)
-// changed: those chips read again. One listener each for the app's lifetime.
+/** Mark every answer whose key starts with one of `prefixes` as stale: its readers read again. */
+export function invalidateReferenceData(prefixes: readonly string[]): void {
+  for (const key of new Set([...entries.keys(), ...flights.keys()])) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) refreshReferenceData(key);
+  }
+}
+
+// Re-read ticket and decision chips when their board changes.
 function listenForChanges() {
   if (listening || typeof window === "undefined") return;
   listening = true;
   window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, () => invalidateReferenceData(["ref:"]));
-  window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, () => invalidateReferenceData(["file:", "filepeek:"]));
 }
 
 /**

@@ -175,10 +175,10 @@ describe("Overview Action Board panel: a list that opens tickets outside itself"
     async (_label, initiallyExpanded) => {
       render(<Bridge><Panel initiallyExpanded={initiallyExpanded} /></Bridge>);
       const opened = await row("Ship it", "T-2");
-      fireEvent.click(opened);
+      fireEvent.click(opened, { ctrlKey: true });
       const popup = await screen.findByRole("dialog");
       expect(taskHeading(within(popup), "Ship it")).toBeTruthy();
-      expect(within(popup).getByRole("region", { name: "Task comments" })).toBeTruthy();
+      expect(await within(popup).findByRole("region", { name: "Discussion" })).toBeTruthy();
       expect(opened.getAttribute("data-selected")).toBe("true");
       expect(panelDetail()).toBeNull();
       expect(navigateTo).not.toHaveBeenCalled();
@@ -215,7 +215,7 @@ describe("Overview Action Board panel: a list that opens tickets outside itself"
       </Bridge>,
     );
     const mine = await row("Wire it", "T-1");
-    fireEvent.click(mine);
+    fireEvent.click(mine, { ctrlKey: true });
     await waitFor(() => expect(mine.getAttribute("data-selected")).toBe("true"));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close" }));
     // The global key and the global detail are untouched.
@@ -261,7 +261,7 @@ it("shows discussion across every board view and the Overview, and clears new ac
     expect((await board.findByTitle(scheduledPreview)).textContent).toBe("1");
   }
   expect(backend.state.calls.filter((call) => call.command === "comments.threads_list")).toHaveLength(0);
-  fireEvent.click(panel().getByRole("button", { name: "Open T-1 Wire it" }));
+  fireEvent.click(panel().getByRole("button", { name: "Open T-1 Wire it" }), { ctrlKey: true });
   await waitFor(() => expect(board.getByTitle(preview).dataset.unread).toBe("false"));
   await waitFor(async () => expect((await talk()).dataset.unread).toBeUndefined());
 });

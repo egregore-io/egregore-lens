@@ -681,6 +681,9 @@ export interface InvokeScaffoldResult {
 }
 
 export interface WorkspaceFileReadResult {
+  /** SHA-256 of the raw bytes when the selected file was read in full. */
+  content_hash?: string | null;
+  automatic_preview?: boolean;
   path: string;
   contents: string;
   lines: number;
@@ -702,6 +705,8 @@ export async function readWorkspaceFile(
   max_bytes?: number | null,
   // Files pane only: the host records that this visit read this selected path.
   visit_id?: string | null,
+  expected_path?: string | null,
+  preview_project_id?: string | null,
 ): Promise<WorkspaceFileReadResult> {
   return invokeBackendWithDevFallback<WorkspaceFileReadResult>({
     command: "workspace.read_workspace_file",
@@ -710,17 +715,31 @@ export async function readWorkspaceFile(
       cwd: cwd ?? null,
       max_bytes: max_bytes ?? null,
       ...(visit_id ? { visit_id } : {}),
+      ...(expected_path ? { expected_path } : {}),
+      ...(preview_project_id != null ? { preview_project_id } : {}),
     },
-    fallback: () => {
+    fallback: async () => {
       const params = new URLSearchParams({ path });
       if (cwd) params.set("cwd", cwd);
       if (max_bytes != null) params.set("max_bytes", String(max_bytes));
-      return devJsonFallback<WorkspaceFileReadResult>(
-        `/__lens/workspace-file?${params.toString()}`,
-      );
+      if (expected_path) params.set("expected_path", expected_path);
+      if (preview_project_id != null) params.set("preview_project_id", preview_project_id);
+      const response = await fetch(`/__lens/workspace-file?${params.toString()}`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error ?? `File preview returned ${response.status}`);
+      }
+      return response.json() as Promise<WorkspaceFileReadResult>;
     },
     fallbackPolicy: "onlyWithoutBackend",
   });
+}
+
+export async function readWorkspaceImageThumbnail(path: string, expectedPath: string, projectId?: string): Promise<string> {
+  const result = await invokeBackend<{ data_url: string }>("workspace.read_image_thumbnail", {
+    path, expected_path: expectedPath, ...(projectId !== undefined ? { preview_project_id: projectId } : {}),
+  });
+  return result.data_url;
 }
 
 /**

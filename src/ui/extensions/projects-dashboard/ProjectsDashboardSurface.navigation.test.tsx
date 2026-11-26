@@ -834,7 +834,7 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />
     );
-    const { rerender } = render(projectView({ projectId: "project-1" }));
+    const { rerender, unmount } = render(projectView({ projectId: "project-1" }));
     const boardTab = await screen.findByRole("tab", { name: "Action Board" });
     expect(screen.queryByTestId("board-view")).toBeNull();
     await screen.findByRole("heading", { level: 1, name: "Egregore" });
@@ -855,6 +855,10 @@ describe("ProjectsDashboardSurface navigation", () => {
     rerender(projectView({ projectId: "project-1", tab: "action-board", decisionRef: "D-8", landing: 2 }));
     await waitFor(() => expect(mockOpenExtensionSurface).toHaveBeenCalledWith("lens.action-board", "action-board-decision", { decisionRef: "D-8" }));
     expect(boardTab.getAttribute("aria-selected")).toBe("true");
+
+    unmount();
+    render(<React.StrictMode>{projectView({ projectId: "project-1", tab: "action-board", taskId: "a3", landing: 3 })}</React.StrictMode>);
+    await waitFor(() => expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a3"));
   });
 
   it("shows a tab after Threads for an integration declaring projectTab and mounts Render in expanded mode", async () => {

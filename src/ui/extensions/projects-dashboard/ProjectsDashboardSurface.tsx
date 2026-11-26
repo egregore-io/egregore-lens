@@ -226,7 +226,10 @@ export function ProjectsDashboardSurface({
     [projectGeneration],
   );
   // Detail handed to the Action Board by the Overview or a comment-thread row.
-  const [boardTarget, setBoardTarget] = useState<{ taskId: string; threadId?: string } | null>(null);
+  const [selectedBoardTarget, setBoardTarget] = useState<{
+    visit: ProjectVisit; taskId: string; threadId?: string; landing?: string;
+  } | null>(null);
+  const boardTarget = selectedBoardTarget?.visit === projectGeneration ? selectedBoardTarget : null;
   // The Overview's edit mode ("Edit widgets"): view state, never stored;
   // leaving the Overview or the project ends it.
   const [overviewEditing, setOverviewEditing] = useState(false);
@@ -265,7 +268,7 @@ export function ProjectsDashboardSurface({
     if (tab !== "decisions") dropLanding();
   }, [dropLanding, projectGeneration]);
   const openActionBoardTab = useCallback((selectedId: string | null, threadId?: string) => {
-    setBoardTarget(selectedId ? { taskId: selectedId, threadId } : null);
+    setBoardTarget(selectedId ? { visit: projectGeneration, taskId: selectedId, threadId } : null);
     setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
     setOverviewEditing(false);
     dropLanding();
@@ -291,7 +294,6 @@ export function ProjectsDashboardSurface({
   useEffect(() => {
     setOverviewEditing(false);
     setSelectedActionId(null);
-    setBoardTarget(null);
     // Another project's alias is never searched for here; a landing for THIS
     // visit (not finished yet) is applied again by the landing effect below.
     setLandingRef(null);
@@ -308,7 +310,7 @@ export function ProjectsDashboardSurface({
   useEffect(() => {
     if (!boardLandingKey || handledBoardLanding.current === boardLandingKey) return;
     handledBoardLanding.current = boardLandingKey;
-    setBoardTarget(boardTaskId ? { taskId: boardTaskId } : null);
+    setBoardTarget(boardTaskId ? { visit: projectGeneration, taskId: boardTaskId, landing: boardLandingKey } : null);
     if (boardDecision) openExtensionSurface("lens.action-board", "action-board-decision", { decisionRef: boardDecision });
     setOverviewEditing(false);
     setDashboardTabState({ visit: projectGeneration, tab: "action-board" });
@@ -820,6 +822,7 @@ export function ProjectsDashboardSurface({
               />
             ) : effectiveDashboardTab === "action-board" ? (
               <ProjectActionBoardTab
+                key={boardTarget?.landing ?? scope.projectId}
                 integrations={projectIntegrations}
                 openItemId={boardTarget?.taskId ?? null}
                 commentThreadId={boardTarget?.threadId}

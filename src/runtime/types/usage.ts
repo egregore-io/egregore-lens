@@ -39,5 +39,4 @@ export interface UsageTransport {
   setThresholds(warn: number, alert: number): Promise<UsageDashboard>;
   addProfile(provider: NativeUsageProvider): Promise<UsageDashboard>;
   removeProfile(provider: NativeUsageProvider, slot: number): Promise<UsageDashboard>;
-  redeem(requestId: string): Promise<string>;
 }

@@ -4,7 +4,7 @@ import { Button } from "@/ui/design/primitives";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
 import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
 import { AccountSwitch, Seen, UsageDetails } from "./UsageDetails";
-import { authLabels, localLabel, profiles, proxyView, useUsageClock, type ProxySection, type UsageData } from "./usagePresentation";
+import { localLabel, profiles, proxyView, readingStatus, useUsageClock, type ProxySection, type UsageData } from "./usagePresentation";
 import "./usage.css";
 
 function CaptureSetup({ account }: { account: UsageAccount }) {
@@ -50,7 +50,7 @@ function Accounts({ usage, now }: { usage: UsageData; now: number }) {
         {accounts.map(a => <div key={a.slot} className="usage-account">
           <div className="usage-account-row">
             <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
-            <span className="usage-auth" data-state={a.auth_state}><KeyRound />{authLabels[a.auth_state]}</span>
+            <span className="usage-auth" data-state={a.auth_state}><KeyRound />{readingStatus(a)}</span>
             <Seen a={a} now={now} /><AccountSwitch account={a} usage={usage} />
             {native && a.slot > 1 && <button type="button" className="usage-icon" aria-label={"Remove " + name + " profile " + a.slot}
               onClick={() => setConfirm(provider + a.slot)}><Trash2 /></button>}

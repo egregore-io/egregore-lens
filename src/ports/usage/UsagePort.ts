@@ -30,6 +30,6 @@ export function useUsage() {
   useEffect(store.mount, [store]);
   const view = useSyncExternalStore(store.subscribe, store.snapshot);
   return { ...view, refresh: store.refresh, setEnabled: store.setEnabled,
-    setThresholds: store.setThresholds, resetCodex: store.resetCodex,
+    setThresholds: store.setThresholds,
     addProfile: store.addProfile, removeProfile: store.removeProfile };
 }

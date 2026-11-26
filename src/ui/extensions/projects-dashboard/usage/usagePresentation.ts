@@ -14,6 +14,12 @@ export const profiles: Record<UsageProvider, { name: string; mark: string; sourc
 export const authLabels = {
   ok: "Signed in", expired: "Login expired", no_access: "No access on this plan", not_seen: "Not seen yet",
 };
+/** A failed refresh can only describe a last-known reading when one was recorded. */
+export function readingStatus(account: UsageAccount) {
+  if (!account.stale) return authLabels[account.auth_state];
+  const recorded = account.observed_at !== null && (account.windows.length > 0 || account.reset_credits !== null);
+  return recorded ? "Last known" : "Usage unavailable";
+}
 export function proxyView(section: ProxySection): ViewRef {
   return {
     kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "cli-proxy", params: { section },

@@ -5,7 +5,7 @@ import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
 import { useNavigation } from "@/ui/extensions/host";
 import { ModalDialog } from "@/ui/design/patterns";
 import { Meter, Tooltip, TooltipProvider } from "@/ui/design/primitives";
-import { amount, authLabels, compactLabel, profiles, profileName, proxyView, resetTime, sortedWindows, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
+import { amount, compactLabel, profiles, profileName, proxyView, readingStatus, resetTime, sortedWindows, tone, useUsageClock, weeklyWarning, type UsageData } from "./usagePresentation";
 import { UsageDetails } from "./UsageDetails";
 import "./usage.css";
 
@@ -16,7 +16,7 @@ function StripRow({ account, usage, now, onOpen }: {
   const name = profileName(account, usage);
   const [main, ...others] = sortedWindows(account);
   const warning = weeklyWarning(account, usage, now);
-  const status = account.stale ? "Last known reading" : authLabels[account.auth_state];
+  const status = readingStatus(account);
   return (
     <li>
       <Tooltip side="top" label={
@@ -38,7 +38,7 @@ function StripRow({ account, usage, now, onOpen }: {
               <Meter label={main.label + " left"} className="usage-meter" value={main.percent_left} max={100} warnAt={2} />}
             <strong className="usage-strip-value">{amount(main)}</strong>
             <span className="usage-countdown" title={resetTime(main, now)}>
-              {account.stale ? "Last known" : main.resets_at === null ? "—" : main.resets_at <= now ? "Awaiting" : <><Clock3 />{resetTime(main, now)}</>}
+              {account.stale ? status : main.resets_at === null ? "—" : main.resets_at <= now ? "Awaiting" : <><Clock3 />{resetTime(main, now)}</>}
             </span>
             <span className="usage-others">
               {others.slice(0, 2).map(w => <span className="usage-other" key={w.key} data-tone={tone(w.percent_left, usage)} title={w.label}>
@@ -49,7 +49,7 @@ function StripRow({ account, usage, now, onOpen }: {
               </span>)}
             </span>
             <span className="usage-bell">{warning && <Bell aria-label="Weekly allowance below threshold" />}</span>
-          </> : <span className="usage-strip-state">{account.auth_state === "ok" ? "Awaiting a quota reading" : authLabels[account.auth_state]}</span>}
+          </> : <span className="usage-strip-state">{account.auth_state === "ok" && !account.stale ? "Awaiting a quota reading" : status}</span>}
         </button>
       </Tooltip>
     </li>

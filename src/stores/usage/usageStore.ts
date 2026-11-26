@@ -8,8 +8,6 @@ export class UsageStore {
   private pending: Promise<void> | null = null;
   private changes: Promise<void> = Promise.resolve();
   private revision = 0;
-  private resetId: string | null = null;
-  private resetting = false;
   private users = 0;
   private timer?: ReturnType<typeof setInterval>;
 
@@ -79,20 +77,4 @@ export class UsageStore {
   addProfile = (provider: NativeUsageProvider) => this.update(api => api.addProfile(provider));
   removeProfile = (provider: NativeUsageProvider, slot: number) =>
     this.update(api => api.removeProfile(provider, slot));
-
-  resetCodex = async () => {
-    if (!this.api || this.resetting) throw new Error("Reset unavailable.");
-    this.resetId ??= crypto.randomUUID();
-    this.resetting = true;
-    try {
-      const outcome = await this.api.redeem(this.resetId);
-      this.resetId = null;
-      this.revision++;
-      await this.api.dashboard().then(data => this.publish({ ...data, error: null }))
-        .catch(() => this.publish({ error: "Refresh to see updated credit availability." }));
-      return outcome;
-    } finally {
-      this.resetting = false;
-    }
-  };
 }

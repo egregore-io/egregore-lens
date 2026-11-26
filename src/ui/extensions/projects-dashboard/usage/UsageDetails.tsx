@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Bell, BellOff, Clock3, Eye, RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { UsageAccount, UsageWindow } from "@/ports/usage/UsagePort";
-import { Button, Meter } from "@/ui/design/primitives";
-import { amount, authLabels, duration, localLabel, profileName, profiles, resetTime, tone, weeklyWarning, type UsageData } from "./usagePresentation";
+import { Meter } from "@/ui/design/primitives";
+import { amount, duration, localLabel, profileName, profiles, readingStatus, resetTime, tone, weeklyWarning, type UsageData } from "./usagePresentation";
 
 export function AccountSwitch({ account, usage }: { account: UsageAccount; usage: UsageData }) {
   const [saving, setSaving] = useState(false);
@@ -85,46 +85,14 @@ function QuotaWindow({ w, now, usage }: { w: UsageWindow; now: number; usage: Us
   </div>;
 }
 
-function ManualResets({ account, usage, now }: { account: UsageAccount; usage: UsageData; now: number }) {
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState("");
-  const spending = useRef(false);
+function ResetCredits({ account, now }: { account: UsageAccount; now: number }) {
   const credits = account.reset_credits;
-  if (!credits) return result ? <p role="status" aria-label="Reset result">{result}</p> : null;
-  const applicable = Math.min(credits.available_count, credits.applicable_count ?? credits.available_count);
-  const available = account.enabled && applicable > 0 && !account.stale && account.auth_state === "ok" && !busy;
-  async function spend() {
-    if (!available || !confirm || spending.current) return;
-    spending.current = true;
-    setBusy(true);
-    setConfirm(false);
-    try {
-      const messages: Record<string, string> = {
-        reset: "Reset applied. Awaiting the next usage reading.",
-        alreadyRedeemed: "This reset was already applied.",
-        noCredit: "No applicable reset credits remain.",
-        nothingToReset: "Codex reports no limit to reset.",
-      };
-      const outcome = await usage.resetCodex();
-      setResult(messages[outcome] ?? "Check the next reading for the reset result.");
-    } catch { setResult("Reset unconfirmed. Retry to check the same request."); }
-    finally { setBusy(false); spending.current = false; }
-  }
-  return <div className="usage-credit">
-    <div>Manual resets</div><p><b>{credits.available_count}</b> available</p>
+  if (!credits) return null;
+  return <div className="usage-credit" role="group" aria-label="Codex reset credits">
+    <div>Banked resets</div><p><b>{credits.available_count}</b> available</p>
     {credits.expires_at.map((t, i) => <small key={i}>
       Reset {i + 1} · {t <= now ? "expiry reached" : "expires in " + duration(t - now)}
     </small>)}
-    {confirm && available ? <>
-      <p>Spend one banked reset to refill Codex rate limits now?</p>
-      <div className="usage-flex">
-        <Button size="xs" variant="outline" onClick={() => void spend()}>Reset now</Button>
-        <Button size="xs" variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button>
-      </div>
-    </> : <Button size="xs" variant="outline" disabled={!available}
-      onClick={() => { setResult(""); setConfirm(true); }}><RefreshCw />{busy ? "Resetting…" : "Reset"}</Button>}
-    {result && <p role="status" aria-label="Reset result">{result}</p>}
   </div>;
 }
 
@@ -144,8 +112,9 @@ function History({ account, usage }: { account: UsageAccount; usage: UsageData }
 }
 
 export function Seen({ a, now }: { a: UsageAccount; now: number }) {
+  if (a.stale && a.observed_at === null) return <span className="usage-seen" aria-hidden="true" />;
   return <span className="usage-seen" title={a.observed_at === null ? "No observation" : new Date(a.observed_at * 1000).toLocaleString()}>
-    <Eye />{a.observed_at === null ? "Never seen" : duration(now - a.observed_at) + " ago"}{a.stale && " · last known"}
+    <Eye />{a.observed_at === null ? "Never seen" : duration(now - a.observed_at) + " ago"}
   </span>;
 }
 
@@ -163,13 +132,13 @@ export function UsageDetails({ usage, now }: { usage: UsageData; now: number }) 
         {accounts.map(a => <div key={a.slot} className="usage-account-detail" data-enabled={a.enabled}>
           <div className="usage-who"><strong>{localLabel(a, usage)}</strong><p>{a.plan && <b>{a.plan} · </b>}{source}</p></div>
           <div className="usage-windows">
-            {a.auth_state !== "ok" ? <p>{authLabels[a.auth_state]}</p>
-              : a.windows.length ? a.windows.map(w => <QuotaWindow key={w.key} w={w} now={now} usage={usage} />) : <p>Awaiting a quota reading</p>}
-            {a.provider === "codex" && <ManualResets account={a} now={now} usage={usage} />}
+            {a.auth_state === "ok" && a.windows.map(w => <QuotaWindow key={w.key} w={w} now={now} usage={usage} />)}
+            {a.auth_state === "ok" && !a.windows.length && !a.stale && <p>Awaiting a quota reading</p>}
+            {a.provider === "codex" && <ResetCredits account={a} now={now} />}
           </div>
           <div className="usage-account-side">
             <div className="usage-flex"><History account={a} usage={usage} />
-              <span className="usage-auth" data-state={a.auth_state}>{authLabels[a.auth_state]}</span>
+              <span className="usage-auth" data-state={a.auth_state}>{readingStatus(a)}</span>
               <AccountSwitch account={a} usage={usage} /></div>
             <Seen a={a} now={now} />
             {a.next_check_at !== null && <div className="usage-check">

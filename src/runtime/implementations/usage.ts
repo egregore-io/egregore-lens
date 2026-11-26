@@ -12,5 +12,4 @@ export const usageTransport: UsageTransport = {
     invokeBackend<UsageDashboard>("usage.add_capture_profile", { provider }),
   removeProfile: (provider, slot) =>
     invokeBackend<UsageDashboard>("usage.remove_capture_profile", { provider, slot }),
-  redeem: request_id => invokeBackend<string>("usage.redeem_reset", { request_id, confirmed: true }),
 };

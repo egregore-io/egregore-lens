@@ -9,7 +9,7 @@ const { usage, navigate } = vi.hoisted(() => ({
   navigate: vi.fn(),
   usage: {
     accounts: [] as UsageAccount[], warn: 40, alert: 15, loading: false, error: null,
-    addProfile: vi.fn(), removeProfile: vi.fn(), refresh: vi.fn(), resetCodex: vi.fn(), setThresholds: vi.fn(), setEnabled: vi.fn(),
+    addProfile: vi.fn(), removeProfile: vi.fn(), refresh: vi.fn(), setThresholds: vi.fn(), setEnabled: vi.fn(),
   },
 }));
 vi.mock("@/ports/usage/UsagePort", () => ({ useUsage: () => usage }));
@@ -33,7 +33,6 @@ beforeEach(() => {
     account("agy", { windows: [{ key: "pro", label: "Pro", percent_left: null, weekly: false, remaining_amount: 9, resets_at: null }] }),
     account("opencode-go", { enabled: false, windows: [], auth_state: "not_seen" }),
   ];
-  usage.resetCodex.mockResolvedValue("reset");
   usage.addProfile.mockResolvedValue(undefined);
   usage.removeProfile.mockResolvedValue(undefined);
   usage.setThresholds.mockResolvedValue(undefined);
@@ -59,19 +58,21 @@ describe("Projects usage", () => {
     });
   });
 
-  it("requires a second, explicit choice before spending a reset", async () => {
-    const { rerender } = render(<CliProxyPage section="usage" onSection={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(usage.resetCodex).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(usage.resetCodex).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    fireEvent.click(screen.getByRole("button", { name: "Reset now" }));
-    expect(usage.resetCodex).toHaveBeenCalledTimes(1);
-    expect(await screen.findByRole("status", { name: "Reset result" })).toBeTruthy();
-    usage.accounts = [account("codex", { auth_state: "not_seen", reset_credits: null })];
-    rerender(<CliProxyPage section="usage" onSection={vi.fn()} />);
-    expect(screen.getByRole("status", { name: "Reset result" }).textContent).toContain("Reset applied");
+  it("shows native credit counts and expiry read-only across a login change and enable cycle", () => {
+    const props = { section: "usage", onSection: vi.fn() } as const;
+    const { rerender } = render(<CliProxyPage {...props} />);
+    const credits = () => within(screen.getByRole("group", { name: "Codex reset credits" }));
+    expect(credits().getByText("2")).toBeTruthy();
+    expect(credits().getByText(/expires in/)).toBeTruthy();
+    expect(credits().queryByRole("button")).toBeNull();
+    for (const enabled of [false, true]) {
+      usage.accounts = [account("codex", { plan: "pro", enabled,
+        reset_credits: { available_count: 1, applicable_count: null, expires_at: [] } })];
+      rerender(<CliProxyPage {...props} />);
+      expect(credits().getByText("1")).toBeTruthy();
+      expect(credits().queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Reset now/i })).toBeNull();
+    }
   });
 
   it("labels deferred proxy tools and connects account switches", () => {
@@ -87,7 +88,7 @@ describe("Projects usage", () => {
     expect(usage.setEnabled).toHaveBeenCalledWith("codex", false, 1);
   });
 
-  it("omits elapsed or stale observations from current alerts and blocks unavailable resets", () => {
+  it("omits elapsed or stale observations from current alerts", () => {
     usage.accounts = [account("claude", { stale: true }), account("codex", {
       windows: [{ key: "weekly", label: "Weekly", weekly: true, remaining_amount: null, percent_left: 12, resets_at: now - 10 }],
       reset_credits: { available_count: 1, applicable_count: 0, expires_at: [] },
@@ -95,7 +96,7 @@ describe("Projects usage", () => {
     render(<CliProxyPage section="usage" onSection={vi.fn()} />);
     expect(screen.queryByText(/% weekly left,/)).toBeNull();
     expect(screen.getByText("Awaiting an update")).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
   });
 });
 
@@ -133,3 +134,28 @@ it("saves an ordered threshold pair and leaves invalid edits local", () => {
   fireEvent.blur(warn);
   expect(usage.setThresholds).toHaveBeenCalledWith(45, 15);
 });
+
+it.each(["strip", "quick view", "Accounts"] as const)(
+  "%s distinguishes a failed first check from a retained reading",
+  async (surface) => {
+    usage.accounts = [
+      account("glm", { auth_state: "not_seen", stale: true, windows: [], observed_at: null }),
+      account("opencode-go", { stale: true, observed_at: now - 3600 }),
+    ];
+    const view = render(surface === "Accounts" ? <CliProxyPage section="accounts" onSection={vi.fn()} /> : <UsageStrip />);
+    let root: HTMLElement = view.container;
+    if (surface === "quick view") {
+      fireEvent.click(screen.getByRole("button", { name: "Open usage quick view" }));
+      root = await screen.findByRole("dialog", { name: "Usage" });
+    }
+    const withinSurface = within(root);
+    expect(withinSurface.queryByText("Not seen yet")).toBeNull();
+    expect(withinSurface.queryByText(/Never seen/i)).toBeNull();
+    expect(withinSurface.getByText("Usage unavailable")).toBeTruthy();
+    expect(withinSurface.getByText(/last known/i)).toBeTruthy();
+    expect(withinSurface.queryByText(/weekly left,/)).toBeNull();
+    if (surface !== "Accounts") {
+      expect(withinSurface.getByRole("meter", { name: "Weekly left" }).getAttribute("aria-valuenow")).toBe("38");
+    }
+  },
+);

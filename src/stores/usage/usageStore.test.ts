@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { UsageStore } from "./usageStore";
-import type { UsageDashboard, UsageTransport } from "@/runtime/types/usage";
+import type { UsageAccount, UsageDashboard, UsageTransport } from "@/runtime/types/usage";
 
 const data: UsageDashboard = { accounts: [], warn: 40, alert: 15 };
 
@@ -22,11 +22,25 @@ describe("usage dashboard", () => {
     expect(store.snapshot().warn).toBe(45);
   });
 
-  it("retries an uncertain credit spend with the same operation identity", async () => {
-    const redeem = vi.fn().mockRejectedValueOnce(new Error("lost")).mockResolvedValue("alreadyRedeemed");
-    const store = new UsageStore({ redeem, dashboard: async () => data } as unknown as UsageTransport);
-    await expect(store.resetCodex()).rejects.toThrow();
-    expect(await store.resetCodex()).toBe("alreadyRedeemed");
-    expect(redeem.mock.calls[0]).toEqual(redeem.mock.calls[1]);
+  it("preserves a newer disable when a mounted dashboard read finishes late", async () => {
+    const enabled: UsageAccount = {
+      provider: "codex", slot: 1, enabled: true, stale: false, auth_state: "ok", windows: [],
+      observed_at: 100, next_check_at: 400, plan: "plus", reset_credits: null, history: [],
+    };
+    const disabled = { ...data, accounts: [{ ...enabled, enabled: false }] };
+    let finish!: (result: UsageDashboard) => void;
+    const api = {
+      dashboard: () => new Promise<UsageDashboard>(resolve => { finish = resolve; }),
+      refresh: vi.fn(async () => disabled),
+      setEnabled: vi.fn(async () => disabled),
+    } as unknown as UsageTransport;
+    const store = new UsageStore(api);
+    const unmount = store.mount();
+    await store.setEnabled("codex", false);
+    unmount();
+    finish({ ...data, accounts: [enabled] });
+    await Promise.resolve();
+    expect(store.snapshot().accounts[0].enabled).toBe(false);
+    expect(store).not.toHaveProperty("resetCodex");
   });
 });

@@ -5,6 +5,8 @@
 // Outside a frame the viewer keeps its own mode bar.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
+import { getCM } from "@replit/codemirror-vim";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type { FileEditBinding } from "@/stores/workbench/explorer";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
@@ -54,6 +56,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   resetSurfaceHeadersForTest();
+  window.localStorage.removeItem("lens.experimental.v1");
 });
 
 function framed() {
@@ -83,6 +86,21 @@ describe("FileViewer in the frame", () => {
     await waitFor(() => expect(props.onOpenFileEdit).toHaveBeenCalled());
     await waitFor(() => expect(within(row).getByRole("button", { name: "Edit" }).getAttribute("aria-pressed")).toBe("true"));
     expect(row.querySelector('[data-frame-item="saved"]')?.textContent).toMatch(/saved/);
+  });
+
+  it.each([false, true])("Find opens and focuses editor search with Vim enabled=%s", async (vim) => {
+    window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: vim }));
+    const { container } = framed();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await waitFor(() => {
+      const editor = container.querySelector<HTMLElement>(".cm-editor");
+      expect(editor).toBeTruthy();
+      if (vim) expect(getCM(EditorView.findFromDOM(editor!)!)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    const search = container.querySelector<HTMLInputElement>(".cm-search input[main-field]");
+    expect(search).toBeTruthy();
+    expect(document.activeElement).toBe(search);
   });
 
   it("drops the viewer's own Read | Edit bar where the frame draws it", async () => {

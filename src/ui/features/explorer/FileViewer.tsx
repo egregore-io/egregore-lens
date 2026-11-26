@@ -645,7 +645,8 @@ export function FileViewer({
   const headerEditing = fileEditing.editing;
   const headerDirty = fileEditing.dirty;
   const headerBusy = fileEditing.savePending || fileEditing.opening;
-  const findAvailable = Boolean(displayedFile) && !showingPreview && !loading && !error;
+  const [openFind, setOpenFind] = useState<(() => void) | null>(null);
+  const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
   const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(
     () =>
       headerPath
@@ -654,19 +655,14 @@ export function FileViewer({
             editing: headerEditing,
             dirty: headerDirty,
             busy: headerBusy,
-            findAvailable,
+            findAvailable: openFind !== null,
             editDisabledReason: editDisabled ? editTitle : null,
-            onFind: () => {
-              const content = viewerRef.current?.querySelector<HTMLElement>(".cm-content");
-              if (!content) return;
-              content.focus();
-              content.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true }));
-            },
+            onFind: () => openFind?.(),
             onRead: () => requestReadModeRef.current(),
             onEdit: () => beginEditingRef.current(),
           })
         : null,
-    [editDisabled, editTitle, findAvailable, headerBusy, headerDirty, headerEditing, headerPath],
+    [editDisabled, editTitle, openFind, headerBusy, headerDirty, headerEditing, headerPath],
   );
   const frameOwnsMode = useSurfaceHeader(frameDecl);
 
@@ -755,6 +751,7 @@ export function FileViewer({
           <CodeMirrorViewer
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
             editable={editorWritable}
+            onFindReady={onFindReady}
             dirty={fileEditing.dirty}
             onChange={editorWritable ? fileEditing.setDraft : undefined}
             onClose={(force) => {

@@ -132,7 +132,7 @@ useSurfaceHeader({
 | --- | --- | --- | --- |
 | Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), assignee chip, priority, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the heading's back, ring and number where the frame shows them |
-| File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
+| File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
 | Nexus channel | # mark, name | member avatars (the existing members menu) | the right-zone members control in main |
 
 The lane's Terminal face is the agent's daemon pty, the same endpoint as

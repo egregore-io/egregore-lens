@@ -1,50 +1,47 @@
+import { activityTone } from "../../tokens/activityTone";
+
 // A ticket's status ring (Linear-style progress ring: empty, partial, filled
 // with a check; blocked has a dot, backlog is dashed).
 // Drawn from the STAGE only, so the Action Board (which maps a custom column
 // to its stage) and a reference chip draw the same ring.
-const STATUS_RING: Record<string, { progress: number; tone: string }> = {
-  backlog: { progress: 0, tone: "var(--lens-text-faint)" },
-  todo: { progress: 0, tone: "var(--lens-text-muted)" },
-  in_progress: { progress: 0.45, tone: "var(--lens-warning)" },
-  in_review: { progress: 0.8, tone: "var(--lens-accent)" },
-  blocked: { progress: 0.45, tone: "var(--lens-danger)" },
-  done: { progress: 1, tone: "var(--lens-good)" },
-  cancelled: { progress: 0, tone: "var(--lens-text-faint)" },
-};
+const progressByStage = new Map<string, number>([
+  ["backlog", 0], ["todo", 0], ["in_progress", 0.45], ["in_review", 0.8],
+  ["blocked", 0.45], ["done", 1], ["cancelled", 0],
+]);
 
 export function StatusRingGlyph({ stage }: { stage: string }) {
-  const status = stage in STATUS_RING ? stage : "todo";
-  const meta = STATUS_RING[status];
+  const status = progressByStage.has(stage) ? stage : "todo";
+  const progress = progressByStage.get(status) ?? 0;
   const radius = 5;
   const circumference = 2 * Math.PI * radius;
   return (
-    <svg className="lens-board-status-ring" viewBox="0 0 14 14" role="img" aria-hidden="true">
+    <svg className="lens-board-status-ring" data-activity-tone={activityTone(status)} viewBox="0 0 14 14" role="img" aria-hidden="true">
       <circle
         cx="7"
         cy="7"
         r={radius}
         fill="none"
-        stroke={meta.tone}
-        strokeOpacity={status === "done" ? 1 : 0.35}
+        stroke="var(--activity-ink)"
+        strokeOpacity={status === "done" ? 1 : status === "cancelled" ? 0.2 : 0.35}
         strokeWidth="1.5"
         strokeDasharray={status === "backlog" ? "2 2.5" : undefined}
       />
-      {meta.progress > 0 && status !== "done" ? (
+      {progress > 0 && status !== "done" ? (
         <circle
           cx="7"
           cy="7"
           r={radius}
           fill="none"
-          stroke={meta.tone}
+          stroke="var(--activity-ink)"
           strokeWidth="1.5"
           strokeLinecap="round"
-          strokeDasharray={`${meta.progress * circumference} ${circumference}`}
+          strokeDasharray={`${progress * circumference} ${circumference}`}
           transform="rotate(-90 7 7)"
         />
       ) : null}
       {status === "done" ? (
         <>
-          <circle cx="7" cy="7" r={radius} fill={meta.tone} />
+          <circle cx="7" cy="7" r={radius} fill="var(--activity-ink)" />
           <path
             d="M4.8 7.2l1.6 1.6 2.9-3.4"
             fill="none"
@@ -55,7 +52,7 @@ export function StatusRingGlyph({ stage }: { stage: string }) {
           />
         </>
       ) : null}
-      {status === "blocked" ? <circle cx="7" cy="7" r="1.6" fill={meta.tone} /> : null}
+      {status === "blocked" ? <circle cx="7" cy="7" r="1.6" fill="var(--activity-ink)" /> : null}
     </svg>
   );
 }

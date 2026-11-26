@@ -1052,3 +1052,43 @@ def test_scoped_paths_validate_owner(tmp_path, monkeypatch, owner, message):
     with pytest.raises(RuntimeError, match=message):
         _remove_scoped(project.id, receipt.id, owner=owner)
     assert len(_db_rows(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("intervening", [("active", "archived"), ("paused",)])
+def test_old_archive_receipt_cannot_overwrite_a_newer_project_status(tmp_path, monkeypatch, intervening):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.projects import crud
+    from lens.schemas import CreateProjectArgs, UpdateProjectArgs
+    handle = _FakeHandle()
+    project = _run(crud.create_project_impl(CreateProjectArgs(name="Alpha"), handle))
+
+    def update(**patch):
+        return _run(crud.update_project_impl(UpdateProjectArgs(project_id=project.id, **patch), handle))
+
+    # Every write can occur in the same millisecond.
+    monkeypatch.setattr(crud.time, "time", lambda: 1_850_000_000.0)
+    archive = update(status="archived", expected_status_revision=0)
+    for status in intervening:
+        update(status=status)
+    with pytest.raises(RuntimeError, match="status changed"):
+        update(status="active", expected_status_revision=archive.status_revision)
+    persisted = _run(crud.list_projects_impl(handle)).projects[0]
+    assert persisted.status == intervening[-1]
+    assert persisted.status_revision == archive.status_revision + len(intervening)
+
+
+def test_project_status_receipt_survives_an_unrelated_edit_and_is_single_use(tmp_path, monkeypatch):
+    _wire_db(tmp_path, monkeypatch)
+    from lens.domains.projects import crud
+    from lens.schemas import CreateProjectArgs, UpdateProjectArgs
+    handle = _FakeHandle()
+    project = _run(crud.create_project_impl(CreateProjectArgs(name="Alpha"), handle))
+    def update(**patch):
+        return _run(crud.update_project_impl(UpdateProjectArgs(project_id=project.id, **patch), handle))
+    receipt = update(status="archived", expected_status_revision=0)
+    update(description="updated from another view")
+    restored = update(status="active", expected_status_revision=receipt.status_revision)
+    assert restored.description == "updated from another view"
+    assert restored.status_revision == receipt.status_revision + 1
+    with pytest.raises(RuntimeError, match="status changed"):
+        update(status="active", expected_status_revision=receipt.status_revision)

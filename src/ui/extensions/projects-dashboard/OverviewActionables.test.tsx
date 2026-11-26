@@ -2,7 +2,7 @@
 // The Overview's Actionables, wired: a ticket opens in the right rail, a
 // decision as its answer card in a pop-up, a question at its comment (the
 // ticket opened at that thread). Sources unread: the count says so.
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const openTaskTab = vi.fn();
@@ -84,10 +84,15 @@ describe("the Overview's Actionables", () => {
     expect(onOpenActionBoardTab).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^Open T-2 Recorder window: answer/ }));
     expect(onOpenActionBoardTab).toHaveBeenCalledWith("t2", "th1");
-    fireEvent.click(screen.getByRole("button", { name: /^Open D-45/ }));
+    const trigger = screen.getByRole("button", { name: /^Open D-45/ });
+    trigger.focus();
+    fireEvent.click(trigger);
     const popup = await screen.findByRole("dialog", { name: "D-45 Which recorder owns the window?" });
+    expect(popup.closest(".lens-dialog-frame-overlay")).toBeTruthy();
+    expect(popup.contains(document.activeElement)).toBe(true);
     expect(within(popup).getByText("The daemon")).toBeTruthy();
     act(() => void fireEvent.keyDown(window, { key: "Escape" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });

@@ -843,3 +843,40 @@ track adds `trackId`, and an update that changes the track adds
 "withdrawn", decisionId, projectId, revision}` on the same channel after
 commit. Failed writes, refused track deletes and decision conflicts emit
 nothing.
+
+### Projects Center review actions
+
+The existing `projects.action_item_update` command accepts two optional fields.
+A caller can supply `expected_updated_at` from the displayed ticket to refuse
+a stale write. Each successful ticket update advances its `updatedAt`, even
+when two edits arrive in one millisecond. A caller can include `update_note`
+to record a manual Updates entry with the same transaction as the status,
+assignment or schedule change. A version conflict or invalid note rolls back
+the entire change. The existing project precondition still applies.
+
+Projects Center gives the person five seconds to undo a pending ticket action
+before dispatch. At dispatch it rechecks that the captured Done or active destination
+is still the board’s current destination of that kind; a changed destination
+refuses the write and asks for a fresh click. This preserves open discussions when a completion is
+cancelled. A returned ticket moves to an active column with the reason in
+Updates. Its known originator receives the assignment, or the ticket returns
+unassigned. Go records install permission with its Updates note. The ticket
+keeps its assignment, status and open discussions. Later saves the requested
+local time in `scheduledStart` and defers the request to that instant. A
+window with a known duration moves its `scheduledEnd` by the same interval.
+
+The shared Needs you rule reads the ticket’s flat metadata.
+`installWindowDecision` is `approved` or `deferred`. The saved
+`installWindowRequest` (the Now line), `installWindowStart` and
+`installWindowEnd` identify the window the person reviewed.
+`installWindowDeferredUntil` holds the chosen instant in epoch milliseconds
+for Later. A different request or window asks again, as does a deferral
+when due. A separately addressed discussion remains eligible.
+
+Projects Center archives and restores through `projects.update_project`.
+Project list and detail reads include `status_revision`, initially zero.
+Each status write advances this revision. An optional
+`expected_status_revision` must match in the update statement. The returned
+project contains the revision of that write. Archive Undo supplies that
+receipt and restores the displayed prior status. Other project edits keep
+the revision so, for example, renaming a project preserves the receipt.

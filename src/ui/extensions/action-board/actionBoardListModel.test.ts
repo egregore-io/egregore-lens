@@ -1,6 +1,7 @@
 // Project grouping, filters and attention indicators read the ticket store directly.
 import { beforeEach, describe, expect, it } from "vitest";
 import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
+import { installWindowReviewMetadata } from "@/stores/actionables/actionables";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import {
   assigneeGroups,
@@ -9,6 +10,7 @@ import {
   formatAge,
   isPersonAssignee,
   isStale,
+  listSignals,
   needsYouReason,
   nowLine,
   updateLine,
@@ -74,6 +76,17 @@ describe("time in status", () => {
 });
 
 describe("Needs you (the Overview's Actionables rule, one source)", () => {
+  it("keeps approved and deferred installs open without re-asking until the captured window", () => {
+    const item = ticket("todo", { ...owner("earl"), description: "**Now:** Install the reviewed build",
+      scheduledStart: new Date(NOW + HOUR).toISOString(), scheduledEnd: new Date(NOW + 2 * HOUR).toISOString() });
+    const deferred = { ...item, metadata: installWindowReviewMetadata(item, "deferred") };
+    expect(listSignals(ctx()).needsYou(deferred)).toBeNull();
+    expect(listSignals(ctx({ now: NOW + HOUR })).needsYou(deferred)).toBe("owner");
+    expect(listSignals(ctx({ now: NOW + HOUR })).needsYou({ ...item,
+      metadata: installWindowReviewMetadata(item, "approved") })).toBeNull();
+    expect(item.status).toBe("todo");
+  });
+
   it("takes tickets assigned to the person whose status is not terminal, the backlog too", () => {
     expect(isPersonAssignee("earl")).toBe(true);
     expect(isPersonAssignee("Earl")).toBe(true);

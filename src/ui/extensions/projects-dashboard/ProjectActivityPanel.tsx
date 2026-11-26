@@ -22,7 +22,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Identicon } from "@/ui/design/primitives";
+import { Button, Identicon, Select } from "@/ui/design/primitives";
+import {
+  Chip, EmptyState, LoadingPlaceholder, PanelSurface, SectionHeaderCount,
+  StatusBadge, StyledRow, Toolbar, activityTone,
+} from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   PeekFor,
@@ -58,35 +62,34 @@ export type WorkingNowMember = Readonly<{
 
 type ActivityKindSpec = Readonly<{
   label: string;
-  className: string;
   Icon: LucideIcon;
   auto?: boolean;
 }>;
 
 const ACTIVITY_KIND_SPECS: Record<string, ActivityKindSpec> = {
-  started: { label: "Started", className: "lens-act-k-start", Icon: Play },
-  sent_to_review: { label: "Sent to review", className: "lens-act-k-review", Icon: Eye },
-  held: { label: "Held", className: "lens-act-k-held", Icon: Pause },
-  passed: { label: "Passed", className: "lens-act-k-pass", Icon: Check },
-  shipped: { label: "Shipped", className: "lens-act-k-ship", Icon: GitMerge },
-  blocked: { label: "Blocked", className: "lens-act-k-block", Icon: Ban },
-  note: { label: "Note", className: "lens-act-k-created", Icon: Info },
-  status_change: { label: "Status changed", className: "lens-act-k-auto", Icon: RefreshCw, auto: true },
-  assignee_change: { label: "Assignee changed", className: "lens-act-k-auto", Icon: RefreshCw, auto: true },
-  ticket_created: { label: "Ticket created", className: "lens-act-k-created", Icon: PlusCircle },
-  ticket_closed: { label: "Ticket closed", className: "lens-act-k-closed", Icon: CheckCircle2 },
-  decision_asked: { label: "Decision asked", className: "lens-act-k-decision", Icon: CircleHelp },
-  decision_answered: { label: "Decision answered", className: "lens-act-k-pass", Icon: Check },
-  decision_changed: { label: "Decision changed", className: "lens-act-k-decision", Icon: RefreshCw },
-  decision_reopened: { label: "Decision reopened", className: "lens-act-k-held", Icon: RotateCcw },
-  decision_withdrawn: { label: "Decision withdrawn", className: "lens-act-k-block", Icon: XCircle },
-  discussion_opened: { label: "Discussion opened", className: "lens-act-k-discussion", Icon: MessageSquare },
-  document_added: { label: "Document added", className: "lens-act-k-doc", Icon: FilePlus2 },
-  link_added: { label: "Link added", className: "lens-act-k-link", Icon: Link2 },
+  started: { label: "Started", Icon: Play },
+  sent_to_review: { label: "Sent to review", Icon: Eye },
+  held: { label: "Held", Icon: Pause },
+  passed: { label: "Passed", Icon: Check },
+  shipped: { label: "Shipped", Icon: GitMerge },
+  blocked: { label: "Blocked", Icon: Ban },
+  note: { label: "Note", Icon: Info },
+  status_change: { label: "Status changed", Icon: RefreshCw, auto: true },
+  assignee_change: { label: "Assignee changed", Icon: RefreshCw, auto: true },
+  ticket_created: { label: "Ticket created", Icon: PlusCircle },
+  ticket_closed: { label: "Ticket closed", Icon: CheckCircle2 },
+  decision_asked: { label: "Decision asked", Icon: CircleHelp },
+  decision_answered: { label: "Decision answered", Icon: Check },
+  decision_changed: { label: "Decision changed", Icon: RefreshCw },
+  decision_reopened: { label: "Decision reopened", Icon: RotateCcw },
+  decision_withdrawn: { label: "Decision withdrawn", Icon: XCircle },
+  discussion_opened: { label: "Discussion opened", Icon: MessageSquare },
+  document_added: { label: "Document added", Icon: FilePlus2 },
+  link_added: { label: "Link added", Icon: Link2 },
 };
 
 export function activityKindSpec(kind: string): ActivityKindSpec {
-  return ACTIVITY_KIND_SPECS[kind] ?? { label: kind.replace(/_/g, " "), className: "lens-act-k-created", Icon: Info };
+  return ACTIVITY_KIND_SPECS[kind] ?? { label: kind.replace(/_/g, " "), Icon: Info };
 }
 
 export function formatExactActivityTime(ms: number): string {
@@ -316,10 +319,10 @@ export function ProjectActivityPanel({
   const hasFilters = actors.length > 0 || kinds.length > 0 || Boolean(actorFilter || kindFilter);
 
   const panel = (
-    <div className="lens-act-panel" data-activity-panel="true">
+    <PanelSurface className="lens-act-panel" data-activity-panel="true">
       {workingNow.length > 0 ? (
         <div className="lens-act-working" data-activity-section="working-now">
-          <h3 className="lens-act-section-label">Working now</h3>
+          <SectionHeaderCount title="Working now" titleAs="h3" titleClassName="lens-act-section-label" count={null} />
           <ul className="lens-act-working-list" aria-label="Agents working now">
             {workingNow.map((member) => {
               const age = member.updatedAt ? formatRelativeTime(member.updatedAt) : "";
@@ -332,59 +335,53 @@ export function ProjectActivityPanel({
                 .join(", ");
               return (
                 <li key={member.key} className="lens-act-working-item">
-                  <PeekFor person={member.linkMember ? { name: member.name, role: member.linkMember.kindLabel, projectId } : undefined}>
-                    <button
-                      type="button"
-                      className="lens-act-working-main"
-                      aria-label={ariaName}
-                      disabled={!member.openable}
-                      onClick={() => {
-                        if (member.sessionMember) {
-                          onOpenSession(member.sessionMember.id);
-                        } else if (member.linkMember) {
-                          onOpenLinkMember?.(member.linkMember);
-                        }
-                      }}
-                    >
-                      <Identicon seed={member.name} className="lens-projects-avatar" />
-                      <span className="lens-projects-activity-name">{member.name}</span>
-                      {member.subagent ? (
-                        <GitBranch aria-hidden="true" className="lens-projects-row-glyph" />
-                      ) : null}
-                      <span
-                        className={cn(
-                          "lens-act-state-pill",
-                          member.state === "waiting"
-                            ? "lens-act-state-waiting"
-                            : "lens-act-state-working",
-                        )}
-                      >
-                        {member.stateLabel}
+                  <StyledRow
+                    as="button"
+                    density="compact"
+                    className="lens-act-working-main"
+                    aria-label={ariaName}
+                    disabled={!member.openable}
+                    onClick={() => {
+                      if (member.sessionMember) {
+                        onOpenSession(member.sessionMember.id);
+                      } else if (member.linkMember) {
+                        onOpenLinkMember?.(member.linkMember);
+                      }
+                    }}
+                  >
+                    <Identicon seed={member.name} className="lens-projects-avatar" />
+                    <span className="lens-projects-activity-name">{member.name}</span>
+                    {member.subagent ? (
+                      <GitBranch aria-hidden="true" className="lens-projects-row-glyph" />
+                    ) : null}
+                    <StatusBadge className="lens-act-state" data-activity-tone={activityTone(member.state)}>
+                      {member.stateLabel}
+                    </StatusBadge>
+                    <span className="lens-act-working-what" title={member.what}>
+                      {member.what}
+                    </span>
+                    {age ? (
+                      <span className="lens-projects-row-age">
+                        <Clock aria-hidden="true" className="lens-projects-row-glyph" />
+                        {age}
                       </span>
-                      <span className="lens-act-working-what" title={member.what}>
-                        {member.what}
-                      </span>
-                      {age ? (
-                        <span className="lens-projects-row-age">
-                          <Clock aria-hidden="true" className="lens-projects-row-glyph" />
-                          {age}
-                        </span>
-                      ) : null}
-                    </button>
-                  </PeekFor>
+                    ) : null}
+                  </StyledRow>
                   {member.ticketRef ? (
-                    <button
-                      type="button"
-                      className="lens-act-ticket-btn"
-                      aria-label={`Open ${member.ticketRef}`}
-                      title={member.ticketTitle ? `${member.ticketRef} · ${member.ticketTitle}` : member.ticketRef}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openTask?.(member.ticketRef!);
-                      }}
-                    >
-                      {member.ticketRef}
-                    </button>
+                    <Chip asChild className="lens-act-ref">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        aria-label={`Open ${member.ticketRef}`}
+                        title={member.ticketTitle ? `${member.ticketRef} · ${member.ticketTitle}` : member.ticketRef}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openTask?.(member.ticketRef!);
+                        }}
+                      >
+                        {member.ticketRef}
+                      </Button>
+                    </Chip>
                   ) : null}
                 </li>
               );
@@ -395,8 +392,8 @@ export function ProjectActivityPanel({
 
       <div className="lens-act-stream" data-activity-section="recent-stream">
         {hasFilters ? (
-          <div className="lens-act-filters">
-            <select
+          <Toolbar className="lens-act-filters">
+            <Select
               className="lens-act-select"
               aria-label="Filter by agent"
               value={actorFilter}
@@ -408,9 +405,9 @@ export function ProjectActivityPanel({
                   {actor}
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <select
+            <Select
               className="lens-act-select"
               aria-label="Filter by kind"
               value={kindFilter}
@@ -422,25 +419,23 @@ export function ProjectActivityPanel({
                   {activityKindSpec(kind).label}
                 </option>
               ))}
-            </select>
-          </div>
+            </Select>
+          </Toolbar>
         ) : null}
 
         {loading && items.length === 0 ? (
-          <p className="lens-act-status" role="status">
-            Loading activity
-          </p>
+          <LoadingPlaceholder className="lens-act-status" label="Loading activity" />
         ) : error && items.length === 0 ? (
-          <p className="lens-act-empty">{error}</p>
+          <EmptyState className="lens-act-empty" role="status">{error}</EmptyState>
         ) : items.length === 0 ? (
-          <p className="lens-act-empty">
+          <EmptyState className="lens-act-empty">
             {actorFilter || kindFilter ? "No matching activity" : "No activity yet"}
-          </p>
+          </EmptyState>
         ) : (
           <div className="lens-act-groups">
             {grouped.map((group) => (
               <div key={group.label} className="lens-act-day">
-                <h3 className="lens-act-day-head">{group.label}</h3>
+                <SectionHeaderCount title={group.label} titleAs="h3" titleClassName="lens-act-day-head" count={null} />
                 <ul className="lens-act-list" aria-label={`Activity for ${group.label}`}>
                   {group.entries.map((entry) => {
                     const spec = activityKindSpec(entry.kind);
@@ -461,26 +456,28 @@ export function ProjectActivityPanel({
                             <Identicon seed={entry.actor} className="lens-act-avatar-svg" />
                           </span>
                         </PeekFor>
-                        <button
-                          type="button"
+                        <StyledRow
+                          as="button"
+                          density="compact"
                           className="lens-act-row"
                           onClick={() => handleEntryClick(entry)}
                         >
-                          <span
-                            className={cn("lens-act-mark", spec.className)}
+                          <StatusBadge
+                            className="lens-act-mark"
+                            data-activity-tone={activityTone(entry.kind)}
                             title={spec.label}
                             aria-label={spec.label}
                           >
                             <Icon aria-hidden="true" className="lens-act-mark-icon" />
-                          </span>
+                          </StatusBadge>
                           <span className="lens-act-line" title={entry.summary}>
                             {entry.summary}
                           </span>
-                          {chip ? <span className="lens-act-chip">{chip}</span> : null}
+                          {chip ? <Chip className="lens-act-ref">{chip}</Chip> : null}
                           <span className="lens-act-age" title={exact || age}>
                             {age}
                           </span>
-                        </button>
+                        </StyledRow>
                       </li>
                     );
                   })}
@@ -491,17 +488,18 @@ export function ProjectActivityPanel({
         )}
 
         {hasMore ? (
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="xs"
             className="lens-act-more"
             disabled={loadingMore}
             onClick={() => void loadOlder()}
           >
             {loadingMore ? "Loading..." : "Load older"}
-          </button>
+          </Button>
         ) : null}
       </div>
-    </div>
+    </PanelSurface>
   );
   return <ProjectReferenceScope projectId={projectId}>{panel}</ProjectReferenceScope>;
 }

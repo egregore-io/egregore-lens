@@ -6,6 +6,7 @@ import type {
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
 } from "@/ports";
+import { PanelSurface, SectionHeaderCount } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { ProjectWidgetHeaderContext, useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import type { ProjectDependencyState } from "./projectDependencyState";
@@ -121,7 +122,7 @@ export function ProjectIntegrationBento({
   };
 
   return (
-    <section
+    <PanelSurface role={onToggle ? undefined : "region"}
       className="lens-project-integration-bento"
       data-expanded={expanded || undefined}
       data-slotted={onToggle ? undefined : "true"}
@@ -152,9 +153,8 @@ export function ProjectIntegrationBento({
             <ChevronDown aria-hidden="true" />
           </button>
         ) : (
-          <h2 id={titleId} className="lens-projects-widget-title" title={title}>
-            {title}
-          </h2>
+          <SectionHeaderCount className="lens-project-integration-label" count={null}
+            titleAs="h2" titleClassName="lens-projects-widget-title" title={<span id={titleId} title={title}>{title}</span>} />
         )}
         {state.status === "ready" && state.contract.HeaderControls ? (
           <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
@@ -220,7 +220,7 @@ export function ProjectIntegrationBento({
           </>
         )}
       </div>
-    </section>
+    </PanelSurface>
   );
 }
 

@@ -170,7 +170,7 @@ export function useProjectFleetSeats({
     [entries, links, projectId],
   );
 
-  return { members, open };
+  return { members, open, hasFleetProvider: capture.length > 0 };
 }
 
 function readRows(entry: FleetEntry): readonly ProjectFleetLinkRow[] | null {

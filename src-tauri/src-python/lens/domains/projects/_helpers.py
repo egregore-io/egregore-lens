@@ -191,6 +191,12 @@ def _ensure_project_internal_workspace(project_id: str, name: str) -> None:
         raise
 
 
+_PROJECT_FIELDS = (
+    "id, name, created_at, updated_at, description, status, status_revision, color, icon, "
+    "purpose, instructions, default_profile_id, default_scaffold_profile_id, trust_policy_json, metadata_json"
+)
+
+
 def _project_from_row(row: Any) -> Project:
     (
         project_id,
@@ -199,6 +205,7 @@ def _project_from_row(row: Any) -> Project:
         updated_at,
         description,
         status,
+        status_revision,
         color,
         icon,
         purpose,
@@ -213,6 +220,7 @@ def _project_from_row(row: Any) -> Project:
         name=str(name),
         description=str(description or ""),
         status=str(status or "active"),
+        status_revision=int(status_revision),
         color=str(color) if color else None,
         icon=str(icon) if icon else None,
         created_at=_project_ms(created_at),
@@ -235,25 +243,7 @@ def _read_project(project_id: str) -> Project | None:
     try:
         with _connect_ui_cache_db() as conn:
             row = conn.execute(
-                """
-                SELECT
-                    id,
-                    name,
-                    created_at,
-                    updated_at,
-                    description,
-                    status,
-                    color,
-                    icon,
-                    purpose,
-                    instructions,
-                    default_profile_id,
-                    default_scaffold_profile_id,
-                    trust_policy_json,
-                    metadata_json
-                FROM projects
-                WHERE id = ?
-                """,
+                f"SELECT {_PROJECT_FIELDS} FROM projects WHERE id = ?",
                 (project_id,),
             ).fetchone()
     except Exception:

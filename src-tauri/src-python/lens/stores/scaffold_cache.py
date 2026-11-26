@@ -517,6 +517,7 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     project_column_specs = {
         "description": "TEXT NOT NULL DEFAULT ''",
         "status": "TEXT NOT NULL DEFAULT 'active'",
+        "status_revision": "INTEGER NOT NULL DEFAULT 0",
         "color": "TEXT",
         "icon": "TEXT",
         "purpose": "TEXT NOT NULL DEFAULT ''",

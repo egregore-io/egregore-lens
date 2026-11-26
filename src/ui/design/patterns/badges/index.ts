@@ -7,3 +7,4 @@ export {
   type StatusBadgeProps,
   type StatusBadgeTone,
 } from "./StatusBadge";
+export { activityTone, type ActivityTone } from "../../tokens/activityTone";

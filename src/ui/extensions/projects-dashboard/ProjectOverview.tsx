@@ -24,7 +24,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { ResizeHandle } from "@/ui/design/patterns";
+import { Chip, EmptyState, PanelSurface, ResizeHandle, SectionHeaderCount, StyledRow } from "@/ui/design/patterns";
 import { Button, TooltipProvider } from "@/ui/design/primitives";
 import { actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
 import type {
@@ -419,12 +419,11 @@ function AddWidgetTray({
   const headingId = useId();
   const removed = PROJECT_OVERVIEW_WIDGETS.filter((widget) => hidden.includes(widget.id));
   return (
-    <section className="lens-projects-widget-tray" aria-labelledby={headingId}>
-      <h2 id={headingId} className="lens-projects-widget-title">
-        Add widget
-      </h2>
+    <PanelSurface role="region" className="lens-projects-widget-tray" aria-labelledby={headingId}>
+      <SectionHeaderCount titleAs="h2" titleClassName="lens-projects-widget-title"
+        title={<span id={headingId}>Add widget</span>} count={null} />
       {removed.length === 0 ? (
-        <p className="lens-projects-widget-empty">All shown</p>
+        <EmptyState className="lens-projects-widget-empty" body="All shown" />
       ) : (
         <div className="lens-projects-widget-tray-items">
           {removed.map((widget) => {
@@ -447,7 +446,7 @@ function AddWidgetTray({
           })}
         </div>
       )}
-    </section>
+    </PanelSurface>
   );
 }
 
@@ -477,7 +476,7 @@ function StatsWidget({
     { label: "need you", value: needYou.unknown && needYou.items.length === 0 ? null : needYou.items.length },
   ];
   return (
-    <section className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
+    <PanelSurface role="region" className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
       <ul className="lens-projects-stats">
         {cells.map((cell) => (
           <li key={cell.label} data-zero={cell.value === 0 || undefined} data-unknown={cell.value === null || undefined}>
@@ -487,7 +486,7 @@ function StatsWidget({
         ))}
       </ul>
       {control ? <div className="lens-projects-widget-controls">{control}</div> : null}
-    </section>
+    </PanelSurface>
   );
 }
 
@@ -658,8 +657,7 @@ function TrackersWidget({
       <ul className="lens-projects-widget-rows" aria-label="Project trackers">
         {trackers.map((tracker) => (
           <li key={tracker.slug}>
-            <button
-              type="button"
+            <StyledRow as="button" density="compact"
               className="lens-projects-tracker-row"
               title={`Open ${tracker.title}`}
               onClick={() => onOpenPlan(tracker.slug)}
@@ -676,9 +674,9 @@ function TrackersWidget({
                   {tracker.openComments}
                 </span>
               ) : null}
-              {tracker.status ? <span className="lens-projects-stage-chip">{tracker.status}</span> : null}
+              {tracker.status ? <Chip className="lens-projects-stage-chip">{tracker.status}</Chip> : null}
               <ProgressTracker progress={tracker.progress} />
-            </button>
+            </StyledRow>
           </li>
         ))}
       </ul>

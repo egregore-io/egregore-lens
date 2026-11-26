@@ -120,7 +120,7 @@ than inferring durable offline state.
 | C2 | Silent-failure surfacing | [failure-surfacing.md](./failure-surfacing.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/stores/userActions/failureSurfacingContract.ts` + catch-site audit |
 | C3 | Chat row-renderer registry / height boundary | [chat-row-renderer-registry.md](./chat-row-renderer-registry.md) | cara | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/rendering/chatRenderRegistry.ts` + plugin fallback/height/prime-law gate |
 | C4 | Wire command naming `<domain>.*` | [wire-naming.md](./wire-naming.md) | liv (cara countersign) | liv | 🟩 ENFORCED | registration door (command.py KERNEL_DOMAINS + register_wire_domain) · plugin-namespace door (host.py assert_plugin_namespace) · ts transport `WireCommandId` template type + runtime guard · 2 bare calls canonicalized |
-| C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/design/tokens/designTokenRegistry.ts` + style audit in CI |
+| C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/design/tokens/designTokenRegistry.ts` + shared row, ticket, tone and dialog presentation + style audit in CI |
 | C6 | Gateway/sidecar resolution | [gateway-resolution.md](./gateway-resolution.md) | cara | cara | 🟩 DONE | 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services. |
 | C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/workbench/protocol/surfaceOpenInputContract.ts` + openSurface door |
 | C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — exhaustive key policy live |
@@ -174,7 +174,7 @@ than inferring durable offline state.
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
-| L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates |
+| L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates; Projects Center Fleet controls retire on project refresh (`useProjectLinkedFleet.test.tsx`, `ProjectRailAgentsChannels.test.tsx`) |
 | L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar | 🟠 IN BUILD | 🟠 gate in build (oscar, active WIP) — single-mount authority, hard reject |
 | L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L7) | 🟦 QUEUED | 🟦 gate queued behind L7 — ctx.nav declared-id gate + check:ui-architecture promotion |
 
@@ -184,6 +184,13 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-26 — T-337 catch-up: Projects Center preserves candidate v6 ticket/reference routing and live Usage, plus install deferrals, archive revision checks and Fleet retirement.
+
+- 2026-11-26 — T-360. Projects Center uses the shared ticket presentation, Activity tone mapping, widget headers and decision dialog frame. See [the project surface contract](./project-runtime-link-port.md#project-presentation-and-themes).
+
+- 2026-11-26 — T-337. C37 records install permission and deferral on the open ticket. Archive Undo uses the revision returned by the project status write. L6 retires the preceding Fleet controls when a project refresh starts.
+
+- 2026-11-26 — Projects Center (T-337) projects the shared Actionables rule across active projects. C35 project owners follow bounded pages of open decisions. C37/C38 ticket review carries the displayed project and update timestamp through the board writer. L6 uses the same project counts and Fleet designation in the home rail. Inspector item controls share the originating home’s action and Undo state.
 - 2026-11-26 — C32 routes weekly quota warnings through the authenticated Nexus Gateway. Each threshold crossing has a durable event ID and retries reuse the same per-agent notification key.
 - 2026-11-27 — T-352 extends C40, C43 and the interactive chat element contract to reference peeks. Replies use the selected subject discussion, choices use the displayed decision revision, and question answers use the owning transcript’s sender. Drafts survive disclosure, Tab and lookup transitions within their owner. Escape in an open discussion discards its active unsent text. Acknowledged decisions retire the old revision immediately.
 

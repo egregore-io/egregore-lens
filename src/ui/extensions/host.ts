@@ -174,6 +174,7 @@ export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from 
 export {
   PERSON_ASSIGNEES,
   entryAsksPerson,
+  installWindowReviewMetadata,
   formatWaited,
   isPersonAssignee,
   projectActionables,
@@ -345,3 +346,5 @@ export function createExtensionStorage(namespace: string) {
     },
   };
 }
+
+export { projectIconForValue } from "@/ui/features/projects/projectRailData";

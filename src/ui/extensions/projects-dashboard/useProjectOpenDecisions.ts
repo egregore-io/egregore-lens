@@ -148,7 +148,7 @@ function report(reason: string) {
  *   (fixed reason, no provider value, no toast). A backend refusal is a
  *   `failed` or `stale` snapshot, shown and never reported.
  */
-export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): ProjectOpenDecisions {
+export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null, allPages = false): ProjectOpenDecisions {
   const registryRevision = useSyncExternalStore(
     subscribeRegisteredExtensions,
     registeredExtensionsRevision,
@@ -190,12 +190,13 @@ export function useProjectOpenDecisions(scope: ProjectDecisionsScope | null): Pr
     const ownerScope: ProjectDecisionsScope = Object.freeze(
       projectId === null ? { kind: "all" as const } : { kind: "project" as const, projectId },
     );
+    const limit = allPages ? 100 : NEEDS_YOU_PAGE_SIZE;
     return Object.freeze({
-      scope: ownerScope,
-      limit: NEEDS_YOU_PAGE_SIZE,
-      readFirstPage: () => reader({ projectId }, NEEDS_YOU_PAGE_SIZE),
+      scope: ownerScope, limit,
+      readFirstPage: () => reader({ projectId }, limit),
+      ...(allPages ? { readNextPage: (cursor: string) => reader({ projectId }, limit, cursor) } : {}),
     });
-  }, [capture, projectId, reader, scopeKey, status]);
+  }, [allPages, capture, projectId, reader, scopeKey, status]);
 
   const [, setEpoch] = useState(0);
   const [fault, setFault] = useState<{ owner: ProjectDecisionsOwner; reason: string } | null>(null);

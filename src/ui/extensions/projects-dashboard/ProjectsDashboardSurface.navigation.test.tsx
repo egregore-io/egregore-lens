@@ -14,6 +14,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort:
 
 const {
   mockGetProject,
+  mockToggleSide,
   mockListSessions,
   mockListProjects,
   mockOpenSurface,
@@ -33,6 +34,7 @@ const {
   mockAddResource,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
+  mockToggleSide: vi.fn(),
   mockListSessions: vi.fn(),
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
@@ -67,6 +69,7 @@ vi.mock("@/runtime", () => ({
     runtimeStub.current ??= {
       sessions: { list: mockListSessions },
       projects: {
+        get: mockGetProject,
         addResource: mockAddResource,
         removeResource: vi.fn(),
         linkFolder: mockLinkFolder,
@@ -121,6 +124,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     dispose: async () => {},
   };
   return {
+    ...original,
     // Board columns (kinds) are real: counts read what a column means.
     actionColumnsFor: original.actionColumnsFor,
     countedActionItems: original.countedActionItems,
@@ -216,6 +220,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     ],
     listRegisteredProjectIntegrations: () => projectIntegrations,
     listProjects: mockListProjects,
+    useLayoutMax: () => ({ sideOpen: false, toggleSide: mockToggleSide }),
     openProjectWorkspaceFolder: vi.fn(async () => null),
     pickFolderPath: vi.fn(async () => null),
     projectGitChanges: vi.fn(async () => ({ clean: true, files: [] })),
@@ -1461,7 +1466,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       fireEvent.keyDown(more, { key: "Enter" });
       const menu = within(await screen.findByRole("menu"));
       expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
-        "All projects", "Edit", "Concierge",
+        "Projects Center", "Edit", "Concierge",
       ]);
       fireEvent.click(menu.getByRole("menuitem", { name: "Edit" }));
       expect(await screen.findByRole("textbox", { name: "Purpose" })).toBeTruthy();
@@ -2046,7 +2051,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
   });
 
-  it("renders the Concept B aggregate without the legacy widget host", async () => {
+  it("renders the approved home and the live usage strip", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
       <Surface
@@ -2068,20 +2073,16 @@ describe("ProjectsDashboardSurface navigation", () => {
       />,
     );
 
-    expect(await screen.findByText("scope: all projects")).toBeTruthy();
-    expect(screen.getByText("Needs attention")).toBeTruthy();
-    expect(screen.getByText("Fleet")).toBeTruthy();
-    expect(screen.getByText("Tokens · 24h")).toBeTruthy();
-    expect(screen.getByText("Tool calls")).toBeTruthy();
-    expect(screen.getByText("Context budget")).toBeTruthy();
-    const across = screen.getByText("Across projects");
-    const usageStrip = screen.getByRole("region", { name: "Usage" });
-    expect(across.compareDocumentPosition(usageStrip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(usageStrip).getByRole("button", { name: "Open usage quick view" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Full" })).toBeNull();
-    // The all-projects view has no tab strip: no Decisions tab or panel there.
+    expect(await screen.findByRole("heading", { name: "Projects Center" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Needs you/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
+    expect(mockUpdateParams).toHaveBeenCalledWith({}, { title: "Projects Center" });
+    expect(screen.getByRole("region", { name: "Usage" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Side panel" }));
+    expect(mockToggleSide).toHaveBeenCalledOnce();
+    expect(screen.queryByText("scope: all projects")).toBeNull();
+    expect(screen.queryByText("Not reported")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
 
     expect(screen.queryByTestId("project-tile")).toBeNull();
   });
@@ -2093,7 +2094,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       description: "",
       status: "blocked",
       project: "Egregore",
-      assignee: { type: "user", id: "" },
+      egregoreProjectId: "project-1",
+      assignee: { type: "user", id: "earl" },
       metadata: {},
       updatedAt: 20,
     };
@@ -2171,7 +2173,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       description: "",
       status: "blocked",
       project: "Egregore",
-      assignee: { type: "user", id: "" },
+      egregoreProjectId: "project-1",
+      assignee: { type: "user", id: "earl" },
       metadata: {},
       updatedAt: 20,
     };
@@ -2234,7 +2237,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       }),
     );
     render(homeSurface());
-    expect(await screen.findByText("Nothing currently needs attention.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Projects Center" })).toBeTruthy();
 
     projectIntegrations.splice(0);
     projectIntegrations.push(

@@ -382,7 +382,7 @@ describe("useProjectsRailModel extension-surface navigation", () => {
         "lens.projects",
         "projects-dashboard",
         { edit: "1", projectId: "p1" },
-        { chrome: "main", slot: "main", title: "Projects" },
+        { chrome: "main", slot: "main", title: "Control Center" },
       );
     });
 
@@ -395,7 +395,7 @@ describe("useProjectsRailModel extension-surface navigation", () => {
         chrome: "main",
         navProvenance: markNavDriven("record"),
         slot: "main",
-        title: "Projects",
+        title: "Control Center",
       },
     );
     expect(mockRecord).toHaveBeenCalledWith({

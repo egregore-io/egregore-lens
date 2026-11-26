@@ -78,6 +78,9 @@ export type ActionableTicket = Readonly<{
   origin?: Readonly<{ type?: string; id: string }> | null;
   createdAt: number;
   updatedAt: number;
+  scheduledStart?: string;
+  scheduledEnd?: string;
+  metadata?: Readonly<Record<string, string | number | boolean | null>>;
   completedAt?: number | null;
   statusChangedAt?: number | null;
 }>;
@@ -141,9 +144,31 @@ function authorOf(entry: unknown): { kind?: string; label?: string } {
   return entry && typeof entry === "object" ? (entry as { kind?: string; label?: string }) : {};
 }
 
-/** The one ticket rule (the Overview's Actionables and the board's Needs you group): assigned to the person, not terminal. */
-export function ticketWaitsOnPerson(kind: ActionColumnKind, assigneeId: string | null | undefined): boolean {
-  return !TERMINAL.has(kind) && isPersonAssignee(assigneeId);
+/** Persist the person's answer to this install request and its exact window on the ticket. */
+export function installWindowReviewMetadata(ticket: ActionableTicket, decision: "approved" | "deferred") {
+  const start = ticket.scheduledStart || "";
+  return {
+    ...ticket.metadata,
+    installWindowDecision: decision,
+    installWindowRequest: nowLine(ticket.description),
+    installWindowStart: start,
+    installWindowEnd: ticket.scheduledEnd || "",
+    installWindowDeferredUntil: decision === "deferred" ? new Date(start).getTime() : null,
+  };
+}
+
+/** One ticket rule for the Overview, Projects Center and the Action Board. */
+export function ticketWaitsOnPerson(ticket: ActionableTicket, now: number): boolean {
+  const kind = kindOf(ticket);
+  if (TERMINAL.has(kind) || !isPersonAssignee(ticket.assignee.id)) return false;
+  const metadata = ticket.metadata;
+  if (!metadata?.installWindowDecision || ticketAction(ticket).action !== "install" ||
+    metadata.installWindowRequest !== nowLine(ticket.description) ||
+    metadata.installWindowStart !== (ticket.scheduledStart || "") ||
+    metadata.installWindowEnd !== (ticket.scheduledEnd || "")) return true;
+  if (metadata.installWindowDecision === "approved") return false;
+  return !(metadata.installWindowDecision === "deferred" &&
+    typeof metadata.installWindowDeferredUntil === "number" && now < metadata.installWindowDeferredUntil);
 }
 
 /**
@@ -177,7 +202,7 @@ export function projectActionables(input: ActionablesInput): Actionable[] {
   }
   const perTicket = new Map<string, number>();
   for (const ticket of mine) {
-    if (!ticketWaitsOnPerson(kindOf(ticket), ticket.assignee.id)) continue;
+    if (!ticketWaitsOnPerson(ticket, now)) continue;
     const { action, reason, why } = ticketAction(ticket);
     perTicket.set(ticket.id, out.length);
     add({

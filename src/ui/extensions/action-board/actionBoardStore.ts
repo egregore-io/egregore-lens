@@ -499,6 +499,7 @@ export async function updateActionBoardItem(
   id: string,
   patch: Partial<PersistedActionItem>,
   visit?: BoardVisit,
+  options?: Parameters<BoardOwner["update"]>[2],
 ): Promise<PersistedActionItem> {
   // A write bound to a visit is sent only from that visit. Every write is
   // applied only on the visit it was SENT on (given, or current at the send):
@@ -506,11 +507,11 @@ export async function updateActionBoardItem(
   if (visit && !isBoardVisitCurrent(visit)) throw new OwnerRetiredError(null);
   const sentOn = visit ?? currentBoardVisit();
   const owner = sentOn?.door ?? currentBoardOwner();
-  if (!owner) return updateActionItem(id, patch);
+  if (!owner) return options ? updateActionItem(id, patch, options) : updateActionItem(id, patch);
   const order = sendWrite(owner, id);
   beginPersist();
   try {
-    const updated = await owner.update(id, patch);
+    const updated = options ? await owner.update(id, patch, options) : await owner.update(id, patch);
     // The backend write succeeded; applying it is the owner's and the newest write's alone.
     if (isBoardVisitCurrent(sentOn)) applyReply(owner, id, order, updated);
     return updated;
@@ -1021,7 +1022,8 @@ export function useActionBoardTracks(enabled = true): ActionBoardTracks {
 // page size and a reader already bound to one runtime, so this store never
 // resolves a runtime and never widens a read. One state per owner OBJECT
 // (identity is the generation; equal values never match), in memory only: no
-// storage key, no cursor, page 1 only. Reads happen only while an owner is
+// storage key or retained cursor. Projects Center follows its bound reader through
+// all open pages. Other owners read the first page. Reads happen only while an owner is
 // subscribed: on subscribe, on refresh, and on every event of the one window
 // listener above. They are single-flight per owner with one trailing read,
 // so a burst costs at most two reads and reads apply in the order they
@@ -1077,12 +1079,22 @@ async function runDecisionsReads(owner: ProjectDecisionsOwner, state: DecisionOw
 async function readDecisionsOnce(owner: ProjectDecisionsOwner, state: DecisionOwnerState) {
   let next: ProjectDecisionsSnapshot;
   try {
-    const page = await owner.readFirstPage();
+    let page = await owner.readFirstPage();
     if (decisionOwners.get(owner) !== state) return;
+    const rows = [...page.decisions];
+    const cursors = new Set<string>();
+    while (owner.readNextPage && page.has_more) {
+      const cursor = page.next_cursor;
+      if (!cursor || cursors.has(cursor)) throw new Error("The decisions list could not advance.");
+      cursors.add(cursor);
+      page = await owner.readNextPage(cursor);
+      if (decisionOwners.get(owner) !== state) return;
+      rows.push(...page.decisions);
+    }
     next = Object.freeze({
       owner,
       state: "current" as const,
-      decisions: Object.freeze([...page.decisions]),
+      decisions: Object.freeze(rows),
       openTotal: page.counts.open,
       readAt: Date.now(),
     });

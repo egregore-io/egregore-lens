@@ -291,3 +291,29 @@ def test_deleting_a_task_with_its_discussions_removes_their_closure_records(stor
     assert len(closures(store["db"])) == 1
     run(action_item_delete_impl(ActionItemDeleteArgs(id=work.id, delete_threads=True), _FakeHandle()))
     assert closures(store["db"]) == {}
+
+
+@pytest.mark.parametrize("decision", ["approved", "deferred"])
+def test_install_window_review_survives_readback_and_leaves_its_discussion_open(store, decision):
+    from lens.domains.projects.action_items import action_item_update_impl, action_items_list_impl
+    from lens.schemas import ActionItemUpdateArgs
+
+    work = task(project().id, "Update recorder")
+    thread = open_thread(work.id)
+    start = "2099-04-05T22:00"
+    metadata = {
+        "installWindowDecision": decision, "installWindowRequest": "Install the recorder.",
+        "installWindowStart": start, "installWindowEnd": "",
+        "installWindowDeferredUntil": 4079109600000 if decision == "deferred" else None,
+    }
+    note = "Install window approved." if decision == "approved" else "Install window moved."
+    review = ActionItemUpdateArgs(id=work.id, expected_project_id=work.egregoreProjectId,
+                                  expected_updated_at=work.updatedAt, update_note=note,
+                                  patch={"scheduledStart": start, "metadata": metadata})
+    run(action_item_update_impl(review, _FakeHandle()))
+    reloaded = next(row for row in run(action_items_list_impl(_FakeHandle())).items if row.id == work.id)
+    assert reloaded.metadata == metadata
+    assert reloaded.scheduledStart == start
+    assert reloaded.latestUpdate.body == note
+    assert reloaded.status == work.status
+    assert threads_of(task_subject(work.id))[thread.id].state == "open"

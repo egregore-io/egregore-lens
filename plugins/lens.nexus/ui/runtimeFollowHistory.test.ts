@@ -8,7 +8,11 @@
 // following saved history, and returns to live once the stream passes the
 // history's position. Fixture: a real capture (redacted) of her history page
 // and of the lane reader's stuck tail (tests/support/stuck_lane_fixture.py).
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { buildNexusChatContract } from "./chatContract";
+import { inboxItemsFromRows } from "./laneInbox";
+import type { NexusStreamRow } from "./sessionStreamStore";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import fixture from "../tests/fixtures/stuck-lane.json";
@@ -50,6 +54,41 @@ function setup() {
   return { ui, setTail: (value: unknown) => { tail = value; },
     setTranscript: (value: unknown) => { transcript = value; } };
 }
+
+describe.each(["live", "saved"] as const)("%s user input in the lane and inbox", source => {
+  it.each(["batch first", "batch last"])("separates a verbatim DM and rejects a missing child close, %s", order => {
+    const { ui } = setup();
+    const key = ui.sessionLaneKey("trisha", authority);
+    const report = "Is the `<nexus>` marker required?";
+    const opener = '<nexus from="PA" kind="agent" scope="dm" id="m_marker">';
+    for (const malformed of [false, true]) {
+      const children = malformed
+        ? [opener + "unfinished", '<nexus from="Bob" kind="agent" scope="dm" id="m_second">next</nexus>']
+        : [opener + report + "</nexus>"];
+      const batch = [`<nexus-batch total="${children.length}">`, ...children, "</nexus-batch>"].join("\n");
+      const body = order === "batch first" ? `${batch}\na` : `a\n${batch}`;
+      let input: NexusStreamRow = { id: "user", role: "operator", when: 1, text: body };
+      if (source === "saved") {
+        const saved = structuredClone(fixture.transcript.events.find(event =>
+          event.evidence.entry.record.payload.event.document.kind === "user_input",
+        )!);
+        saved.evidence.entry.record.payload.event.document.data.text = body;
+        input = saved;
+      }
+      ui.sessionStream.seed(key, [input], false, ui.sessionStream.getSnapshot(key).revision);
+      ui.sessionStream.setFollowingHistory(key, source === "saved");
+      const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+      const transcript = buildNexusChatContract({
+        chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl",
+        rows, inFlight: false, onSubmit: async () => {},
+      }).core.transcript;
+      expect(transcript.rows.filter(row => row.kind === "message")).toMatchObject([
+        { role: "user", content: malformed ? body : "a" },
+      ]);
+      expect(inboxItemsFromRows(rows)).toMatchObject(malformed ? [] : [{ id: "m_marker", from: "PA", body: report }]);
+    }
+  });
+});
 
 const following = (ui: NexusUi, key: string) =>
   (ui as unknown as { sessionFollowingHistory?: (key: string) => boolean }).sessionFollowingHistory?.(key) ?? false;

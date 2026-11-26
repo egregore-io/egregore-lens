@@ -83,6 +83,7 @@ Reference implementation of the pattern: the **header contract**
 | Sidecar lifecycle state machine | contract §4 | `sidecar.py` supervisor (single-instance adoption: 🟠 see below) |
 | Projection/stream schema | `pact.projection.v1` / `pact.stream.v1` | versioned + engine-pinned (piper's lane) |
 | PACT viewport stream | `docs/contracts/pact-viewport-stream.md` | indexed strict-cursor pages + bounded per-lane Lens cache; independent recording backpressure; saved-history availability independent of recording failure; current-boot exact-anchor replay and empty user/assistant recording verified by native receipts; engine/backend/frontend fixtures and prior real-Electron ocular |
+| Nexus loops | [nexus-loops.md](./nexus-loops.md) | Plugin command registration, native unit ownership, read-only job discovery, daemon companion lifecycle and project-scoped UI tests |
 | Nexus agent context actions | `docs/contracts/nexus-agent-context-actions.md` (I1-I13) | shared context menu/confirmation + stable-id Rename/Kill/Delete gates |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 

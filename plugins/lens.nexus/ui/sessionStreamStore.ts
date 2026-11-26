@@ -1673,8 +1673,10 @@ export class NexusSessionStreamStore {
     const sourceSeq = mutation.sourceSeq ?? mutation.row?.sourceSeq;
     if (retained && retained.sourceSeq != null) {
       if (isSourceNewer(retained.sourceSeq, sourceSeq)) return;
+      const fragment = mutation.op === "append_text" || mutation.op === "append_tool_args";
+      if (fragment && sourceSeq != null && String(sourceSeq) === String(retained.sourceSeq)) return;
       const alreadyFinal = retained.settled && !isSourceNewer(sourceSeq, retained.sourceSeq);
-      if (alreadyFinal && (mutation.op === "append_text" || mutation.op === "append_tool_args" ||
+      if (alreadyFinal && (fragment ||
           (mutation.op === "upsert" && !mutation.row?.settled))) return;
     }
     if (mutation.op === "settle") {

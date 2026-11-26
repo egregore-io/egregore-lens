@@ -104,7 +104,11 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     replaced = await restarted.session_transcript(held, None)
     assert replaced["mode"] == "replace" and [row["id"] for row in replaced["events"]] == [
         "new-file-7", "new-file-8", "new-file-9"]
-    assert await restarted.session_transcript_cached(args.model_copy(update={"session_id": "other"}), None) is None
+    identity = ("other-operator", "default")
+    miss = await restarted.session_transcript_cached(args.model_copy(update={"session_id": "other"}), None)
+    assert miss["viewer"] == {"gatewayUrl": gateway, "localOperatorName": "other-operator",
+                              "localOperatorProject": "default"}
+    assert miss["events"] == [] and not miss.get("liveEvents")
     current = False
     assert await restarted.session_transcript_cached(args, None) is None
 

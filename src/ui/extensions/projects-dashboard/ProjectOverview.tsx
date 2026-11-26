@@ -74,6 +74,7 @@ type DashboardSessionCapability = ExtensionSurfaceRenderProps["contract"]["capab
 
 export type ProjectOverviewProps = {
   projectId: string;
+  projectName?: string;
   detail: ProjectDetail | null;
   sessions: ProjectDetail["sessions"] | null;
   statusDigest: ProjectStatusDigestResult | null;
@@ -509,6 +510,7 @@ function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode; a
       state={state}
       expanded
       projectId={projectId}
+      projectName={props.projectName}
       runtimeLinks={props.detail?.runtime_links ?? []}
       selectedId={props.selectedActionId}
       runtimeLinkActions={writer}

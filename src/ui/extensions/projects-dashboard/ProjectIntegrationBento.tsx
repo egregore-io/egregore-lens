@@ -15,6 +15,7 @@ export type ProjectIntegrationBentoProps = {
   state: ProjectDependencyState;
   expanded: boolean;
   projectId: string;
+  projectName?: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   /**
@@ -65,6 +66,7 @@ export function ProjectIntegrationBento({
   state,
   expanded,
   projectId,
+  projectName,
   runtimeLinks,
   selectedId,
   selection = "item",
@@ -158,6 +160,7 @@ export function ProjectIntegrationBento({
           <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
             <state.contract.HeaderControls
               projectId={projectId}
+              projectName={projectName}
               mode={expanded ? "expanded" : "summary"}
               {...(onGoTo ? { openProjectView: () => onGoTo(null) } : {})}
             />

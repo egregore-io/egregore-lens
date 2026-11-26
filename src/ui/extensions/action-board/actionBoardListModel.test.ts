@@ -1,12 +1,8 @@
-// The Action Board list, redrawn (Earl approved 2026-11-25): what each row
-// and group shows is derived from the store's real data only. Needs you,
-// time in status and stale, the group order by attention, the summary
-// strip, the three groupings, the subtask tree and the filters.
+// Project grouping, filters and attention indicators read the ticket store directly.
 import { beforeEach, describe, expect, it } from "vitest";
-import { __actionColumnsTest } from "./actionBoardColumns";
+import { __actionColumnsTest, builtInColumns } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import {
-  SUBTASK_PREVIEW,
   assigneeGroups,
   discussionState,
   filterListItems,
@@ -17,8 +13,7 @@ import {
   nowLine,
   updateLine,
   statusGroups,
-  storyGroups,
-  subtaskRows,
+  priorityGroups,
   summaryCounts,
   timeInStatusMs,
   EMPTY_LIST_FILTER,
@@ -152,49 +147,23 @@ describe("grouping by status", () => {
     return rows;
   };
 
-  it("pins Needs you, then orders by attention; Done and Cancelled fold", () => {
-    const rows = board();
-    const groups = statusGroups(rows, rows, ctx());
-    expect(groups.map((group) => [group.label, group.count, group.foldedByDefault])).toEqual([
-      ["Needs you", 2, false],
-      ["In Review", 1, false],
-      ["In Progress", 1, false],
-      ["Blocked", 1, false],
-      ["Todo", 1, false],
-      ["Backlog", 2, false],
-      ["Done", 2, true],
-      ["Cancelled", 1, true],
-    ]);
+  it("keeps each ticket in its own column and folds finished columns", () => {
+    const rows = [...board(), ticket("in_review", { parent_id: "t1" })];
+    const groups = statusGroups(rows, ctx());
+    expect(groups.map(group => group.id)).toEqual(["in_review", "in_progress", "blocked", "todo", "backlog", "done", "cancelled"]);
+    expect(groups.flatMap(group => group.rows)).toHaveLength(rows.length);
+    for (const group of groups) {
+      expect(group.rows.every(row => row.status === group.status)).toBe(true);
+      expect(group.foldedByDefault).toBe(["done", "cancelled"].includes(group.id));
+    }
+    expect(statusGroups([], ctx(), true).map(group => group.id)).toContain("todo");
   });
 
-  it("moves Needs you rows out of their status group, so each shows once", () => {
-    const rows = board();
-    const groups = statusGroups(rows, rows, ctx());
-    const shown = groups.flatMap((group) => group.rows.map((row) => row.id));
-    expect(new Set(shown).size).toBe(shown.length);
-    expect(groups[0]!.rows.map((row) => row.assignee.id)).toEqual(["earl", "earl"]);
-    expect(groups[0]!.rows.map((row) => row.status).sort()).toEqual(["in_review", "todo"]);
-  });
-
-  it("counts blocked and stale in each header", () => {
-    const rows = board();
-    const groups = statusGroups(rows, rows, ctx());
-    expect(groups.find((group) => group.label === "In Progress")!.marks).toMatchObject({ stale: 1, blocked: 0 });
-    expect(groups.find((group) => group.label === "Blocked")!.marks).toMatchObject({ blocked: 1 });
-  });
-
-  it("puts a subtask that needs the person in Needs you only when its story does not", () => {
-    const story = ticket("todo", { id: "s" });
-    const kid = ticket("todo", { parent_id: "s", ...owner("earl") });
-    const mineStory = ticket("todo", { id: "m", ...owner("earl") });
-    const mineKid = ticket("todo", { parent_id: "m", ...owner("earl") });
-    const all = [story, kid, mineStory, mineKid];
-    const groups = statusGroups([story, mineStory], all, ctx());
-    expect(groups[0]!.rows.map((row) => row.id)).toEqual(expect.arrayContaining([kid.id, mineStory.id]));
-    expect(groups[0]!.rows).toHaveLength(2);
-    // One number: the header counts every waiting ticket (the strip's chip counts the same), no second count.
-    expect(groups[0]!.count).toBe(3);
-    expect(groups[0]!.note).toBeUndefined();
+  it("preserves a project's explicitly reordered columns", () => {
+    const defaults = builtInColumns("p1");
+    const ordered = [...defaults.columns].reverse().map((column, index) => ({ ...column, position: index }));
+    __actionColumnsTest.publish({ ...defaults, columns: ordered });
+    expect(statusGroups([], ctx(), true).map(group => group.id)).toEqual(ordered.map(column => column.id));
   });
 });
 
@@ -210,65 +179,16 @@ describe("the summary strip", () => {
 });
 
 describe("grouping by assignee", () => {
-  it("puts the person first, then load, then no one folded; done tickets are not listed", () => {
-    const rows = [
-      ticket("todo", owner("bob")),
-      ticket("in_progress", owner("peeta")), ticket("in_progress", owner("peeta")), ticket("todo", owner("peeta")),
-      ticket("in_review", owner("paul")),
-      ticket("todo", owner("earl")),
-      ticket("todo"), ticket("done", owner("bob")),
-    ];
-    const groups = assigneeGroups(rows, ctx());
-    expect(groups.map((group) => [group.label, group.count, group.foldedByDefault, group.marks.tag ?? null])).toEqual([
-      ["You", 1, false, null],
-      ["peeta", 3, false, null],
-      ["paul", 1, false, "reviewing"],
-      ["bob", 1, false, "idle"],
-      ["No one", 1, true, null],
-    ]);
-    const peeta = groups[1]!;
-    expect(peeta.rows.map((row) => row.status)).toEqual(["in_progress", "in_progress"]);
-    expect(peeta.rest.map((row) => row.status)).toEqual(["todo"]);
+  it("includes every owner's finished and open tickets, with unassigned tickets last", () => {
+    const rows = [ticket("todo", owner("earl")), ticket("done", owner("neon")), ticket("todo")];
+    expect(assigneeGroups(rows).map(group => group.label)).toEqual(["You", "neon", "No one"]);
   });
 });
 
-describe("grouping by story", () => {
-  it("groups by track, stories first, the tickets without a story folded behind one line", () => {
-    const tracks = [
-      { id: "tr2", ref: "TR-2", name: "Daemon", project_id: "p1", position: 0 },
-      { id: "tr1", ref: "TR-1", name: "SDK hooks", project_id: "p1", position: 1 },
-    ] as never;
-    const story = ticket("in_progress", { id: "st", trackId: "tr2" });
-    const kid = ticket("todo", { parent_id: "st", trackId: "tr2" });
-    const loose = ticket("todo", { trackId: "tr2" });
-    const sdk = ticket("todo", { trackId: "tr1" });
-    const none = ticket("todo");
-    const all = [story, kid, loose, sdk, none];
-    const groups = storyGroups([story, loose, sdk, none], all, tracks, ctx());
-    expect(groups.map((group) => [group.trackRef ?? null, group.label, group.count])).toEqual([
-      ["TR-2", "Daemon", 2],
-      ["TR-1", "SDK hooks", 1],
-      [null, "No track", 1],
-    ]);
-    expect(groups[0]!.rows.map((row) => row.id)).toEqual(["st"]);
-    expect(groups[0]!.rest.map((row) => row.id)).toEqual([loose.id]);
-    expect(groups[1]!.rows.map((row) => row.id)).toEqual([sdk.id]);
-  });
-});
-
-describe("a story's subtasks", () => {
-  it("shows six active first; the rest, the done and the dropped fold", () => {
-    const kids = [
-      ...Array.from({ length: 9 }, (_, index) => ticket(index < 3 ? "in_progress" : "todo")),
-      ticket("done"), ticket("done"), ticket("cancelled"),
-    ];
-    expect(kids).toHaveLength(12);
-    const rows = subtaskRows(kids.reverse());
-    expect(rows.live).toHaveLength(SUBTASK_PREVIEW);
-    expect(rows.live.slice(0, 3).every((row) => row.status === "in_progress")).toBe(true);
-    expect(rows.more).toHaveLength(3);
-    expect(rows.done).toHaveLength(2);
-    expect(rows.dropped).toHaveLength(1);
+describe("grouping by priority", () => {
+  it("includes every priority in order, including unspecified priorities", () => {
+    const rows = [ticket("todo", { priority: "none" }), ticket("done", { priority: "urgent" })];
+    expect(priorityGroups(rows).map(group => group.label)).toEqual(["Urgent", "None"]);
   });
 });
 

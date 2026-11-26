@@ -93,6 +93,7 @@ export {
 export {
   listProjectDashboardWidgets,
   useOpenExtensionSurface,
+  useOpenTiledExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 // The navigation door (L2): extensions route main-region opens through
 // navigation.to/record/reconcile — this is the sanctioned seam, exposed here

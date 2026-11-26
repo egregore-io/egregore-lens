@@ -3833,3 +3833,18 @@
 .lens-ticket-popup-frame .lens-board-detail-body {
   flex: 0 1 auto;
 }
+
+.lens-board-detail-companion .lens-board-detail-title {
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: -.02em;
+}
+.lens-board-detail-companion .lens-task-meta { gap: 6px; }
+.lens-board-detail-companion .lens-task-meta > .lens-task-chip {
+  min-block-size: 24px;
+  padding-inline: 8px;
+  border-color: var(--lens-border-subtle);
+}
+.lens-board-detail-companion .lens-board-ticket-tags { max-inline-size: 100%; flex-wrap: wrap; }
+.lens-board-detail-companion .lens-task-cut-wrap h3,
+.lens-board-detail-companion .lens-task-col-text h3 { margin: 0 0 8px; }

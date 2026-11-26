@@ -236,6 +236,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
       marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
     }),
     useOpenExtensionSurface: () => mockOpenExtensionSurface,
+    useOpenTiledExtensionSurface: () => mockOpenExtensionSurface,
     useOpenDecisionsReader: () => decisionsReader.current,
     useDecisionWriter: () => null,
     useProjectCommentDelivery: () => null,

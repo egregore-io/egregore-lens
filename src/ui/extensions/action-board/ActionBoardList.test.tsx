@@ -1,9 +1,5 @@
 // @vitest-environment jsdom
-// The redrawn list in the Action Board tab (Earl 2026-11-25): a click opens
-// the ticket in the right rail and the row stays collapsed and outlined;
-// Ctrl or middle click opens the pop-up; a story's subtasks unfold as rows
-// in the same columns (six active, the rest folded); the summary chips
-// filter; the Group switch regroups; the Board card opens the same way.
+// Project list and Kanban group matching tickets independently and open them in the rail.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -40,7 +36,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
 }
 
 /** The tab's wiring, as ActionBoardSurface does it: one action, the row outlined. */
-function Tab({ items, grouping }: { items: ActionItem[]; grouping?: "status" | "assignee" | "story" }) {
+function Tab({ items, grouping }: { items: ActionItem[]; grouping?: "status" | "assignee" | "priority" }) {
   const [openId, setOpenId] = useStateCompat<string | null>(null);
   const openTicket = useOpenTicket({ items, onOpened: setOpenId });
   return <ActionBoardList items={items} scope="p1" grouping={grouping} openId={openId}
@@ -101,44 +97,47 @@ describe("a click on a row", () => {
     release();
   });
 
-  it("leaves the ring (Mark done) and the caret to their own jobs", () => {
+  it("opens the parent crumb in the rail independently of the child", () => {
     const story = ticket("todo", { id: "s", title: "Story" });
-    const items = [story, ticket("todo", { parent_id: "s", title: "Kid" })];
-    render(<Tab items={items} />);
-    fireEvent.click(screen.getByRole("button", { name: "Show subtasks of T-1" }));
-    expect(openInRail).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Open T-2 Kid" })).toBeTruthy();
+    const child = ticket("in_review", { parent_id: "s", title: "Kid", labels: ["type:bug", "infra"] });
+    render(<Tab items={[story, child]} />);
+    const row = screen.getByRole("button", { name: "Open T-2 Kid" });
+    expect(row.closest("[data-group]")?.getAttribute("data-group")).toBe("in_review");
+    expect(within(row).getByText("infra")).toBeTruthy();
+    expect(within(row).queryByText("type:bug")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: /parent T-1/i }));
+    expect(openInRail).toHaveBeenCalledOnce();
+    expect(openInRail).toHaveBeenCalledWith("T-1", null);
   });
-});
 
-describe("a story's subtasks", () => {
-  it("unfold as indented rows in the same columns: six active, then N more; the finished fold", () => {
-    const story = ticket("todo", { id: "s", title: "Hooks redesign" });
-    const kids = [
-      ...Array.from({ length: 9 }, (_, index) => ticket(index < 2 ? "in_progress" : "todo", { parent_id: "s", title: `Part ${index + 1}` })),
-      ticket("done", { parent_id: "s", title: "Done part" }), ticket("done", { parent_id: "s", title: "Done part 2" }),
-      ticket("cancelled", { parent_id: "s", title: "Dropped part" }),
-    ];
-    expect(kids).toHaveLength(12);
-    render(<Tab items={[story, ...kids]} />);
-    const parent = screen.getByRole("button", { name: "Open T-1 Hooks redesign" });
-    // The compact mark on the parent: done of not dropped.
-    expect(parent.querySelector(".lens-abl-sub")!.textContent).toBe("2/11");
-    expect(screen.queryByText("Part 1")).toBeNull();
-    fireEvent.click(within(parent).getByRole("button", { name: "Show subtasks of T-1" }));
-    const kidRows = Array.from(document.querySelectorAll<HTMLElement>('.lens-abl-row[data-level="1"]'));
-    expect(kidRows).toHaveLength(6);
-    expect(kidRows.slice(0, 2).every((row) => row.dataset.kind === "active")).toBe(true);
-    expect(screen.getByRole("button", { name: /^3 more/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "2 done · 1 dropped" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^3 more/ }));
-    expect(document.querySelectorAll('.lens-abl-row[data-level="1"]')).toHaveLength(9);
-    fireEvent.click(screen.getByRole("button", { name: "2 done · 1 dropped" }));
-    expect(document.querySelectorAll('.lens-abl-row[data-level="1"]')).toHaveLength(12);
+  it("keeps a filtered child in its own priority without introducing its parent", () => {
+    const story = ticket("todo", { id: "s", priority: "low" });
+    const child = ticket("in_review", { parent_id: "s", priority: "urgent" });
+    render(<ActionBoardList items={[child]} allItems={[story, child]} scope="p1" grouping="priority" openId={null} onOpen={vi.fn()} />);
+    expect(screen.getAllByRole("button", { name: /^Open T-/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Fold Urgent" })).toBeTruthy();
   });
 });
 
 describe("the summary strip and groups", () => {
+  it("filters by ticket tags together with a quick chip and clears both", () => {
+    render(<Tab items={[
+      ticket("in_review", { labels: ["type:bug", "gateway"] }),
+      ticket("todo", { labels: ["gateway"] }), ticket("in_review", { labels: ["board"] }),
+    ]} />);
+    const toolbar = within(screen.getByRole("toolbar", { name: "Summary and filters" }));
+    fireEvent.click(toolbar.getByRole("button", { name: "Tags" }));
+    const menu = within(screen.getByRole("menu", { name: "Tags filter" }));
+    expect(menu.queryByRole("menuitemcheckbox", { name: /type:bug/ })).toBeNull();
+    fireEvent.click(menu.getByRole("menuitemcheckbox", { name: /gateway/ }));
+    fireEvent.click(toolbar.getByRole("button", { name: /in review/ }));
+    expect(document.querySelectorAll(".lens-abl-row")).toHaveLength(1);
+    expect(screen.getByText("Ticket 1")).toBeTruthy();
+    fireEvent.click(toolbar.getByRole("button", { name: "Clear filters" }));
+    expect(document.querySelectorAll(".lens-abl-row")).toHaveLength(3);
+    expect(toolbar.queryAllByRole("button", { pressed: true })).toHaveLength(0);
+  });
+
   it("highlights only the selected quick filter and clears it on a second click", () => {
     render(<Tab items={[ticket("todo"), ticket("blocked")]} />);
     const toolbar = within(screen.getByRole("toolbar", { name: "Summary and filters" }));
@@ -154,7 +153,7 @@ describe("the summary strip and groups", () => {
     expect(screen.getByText("Ticket 1")).toBeTruthy();
   });
 
-  it("counts from the data, filters on a chip, and pins Needs you with its second line", () => {
+  it("counts from the data, filters on a chip, and marks the waiting ticket in its own status", () => {
     const items = [
       ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install r9d: passed paul",
         latestUpdate: { id: "u1", kind: "progress", body: "2026-11-25 18:22 PHT — **Install r9d**: passed paul", author: "paul", auto: false, createdAt: NOW } } as never),
@@ -169,9 +168,10 @@ describe("the summary strip and groups", () => {
     expect(chip("in review").textContent).toContain("2");
     expect(chip("blocked").textContent).toContain("1");
     expect(chip("stale").textContent).toContain("1");
-    const you = document.querySelector('.lens-abl-group[data-kind="you"]')!;
-    expect(you.querySelector(".lens-abl-l2")!.textContent).toBe("Install r9d: passed paul");
-    expect(within(you as HTMLElement).getByText("YOU", { selector: ".lens-abl-state *" })).toBeTruthy();
+    const mine = screen.getByRole("button", { name: "Open T-1 Mine" });
+    expect(mine.closest("[data-group]")?.getAttribute("data-group")).toBe("in_review");
+    expect(within(mine).getByText("YOU")).toBeTruthy();
+    expect(document.querySelector(".lens-abl-l2")).toBeNull();
     // The reviewer is the owner with the eye.
     expect(screen.getByRole("button", { name: "Open T-2 Paul's" }).querySelector(".lens-abl-rv")).toBeTruthy();
     // The amber age.
@@ -201,31 +201,21 @@ describe("the summary strip and groups", () => {
   });
 });
 
-describe("references in the latest update", () => {
-  it("are chips in the update column; the Needs you line is the latest update as plain text", async () => {
-    const items = [
-      ticket("in_review", { title: "Mine", assignee: { type: "user", id: "earl" }, description: "**Now:** Install !T-25 after review",
-        latestUpdate: { id: "u1", kind: "progress", body: "## Install !T-25 after review", author: "paul", auto: false, createdAt: NOW } } as never),
-      ticket("in_progress", { title: "Other", description: "**Now:** Round 3 waits for !T-25" }),
-    ];
-    render(<Tab items={items} />);
-    await act(async () => undefined);
-    // The text outside the chips (a chip keeps the written form for copying).
-    const plain = (node: Element) => {
-      const copy = node.cloneNode(true) as Element;
-      copy.querySelectorAll(".lens-refchip").forEach((chip) => chip.remove());
-      return copy.textContent ?? "";
-    };
-    const now = screen.getByRole("button", { name: "Open T-2 Other" }).querySelector(".lens-abl-now")!;
-    expect(now.querySelector(".lens-refchip--ticket")).not.toBeNull();
-    expect(plain(now)).toBe("Round 3 waits for ");
-    const second = document.querySelector('.lens-abl-group[data-kind="you"] .lens-abl-l2')!;
-    expect(second.querySelector(".lens-refchip")).toBeNull();
-    expect(second.textContent).toBe("Install !T-25 after review");
-  });
-});
-
 describe("the Board card", () => {
+  it("places the child card under its own status and exposes its parent and tags", () => {
+    const story = ticket("todo", { title: "Parent" });
+    const child = ticket("in_progress", { title: "Child", parent_id: story.id, labels: ["type:bug", "gateway"] });
+    const onOpen = vi.fn();
+    render(<KanbanBoard items={[child]} allItems={[story, child]} scope="p1" selectedId={null}
+      onSelect={vi.fn()} onMove={vi.fn()} onOpenDetail={vi.fn()} onOpenTicket={onOpen} />);
+    const card = screen.getByRole("button", { name: "Open T-2 Child" });
+    expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("in_progress");
+    expect(within(card).getByText("gateway")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: /parent T-1/i }));
+    expect(onOpen).toHaveBeenCalledWith(story.id, "rail", expect.any(Element));
+    expect(screen.queryByRole("button", { name: "Open T-1 Parent" })).toBeNull();
+  });
+
   it("opens the ticket in the rail, outlined, with nothing unfolding in its column", () => {
     const items = [ticket("todo", { title: "Card one" }), ticket("in_review", { title: "Card two" })];
     function Board() {

@@ -70,6 +70,16 @@ function taskTab(threadRef: string | undefined, bindingThreadRef = threadRef, fr
   return { close, focus, updateParams };
 }
 
+it("shows the ticket's tags beside its metadata and labels the description in the rail", async () => {
+  backend.table.set(task.id, { ...task, labels: ["type:bug", "gateway", "release"] });
+  taskTab(undefined, undefined, true);
+  const meta = await screen.findByRole("group", { name: "Task details" });
+  expect(within(meta).getByText("gateway")).toBeTruthy();
+  expect(within(meta).getByText("release")).toBeTruthy();
+  expect(within(meta).queryByText("type:bug")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Description" })).toBeTruthy();
+});
+
 it("returns a popped-out ticket to its exact main pane and discussion", async () => {
   render(<ActionBoardTicketPopupHost />);
   await createThread("Other thread");

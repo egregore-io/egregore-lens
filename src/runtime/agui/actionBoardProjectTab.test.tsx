@@ -185,7 +185,7 @@ describe("Action Board in a project tab", () => {
     );
     fireEvent.click(tab().getByRole("button", { name: "Board" }));
     expect(tab().getByRole("button", { name: "Board" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.change(tab().getByPlaceholderText("Search actions..."), { target: { value: "ship" } });
+    fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "ship" } });
     await waitFor(() => expect(screen.getByTestId("project-tab").textContent).not.toContain("Wire it"));
     expect(screen.getByTestId("project-tab").textContent).toContain("Ship it");
     expect(setSlotOpen).not.toHaveBeenCalled();
@@ -294,6 +294,25 @@ describe("Action Board in a project tab", () => {
     expect(openRail.mock.calls.map(([ref]) => ref)).toEqual(["T-2", "T-1", "T-2", "T-1"]);
     expect(tab().queryByRole("complementary")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the project total and selected filters when switching board views", async () => {
+    backend.table.set("a2", item("a2", { ref: "T-2", title: "Ship it", status: "in_review" }));
+    render(<Bridge><Tab /></Bridge>);
+    const review = await tab().findByRole("button", { name: "1 in review" });
+    fireEvent.click(review);
+    expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull();
+    fireEvent.click(tab().getByRole("button", { name: "Board" }));
+    expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("true");
+    expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull();
+    expect(tab().getByRole("button", { name: "Open T-2 Ship it" })).toBeTruthy();
+    fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "Ship" } });
+    expect(tab().getByText("2 open")).toBeTruthy();
+    fireEvent.click(tab().getByRole("button", { name: "List" }));
+    const grouping = tab().getByRole("combobox", { name: "Group by" });
+    fireEvent.change(grouping, { target: { value: "priority" } });
+    expect((grouping as HTMLSelectElement).value).toBe("priority");
+    expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("creates a new task in the locked project", async () => {

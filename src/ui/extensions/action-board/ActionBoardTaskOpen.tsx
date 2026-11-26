@@ -75,7 +75,7 @@ export type TaskOwnerControl = {
 
 /** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
 export function TaskMetaLine({
-  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions,
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions, metadata,
 }: {
   item: ActionItem;
   /** The status shown (the stored one). */
@@ -94,6 +94,7 @@ export function TaskMetaLine({
   onOpenOwn?: (() => void) | null;
   /** Editing in place: Save, Cancel and More fields stand where Edit was. */
   editActions?: ReactNode;
+  metadata?: ReactNode;
 }) {
   const type = typeMark(item);
   const ownerId = item.assignee.id;
@@ -167,6 +168,7 @@ export function TaskMetaLine({
         <span className="lens-task-chip-word">{PRIORITY_LABEL[item.priority]}</span>
       </span>}
       {!framed && ownerPicker}
+      {metadata}
       <span className="lens-task-meta-tail">
         {!framed && <span className="lens-task-chip" title={ageTitle}>
           <Clock aria-hidden="true" className="lens-project-action-glyph" />

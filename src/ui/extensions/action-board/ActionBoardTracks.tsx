@@ -44,6 +44,7 @@ function progressText(items: readonly ActionItem[], trackId: string) {
  * No track, All tasks), the Add track form and the track notices.
  */
 export function ActionBoardTrackBar({
+  allTasksFirst = false,
   api,
   activeTab,
   onSelectTab,
@@ -54,6 +55,7 @@ export function ActionBoardTrackBar({
   onNotice,
   onError,
 }: {
+  allTasksFirst?: boolean;
   api: TracksApi;
   activeTab: ActionTrackTab;
   onSelectTab: (tab: ActionTrackTab) => void;
@@ -129,7 +131,7 @@ export function ActionBoardTrackBar({
         activeId={activeTab}
         onSelect={(id) => onSelectTab(id)}
         items={[
-          { id: "overview", label: "Overview" },
+          allTasksFirst ? { id: "all", label: "All tasks" } : { id: "overview", label: "Overview" },
           ...visible.map((track) => ({
             id: track.id,
             label: <span className="lens-board-track-label">{track.state === "archived" ? `${track.name} (archived)` : track.name}</span>,
@@ -137,7 +139,7 @@ export function ActionBoardTrackBar({
             title: track.ref ? `${track.ref}: ${track.name}` : track.name,
           })),
           { id: "none", label: "No track" },
-          { id: "all", label: "All tasks" },
+          allTasksFirst ? { id: "overview", label: "Overview" } : { id: "all", label: "All tasks" },
         ]}
         trailingAction={
           adding ? null : (

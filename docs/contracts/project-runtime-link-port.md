@@ -1011,9 +1011,9 @@ The Action Board tab shows the REAL Action Board of that project, provided
 through the port; Projects still imports no Action Board code.
 
 - **Port.** `ProjectView?: ComponentType<ProjectIntegrationProjectViewProps>`
-  on the contribution, with props `{projectId, projectName, openItemId?}`
-  (`projectName` is display only; `openItemId` is an item to show when the
-  tab opens). It is host-only: omitted from `ProjectIntegrationBinding`, and
+  on the contribution, with props `{projectId, projectName, projectIcon?, projectColor?, openItemId?}`
+  (`projectName`, `projectIcon` and `projectColor` supply display identity;
+  `openItemId` requests a ticket when the tab opens). It is host-only: omitted from `ProjectIntegrationBinding`, and
   the adapter builds contributions field by field, so a manifest binding's
   value never reaches the registry (pinned in `registerManifestPlugins.test.tsx`).
   Only the bundled Action Board supplies it (`ActionBoardProjectView`).
@@ -1036,52 +1036,21 @@ through the port; Projects still imports no Action Board code.
   The optional `openThreadId` selects that ticket's discussion in the rail.
   Ctrl/Cmd-click, middle click and explicit overlay commands request the popup.
 - **Panel views.** `HeaderControls?: ComponentType<ProjectIntegrationHeaderControlsProps>`
-  (`{projectId, mode}`) on the contribution is drawn by the bento in its
+  (`{projectId, projectName?, mode}`) on the contribution is drawn by the bento in its
   header between its title (or the expand control, for a host that keeps
   expand and collapse) and Go to, inside a
   `RegionErrorBoundary`. It is host-only like `ProjectView` (omitted from
   the binding; the adapter builds contributions field by field; pinned).
-  The bundled Action Board supplies its views there, right after the
-  title: the board's own `ActionBoardViewToggles`, compact (icon buttons
-  "List view" / "Board view", pressed state), shown while the panel is
-  expanded, and, when the host passes the host-only hint
-  `openProjectView` (the page has the provider's tab; the bento passes
-  it only with `onGoTo`), a Calendar link: an icon button "Open Calendar
-  on the Action Board tab" (no pressed state) that sets the tab's
-  in-memory route to its Calendar view ([C37](./action-board-store.md))
-  and calls `openProjectView()`, which selects the tab with no selection.
-  The calendar itself stays on the tab: it is a month grid at least 928px
-  wide with six rows of cells at least 128px high and an Unscheduled
-  column, and its items are not disclosure buttons. Board packs whole columns into horizontal snap positions.
-  Empty stages occupy a labelled 2rem strip and expand as drop targets.
-  Occupied stages share the remaining width at each position, budgeting
-  11rem per stage. An edge fade indicates additional columns.
-  Below 28rem of widget width, the Overview uses List and the Board button
-  explains its disabled state. Widening the widget restores the saved choice.
-  Overview previews three tasks per status in either view. “+N more” expands
-  that status in place. The board and expanded list have a 30rem height cap.
-  The panel and project tab
-  group their lists in the same workflow order as their columns. Backlog, Todo, In Progress, In Review,
-  Blocked and Done each have their own column and count. Cancelled tasks are
-  excluded from these projections. Each card has a dot-only status chip named for the task and its current
-  status, a copyable task ref when present, a two-line title with the full
-  title on hover, and an optional one-line description. Its metadata groups the assigned
-  person's avatar, a non-default priority mark, the shared discussion mark
-  (C40) and age. List rows reserve a fixed width for the ref ahead of the
-  title and align the metadata at the right. An unassigned task has no avatar.
-  The collapsed summary includes the status beside each row. List rows and board cards open the ticket in the rail.
-  The view is the panel's own
-  stored choice, one for every project's panel ([C37](./action-board-store.md)
-  "Board instances": the Action Board's `overview-panel:view:v1` key, read
-  validated, Board on any other value or an unreadable storage, kept for
-  the session when a write is refused). On the Overview the form is fixed
-  by the layout (see "Overview widgets"); a host that keeps expand and
-  collapse holds it as view state (not stored). The view never changes the tab's or
-  the surface's view, nor they it.
-- **Provider** ([C37](./action-board-store.md) "Board instances"). The same
-  board, controls and detail components as the surface, locked to the
-  project, with a per-project in-memory scope; it never opens the detail
-  companion, never navigates and never changes the right slot.
+- **Board projections.** The Overview widget shows a compact project list.
+  New opens the project's ticket creation form in the right rail.
+  Its Open board action opens the project's full tab. The tab offers List,
+  Board and Calendar and owns its view choice. The list shows each ticket
+  once in its own group, including subtasks. Parent crumbs preserve the
+  relationship across status, assignee and priority groups. Quick filters
+  use the actual ticket and discussion records.
+- **Provider.** Project and Overview instances share the persisted board
+  store. Each instance keeps its own selection. Ticket landings carry the
+  ticket identity and any requested discussion to the workbench's right rail.
 
 ## Overview widgets (the project page's Overview)
 

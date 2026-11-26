@@ -194,7 +194,7 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
 /**
  * THE ENTRY POINT for anything that opens a ticket without a board of its own
  * (a ticket link, a decision card, the inbox): `openTicket(id, target)`.
- * Keep this signature stable: reference links call `openTicket(id, "popup")`.
+ * Ordinary links open the rail. Explicit popup gestures use the same entry point.
  * `id` is the ticket's id or its alias (`T-25`), read from the board's store.
  * "popup" opens the dedicated pop-up where a mounted host can draw it, else
  * the rail; "rail" (the default) opens the ticket's own rail tab through a

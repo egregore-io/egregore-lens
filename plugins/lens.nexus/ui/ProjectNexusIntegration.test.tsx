@@ -125,15 +125,15 @@ describe("Nexus project integration: threads", () => {
   // Changed (was "lists a source-matching linked thread as refused"): the row
   // is a button that selects the link by its id (the host then opens it in
   // the right panel); the panel itself never reads thread history.
-  it.each(["summary", "expanded"] as const)(
-    "lists a source-matching linked thread as a button that selects it by link id, with no history read in %s mode",
-    async (mode) => {
+  it(
+    "selects a source-matching linked thread by link id in the summary, without loading its history",
+    async () => {
       const ui = fakeUi();
       const onSelect = vi.fn();
       render(
         view({
           ui,
-          mode,
+          mode: "summary",
           runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
           selectedId: "link-thread-one",
           onSelect,
@@ -164,7 +164,7 @@ describe("Nexus project integration: threads", () => {
     const ui = fakeUi();
     const onSelect = vi.fn();
     render(
-      view({ ui, mode: "expanded", runtimeLinks: [runtimeLink("nexus-thread", "thread-one")], selectedId, onSelect }),
+      view({ ui, mode: "summary", runtimeLinks: [runtimeLink("nexus-thread", "thread-one")], selectedId, onSelect }),
     );
     await act(async () => {});
     expect(onSelect).not.toHaveBeenCalled();
@@ -177,7 +177,7 @@ describe("Nexus project integration: threads", () => {
     render(
       view({
         ui: harness.ui,
-        mode: "expanded",
+        mode: "summary",
         runtimeLinks: [runtimeLink("nexus-thread", "thread-one")],
         selectedId: "link-thread-one",
       }),
@@ -193,7 +193,7 @@ describe("Nexus project integration: threads", () => {
     render(
       view({
         ui,
-        mode: "expanded",
+        mode: "summary",
         runtimeLinks: [runtimeLink("nexus-thread", "thread-one", { source: null })],
         selectedId: "link-thread-one",
         runtimeLinkActions: fakeActions(),
@@ -821,53 +821,21 @@ describe("Nexus project integration: expanded project hub (Nexus tab)", () => {
     });
   });
 
-  it("renders the project hub with gateway status, linked channels, and linked agents with state, harness, and current work", () => {
-    const onSelect = vi.fn();
-    render(
-      view({
-        mode: "expanded",
-        ui: fakeUi({
-          threads: [{ name: "ops-room", members: ["mel", "trisha"], lastAt: 20 }],
-          members: [
-            member({
-              name: "mel",
-              agentId: "a_mel",
-              sessionId: "s_mel",
-              agent: "claude",
-              presence: "online",
-              currentWork: "Building Nexus tab",
-            }),
-            member({
-              name: "peeta",
-              agentId: "a_peeta",
-              sessionId: "s_peeta",
-              agent: "codex",
-              presence: "offline",
-              currentWork: null,
-            }),
-          ],
-        }),
-        runtimeLinks: [
-          runtimeLink("nexus-thread", "ops-room"),
-          agentLink("a_mel"),
-          agentLink("a_peeta"),
-        ],
-        runtimeLinkActions: fakeActions(),
-        onSelect,
-      }),
-    );
-    expect(screen.getByTestId("nexus-project-hub")).toBeTruthy();
-    expect(screen.getByText("#ops-room")).toBeTruthy();
-    expect(screen.getByText("mel")).toBeTruthy();
-    expect(screen.getByText("Building Nexus tab")).toBeTruthy();
-    expect(screen.getByText("peeta")).toBeTruthy();
-    expect(screen.getByText(/claude/i)).toBeTruthy();
-    expect(screen.getByText(/codex/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^#ops-room,/ }));
-    expect(onSelect).toHaveBeenCalledWith("link-ops-room");
-    fireEvent.click(screen.getByRole("button", { name: /^mel,/ }));
-    expect(onSelect).toHaveBeenCalledWith("link-a_mel");
-    expect(linkButton()).toBeTruthy();
+  it("opens Loops scoped to this project and its resolved Nexus links", async () => {
+    const ui = fakeUi({ members: [member({ name: "mel", agentId: "a_mel", sessionId: "s_mel" })] });
+    const invoke = vi.fn().mockResolvedValue({ loops: [], candidates: [], scheduler: "systemd", companion_ready: false });
+    ui.ctx = { backend: { invoke } };
+    const links = [
+      agentLink("a_mel"),
+      runtimeLink("nexus-thread", "thread-one"),
+      runtimeLink("nexus-thread", "elsewhere", { source: OTHER_GATEWAY }),
+    ];
+    render(view({ mode: "expanded", ui, runtimeLinks: links }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_list", {
+      project: "project-7", targets: ["agent:a_mel", "agent:mel", "thread:thread-one"], gatewayUrl: GATEWAY,
+    }));
+    expect(screen.getByRole("button", { name: "New loop" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Linked channels" })).toBeNull();
   });
 });
 

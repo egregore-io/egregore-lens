@@ -1004,6 +1004,10 @@ A manifest plugin may declare an optional `projectTab: { "label": string }`
   host admission (side targets open in the right panel while the project page
   stays in the centre).
 
+The Nexus integration renders the project's [loops](./nexus-loops.md) in
+expanded mode. Its summary continues to provide the linked agent and channel
+controls used in the project rail.
+
 ## Project view (the Action Board tab)
 
 A project page's strip is `Overview | Metrics | Decisions | Action Board`.

@@ -36,6 +36,7 @@ from lens_nexus_plugin.submission_recovery import SubmissionConflict, Submission
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
 )
+from lens_nexus_plugin.loop_commands import LoopCommands
 from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
 from lens_nexus_plugin.local_operator_auth import LocalOperatorAuth
@@ -3686,6 +3687,13 @@ def _gateway_error_words(text: str) -> str:
 
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
+    loops = LoopCommands(lambda: _gateway_discovery().get("url"))
+    host.command(loops.loops_list)
+    host.command(loops.loops_save)
+    host.command(loops.loops_run)
+    host.command(loops.loops_set_enabled)
+    host.command(loops.loops_history)
+    host.command(loops.loops_delete)
     host.command(backend.status)
     host.command(backend.set_gateway_url)
     host.command(backend.threads)

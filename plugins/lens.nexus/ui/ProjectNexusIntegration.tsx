@@ -29,6 +29,7 @@ import {
 import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
+import { LoopsPage } from "./LoopsPage";
 import { Identicon } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
 import type { RailConversation, RailUnreadMark, RailUnreadTracker } from "./railUnread";
@@ -455,21 +456,33 @@ export function createProjectNexusIntegrationBinding(
   };
 }
 
-export function ProjectNexusIntegrationView({
-  ui,
-  mode,
-  projectId,
-  runtimeLinks,
-  selectedId,
-  onSelect,
-  runtimeLinkActions,
-}: ProjectIntegrationRenderProps & { ui: ProjectNexusUi }) {
-  const snapshot = useSyncExternalStore(
-    ui.store.subscribe,
-    ui.store.getSnapshot,
-    ui.store.getSnapshot,
-  );
+type ProjectNexusProps = ProjectIntegrationRenderProps & { ui: ProjectNexusUi };
+
+export function ProjectNexusIntegrationView(props: ProjectNexusProps) {
+  const { ui, projectId, runtimeLinks } = props;
+  const snapshot = useSyncExternalStore(ui.store.subscribe, ui.store.getSnapshot, ui.store.getSnapshot);
+  useEffect(() => {
+    if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
+  }, [snapshot.loading, snapshot.status, ui]);
   const { agents, threads } = projectNexusLinks(runtimeLinks, snapshot, projectId);
+
+  if (props.mode === "expanded") {
+    if (!ui.ctx) return <p role="alert">The Nexus backend is unavailable.</p>;
+    const targets = [...agents, ...threads].flatMap(({ resolution }) => {
+      if (resolution.state !== "resolved") return [];
+      return resolution.kind === NEXUS_AGENT_LINK_KIND
+        ? [`agent:${resolution.member.name}`, ...(resolution.member.agentId ? [`agent:${resolution.member.agentId}`] : [])]
+        : [`thread:${resolution.thread.name}`];
+    });
+    return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} targets={targets}
+      gatewayUrl={snapshot.status?.connected ? snapshot.status.gatewayUrl ?? undefined : undefined} />;
+  }
+  return <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />;
+}
+
+function ProjectNexusLinksView({
+  ui, mode, selectedId, onSelect, runtimeLinkActions, snapshot, agents, threads,
+}: ProjectNexusProps & { snapshot: NexusSnapshot } & ReturnType<typeof projectNexusLinks>) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pending, setPending] = useState(false);
   const { HeaderAction, projectManager } = useProjectWidgetSlots();
@@ -492,10 +505,6 @@ export function ProjectNexusIntegrationView({
     const named = unread ? railConversationOf(resolution) : null;
     return named && unread ? unread.mark(named.gatewayUrl, named.conversation) : null;
   };
-
-  useEffect(() => {
-    if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
-  }, [snapshot.loading, snapshot.status, ui]);
 
   const remove = async (link: ProjectIntegrationRuntimeLink, label: string) => {
     if (!runtimeLinkActions || pending) return;
@@ -538,90 +547,6 @@ export function ProjectNexusIntegrationView({
       ui={ui}
     />
   ) : null;
-
-  if (mode === "expanded") {
-    const connected = Boolean(snapshot.status?.connected);
-    const gatewayState = !snapshot.status ? "unavailable" : connected ? "online" : "offline";
-    const gatewayLabel = !snapshot.status ? "Checking" : connected ? "Connected" : "Offline";
-    const onlineAgents = agents.filter(
-      ({ resolution }) =>
-        resolution.state === "resolved" &&
-        resolution.kind === NEXUS_AGENT_LINK_KIND &&
-        isLivePresence(resolution.member.presence),
-    ).length;
-
-    return (
-      <RowPeekScope.Provider value={peekScope}>
-      <div className="nx-project nx-project-hub" data-mode={mode} data-testid="nexus-project-hub">
-        <header className="nx-project-hub-bar">
-          <div className="nx-project-hub-stats">
-            <span
-              className="nx-project-hub-status"
-              title={source ?? gatewayLabel}
-            >
-              <span className="nx-project-presence" data-state={gatewayState} aria-hidden="true" />
-              <span>{gatewayLabel}</span>
-            </span>
-            <span className="nx-project-hub-stat">
-              <strong>{threads.length}</strong>{" "}
-              <span>{threads.length === 1 ? "channel" : "channels"}</span>
-            </span>
-            <span className="nx-project-hub-stat">
-              <strong>{onlineAgents}/{agents.length}</strong>{" "}
-              <span>online</span>
-            </span>
-          </div>
-          {picker ? <div className="nx-project-hub-actions">{picker}</div> : null}
-        </header>
-
-        <div className="nx-project-hub-grid">
-          <section className="nx-project-hub-card" aria-label="Linked channels">
-            <header className="nx-project-hub-card-head">
-              <h3 className="nx-project-section-title">Channels</h3>
-              <span className="nx-project-hub-count">{threads.length}</span>
-            </header>
-            {threads.length > 0 ? (
-              <ul className="nx-project-link-list">
-                {threads.map((entry) => (
-                  <LinkedThreadRow key={entry.link.id} {...rowProps(entry)} expanded />
-                ))}
-              </ul>
-            ) : (
-              <div className="nx-project-empty">No channels linked</div>
-            )}
-          </section>
-
-          <section className="nx-project-hub-card" aria-label="Linked agents">
-            <header className="nx-project-hub-card-head">
-              <h3 className="nx-project-section-title">Agents</h3>
-              <span className="nx-project-hub-count">{agents.length}</span>
-            </header>
-            {agents.length > 0 ? (
-              <ul className="nx-project-link-list">
-                {agents.map((entry) => (
-                  <LinkedAgentRow
-                    key={entry.link.id}
-                    {...rowProps(entry)}
-                    expanded
-                    isManager={projectManager?.linkId === entry.link.id}
-                    menuItem={projectManager?.menuItems.get(entry.link.id)}
-                  />
-                ))}
-              </ul>
-            ) : (
-              <div className="nx-project-empty">No agents linked</div>
-            )}
-            {projectManager?.status}
-          </section>
-        </div>
-
-        {notice && (
-          <div className="nx-project-notice" data-tone={notice.tone} role={notice.tone}>{notice.text}</div>
-        )}
-      </div>
-      </RowPeekScope.Provider>
-    );
-  }
 
   const isManager = (entry: ProjectNexusLinkEntry) => projectManager?.linkId === entry.link.id;
   const railAgents = [...agents.filter(isManager), ...agents.filter(entry => !isManager(entry))];
@@ -693,80 +618,41 @@ type LinkRowProps = ProjectNexusLinkEntry & {
   onRemove?: (label: string) => void;
 };
 
-function LinkedAgentRow({ isManager, menuItem, expanded, ...props }: LinkRowProps & {
+function LinkedAgentRow({ isManager, menuItem, ...props }: LinkRowProps & {
   isManager: boolean;
   menuItem?: ReactNode;
-  expanded?: boolean;
 }) {
   const { link, resolution } = props;
   const member = resolution.state === "resolved" && resolution.kind === NEXUS_AGENT_LINK_KIND
     ? resolution.member : null;
   const label = member?.name ?? storedLabel(link);
   const presence = member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
-  const harness = expanded && member?.agent?.trim() ? harnessKind(member.agent) : null;
-  const work = expanded ? member?.currentWork?.trim() || null : null;
   return (
     <LinkRow {...props} label={label} menuItem={menuItem} isManager={isManager}>
       <Identicon name={label} className="nx-project-avatar" />
-      {expanded ? (
-        <span className="nx-project-hub-row-body">
-          <span className="nx-project-hub-row-top">
-            <span className="nx-project-link-name">{label}</span>
-            {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
-            {harness && <span className="nx-project-harness">{harness}</span>}
-            <UnreadMark mark={props.unread} />
-            <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
-          </span>
-          {work && <span className="nx-project-hub-work" title={work}>{work}</span>}
-        </span>
-      ) : (
-        <>
-          <span className="nx-project-link-name">{label}</span>
-          {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
-          <UnreadMark mark={props.unread} />
-          <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
-        </>
-      )}
+      <span className="nx-project-link-name">{label}</span>
+      {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
+      <UnreadMark mark={props.unread} />
+      <span className="nx-project-presence" data-state={presence} aria-hidden="true" />
     </LinkRow>
   );
 }
 
-function LinkedThreadRow({ expanded, ...props }: LinkRowProps & { expanded?: boolean }) {
+function LinkedThreadRow(props: LinkRowProps) {
   const { link, resolution } = props;
   const thread = resolution.state === "resolved" && resolution.kind === NEXUS_THREAD_LINK_KIND
     ? resolution.thread : null;
   const stored = link.metadata?.label;
   const label = `#${thread?.name ?? (typeof stored === "string" && stored.trim() ? stored : link.target_id)}`;
-  const membersPreview = expanded && thread && thread.members.length > 0
-    ? thread.members.slice(0, 4).join(" · ") + (thread.members.length > 4 ? ` +${thread.members.length - 4}` : "")
-    : null;
   return (
     <LinkRow {...props} label={label}>
-      {expanded ? (
-        <span className="nx-project-hub-row-body">
-          <span className="nx-project-hub-row-top">
-            <span className="nx-project-link-name">{label}</span>
-            <UnreadMark mark={props.unread} />
-            {thread && (
-              <span className="nx-project-member-count" aria-hidden="true">
-                <Users className="nx-project-glyph" />
-                {thread.members.length}
-              </span>
-            )}
-          </span>
-          {membersPreview && <span className="nx-project-hub-work">{membersPreview}</span>}
+      <span className="nx-project-link-name">{label}</span>
+      <UnreadMark mark={props.unread} />
+      {thread && (
+        <span className="nx-project-member-count" aria-hidden="true">
+          <Users className="nx-project-glyph" />
+          {thread.members.length}
         </span>
-      ) : (
-        <>
-          <span className="nx-project-link-name">{label}</span>
-          <UnreadMark mark={props.unread} />
-          {thread && (
-            <span className="nx-project-member-count" aria-hidden="true">
-              <Users className="nx-project-glyph" />
-              {thread.members.length}
-            </span>
-          )}
-        </>
       )}
     </LinkRow>
   );

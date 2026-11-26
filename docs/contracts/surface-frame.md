@@ -68,7 +68,7 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
 5. **Items always shown, muted.** A surface's own items are never hidden
    at rest.
 6. **Folding by the row's own width**, not the window's: ≤520 the crumb
-   goes; ≤440 the row icons fold into ⋯, which is then always shown (a
+   goes; ≤440 the row icons fold into ⋯, with the same reveal rules (a
    rail tab keeps its close on the tab); ≤400 words become marks. An item
    leaves the row at the level its `fold` names (1: ≤520, 2: ≤440, 3: ≤400,
    4: ≤330) and is listed first in ⋯. A placement with no menu (popped out,

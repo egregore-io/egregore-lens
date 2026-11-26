@@ -383,7 +383,7 @@ export function SurfaceFrameRow({
   const leftItems = shown.filter((item) => (item.kind ?? "item") === "item");
   const tools = shown.filter((item) => item.kind === "tool");
   const compact = level >= 3;
-  // ≤440: the row icons fold into ⋯, which is then always shown.
+  // ≤440: only More stays in the row, with the usual hover and focus rules.
   const rowOrder = surfaceFramePolicy(placement).row;
   const rowActions =
     level >= 2 && menuActions.length > 0
@@ -402,7 +402,7 @@ export function SurfaceFrameRow({
       data-surface-frame-row={placement}
       data-placement={placement}
       data-fold-level={level}
-      data-general-visible={generalAlwaysVisible || level >= 2 ? "true" : undefined}
+      data-general-visible={generalAlwaysVisible ? "true" : undefined}
       {...rowProps}
     >
       <div className="lens-surface-frame-identity" data-frame-identity>

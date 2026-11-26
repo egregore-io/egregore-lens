@@ -124,9 +124,9 @@ try {
           assert.equal(g.generalOpacity, 1);
         });
       } else if (g.fold >= 2) {
-        await check(`${tag}: at 440 and below the row icons fold into ⋯, always shown`, () => {
+        await check(`${tag}: at 440 and below the row icons fold into ⋯, hidden at rest`, () => {
           assert.deepEqual(g.generalButtons, ["more"]);
-          assert.equal(g.generalOpacity, 1);
+          assert.equal(g.generalOpacity, 0);
         });
       } else {
         await check(`${tag}: general controls hidden at rest`, () => assert.equal(g.generalOpacity, 0));
@@ -137,26 +137,38 @@ try {
     }
 
     // Hover and keyboard focus reveal the general controls.
-    if (width >= 630) {
-      await check(`${width}px: hover over the pane shows the controls`, async () => {
-        await page.hover('[data-case="ticket-rail"] .harness-body');
-        await page.waitForTimeout(250);
-        const opacity = await page.$eval('[data-case="ticket-rail"] [data-frame-general]', (el) => Number(getComputedStyle(el).opacity));
-        assert.equal(opacity, 1);
-        await page.mouse.move(width + 30, 5);
-        await page.waitForTimeout(250);
+    await check(`${width}px: hover over the pane shows the controls`, async () => {
+      await page.hover('[data-case="ticket-rail"] .harness-body');
+      await page.waitForTimeout(250);
+      const opacity = await page.$eval('[data-case="ticket-rail"] [data-frame-general]', (el) => Number(getComputedStyle(el).opacity));
+      assert.equal(opacity, 1);
+      await page.mouse.move(width + 30, 5);
+      await page.waitForTimeout(250);
+    });
+    await check(`${width}px: keyboard focus shows the controls`, async () => {
+      await page.keyboard.press("Tab");
+      await page.focus('[data-case="lane-split"] [data-frame-action="more"]');
+      await page.waitForTimeout(250);
+      const visible = await page.evaluate(() => {
+        const row = document.querySelector('[data-case="lane-split"] [data-surface-frame-row]');
+        const active = document.activeElement;
+        return { inRow: row.contains(active), opacity: Number(getComputedStyle(row.querySelector("[data-frame-general]")).opacity) };
       });
-      await check(`${width}px: keyboard focus shows the controls`, async () => {
-        await page.focus('[data-case="lane-split"] [data-frame-item="state"], [data-case="lane-split"] button');
-        await page.keyboard.press("Tab");
-        await page.waitForTimeout(250);
-        const visible = await page.evaluate(() => {
-          const row = document.querySelector('[data-case="lane-split"] [data-surface-frame-row]');
-          const active = document.activeElement;
-          return { inRow: row.contains(active), opacity: Number(getComputedStyle(row.querySelector("[data-frame-general]")).opacity) };
+      assert.ok(visible.inRow);
+      assert.equal(visible.opacity, 1);
+    });
+
+    if (width === 360) {
+      const touch = await browser.newPage({ hasTouch: true, viewport: { width, height: 900 } });
+      try {
+        await touch.goto(`${baseUrl}index.html?width=${width}`);
+        const general = touch.locator('[data-case="ticket-rail"] [data-frame-general]');
+        await check("360px: touch can see More at rest", async () => {
+          assert.equal(await general.evaluate((el) => Number(getComputedStyle(el).opacity)), 1);
         });
-        if (visible.inRow) assert.equal(visible.opacity, 1);
-      });
+      } finally {
+        await touch.close();
+      }
     }
 
     // Folded items are listed first in ⋯ (360: the lane's harness and interrupt).
@@ -183,6 +195,9 @@ try {
       const menu = await page.waitForSelector('[data-surface-frame-menu="more"]');
       const box = await menu.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width + 40 + 0.5, `menu x ${box.x}..${box.x + box.width}`);
+      await page.mouse.move(width + 30, 5);
+      await page.waitForTimeout(250);
+      assert.equal(await page.$eval(`${row} [data-frame-general]`, (el) => Number(getComputedStyle(el).opacity)), 1);
       const text = await menu.textContent();
       assert.doesNotMatch(text, /dock/i);
       await page.keyboard.press("Escape");

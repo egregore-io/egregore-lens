@@ -192,6 +192,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-27 — T-348 review fix: creation batches use exact typed origin identity, preserving user/agent namespaces, identifier case and missing-identity singleton events.
+
 - 2026-11-26 — T-348 catch-up includes candidate v6 Board and Projects Center. Both Overview Activity projections collapse to six rows and expand in place. Shared widget headers, flush panels, quiet actions and metrics typography follow T-360; embedded Board counts retain their grid track.
 
 - 2026-11-26 — T-360. Project Overview uses the shared ticket presentation, Activity tone mapping, widget headers and decision dialog frame. See [the project surface contract](./project-runtime-link-port.md#project-presentation-and-themes).

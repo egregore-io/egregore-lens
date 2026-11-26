@@ -44,6 +44,17 @@ def overview_creator(raw: str | None) -> str:
     return "User" if origin["type"] == "user" else "Unknown"
 
 
+def overview_creator_key(raw: str | None) -> str | None:
+    """Display names cannot establish or merge creator identities."""
+    origin = _identity(raw)
+    kind, identity = origin.get("type"), origin.get("id")
+    if kind not in ("user", "agent") or not isinstance(identity, str) or not identity.strip():
+        return None
+    # Namespace and identifier are stored values: do not case-fold, trim or
+    # substitute a mutable display label for either part of the identity.
+    return json.dumps([kind, identity], separators=(",", ":"))
+
+
 def operator_json(raw: str | None) -> bool:
     return _identity(raw).get("type") == "user"
 
@@ -77,28 +88,34 @@ def overview_cte(
         return _KIND.get(kind, "minor")
 
     conn.create_function("lens_activity_signal", 5, signal, deterministic=True)
+    conn.create_function("lens_activity_creator_key", 1, overview_creator_key, deterministic=True)
     if "action_items" in tables:
         ticket_join = "LEFT JOIN action_items i ON i.id = a.ticket_id"
         title, priority, completed_here = "i.title", "i.priority", "i.completed_at = a.created_at"
+        creator_key = "CASE WHEN a.kind='ticket_created' THEN lens_activity_creator_key(i.origin_json) END"
     else:
         ticket_join, title, priority, completed_here = "", "NULL", "NULL", "0"
+        creator_key = "NULL"
 
     # Batches are project-local, explicit same-actor/same-operation bursts in
     # five-minute windows. Count distinct tickets, not the number of writes.
     cte += f"""
     , classified AS (
-        SELECT a.*, {title} AS title, lens_activity_signal(a.kind,a.summary,{priority},a.auto,{completed_here}) AS signal
+        SELECT a.*, {title} AS title, {creator_key} AS creator_key, lens_activity_signal(a.kind,a.summary,{priority},a.auto,{completed_here}) AS signal
         FROM activity a {ticket_join}
     ), labelled AS (
         SELECT c.*, CASE WHEN signal='minor' AND ticket_id IS NOT NULL
-            AND trim(lower(actor)) NOT IN ('', 'unknown', 'user', 'unassigned') THEN
+            AND CASE WHEN kind='ticket_created' THEN creator_key IS NOT NULL
+                     ELSE trim(lower(actor)) NOT IN ('', 'unknown', 'user', 'unassigned') END THEN
             CASE WHEN kind='assignee_change' AND summary='Unassigned' THEN 'Unassigned'
                  WHEN kind='assignee_change' AND summary LIKE 'Assigned to %' THEN 'Assigned'
                  WHEN kind='ticket_created' THEN 'Created'
                  WHEN kind IN ('status_change','note','started') THEN 'Updated'
             END END AS verb FROM classified c
     ), keyed AS (
-        SELECT *, CASE WHEN verb IS NOT NULL THEN json_array(?,lower(actor),verb,kind,cast(created_at/300 AS integer)) END AS batch
+        SELECT *, CASE WHEN verb IS NOT NULL THEN json_array(?,
+            CASE WHEN kind='ticket_created' THEN creator_key ELSE lower(actor) END,
+            verb,kind,cast(created_at/300 AS integer)) END AS batch
         FROM labelled
     ), batches AS (
         SELECT batch, count(DISTINCT ticket_id) AS size, max(created_at) AS latest, min(actor) AS actor, min(row_id) AS row_id

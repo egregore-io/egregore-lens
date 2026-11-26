@@ -917,3 +917,39 @@ def test_overview_only_folds_the_same_recorded_operation(env):
         assert any(row.id == "upd:u2" for row in rows)
         members = query_project_activity(conn, project_id="p", overview="everything", batch_id=batch.batch_id)
         assert {row.id for row in members.items} == {"upd:u1","upd:u3","upd:u4"}
+
+
+@pytest.mark.parametrize(
+    ("origins", "batch_sizes"),
+    [
+        ([{"type": kind, "id": "alex"} for kind in ("user", "agent", "agent")], []),
+        ([{"type": "agent", "id": "alex"}] * 3, [3]),
+        ([{"type": "agent", "id": "alex", "label": label} for label in ("Alex", "Builder", "A")], [3]),
+        ([{"type": "agent", "id": key, "label": "Alex"} for key in ("a1", "a2", "a3")], []),
+        ([{"type": "agent", "label": "Alex"}] * 3, []),
+        ([{"type": "agent", "id": key} for key in ("alex", "Alex", "alex")], []),
+        ([{"type": "user", "id": "user", "label": "User"}] * 3, [3]),
+    ],
+    ids=["typed-namespaces", "same-agent", "renamed-agent", "shared-label", "missing-id", "exact-id", "known-user"],
+)
+def test_overview_creation_batches_use_recorded_typed_identity(env, origins, batch_sizes):
+    from lens.domains.projects.project_activity import query_project_activity
+
+    db = env["db"]
+    _seed_project(db, "p")
+    for number, origin in enumerate(origins, start=1):
+        _seed_item(db, item_id=f"t{number}", project_id="p", ref_number=number,
+                   title=f"Ticket {number}", created_at=100 + number, origin_json=json.dumps(origin))
+    with sqlite3.connect(db) as conn:
+        for mode in ("key", "everything"):
+            rows = query_project_activity(conn, project_id="p", overview=mode).items
+            batches = [row for row in rows if row.batch_id]
+            assert [row.batch_size for row in batches] == batch_sizes
+            if not batch_sizes:
+                assert {row.id for row in rows} == (
+                    {f"item_created:t{number}" for number in range(1, 4)} if mode == "everything" else set()
+                )
+            else:
+                members = query_project_activity(conn, project_id="p", overview="everything",
+                                                 batch_id=batches[0].batch_id).items
+                assert {row.target_ref for row in members} == {"T-1", "T-2", "T-3"}

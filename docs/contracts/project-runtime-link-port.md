@@ -1140,7 +1140,9 @@ READY. Key and Everything retain the comment’s identity, ticket, author and
 text, with the corresponding verdict, hold or ready mark. An affirmative
 build-ready update is classified from its reporting sentence, so subsequent
 restart notes and questions remain visible as context.
-Only person and agent ticket origins provide creator identity. Everything
+Creation batches use the exact stored `(origin.type, origin.id)` for person
+and agent origins. Display labels and identifier case never establish shared
+identity; a missing or blank identifier leaves the creation unbatched. Everything
 also includes routine events and discussion
 replies. Identity is taken from the stored author, including system-authored
 updates. Both modes fold changes of the same recorded kind and operation (including

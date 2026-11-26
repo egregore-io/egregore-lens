@@ -914,6 +914,7 @@ class NexusObserveTailResult(_Camel):
     tail_has_probed_tool: bool | None = Field(default=None, alias="tailHasProbedTool", exclude_if=lambda value: value is None)
     tail_revision: str | None = Field(default=None, alias="tailRevision", exclude_if=lambda value: value is None)
     tail_unchanged: bool = Field(default=False, alias="tailUnchanged", exclude_if=lambda value: not value)
+    tail_order: list[str] | None = Field(default=None, alias="tailOrder", exclude_if=lambda value: value is None)
     tail_delta: bool = Field(default=False, alias="tailDelta", exclude_if=lambda value: not value)
     source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
     events: list[NexusObserveEvent]

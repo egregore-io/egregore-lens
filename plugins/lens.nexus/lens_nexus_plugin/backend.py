@@ -1516,10 +1516,8 @@ class NexusBackend:
             page.model_dump(by_alias=True)
         )
 
-    def _channel_history_viewer(self, gateway: str) -> str | None:
-        """Opaque viewer key for Lens's kept channel copy: this Gateway and
-        the PROVED local operator, as the rail's read marks (`_read_viewer`).
-        Explicit credentials or an unproved operator keep no copy."""
+    def _channel_history_identity(self, gateway: str) -> tuple[str, str] | None:
+        """The proved local operator name/project used for private display copies."""
         scope = getattr(self, "_control_scope", None)
         if (
             self._has_explicit_credentials()
@@ -1528,10 +1526,11 @@ class NexusBackend:
             or scope.generation != self._session_source_generation
         ):
             return None
-        identity = self._control_auth.identity(scope)
-        if identity is None:
-            return None
-        return channel_viewer(gateway, identity[0], identity[1])
+        return self._control_auth.identity(scope)
+
+    def _channel_history_viewer(self, gateway: str) -> str | None:
+        identity = self._channel_history_identity(gateway)
+        return channel_viewer(gateway, *identity) if identity is not None else None
 
     def _channel_history_current(
         self, gateway: str, auth: NexusAuth, generation: str, viewer: str
@@ -2461,6 +2460,12 @@ class NexusBackend:
             "cursors": {"before": None, "after": None}}
         if live:
             page.update(tailRevision=live[0], liveEvents=live[1])
+        gateway = store.gateway
+        identity = self._channel_history_identity(gateway)
+        if not gateway or not identity or channel_viewer(gateway, *identity) != lane[0]:
+            return None
+        page["viewer"] = {"gatewayUrl": gateway, "localOperatorName": identity[0],
+                          "localOperatorProject": identity[1]}
         return page
 
     async def _recording_auth_scope(self) -> RecordingAuthScope:

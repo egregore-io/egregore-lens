@@ -77,7 +77,12 @@ class LaneHistoryStore:
         with closing(self._open()) as db:
             row = db.execute("""SELECT header,value FROM lane_copy
                 WHERE viewer=? AND agent=? AND session=? AND kind='live'""", lane).fetchone()
-        return (json.loads(row[0]), json.loads(row[1])) if row else None
+        if not row:
+            return None
+        revision, events = json.loads(row[0]), json.loads(row[1])
+        if not isinstance(revision, str) or not isinstance(events, list) or any(not isinstance(e, dict) for e in events):
+            raise ValueError("invalid observed lane copy")
+        return revision, events
 
     def write(self, lane, kind, previous, header, value, current):
         payload = encoded(value)
@@ -110,6 +115,26 @@ def token(page, side):
 def position(row):
     entry = row["evidence"]["entry"]
     return entry["revision"], entry["ordinal"]
+
+
+def starts_next_revision(row, previous_revision):
+    entry = row["evidence"]["entry"]
+    if entry["revision"] != previous_revision + 1:
+        return False
+    ordinal = entry["ordinal"]
+    if ordinal == 0:
+        return True
+    # Gateway hook_history / pipeline_history validate each native fragment
+    # at ordinals 0..n-1 in this same transaction before expanding its manifest.
+    # Only this exact layout rules out an earlier visible row in the revision.
+    record = entry.get("record", {})
+    expansion = {"nexus.recording.hook.v1": "hook",
+                 "nexus.recording.processing.v1": "processing"}.get(record.get("schema"))
+    payload = record.get("payload", {})
+    chunks = payload.get("chunkIds")
+    return (expansion is not None and isinstance(entry.get(expansion), dict)
+            and payload.get("encoding") == "json-text" and isinstance(chunks, list)
+            and len(chunks) == ordinal)
 
 
 def page_header(page):
@@ -171,26 +196,83 @@ def live_key(row):
             f"row:{row['when']}:{row['role']}")
 
 
+def live_version(row):
+    """The observe source uses numeric sequence IDs, sometimes prefixed by its boot."""
+    value = str(row.get("sourceSeq", ""))
+    boot, _, number = value.rpartition(":")
+    if number.isascii() and number.isdecimal() and len(number) <= 40:
+        return boot, int(number)
+    return None
+
+
+def observed_row(previous, row):
+    if not previous:
+        return row
+    old, new = live_version(previous), live_version(row)
+    # Unscoped sequences restart with their producer. A shared occurrence ID
+    # proves this is the same generated turn; an explicit boot also scopes IDs.
+    if old and new and old[0] == new[0] and (old[0] or row.get("occurrenceId")):
+        if old[1] > new[1]:
+            return previous
+        if new[1] > old[1]:
+            return row
+    if row.get("occurrenceId") and previous.get("settled") and not row.get("settled"):
+        return previous
+    return row
+
+
 def keep_live(store, lane, events, held, current):
-    """Send changed rows only to a reader holding the previous exact tail."""
-    revision = hashlib.sha256(encoded([lane, events])).hexdigest()
-    previous = store.read(lane, "live", header=True)
-    if previous == revision:
-        if held == revision:
-            return [], {"tailRevision": revision, "tailUnchanged": True}
-        return events, {"tailRevision": revision}
-    old = store.read(lane, "live") or []
-    rows = {live_key(row): row for row in old}
-    delta = [row for row in events if rows.get(live_key(row)) != row]
+    """Merge bounded observations by occurrence order, carrying anchors only as IDs."""
+    # The token identifies BOTH the observed input and the retained copy. A
+    # reader returning to the same narrow input can have a different history.
+    prefix = "v2:" + hashlib.sha256(encoded([lane, events])).hexdigest() + ":"
+    header = store.read(lane, "live", header=True)
+    if held and held == header and held.startswith(prefix):
+        return [], {"tailRevision": held, "tailUnchanged": True}
+
+    previous, old = store.live_snapshot(lane) or (None, [])
+    prior = {live_key(row): row for row in old}
+    observed = {}
     for row in events:
         key = live_key(row)
-        rows[key] = row
-    kept = list(rows.values())[-MAX_LIVE:]
+        observed[key] = observed_row(observed.get(key, prior.get(key)), row)
+    if previous and previous.startswith(prefix):
+        return list(observed.values()), {"tailRevision": previous}
+
+    # A shared occurrence places any preceding new run just before itself.
+    # With no right anchor, the run follows the held window. Never order by
+    # time, native message ID, or numeric sequence across unrelated turns.
+    before = {}
+    pending = []
+    for key in observed:
+        if key not in prior:
+            pending.append(key)
+        elif pending:
+            before[key] = pending
+            pending = []
+    order = []
+    for key in prior:
+        order.extend(before.get(key, ()))
+        order.append(key)
+    order.extend(pending)
+    # Old copies may already contain misplaced rows. A complete replay proves
+    # the placement of every retained occurrence, even when no body changed.
+    corrected = prior.keys() <= observed.keys() and order != list(observed)
+    if corrected:
+        order = list(observed)
+    kept = [observed[key] if key in observed else prior[key] for key in order[-MAX_LIVE:]]
+    revision = prefix + hashlib.sha256(encoded(kept)).hexdigest()
     if not store.write(lane, "live", previous, revision, kept, current):
-        return events, {}
+        return list(observed.values()), {}
     if held and held == previous:
-        return delta, {"tailRevision": revision, "tailDelta": True}
-    return events, {"tailRevision": revision}
+        changed = {key for key, row in observed.items() if prior.get(key) != row}
+        metadata = {"tailRevision": revision, "tailDelta": True}
+        if corrected:
+            metadata["tailOrder"] = order
+        elif before:
+            metadata["tailOrder"] = [key for key in order if key in changed or key in before]
+        return [row for key, row in observed.items() if key in changed], metadata
+    return list(observed.values()), {"tailRevision": revision}
 
 
 async def latest_window(read, old, limit):
@@ -216,14 +298,16 @@ async def latest_window(read, old, limit):
     previous_rev = previous["revision"] if same_file else -1
     first_page = newest
     while events and len(events) < limit and first_page["has_before"]:
-        first_rev, first_ord = position(events[0])
-        if same_file and (first_rev <= previous_rev or (first_rev == previous_rev + 1 and first_ord == 0)):
+        first_rev, _ = position(events[0])
+        if same_file and (first_rev <= previous_rev or starts_next_revision(events[0], previous_rev)):
             break
         cursor = token(first_page, "before")
         if not cursor:
             raise ValueError("Gateway latest page has no earlier cursor")
         remaining = limit - len(events)
-        count = min(remaining, max(1, first_rev - previous_rev - 1 + first_ord)) if same_file else remaining
+        # Native ordinals count hidden fragments too. Read one visible row
+        # when only the current revision remains unresolved.
+        count = min(remaining, max(1, first_rev - previous_rev - 1)) if same_file else remaining
         older = await read(cursor, count)
         if older["head"] != head or not older["events"] or position(older["events"][-1]) >= position(events[0]):
             raise ValueError("Gateway earlier page did not advance within its snapshot")
@@ -231,6 +315,6 @@ async def latest_window(read, old, limit):
         first_page = older
     contiguous = bool(same_file and events and (
         any(row["id"] == old["last"] for row in events)
-        or position(events[0]) == (previous_rev + 1, 0)))
+        or starts_next_revision(events[0], previous_rev)))
     return {**newest, "events": events, "has_before": first_page["has_before"],
             "cursors": {"before": first_page["cursors"]["before"], "after": newest["cursors"]["after"]}}, contiguous

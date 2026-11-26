@@ -693,6 +693,7 @@ export class NexusSessionStreamStore {
     startRevision = 0,
     page?: NexusTranscriptPageMeta,
     replaceSettledRows = false,
+    observedOrder?: readonly string[],
   ): void {
     const current = this.currentState(session);
     const nextRows = new Map<string, NexusStreamRow>();
@@ -794,12 +795,23 @@ export class NexusSessionStreamStore {
         !sameLedger || replaceSettledRows,
       );
     }
+    const retainedIds = [...current.rows.keys()].filter(id => nextRows.has(id));
+    if (observedOrder) {
+      // A retained tail may predate anchored ordering. Place shared live IDs
+      // in the backend's proved order; native evidence keeps its own order.
+      const shared = observedOrder.filter(id => current.rows.has(id) && !canonicalIds.has(id));
+      const known = new Set(shared);
+      let next = 0;
+      for (let index = 0; index < retainedIds.length; index++) {
+        if (known.has(retainedIds[index])) retainedIds[index] = shared[next++];
+      }
+    }
     const orderedRows = orderRowsByIds(
       nextRows,
       mergeHistoryRowOrder(
         [...canonicalIds],
-        [...current.rows.keys()].filter((id) => nextRows.has(id)),
-        (page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
+        retainedIds,
+        (observedOrder ?? page?.liveRowIds ?? rows.map(rowIdentity)).filter((id) => nextRows.has(id)),
       ),
     );
     if (!sameLedger || (page && replaceSettledRows)) this.historyGaps.delete(session);

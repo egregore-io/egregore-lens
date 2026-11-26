@@ -38,17 +38,32 @@ class Recording:
 
 @pytest.mark.asyncio
 async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
     from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.channel_history import channel_viewer
     recording = Recording(6)
     current = True
+    identity = ("earl", "default")
+    gateway = "http://127.0.0.1:4100"
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    cache_key = channel_viewer(gateway, *identity)
 
     def backend():
         instance = NexusBackend.__new__(NexusBackend)
+        instance._host = SimpleNamespace(storage_dir=tmp_path)
         instance._session_source_generation = "g"
-        store = lanes.LaneHistoryStore(tmp_path)
-        async def source(body):
-            return store, (LANE[0], body.agent_id, body.session_id), lambda: current, lambda: asyncio.sleep(0)
-        monkeypatch.setattr(instance, "_transcript_copy_source", source)
+        instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+        instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+        instance._control_auth = SimpleNamespace(identity=lambda _scope: identity if current else None)
+        monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+        async def captured(expected):
+            assert expected == gateway
+            return None, gateway, auth
+
+        monkeypatch.setattr(instance, "_captured_source", captured)
+        monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
         monkeypatch.setattr(instance, "_gateway_session_transcript",
                             lambda body: recording.read(body.anchor_row_id, body.limit))
         return instance
@@ -61,6 +76,13 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     restarted = backend()
     cached = await restarted.session_transcript_cached(args, None)
     assert cached["events"] == first["events"] and len(recording.reads) == 1
+    assert cached["viewer"] == {"gatewayUrl": gateway, "localOperatorName": "earl", "localOperatorProject": "default"}
+    # A newly authenticated viewer cannot label an earlier viewer's disk read.
+    with monkeypatch.context() as changed:
+        async def rotate_viewer(*_args):
+            changed.setattr(restarted._control_auth, "identity", lambda _scope: ("earl", "another-project"))
+        changed.setattr(restarted, "_check_captured_source", rotate_viewer)
+        assert await restarted.session_transcript_cached(args, None) is None
     held = args.model_copy(update={"direction": "after", "anchor_row_id": "6:6", "anchor_seq": 6})
     unchanged = await restarted.session_transcript(held, None)
     assert unchanged["mode"] == "append" and not unchanged["events"]
@@ -75,7 +97,7 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     assert cached["cursors"] == {"before": {"row_id": "6:4"}, "after": {"row_id": "9:9"}}
     earlier = await recording.read("6:4", 3)
     store = lanes.LaneHistoryStore(tmp_path)
-    lanes.keep_earlier(store, LANE, earlier, "6:4", lambda: True)
+    lanes.keep_earlier(store, (cache_key, LANE[1], LANE[2]), earlier, "6:4", lambda: True)
     assert len((await backend().session_transcript_cached(args, None))["events"]) == 9
 
     recording.root = "new-file"
@@ -199,3 +221,46 @@ async def test_current_observer_proof_excludes_restored_tool(tmp_path, monkeypat
     assert not empty.events and empty.tail_delta and not empty.tail_agent_seen
     assert empty.probed_tool_id == "call-one" and empty.tail_has_probed_tool is False
     assert lanes.LaneHistoryStore(tmp_path).live_snapshot(LANE)[1][0]["tool"]["id"] == "call-one"
+
+
+def test_live_replay_preserves_position_in_delta_and_after_restart(tmp_path):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    def row(key):
+        # Equal times and a reused message ID: only the occurrence and reader order distinguish them.
+        return {"id": key, "messageId": "shared", "occurrenceId": key,
+                "role": "agent", "when": 1, "text": key}
+    earlier, followup, answer, reply = map(row, ["earlier-input", "follow-up", "answer", "new-reply"])
+    _, held = lanes.keep_live(store, LANE, [followup, answer], None, current)
+    replay = [earlier, followup, answer, reply]
+    delta, update = lanes.keep_live(store, LANE, replay, held["tailRevision"], current)
+    assert lanes.LaneHistoryStore(tmp_path).live_snapshot(LANE)[1] == replay
+    assert delta == [earlier, reply] and update["tailDelta"]
+    assert update["tailOrder"] == ["earlier-input", "follow-up", "new-reply"]
+    rows, _ = lanes.keep_live(store, LANE, replay + [row("next")], update["tailRevision"], current)
+    assert rows == [row("next")]
+
+
+@pytest.mark.parametrize("older, settled", [("20", False), (0, True), ("boot:9", False)])
+def test_older_observation_cannot_rewind_the_copy_or_a_reader(tmp_path, older, settled):
+    store = lanes.LaneHistoryStore(tmp_path)
+    current = lambda: True
+    final = {"id": "reply", "occurrenceId": "same-boot-and-occurrence", "role": "agent", "when": 1,
+             "text": "Fully written response", "sourceSeq": "boot:22" if older == "boot:9" else "22", "settled": True}
+    partial = {**final, "text": "Fully", "sourceSeq": older, "settled": settled}
+    _, held = lanes.keep_live(store, LANE, [final], None, current)
+    delta, _ = lanes.keep_live(store, LANE, [partial], held["tailRevision"], current)
+    assert not delta
+    assert lanes.LaneHistoryStore(tmp_path).live_snapshot(LANE)[1] == [final]
+    rows, _ = lanes.keep_live(store, LANE, [partial], None, current)
+    assert rows == [final]
+
+
+def test_complete_tail_repairs_an_old_insertion_order_without_resending_bodies(tmp_path):
+    store = lanes.LaneHistoryStore(tmp_path)
+    actual = [{"id": key, "role": "agent", "when": 1, "text": key} for key in ("a", "b", "c")]
+    current = lambda: True
+    store.write(LANE, "live", None, "old-token", [actual[1], actual[2], actual[0]], current)
+    rows, update = lanes.keep_live(store, LANE, actual, "old-token", current)
+    assert not rows and update["tailOrder"] == ["a", "b", "c"]
+    assert store.live_snapshot(LANE)[1] == actual

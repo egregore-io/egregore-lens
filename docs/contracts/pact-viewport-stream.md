@@ -27,17 +27,24 @@ their existing owners.
 A kept window belongs to the proved local operator and project on one Gateway,
 one durable agent and one exact runtime session. After establishing that scope,
 Lens can draw prior conversation rows while Gateway history and live observation
-are pending. Explicit credentials and unproved viewers use the uncached path.
+are pending. The cache reply identifies the verified viewer. If the first
+status names a different viewer, Lens retires that preview immediately, even
+when the new roster is still pending. Explicit credentials and unproved
+viewers use the uncached path.
 Queue state, current activity, command authority and live connection status
 always come from the current runtime. A fresh process first asks the Gateway
 to confirm the local viewer. A cold lane projects supported hook documents as
 user, assistant and tool rows. Shared input or tool identities identify overlap
 with live rows. Ambiguous records remain inspectable and a visible divider
-marks a gap.
+marks a gap. When the observer replays an earlier row, shared occurrence IDs
+place it relative to rows already displayed. Older partial updates cannot
+replace a later version of the same occurrence in the viewport or on disk.
 
 Gateway recording cursors pin a snapshot. To discover appends Lens reads the
 latest single record, compares its identity with the saved tail and, if needed,
-reads backward within that fresh snapshot to cover the suffix. A missing
+reads backward within that fresh snapshot to cover the suffix. A checked
+chunk manifest can account for its own preceding fragment ordinals within
+the same revision. Those fragments do not require rereading older revisions. A missing
 overlap or replacement recording uses a bounded window. Older history remains
 available through its own backward cursor. The inbox uses the same transcript
 rows and keeps Gateway creation times locally. When one new message arrives,

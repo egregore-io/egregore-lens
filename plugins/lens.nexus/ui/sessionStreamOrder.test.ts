@@ -320,3 +320,10 @@ describe("Nexus canonical message order", () => {
     expect(ids(store)).toEqual(["new", "reused", "live-one", "live-two"]);
   });
 });
+
+it("repairs an old insertion-ordered live cache using a complete identity-only replay", () => {
+  const store = new NexusSessionStreamStore();
+  store.seed("Bob", [row("b"), row("c"), row("a")], false);
+  store.seed("Bob", [], false, store.getSnapshot("Bob").revision, undefined, false, ["a", "b", "c"]);
+  expect(ids(store)).toEqual(["a", "b", "c"]);
+});

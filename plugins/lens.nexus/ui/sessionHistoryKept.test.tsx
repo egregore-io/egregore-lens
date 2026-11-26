@@ -15,7 +15,8 @@ const gateway = fixture.binding.gateway;
 const authority = { agentId: fixture.binding.agentId, sessionId: fixture.binding.sessionId, gatewayUrl: gateway };
 const target = "trisha";
 const params = { ...authority, target, mode: "session" };
-const status = { connected: true, configured: true, gatewayUrl: gateway, recordingMode: "gateway" };
+const verifiedViewer = { gatewayUrl: gateway, localOperatorName: "former", localOperatorProject: "default" };
+const status = { ...verifiedViewer, connected: true, configured: true, writeAuthenticated: true, recordingMode: "gateway" };
 const instances: NexusUi[] = [];
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); instances.splice(0).forEach(ui => ui.dispose()); vi.unstubAllGlobals(); });
@@ -55,7 +56,7 @@ it("paints the exact kept lane with status, roster, queue, observer and Gateway 
   const older = live("opened-yesterday", "The visible reply from the previous Lens process");
   const { ui, invoke } = setup(verb => {
     if (verb === "status") return remote.promise;
-    if (verb === "session_transcript_cached") return { events: [], liveEvents: [older], tailRevision: "view-1" };
+    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, events: [], liveEvents: [older], tailRevision: "view-1" };
   });
   const Conversation = makeConversation(ui);
   render(<Conversation params={params} active updateParams={() => {}} />);
@@ -77,7 +78,7 @@ it("opens from the saved head and reconciles only the new occurrence once", asyn
     cursors: { before: { row_id: "oldest" }, after: { row_id: "cursor-6" } }, has_before: true };
   let updates = 0;
   const { ui, invoke } = setup(verb => {
-    if (verb === "session_transcript_cached") return { ...held, tailRevision: "t6" };
+    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, ...held, tailRevision: "t6" };
     if (verb === "session_transcript") return { mode: "append", events: updates++ ? [] : [newer],
       head: { root_id: "file", revision: 7 }, cursors: { after: { row_id: "cursor-7" } } };
     if (verb === "observe_tail") return { live: true, events: [newer], tailRevision: "t7" };
@@ -122,7 +123,7 @@ it("joins native and live rows at a shared tool, keeps uncertain overlap inspect
     { ...live("observed-tool", ""), role: "tool", tool: { id, name: "tool", status: "completed", args: "", result: "" } },
   ];
   const { ui } = setup(verb => {
-    if (verb === "session_transcript_cached") return { ...fixture.transcript,
+    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, ...fixture.transcript,
       events: [uncertain, anchor, afterAnchor], liveEvents: heldLive, tailRevision: "old-tail" };
     if (verb === "session_transcript") return { ...fixture.transcript, mode: "replace", events: [latest] };
     if (verb === "observe_tail") return { events: [], tailUnchanged: true, tailRevision: "old-tail", live: true };
@@ -150,7 +151,7 @@ it("drops an in-flight cache read even after the original Gateway becomes curren
   await ui.store.refresh();
   source = status;
   await ui.store.refresh();
-  kept.resolve({ events: [], liveEvents: [live("previous-source", "Private old row")] });
+  kept.resolve({ viewer: verifiedViewer, events: [], liveEvents: [live("previous-source", "Private old row")] });
   await restoring;
   expect(ui.sessionConversationRows(target, "me", authority)).toEqual([]);
 });
@@ -165,7 +166,7 @@ it("uses the current reader to prove catch-up when old cached tool and agent row
         { ...live("previous-tool", ""), role: "tool", tool: { id: toolId, name: "tool", status: "completed", args: "", result: "" } }] };
     let caughtUp = false;
     const { ui, invoke } = setup((verb, args) => {
-      if (verb === "session_transcript_cached") return held;
+      if (verb === "session_transcript_cached") return { ...held, viewer: verifiedViewer };
       if (verb === "session_transcript") return { ...fixture.transcript, mode: "append", events: [] };
       if (verb === "observe_tail") return { events: [], live: true, tailRevision: "reader-now", tailDelta: true,
         probedToolId: args.probeToolId, tailHasProbedTool: caughtUp, tailAgentSeen: caughtUp };
@@ -192,7 +193,7 @@ it("retires the former viewer as soon as a new viewer is announced on the same G
   const { ui, invoke } = setup(verb => {
     if (verb === "status") return { ...status, localOperatorName: viewer, localOperatorProject: "default", writeAuthenticated: true };
     if (verb === "members" && viewer === "next") return nextRoster.promise;
-    if (verb === "session_transcript_cached") return { events: [], liveEvents: [live("former-viewer", "Former viewer's cached row")] };
+    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, events: [], liveEvents: [live("former-viewer", "Former viewer's cached row")] };
   });
   await ui.store.refresh();
   await ui.restoreKeptSession(target, authority);
@@ -215,7 +216,7 @@ it("drops a resolved name's kept rows and cursors when that name binds another r
     if (verb === "members") return { members: [{ ...authority, sessionId, name: target, agent: "claude", presence: "online" }] };
     if (verb === "queue_snapshot") return { sessionId, commands: [] };
     if (verb === "submission_recovery") return { sessionId, sourceGeneration: "g", entries: [], dismissed: [] };
-    if (verb === "session_transcript_cached") return { events: [], liveEvents: [live(sessionId, sessionId)] };
+    if (verb === "session_transcript_cached") return { viewer: verifiedViewer, events: [], liveEvents: [live(sessionId, sessionId)] };
     if (verb === "session_transcript") return { events: [], head: { root_id: args.sessionId, revision: 1 },
       cursors: { after: { row_id: args.sessionId } } };
   });
@@ -229,4 +230,86 @@ it("drops a resolved name's kept rows and cursors when that name binds another r
   const last = invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)?.[1];
   expect(last).toMatchObject({ direction: "before", sessionId: "s_current" });
   expect(last).not.toHaveProperty("anchorRowId");
+});
+
+it("revokes a cold former-viewer preview at the very first status announcement, while the next same-Gateway viewer's roster is delayed", async () => {
+  const initial = deferred<typeof status & { localOperatorName: string; localOperatorProject: string; writeAuthenticated: boolean }>();
+  const roster = deferred<{ members: [] }>();
+  const former = { gatewayUrl: gateway, localOperatorName: "old", localOperatorProject: "default" };
+  const sensitive = live("private", "former operator's private row");
+  const { ui } = setup(verb => {
+    if (verb === "status") return initial.promise;
+    if (verb === "members") return roster.promise;
+    if (verb === "session_transcript_cached") return { viewer: former, events: [], liveEvents: [sensitive] };
+  });
+  const Conversation = makeConversation(ui);
+  render(<Conversation params={params} active updateParams={() => {}} />);
+  expect(await screen.findByText(sensitive.text)).toBeTruthy();
+  await act(async () => initial.resolve({ ...status, localOperatorName: "new", localOperatorProject: "default", writeAuthenticated: true }));
+  const visibleWhileNewRosterPending = Boolean(screen.queryByText(sensitive.text));
+  await act(async () => roster.resolve({ members: [] }));
+  await waitFor(() => expect(ui.store.getSnapshot().status?.localOperatorName).toBe("new"));
+  const visibleAfterNewStatusPublished = ui.sessionConversationRows(target, "new", authority).some(row => row.body === sensitive.text);
+  expect({ visibleWhileNewRosterPending, visibleAfterNewStatusPublished }).toEqual({
+    visibleWhileNewRosterPending: false, visibleAfterNewStatusPublished: false,
+  });
+});
+
+it.each([
+  { name: "same viewer", answer: status, allowed: true },
+  { name: "same name on a different project", answer: { ...status, localOperatorProject: "private" }, allowed: false },
+  { name: "signed out", answer: { ...status, writeAuthenticated: false }, allowed: false },
+])("checks a late cache reply against the first announced $name while the roster is pending", async ({ answer, allowed }) => {
+  const kept = deferred<unknown>();
+  const roster = deferred<{ members: [] }>();
+  const { ui, invoke } = setup(verb => {
+    if (verb === "status") return answer;
+    if (verb === "members") return roster.promise;
+    if (verb === "session_transcript_cached") return kept.promise;
+  });
+  const restoring = ui.restoreKeptSession(target, authority);
+  const refresh = ui.store.refresh();
+  await waitFor(() => expect(invoke.mock.calls.some(([verb]) => verb === "members")).toBe(true));
+  expect(ui.store.getSnapshot().status).toBeNull();
+  kept.resolve({ viewer: verifiedViewer, events: [], liveEvents: [live("held", "past turn")] });
+  await restoring;
+  expect(ui.sessionConversationRows(target, "earl", authority).map(row => row.body)).toEqual(allowed ? ["past turn"] : []);
+  roster.resolve({ members: [] });
+  await refresh;
+  expect(ui.sessionConversationRows(target, "earl", authority).map(row => row.body)).toEqual(allowed ? ["past turn"] : []);
+});
+
+it("keeps a cold cached response without a verified viewer out of the lane", async () => {
+  const { ui } = setup(verb => verb === "session_transcript_cached" ? { events: [], liveEvents: [live("private", "private row")] } : undefined);
+  await ui.restoreKeptSession(target, authority);
+  expect(ui.sessionConversationRows(target, "me", authority)).toEqual([]);
+});
+
+it("places sparse replayed observations around the cached occurrence anchors and restores that order", async () => {
+  const earlier = { ...live("earlier-input", "earlier-input"), role: "operator" };
+  const followup = live("follow-up", "follow-up");
+  const answer = live("answer", "answer");
+  const reply = live("new-reply", "new-reply");
+  const replay = [earlier, followup, answer, reply];
+  const { ui } = setup(verb => {
+    if (verb === "session_transcript_cached") return {
+      viewer: verifiedViewer, events: [], liveEvents: [followup, answer], tailRevision: "before",
+    };
+    if (verb === "session_transcript") return { events: [], cursors: {} };
+    if (verb === "observe_tail") return {
+      live: true, tailDelta: true, tailRevision: "after", events: [earlier, reply],
+      tailOrder: ["earlier-input", "follow-up", "new-reply"],
+    };
+  });
+  await ui.store.refresh();
+  await ui.restoreKeptSession(target, authority);
+  await ui.bootstrapSession(target, authority.sessionId, true, authority);
+  expect(ui.sessionConversationRows(target, "me", authority).map(row => row.body)).toEqual(replay.map(row => row.text));
+
+  const { ui: restarted } = setup(verb => verb === "session_transcript_cached" ? {
+    viewer: verifiedViewer, events: [], liveEvents: replay, tailRevision: "after",
+  } : undefined);
+  await restarted.store.refresh();
+  await restarted.restoreKeptSession(target, authority);
+  expect(restarted.sessionConversationRows(target, "me", authority).map(row => row.body)).toEqual(replay.map(row => row.text));
 });

@@ -2,7 +2,7 @@
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
-import { NexusStore, membershipThread, type ChannelMembershipSource } from "./store";
+import { NexusStore, membershipThread, viewerAuthorityKey, type ChannelMembershipSource } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
@@ -176,6 +176,7 @@ type HistoryRow = {
 };
 
 type NexusTranscriptPageWire = {
+  viewer?: { gatewayUrl: string; localOperatorName: string; localOperatorProject: string };
   mode?: "append" | "replace";
   /** The observe reader’s last display rows; never canonical or queue state. */
   liveEvents?: NexusStreamRow[];
@@ -301,6 +302,7 @@ export class NexusUi {
     string,
     { generation: number; promise: Promise<void> }
   >();
+  private readonly keptViewerAuthorities = new Map<string, string>();
   private readonly keptSessionLoads = new Map<string, Promise<void>>();
   private readonly observedTailRevisions = new Map<string, string>();
   private readonly callerOwnedHistoryFailures = new WeakSet<Promise<void>>();
@@ -491,14 +493,15 @@ export class NexusUi {
     const unsubscribeStore = this.store.subscribe(() => {
       const { status, sourceEpoch } = this.store.getSnapshot();
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
-      if (status && sourceEpoch !== publishedEpoch) {
-        if (publishedEpoch !== undefined) {
-          this.historySourceEpoch = {};
-          this.pendingSessionMutations = [];
-          this.clearKeptSessions();
-        }
-        publishedEpoch = sourceEpoch;
+      const viewer = this.store.cacheAuthority;
+      const previewRetired = viewer !== undefined &&
+        [...this.keptViewerAuthorities.values()].some(held => held !== viewer);
+      if (previewRetired || (status && publishedEpoch !== undefined && sourceEpoch !== publishedEpoch)) {
+        this.historySourceEpoch = {};
+        this.pendingSessionMutations = [];
+        this.clearKeptSessions();
       }
+      if (status) publishedEpoch = sourceEpoch;
       if (nextHistorySource !== historySource) {
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
@@ -565,6 +568,7 @@ export class NexusUi {
     }
     this.pendingSessionMutations = [];
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
+    this.keptViewerAuthorities.clear();
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
@@ -1407,6 +1411,7 @@ export class NexusUi {
   }
 
   private clearKeptSessions(): void {
+    this.keptViewerAuthorities.clear();
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
     this.sessionBootstraps.clear();
@@ -1431,12 +1436,20 @@ export class NexusUi {
         if (this.disposed || this.keptSessionLoads.get(key) !== pending || !Array.isArray(page?.events) ||
             (source && (source.gatewayUrl !== args.expectedGatewayUrl || !source.connected ||
               source.recordingMode !== "gateway"))) return;
+        const viewer = page.viewer;
+        if (!viewer || viewer.gatewayUrl !== args.expectedGatewayUrl ||
+            typeof viewer.localOperatorName !== "string" || !viewer.localOperatorName.trim() ||
+            typeof viewer.localOperatorProject !== "string" || !viewer.localOperatorProject.trim()) return;
+        const proof = viewerAuthorityKey(viewer.gatewayUrl, true, viewer.localOperatorName, viewer.localOperatorProject);
+        const known = this.store.cacheAuthority;
+        if (known !== undefined && known !== proof) return;
         const resolved = this.sessionHistoryArgs(target, authority);
         if (resolved.sessionId !== sessionId || resolved.agentId !== args.agentId) return;
         this.sessionStream.bindRuntimeSession(key, sessionId);
         const snapshot = this.sessionStream.getSnapshot(key);
         if (snapshot.pactRootId || (!page.events.length && !page.liveEvents?.length)) return;
         const live = page.liveEvents ?? [];
+        this.keptViewerAuthorities.set(key, proof);
         this.sessionStream.seed(key, reconcilePactAndLiveRows(page.events, live), snapshot.turnActive, start,
           { ...transcriptPageMeta(page), liveRowIds: live.map(rowIdentity) });
         if (page.tailRevision) this.observedTailRevisions.set(key, page.tailRevision);
@@ -1478,6 +1491,7 @@ export class NexusUi {
           queue?: unknown;
           live?: boolean;
           tailRevision?: string;
+          tailOrder?: string[];
           tailAgentSeen?: boolean;
           probedToolId?: string;
           tailHasProbedTool?: boolean;
@@ -1546,7 +1560,8 @@ export class NexusUi {
           meta.hasBefore = current.hasBefore;
         }
         if (append && meta && !meta.afterCursor) meta.afterCursor = anchor;
-        const unchanged = append && !rows.length && meta && current.pactRevision === meta.headRevision &&
+        const observedOrder = observeResult.status === "fulfilled" ? observeResult.value.tailOrder : undefined;
+        const unchanged = append && !rows.length && !observedOrder?.length && meta && current.pactRevision === meta.headRevision &&
           current.hasAfter === meta.hasAfter && current.afterCursor?.rowId === meta.afterCursor?.rowId;
         if (!unchanged) {
           this.sessionStream.seed(
@@ -1565,6 +1580,7 @@ export class NexusUi {
             // A bounded page does not certify that recording caught up; retain
             // live-only rows even when their native generation already settled.
             pactResult.status === "fulfilled" && !gatewayHistory,
+            observedOrder,
           );
         }
         const observationCurrent = activityReadCurrent();
@@ -3994,6 +4010,7 @@ export class NexusUi {
     // and cursor belong to the old exact binding even if the name is identical.
     const oldSession = this.sessionStream.getSnapshot(target).runtimeSessionId;
     if (oldSession && oldSession !== runtimeSessionId) this.sessionStream.discard(target);
+    this.keptViewerAuthorities.delete(target);
     this.keptSessionLoads.delete(target);
     this.observedTailRevisions.delete(target);
     this.sessionBindings.set(target, runtimeSessionId);

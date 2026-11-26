@@ -9,6 +9,7 @@ import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
 import { isLivePresence, visibleMembers } from "../model";
 import { HarnessMark, Presence } from "../shared";
+import type { ChannelMembershipSource } from "../store";
 
 export function NewChannelModal({
   ui,
@@ -17,6 +18,7 @@ export function NewChannelModal({
   members,
   mode = "create",
   threadName,
+  membershipSource,
   existingMembers = [],
   initialSelected = null,
 }: {
@@ -26,6 +28,7 @@ export function NewChannelModal({
   members: ReturnType<typeof visibleMembers>;
   mode?: "create" | "add-members" | "remove-members";
   threadName?: string;
+  membershipSource?: ChannelMembershipSource;
   existingMembers?: readonly string[];
   /** Opened from one member's Remove: that member starts selected. */
   initialSelected?: string | null;
@@ -87,11 +90,11 @@ export function NewChannelModal({
     try {
       if (addMembersMode) {
         for (const member of selectedMembers) {
-          await ui.addThreadMember(threadName!, member);
+          await ui.addThreadMember(threadName!, member, membershipSource);
         }
       } else if (removeMembersMode) {
         for (const member of selectedMembers) {
-          await ui.removeThreadMember(threadName!, member);
+          await ui.removeThreadMember(threadName!, member, membershipSource);
         }
       } else {
         await ui.createThread(clean, selectedMembers);

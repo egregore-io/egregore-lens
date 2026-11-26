@@ -12,7 +12,9 @@ import { useSurfaceHeader, type SurfaceHeaderDeclaration, type SurfaceHeaderItem
 import { useNexusSnapshot } from "../hooks";
 import { Identicon } from "../identicon";
 import { visibleMembers, type NexusMember, type NexusThread } from "../model";
-import type { SurfaceHeaderControls } from "../plugin-api";
+import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
+import { classifySideChatBinding, exactThreadParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID } from "../exactAgentSideChat";
+import { membershipThread, type ChannelMembershipSource } from "../store";
 import type { NexusUi } from "../runtime";
 import { NewChannelModal } from "./NewChannelModal";
 
@@ -72,16 +74,47 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
 }
 
 /** The channel owns its membership dialog across row/menu transitions. */
-export function ChannelMembersHeader({ ui, target, framed }: { ui: NexusUi; target: string; framed: boolean }) {
+type HeaderProps = Pick<SurfaceRenderProps, "params" | "chatBinding"> & { ui: NexusUi; target: string; framed: boolean };
+
+export function ChannelMembersHeader({ ui, target, params, chatBinding, framed }: HeaderProps) {
   const snapshot = useNexusSnapshot(ui.store);
-  const thread = snapshot.threads.find((candidate) => candidate.name === target);
-  const [dialog, setDialog] = useState<MemberDialog | null>(null);
+  const binding = classifySideChatBinding(chatBinding);
+  const agrees = binding.kind === "exact-thread" ? exactThreadParamsAgree(binding.identity, params)
+    : binding.kind === "other" && (chatBinding?.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID ||
+        (chatBinding.target.mode === "thread" && chatBinding.target.target === target));
+  const gatewayUrl = params.gatewayUrl === undefined ? snapshot.status?.gatewayUrl : params.gatewayUrl;
+  const sourceEpoch = snapshot.sourceEpoch ?? 0;
+  const source = useMemo(() => agrees && typeof gatewayUrl === "string" && gatewayUrl.trim()
+    ? { gatewayUrl, sourceEpoch } : undefined, [agrees, gatewayUrl, sourceEpoch]);
+  const thread = source && membershipThread(snapshot, target, source);
   useEffect(() => {
     if (!snapshot.status) void ui.store.refresh();
   }, [snapshot.status, ui.store]);
+  return <ChannelHeaderContents key={JSON.stringify([target, source?.gatewayUrl, sourceEpoch, Boolean(thread)])}
+    ui={ui} target={target} framed={framed} thread={thread} source={source} />;
+}
+
+function ChannelHeaderContents({ ui, target, framed, thread, source }: {
+  ui: NexusUi; target: string; framed: boolean; thread?: NexusThread; source?: ChannelMembershipSource;
+}) {
+  const [dialog, setDialog] = useState<MemberDialog | null>(null);
+  const [registered, setRegistered] = useState<NexusMember[]>([]);
   useEffect(() => {
-    if (!thread) setDialog(null);
-  }, [thread]);
+    if (!dialog || !source) return;
+    let active = true;
+    void ui.channelRoster(source.gatewayUrl).then(rows => {
+      if (active) setRegistered(visibleMembers(rows.map(member => ({
+        ...member, agent: member.agent ?? (member.kind === "human" ? "human" : "other"),
+      }))));
+    }, error => {
+      if (active) {
+        ui.ctx.fail("nexus.channel_roster", error);
+        setRegistered([]);
+        setDialog(null);
+      }
+    });
+    return () => { active = false; };
+  }, [dialog, source, ui]);
   const item = useMemo(() => thread ? membersItem(thread, setDialog) : null, [thread]);
   const decl = useMemo<SurfaceHeaderDeclaration>(() => ({
     identity: { mark: <Hash aria-hidden="true" />, title: target },
@@ -90,7 +123,6 @@ export function ChannelMembersHeader({ ui, target, framed }: { ui: NexusUi; targ
   }), [item, target]);
   useSurfaceHeader(framed ? decl : null);
 
-  const registered = visibleMembers(snapshot.members);
   const removing = dialog?.mode === "remove-members";
   const members = removing && thread ? thread.members.map<NexusMember>((name) =>
     registered.find((candidate) => candidate.name === name) ?? {
@@ -103,7 +135,7 @@ export function ChannelMembersHeader({ ui, target, framed }: { ui: NexusUi; targ
       {framed ? null : item?.content}
       {thread && dialog ? (
         <NewChannelModal ui={ui} open onClose={() => setDialog(null)}
-          members={members} mode={dialog.mode} threadName={target} existingMembers={thread.members}
+          members={members} mode={dialog.mode} threadName={target} membershipSource={source} existingMembers={thread.members}
           initialSelected={removing ? dialog.name : null} />
       ) : null}
     </>
@@ -114,7 +146,7 @@ export function makeConversationHeaderRightControls(ui: NexusUi): SurfaceHeaderC
   return function ChannelRightControls({ active, pane }) {
     const { mode, target } = pane.params ?? {};
     return active && mode === "thread" && typeof target === "string" && target
-      ? <ChannelMembersHeader key={target} ui={ui} target={target} framed={false} />
+      ? <ChannelMembersHeader key={target} ui={ui} target={target} params={pane.params!} chatBinding={pane.chatBinding} framed={false} />
       : null;
   };
 }

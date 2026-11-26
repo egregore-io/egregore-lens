@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { makeConversationHeaderRightControls } from "./ChannelMembersHeader";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { makeFramedConversation } from "../laneHeader";
@@ -24,13 +24,24 @@ const MEMBERS = [
 ];
 
 function fakeUi(threadMembers: string[], lastAt: number | null = Date.now()) {
-  const snapshot = {
-    status: { connected: true },
+  let snapshot = {
+    status: { connected: true, gatewayUrl: "http://g", writeAuthenticated: true },
+    sourceEpoch: 1, rosterEpoch: 1, errors: {} as Record<string, string>,
     threads: [{ name: "core-leads", members: threadMembers, lastAt }],
     members: MEMBERS,
   };
+  const listeners = new Set<() => void>();
   const ui = {
-    store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh: vi.fn(async () => {}) },
+    store: { getSnapshot: () => snapshot, subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }, refresh: vi.fn(async () => {}) },
+    switchGateway: (gatewayUrl: string) => {
+      const epoch = snapshot.sourceEpoch + 1;
+      snapshot = { ...snapshot, status: { ...snapshot.status, gatewayUrl }, sourceEpoch: epoch, rosterEpoch: epoch };
+      for (const listener of listeners) listener();
+    },
+    channelRoster: vi.fn(async () => MEMBERS),
     laneSourceCurrent: () => true,
     sessionStream: { subscribe: () => () => {} },
     ctx: {},
@@ -96,7 +107,7 @@ describe("channel header", () => {
     const dialog = await screen.findByRole("dialog", { name: "Remove members" });
     expect(within(dialog).getByRole("option", { name: "hugo" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove members" }));
-    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo"));
+    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo", { gatewayUrl: "http://g", sourceEpoch: 1 }));
     expect(ui.removeThreadMember).toHaveBeenCalledTimes(1);
   });
 
@@ -107,7 +118,7 @@ describe("channel header", () => {
     const dialog = await screen.findByRole("dialog", { name: "Add members" });
     fireEvent.click(within(dialog).getByRole("option", { name: "liv" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Add members" }));
-    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv"));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", { gatewayUrl: "http://g", sourceEpoch: 1 }));
   });
 
   it.each([360, 300])("keeps the roster and membership actions in More at %i px", async (width) => {
@@ -137,7 +148,7 @@ describe("channel header", () => {
     const removeDialog = await screen.findByRole("dialog", { name: "Remove members" });
     expect(within(removeDialog).getByRole("option", { name: "hugo" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(within(removeDialog).getByRole("button", { name: "Remove members" }));
-    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo"));
+    await waitFor(() => expect(ui.removeThreadMember).toHaveBeenCalledWith("core-leads", "hugo", { gatewayUrl: "http://g", sourceEpoch: 1 }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     openRoster();
@@ -145,7 +156,7 @@ describe("channel header", () => {
     const addDialog = await screen.findByRole("dialog", { name: "Add members" });
     fireEvent.click(within(addDialog).getByRole("option", { name: "liv" }));
     fireEvent.click(within(addDialog).getByRole("button", { name: "Add members" }));
-    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv"));
+    await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", { gatewayUrl: "http://g", sourceEpoch: 1 }));
   });
 
   it("marks a quiet channel with a muted dot, and an empty one with a 0 count", () => {
@@ -153,4 +164,52 @@ describe("channel header", () => {
     expect(screen.getByRole("img", { name: "Quiet for a day or more" }).getAttribute("title")).toBe("quiet");
     expect(within(screen.getByRole("button", { name: "Members (0)" })).getByText("0")).toBeTruthy();
   });
+});
+
+function renderLinkedChannel(ui: ReturnType<typeof fakeUi>, gatewayUrl: string, bindingGateway = gatewayUrl) {
+  const Channel = makeFramedConversation(ui as unknown as NexusUi, () => null);
+  const params = { mode: "thread", target: "core-leads", gatewayUrl };
+  const chatBinding = { resolverId: "lens.nexus.conversation", target: { ...params, gatewayUrl: bindingGateway } };
+  render(<SurfaceFrame frameKey="linked" placement="split" title="Channel"
+    policy={() => ({ placement: "split", title: "Channel", handlers: {} })}>
+    <Channel params={params} chatBinding={chatBinding} active updateParams={() => {}} />
+  </SurfaceFrame>);
+}
+
+it.each([
+  ["http://other", "http://other"],
+  ["http://g", "http://other"],
+])("withholds Members on a linked channel whose source or binding disagrees (%s, %s)", (gateway, binding) => {
+  const ui = fakeUi(["namesake-member"]);
+  renderLinkedChannel(ui, gateway, binding);
+  expect(screen.queryByRole("button", { name: /Members/ })).toBeNull();
+  expect(screen.queryByTitle("namesake-member")).toBeNull();
+});
+
+it("adds a registered member on the linked channel's matching Gateway", async () => {
+  const ui = fakeUi(["hugo"]);
+  renderLinkedChannel(ui, "http://g");
+  fireEvent.click(within(openMembers(1)).getByRole("menuitem", { name: "Add member" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add members" });
+  fireEvent.click(await within(dialog).findByRole("option", { name: "liv" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add members" }));
+  await waitFor(() => expect(ui.addThreadMember).toHaveBeenCalledWith("core-leads", "liv", {
+    gatewayUrl: "http://g", sourceEpoch: 1,
+  }));
+  expect(ui.channelRoster).toHaveBeenCalledWith("http://g");
+});
+
+it.each(["Remove hugo", "Add member"])("retires the linked channel %s dialog on a source switch", async (action) => {
+  const ui = fakeUi(["hugo"]);
+  renderLinkedChannel(ui, "http://g");
+  fireEvent.click(within(openMembers(1)).getByRole("menuitem", { name: action }));
+  await screen.findByRole("dialog");
+  if (action === "Add member") expect(ui.channelRoster).toHaveBeenCalledWith("http://g");
+  act(() => { ui.switchGateway("http://other"); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Members/ })).toBeNull();
+  act(() => { ui.switchGateway("http://g"); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(ui.addThreadMember).not.toHaveBeenCalled();
+  expect(ui.removeThreadMember).not.toHaveBeenCalled();
 });

@@ -95,6 +95,7 @@ function fakeCtx(
     if (typeof canned === "function") return canned(_args);
     if (canned !== undefined) return canned;
     if (verb === "thread_metadata") return { metadata: {} };
+    if (verb === "channel_roster") return overrides.responses?.members ?? { members: [] };
     if (
       verb === "add_thread_member" ||
       verb === "remove_thread_member" ||
@@ -1656,6 +1657,7 @@ describe("conversation", () => {
       expect(invoke).toHaveBeenCalledWith("add_thread_member", {
         name: "core-leads",
         member: "liv",
+        expectedGatewayUrl: "http://g",
       }),
     );
     await waitFor(() =>
@@ -1702,6 +1704,7 @@ describe("conversation", () => {
       expect(invoke).toHaveBeenCalledWith("remove_thread_member", {
         name: "core-leads",
         member: "hugo",
+        expectedGatewayUrl: "http://g",
       }),
     );
     await waitFor(() =>

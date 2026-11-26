@@ -143,6 +143,12 @@ useSurfaceHeader({
 | File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
 | Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
 
+A linked channel shows Members only when the Gateway and channel in its binding
+agree with its pane and the connected source. Roster reads and Add/Remove name
+that Gateway. Changing the connection retires an open dialog, including after
+a round trip to the same Gateway. An unlinked channel captures its current
+Gateway for the same reads and writes.
+
 The lane's Terminal face is the agent's daemon pty, the same endpoint as
 the brief's "Open terminal" (`agentTerminalEndpoint`): "it is just a facet
 of the terminal, like if I did nexus attach trisha inside a terminal". The

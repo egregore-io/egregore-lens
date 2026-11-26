@@ -443,7 +443,7 @@ export function makeFramedConversation(
     useSurfaceHeader(mode === "session" ? lane.decl : dmDecl);
     return (
       <>
-        {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} framed /> : null}
+        {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} params={params} chatBinding={props.chatBinding} framed /> : null}
         <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
           <Inner {...props} />
         </div>

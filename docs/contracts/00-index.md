@@ -171,6 +171,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-26 — C41 places the designated PM first in the Projects rail Fleet list and preserves the order of the remaining agents.
+
 - 2026-11-26 — C10 covers queued operator text before or after a Nexus batch. Each delivery keeps its normal inbox presentation.
 
 - 2026-11-25 — C10 amended (0.b, card T-248): in an agent's session lane a

@@ -623,6 +623,8 @@ export function ProjectNexusIntegrationView({
     );
   }
 
+  const isManager = (entry: ProjectNexusLinkEntry) => projectManager?.linkId === entry.link.id;
+  const railAgents = [...agents.filter(isManager), ...agents.filter(entry => !isManager(entry))];
   return (
     <RowPeekScope.Provider value={peekScope}>
     <div className="nx-project" data-mode={mode}>
@@ -640,11 +642,11 @@ export function ProjectNexusIntegrationView({
         {agents.length > 0 ? <>
           <h3 className="nx-project-section-title">Agents</h3>
           <ul className="nx-project-link-list">
-            {agents.map(entry => (
+            {railAgents.map(entry => (
               <LinkedAgentRow
                 key={entry.link.id}
                 {...rowProps(entry)}
-                isManager={projectManager?.linkId === entry.link.id}
+                isManager={isManager(entry)}
                 menuItem={projectManager?.menuItems.get(entry.link.id)}
               />
             ))}

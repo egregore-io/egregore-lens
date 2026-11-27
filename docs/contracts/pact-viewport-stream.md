@@ -54,6 +54,22 @@ available through its own backward cursor. The inbox uses the same transcript
 rows and keeps Gateway creation times locally. When one new message arrives,
 its ID suffices to look up its timestamp.
 
+### Brief Gateway outages
+
+When a running Lens loses transport to its previously confirmed Gateway, its
+channel list and agent lanes retain the last confirmed viewer's readable rows.
+An offline mark describes their state. Connection-dependent controls stay
+unavailable until the failed queue or history read recovers. Lens retries in
+the background, including when Gateway discovery is temporarily unavailable.
+Unsent text and attached images return to the same viewer and conversation.
+A delayed send refusal preserves any newer edit. Recovery binds thread and
+member reads to the confirmed Gateway, operator and project, then checks the
+viewer again before enabling writes. On recovery the same viewer
+resumes from the saved channel or lane cursor and stable message identities
+collapse any overlap. A different Gateway, viewer, or project retires the kept
+display before the replacement roster arrives. A cold start still requires a
+viewer check before opening private history.
+
 ### Plain agent-hook evidence reader (2026-10-10)
 
 One `nexus.recording.hook.v1` manifest becomes one neutral `nexus-hook:v1:` row.

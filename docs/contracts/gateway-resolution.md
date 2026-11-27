@@ -50,6 +50,13 @@ Candidate inputs, in contract order:
   `$NEXUS_HOME` used by `nexus gateway start`; an unset variable means
   `~/.nexus`. Upgrade or isolated homes never fall back to a stale record in
   a different Nexus home.
+- **Offline display**: a failed transport or server health check can identify
+  its exact URL in status as `offlineGatewayUrl`. Resolution failures supply
+  this hint when the previously healthy selection fails its health probe under
+  the same configuration and discovery record, even if fallback URLs also
+  fail. Without a known selection, every candidate must name the same URL
+  and fail its probe. Missing configuration or a stale selected PID clears
+  the hint. A retained display confers no command authority.
 - **Failure invalidates**: an upstream failure on the adopted URL busts its
   health-cache entry so the NEXT call re-resolves through the candidate
   chain (self-healing, no restart needed).

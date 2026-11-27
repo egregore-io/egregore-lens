@@ -1,0 +1,47 @@
+// @vitest-environment jsdom
+import{cleanup,fireEvent,render,screen,waitFor,within}from"@testing-library/react";
+import{afterEach,beforeEach,expect,it,vi}from"vitest";
+import type{NexusSnapshot}from"./store";
+import type{NexusUi}from"./runtime";
+import type{ProjectNexusUi}from"./ProjectNexusIntegration";
+import{makeDashboard}from"./components/Dashboard";
+import{ProjectNexusIntegrationView}from"./ProjectNexusIntegration";
+const evidence=vi.hoisted(()=>({snapshot:null as unknown as NexusSnapshot}));
+vi.mock("./hooks",async original=>({...await original<object>(),useNexusSnapshot:()=>evidence.snapshot,useIdentityVersion:()=>0}));
+const gateway="http://127.0.0.1:7777";
+const localLoop={id:"local-schedule",name:"Local schedule",kind:"reminder",command:"Check locally",target:"Ada",delivery:"quiet",schedule:"hourly",project:"p",made_by:"operator",origin:"managed",scheduler:"systemd",unit:"local.timer",enabled:true,last_run:null,next_run:null,result:null,attention:null,changed_at:null};
+const invoke=vi.fn(async(_verb:string,_args?:unknown)=>({loops:[localLoop],candidates:[],scheduler:"systemd",companion_ready:false}));
+const ui={ctx:{backend:{invoke}},store:{getSnapshot:()=>evidence.snapshot,subscribe:()=>()=>{},refresh:async()=>{}}};
+const Dashboard=makeDashboard(ui as unknown as NexusUi);
+const links=[{id:"ada",project_id:"p",kind:"nexus-agent",source:gateway,target_id:"a_ada",created_at:1},{id:"ops",project_id:"p",kind:"nexus-thread",source:gateway,target_id:"ops",created_at:1}].map(link=>({...link,role:"related",updated_at:1,metadata:{},provider_id:null,integration_id:null}));
+beforeEach(()=>{invoke.mockClear();evidence.snapshot={status:{configured:true,connected:false,gatewayUrl:gateway},gatewayOffline:true,sourceEpoch:1,rosterEpoch:1,members:[{name:"Ada",agentId:"a_ada",sessionId:"s",agent:"codex",presence:"online",role:null,currentWork:null}],threads:[{name:"ops",members:[],lastAt:1}],runtimes:[],avatars:new Map(),conversationRevisions:{},errors:{},loading:false} as NexusSnapshot;});
+afterEach(cleanup);
+function host(kind:string){return kind==="project"?<ProjectNexusIntegrationView ui={ui as unknown as ProjectNexusUi} mode="expanded" projectId="p" runtimeLinks={links} selectedId={null} onSelect={()=>{}}/>:<Dashboard {...({params:{view:"loops"},updateParams:()=>{},active:true} as Parameters<typeof Dashboard>[0])}/>;}
+it.each(["project","global"])("%s keeps local loop controls but offers no cached wake targets until current evidence returns",async kind=>{
+ const view=render(host(kind));const create=await screen.findByRole("button",{name:"New loop"});await screen.findByRole("button",{name:"Inspect Local schedule"});expect(screen.getByRole("button",{name:"Run Local schedule now"}).hasAttribute("disabled")).toBe(false);expect(create.hasAttribute("disabled")).toBe(false);fireEvent.click(create);
+ let dialog=within(screen.getByRole("dialog",{name:"New loop"}));fireEvent.click(dialog.getByRole("radio",{name:/Wake/}));
+ expect([...document.querySelectorAll('datalist option')]).toHaveLength(0);
+ if(kind==="project")expect(invoke).toHaveBeenCalledWith("loops_list",{project:"p",targets:["agent:Ada","agent:a_ada","thread:ops"],gatewayUrl:gateway});
+ fireEvent.click(dialog.getByRole("button",{name:"Cancel"}));
+ evidence.snapshot={...evidence.snapshot,gatewayOffline:false,status:{...evidence.snapshot.status!,connected:true},sourceEpoch:2,rosterEpoch:1};view.rerender(host(kind));
+ fireEvent.click(screen.getByRole("button",{name:"New loop"}));expect([...document.querySelectorAll('datalist option')]).toHaveLength(0);fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+ evidence.snapshot={...evidence.snapshot,rosterEpoch:2};view.rerender(host(kind));fireEvent.click(screen.getByRole("button",{name:"New loop"}));
+ await waitFor(()=>expect([...document.querySelectorAll('datalist option')].length).toBeGreaterThan(0));
+ expect(invoke.mock.calls.every(([verb])=>verb==="loops_list")).toBe(true);
+});
+
+it.each(["global","project"])("%s keeps an unsaved local loop through same-Gateway loss and recovery", async kind => {
+  evidence.snapshot = {...evidence.snapshot, gatewayOffline:false, status:{...evidence.snapshot.status!,connected:true}};
+  const view=render(host(kind));
+  fireEvent.click(await screen.findByRole("button",{name:"New loop"}));
+  fireEvent.change(screen.getByLabelText("Name"),{target:{value:"My unsaved loop"}});
+  fireEvent.change(screen.getByLabelText("Message"),{target:{value:"Preserve this reminder"}});
+  evidence.snapshot={...evidence.snapshot,gatewayOffline:true,status:{...evidence.snapshot.status!,connected:false}};
+  view.rerender(host(kind));
+  expect(screen.queryByRole("dialog",{name:"New loop"})).not.toBeNull();
+  expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("Preserve this reminder");
+  evidence.snapshot={...evidence.snapshot,gatewayOffline:false,status:{...evidence.snapshot.status!,connected:true},rosterEpoch:2,sourceEpoch:2};
+  view.rerender(host(kind));
+  expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("My unsaved loop");
+  expect(invoke.mock.calls.every(([v])=>v==="loops_list")).toBe(true);
+});

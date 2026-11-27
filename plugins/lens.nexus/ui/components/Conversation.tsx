@@ -22,6 +22,7 @@ import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
 import { agentTerminalEndpoint } from "../terminalEndpoint";
 import { projectNexusInteractive } from "../interactiveElements";
+import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -48,6 +49,7 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
+import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
@@ -143,12 +145,107 @@ export function ReferenceLanding({
   return null;
 }
 
+let nextComposerId = 0;
+function newDraft() {
+  return { store: new ComposerDraft(), key: ++nextComposerId, mounts: 0 };
+}
+type HeldDraft = ReturnType<typeof newDraft>;
+
 export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
 ) {
-  return function NexusConversation({ params, active }: SurfaceRenderProps) {
+  const LiveConversation = makeLiveConversation(ui, surfaceRole);
+  return function Conversation(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    const viewer = ui.store.cacheAuthority;
+    const { mode, gatewayUrl, target, agentId, sessionId, me } = props.params;
+    const member = mode === "session" && !agentId && !sessionId && typeof target === "string"
+      ? ui.memberForAgent(target) : null;
+    const drafts = useMemo(() => ({
+      viewer: null as string | null,
+      gateway: null as string | null,
+      current: newDraft(),
+    }), [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
+    // Typing before first sign-in belongs to the open editor. Only replacing
+    // a previously verified viewer retires that editor and its held text.
+    const gateway = snapshot.status?.gatewayUrl;
+    if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {
+      drafts.current = newDraft();
+      drafts.viewer = null;
+    }
+    if (gateway) drafts.gateway = gateway;
+    if (viewer && !ui.store.replacingPublishedAuthority && snapshot.status?.writeAuthenticated &&
+        snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
+    const draft = drafts.current;
+    useEffect(() => {
+      draft.mounts++;
+      return () => {
+        draft.mounts--;
+        // A StrictMode effect remount immediately reacquires the same pane.
+        queueMicrotask(() => { if (!draft.mounts) draft.store.dispose(); });
+      };
+    }, [draft]);
+    if (snapshot.gatewayOffline) {
+      return <OfflineConversation ui={ui} params={props.params} snapshot={snapshot} surfaceRole={surfaceRole} />;
+    }
+    return <LiveConversation {...props} snapshot={snapshot} draft={draft} />;
+  };
+}
+
+// Only a previously verified viewer and Gateway can enter this branch. Read
+// the two held transcript windows; the live pane attaches observers and queues.
+function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
+  ui: NexusUi; params: SurfaceRenderProps["params"]; snapshot: NexusSnapshot; surfaceRole: NexusSurfaceRole;
+}) {
+  const target = typeof params.target === "string" ? params.target : "";
+  const mode = params.mode === "session" || params.mode === "dm" ? params.mode : "thread";
+  const gateway = snapshot.status?.gatewayUrl;
+  const captured = typeof params.gatewayUrl === "string" ? params.gatewayUrl.trim() : "";
+  const sameGateway = Boolean(gateway && (!captured || captured === gateway));
+  const operator = ui.identityName();
+  let rows: readonly NexusConversationRow[] = [];
+  let authority: NexusSessionLaneAuthority | undefined;
+  if (sameGateway && gateway && target) {
+    if (mode === "thread") {
+      const lane = ui.channelLanes.peek(gateway, target);
+      if (lane) rows = ui.channelRows(lane.entries);
+    } else if (mode === "session") {
+      let exact = briefAuthority(params);
+      // Only an unbound name-only pane may resolve against the retained roster.
+      if (!captured && !params.agentId && !params.sessionId) {
+        const named = snapshot.members.filter(member => member.name === target);
+        const member = named.length === 1 ? named[0] : undefined;
+        if (member?.agentId && member.sessionId) exact = { agentId: member.agentId, sessionId: member.sessionId };
+      }
+      if (exact) {
+        authority = { ...exact, gatewayUrl: gateway };
+        rows = ui.sessionConversationRows(target, operator, authority);
+      }
+    }
+  }
+  const identity = rows.length ? ui.resolveConversationIdentity(mode, target, authority) : null;
+  const contract = identity && buildNexusChatContract({
+    chatPlane: ui.ctx.chatPlane!, mode, target, identity, operatorName: operator, rows, surfaceRole,
+    readOnly: true, inFlight: false,
+    onSubmit: async () => { throw new Error("Gateway offline"); },
+  });
+  return (
+    <div className="nx-main" data-testid="nexus-conversation">
+      <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />
+      {contract && identity ? (
+        <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" />
+      ) : (
+        <span className="nx-rail-empty">
+          {sameGateway ? "No saved messages for this conversation." : "This conversation is linked to another Gateway."}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
+  return function NexusConversation({ params, active, snapshot, draft }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft }) {
     // In-place sign-in (Paul, dm m_4079e6ae): the human gets blocked HERE,
     // mid-conversation — a dashboard-only affordance doesn't repair the
     // failing surface. Keyed off backend write-auth readiness, never the
@@ -1607,7 +1704,10 @@ export function makeConversation(
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
-                  <Composer />
+                  <Composer
+                    key={draft.key}
+                    draftStore={draft.store}
+                  />
                 </>
               )}
             />
@@ -1788,7 +1888,7 @@ export function makeSideChat(ui: NexusUi) {
         </div>
       );
     }
-    if (brief) {
+    if (brief && !snapshot.gatewayOffline) {
       return (
         <div className="nx-side" data-testid="nexus-side-chat-brief">
           <AgentBrief

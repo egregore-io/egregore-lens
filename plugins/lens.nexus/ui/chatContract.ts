@@ -330,6 +330,7 @@ export function buildNexusChatContract(options: {
   rows: readonly NexusConversationRow[];
   interactive?: NexusInteractiveProjection;
   membersCount?: number;
+  readOnly?: boolean;
   inFlight: boolean;
   identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
@@ -519,6 +520,7 @@ export function buildNexusChatContract(options: {
       ...message,
       kind: "message" as const,
       ...(renderKind ? { renderKind } : {}),
+      ...(options.readOnly ? { metadata: { ...message.metadata, readOnly: true } } : {}),
     });
   }
   if (options.landings) {
@@ -550,6 +552,7 @@ export function buildNexusChatContract(options: {
       renderKind: NEXUS_CHANNEL_INTRO_KIND,
       metadata: {
         channel: options.target,
+        ...(options.readOnly ? { readOnly: true } : {}),
         source: "nexus",
         ...(options.membersCount ? { membersCount: options.membersCount } : {}),
       },
@@ -567,6 +570,7 @@ export function buildNexusChatContract(options: {
       ...(options.pagination ? { pagination: options.pagination } : {}),
     },
     composer: {
+      readonly: options.readOnly,
       placeholder: composerPlaceholder(
         options.mode,
         options.target,

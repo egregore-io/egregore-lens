@@ -1,3 +1,4 @@
+import type { NexusSnapshot } from "./store";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type LoopScheduler = "systemd" | "in-process";
@@ -86,4 +87,12 @@ export function loopSchedule(schedule: string | null) {
   if (schedule === null) return "Always on";
   const names: Record<string, string> = { hourly: "Every hour", daily: "Every day", weekly: "Every week", monthly: "Every month" };
   return names[schedule] ?? schedule;
+}
+
+
+/** A cached roster is display evidence, never a source of new wake-target suggestions. */
+export function loopTargetGateway(snapshot: NexusSnapshot): string | undefined {
+  return snapshot.status?.connected === true && !snapshot.gatewayOffline &&
+    snapshot.sourceEpoch === snapshot.rosterEpoch && !snapshot.errors.members && !snapshot.errors.threads
+    ? snapshot.status.gatewayUrl ?? undefined : undefined;
 }

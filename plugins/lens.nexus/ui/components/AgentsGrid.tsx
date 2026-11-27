@@ -36,15 +36,15 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               </span>
               <b>{member.name}</b>
               <HarnessBadge kind={member.agent} />
-              <Presence on={isLivePresence(member.presence)} />
+              {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
               {member.role ? (
                 <span className="nx-lane-tag">{member.role}</span>
               ) : null}
             </div>
-            <div className="nx-agent-work">
+            {!snapshot.gatewayOffline && <div className="nx-agent-work">
               {member.currentWork ??
                 (member.presence === "busy" ? "busy" : "idle")}
-            </div>
+            </div>}
             <div className="nx-agent-runtime">
               <code>{shortSession(member.sessionId)}</code>
               {runtime ? (
@@ -64,11 +64,11 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               >
                 Open session
               </button>
-              <span className="nx-caps">
+              {!snapshot.gatewayOffline && <span className="nx-caps">
                 {runtime
                   ? runtimeCapabilities(runtime).join(" · ")
                   : "prompt · observe"}
-              </span>
+              </span>}
             </div>
           </div>
         );

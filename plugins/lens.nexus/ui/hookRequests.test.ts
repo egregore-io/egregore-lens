@@ -456,37 +456,116 @@ describe("hook request ownership", () => {
     }
   });
 
-  it("auto-watches live headed codex lanes alongside agy, but not offline codex or unwatched harnesses", async () => {
-    const f = fixture();
-    const codexLane = { gatewayUrl: lane.gatewayUrl, agentId: "a_codex", sessionId: "s_codex" };
-    const member = (agentId: string, sessionId: string, agent: string, presence: string) => ({
-      agentId,
-      sessionId,
-      agent,
-      name: `${agent}-${agentId}`,
+  describe("headed codex background eligibility", () => {
+    const codexMember = (i: number | string, presence = "online") => ({
+      agentId: `a_codex_${i}`,
+      sessionId: `s_codex_${i}`,
+      agent: "codex",
+      name: `codex-${i}`,
       role: null,
       currentWork: null,
       presence,
     });
-    const roster: NexusSnapshot = {
-      ...source(),
-      members: [
-        ...source().members,
-        member(codexLane.agentId, codexLane.sessionId, "codex", "online"),
-        member("a_codex_off", "s_codex_off", "codex", "offline"),
-        member("a_opencode", "s_opencode", "opencode", "online"),
-        member("a_hermes", "s_hermes", "hermes", "busy"),
-      ],
-    };
-    try {
-      await f.start();
-      f.store.reconcile(roster);
-      await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
-      expect(f.watches().find((w) => w.agentId === codexLane.agentId)).toMatchObject(codexLane);
-      expect(f.watches().map((w) => w.agentId).sort()).toEqual([codexLane.agentId, lane.agentId].sort());
-    } finally {
-      f.store.dispose();
-    }
+    const runtimeRow = (
+      member: { agentId: string; sessionId: string },
+      transport: string,
+      extra: Record<string, unknown> = {},
+    ) => ({
+      agentId: member.agentId,
+      runtimeId: member.sessionId,
+      active: true,
+      harness: "codex",
+      presence: "online",
+      transport,
+      ...extra,
+    });
+
+    it("keeps a background approval watch for the headed Codex lane behind 64 headless peers", async () => {
+      const f = fixture();
+      const members = Array.from({ length: 65 }, (_, i) => codexMember(i));
+      const runtimes = members.map((m, i) => runtimeRow(m, i === 64 ? "codex-appserver" : "acp"));
+      try {
+        await f.start();
+        f.store.reconcile({ ...source(), members, runtimes });
+        await vi.waitFor(() => expect(f.watches().map((w) => w.sessionId)).toContain("s_codex_64"));
+        const live = new Set(f.watches().map((w) => w.sessionId));
+        for (let i = 0; i < 64; i++) expect(live.has(`s_codex_${i}`)).toBe(false);
+      } finally {
+        f.store.dispose();
+      }
+    });
+
+    it("watches only codex lanes whose exact active runtime row is headed app-server", async () => {
+      const f = fixture();
+      const headed = codexMember("headed");
+      const headless = codexMember("headless");
+      const noRow = codexMember("norow");
+      const otherAgent = codexMember("otheragent");
+      const otherRuntime = codexMember("otherruntime");
+      const inactive = codexMember("inactive");
+      const staleRow = codexMember("stalerow");
+      const offline = codexMember("offline", "offline");
+      const roster: NexusSnapshot = {
+        ...source(),
+        members: [
+          ...source().members,
+          headed,
+          headless,
+          noRow,
+          otherAgent,
+          otherRuntime,
+          inactive,
+          staleRow,
+          offline,
+          {
+            agentId: "a_opencode",
+            sessionId: "s_opencode",
+            agent: "opencode",
+            name: "opencode-peer",
+            role: null,
+            currentWork: null,
+            presence: "online",
+          },
+        ],
+        runtimes: [
+          runtimeRow(headed, "codex-appserver"),
+          runtimeRow(headless, "acp"),
+          runtimeRow(otherAgent, "codex-appserver", { agentId: "a_someone_else" }),
+          runtimeRow(otherRuntime, "codex-appserver", { runtimeId: "s_previous_runtime" }),
+          runtimeRow(inactive, "codex-appserver", { active: false }),
+          runtimeRow(staleRow, "codex-appserver", { presence: "offline" }),
+          runtimeRow(offline, "codex-appserver"),
+          { agentId: "a_opencode", runtimeId: "s_opencode", active: true, harness: "opencode", presence: "online", transport: "codex-appserver" },
+        ],
+      };
+      try {
+        await f.start();
+        f.store.reconcile(roster);
+        await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(f.watches().map((w) => w.agentId).sort()).toEqual([headed.agentId, lane.agentId].sort());
+        expect(f.watches().find((w) => w.agentId === headed.agentId)).toMatchObject({
+          gatewayUrl: lane.gatewayUrl,
+          agentId: headed.agentId,
+          sessionId: headed.sessionId,
+        });
+      } finally {
+        f.store.dispose();
+      }
+    });
+
+    it("gives a headless-only codex lane no background watch", async () => {
+      const f = fixture();
+      const headless = codexMember("solo");
+      try {
+        await f.start();
+        f.store.reconcile({ ...source(), members: [...source().members, headless], runtimes: [runtimeRow(headless, "acp")] });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(f.watches().map((w) => w.agentId)).toEqual([lane.agentId]);
+      } finally {
+        f.store.dispose();
+      }
+    });
   });
 
   it("prioritizes mounted lanes over background auto-watches at the 64-watch cap and evicts an unmounted background watch when a 65th lane mounts", async () => {

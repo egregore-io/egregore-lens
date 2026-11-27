@@ -25,7 +25,29 @@ export type {
 } from "./hookRequestTypes";
 type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
-const AUTO_WATCH_HARNESSES = new Set(["agy", "claude", "codex"]);
+const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
+/** Headed Codex runs an app-server whose approvals arrive as hook requests.
+ * Headless Codex ACP approvals are brokered by AcpEngine, so a codex lane is
+ * background-watched only with exact, current headed transport evidence. */
+const HEADED_CODEX_TRANSPORT = "codex-appserver";
+type RosterMember = NexusSnapshot["members"][number];
+
+function backgroundEligible(
+  member: RosterMember,
+  runtimes: NexusSnapshot["runtimes"],
+): member is RosterMember & { agentId: string } {
+  if (!isLivePresence(member.presence) || !member.agentId || !member.sessionId) return false;
+  if (AUTO_WATCH_HARNESSES.has(member.agent)) return true;
+  if (member.agent !== "codex") return false;
+  return runtimes.some(
+    (runtime) =>
+      runtime.agentId === member.agentId &&
+      runtime.runtimeId === member.sessionId &&
+      runtime.active === true &&
+      isLivePresence(runtime.presence) &&
+      runtime.transport === HEADED_CODEX_TRANSPORT,
+  );
+}
 const MAX_WATCHES = 64;
 const keyOf = (lane: Lane) => agentTerminalEndpoint("", lane).endpointId;
 type Watch = {
@@ -103,13 +125,7 @@ export class HookRequestStore {
     this.background.clear();
     if (source) {
       for (const member of snapshot.members) {
-        if (
-          !AUTO_WATCH_HARNESSES.has(member.agent) ||
-          !isLivePresence(member.presence) ||
-          !member.agentId ||
-          !member.sessionId
-        )
-          continue;
+        if (!backgroundEligible(member, snapshot.runtimes)) continue;
         const lane = { gatewayUrl: source, agentId: member.agentId, sessionId: member.sessionId };
         this.background.set(keyOf(lane), lane);
       }

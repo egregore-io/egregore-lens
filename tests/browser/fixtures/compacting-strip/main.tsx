@@ -252,7 +252,7 @@ function Fixture() {
             overflow: "hidden",
           }}
         >
-          <div data-testid="fixture-paul-header" className="lens-app-header">
+          <div data-testid="fixture-paul-header">
             <SurfaceFrameRow
               surfaceId="fixture-paul"
               title="paul"

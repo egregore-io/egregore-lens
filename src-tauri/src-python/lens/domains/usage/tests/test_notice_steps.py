@@ -1,0 +1,141 @@
+"""T-453: a countdown/observation refresh is not another weekly crossing."""
+import pytest
+
+from lens.domains.usage import credential_store
+from lens.domains.usage.monitor import UsageMonitor, WEEK
+from lens.domains.usage.tests.test_monitor import observation
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    credential_store.replace_oauth("claude", 1, "fixture-access", None, None, None)
+    return UsageMonitor(tmp_path / "quota.db")
+
+
+def poll(store, now, left, reset=188200, provider="claude", slot=1):
+    assert store.poll(provider, slot, lambda *_: observation(now, left, reset), now)
+    return store.claim_alerts(now)
+
+
+def test_all_four_fixed_steps_once_despite_bounces_settings_changes_and_restart(store):
+    assert not poll(store, 1000, 50.01)
+    events = []
+    for now, left, expected in [(1300, 50, True), (1600, 36, False), (1900, 25.01, False),
+                                (2200, 25, True), (2500, 10.01, False), (2800, 10, True),
+                                (3100, 5.01, False), (3400, 5, True), (3700, 1, False)]:
+        store = UsageMonitor(store.path)
+        store.set_thresholds(70, 60)  # UI coloring never re-arms agent notices.
+        emitted = poll(store, now, left)
+        assert bool(emitted) == expected
+        for event in emitted:
+            events.append(event)
+            store.acknowledge(event["event_id"])
+    assert len({event["event_id"] for event in events}) == 4
+    assert not poll(store, 4000, 99)
+    assert not poll(store, 4300, 36)
+    assert not poll(store, 4600, 5)
+
+
+def test_unchanged_36_percent_reset_second_jitter_does_not_rearm_acknowledged_notice(store):
+    event, = poll(store, 1000, 36)
+    store.acknowledge(event["event_id"])
+    for now, reset in [(1300, 188199), (3100, 188200), (4900, 188201), (6700, 188200)]:
+        assert not poll(UsageMonitor(store.path), now, 36, reset)
+
+
+def test_pending_event_keeps_id_and_original_text_across_countdown_change_and_restart(store):
+    event, = poll(store, 1000, 36)
+    retry, = poll(UsageMonitor(store.path), 4600, 36, 188199)
+    assert retry == event
+    assert not store.claim_alerts(4601)
+    store.acknowledge(event["event_id"])
+    assert not store.claim_alerts(4900)
+
+
+def test_only_lowest_new_step_is_sent_after_a_large_drop_and_a_new_week_rearms(store):
+    assert not poll(store, 1000, 90)
+    event, = poll(store, 1300, 4)
+    store.acknowledge(event["event_id"])
+    assert not poll(store, 1600, 20)
+    assert not poll(store, 1900, 4)
+    new, = poll(UsageMonitor(store.path), 188500, 36, 188200 + WEEK)
+    assert new["event_id"] != event["event_id"]
+    store.acknowledge(new["event_id"])
+    assert not poll(store, 188800, 36, 188200 + WEEK - 1)
+
+
+def test_missing_then_returning_reset_and_recovery_do_not_rearm_the_same_week(store):
+    event, = poll(store, 1000, 36, None)
+    store.acknowledge(event["event_id"])
+    assert not poll(store, 1300, 80, None)
+    assert not poll(store, 1600, 36, None)
+    assert not poll(store, 1900, 36, 188200)
+    assert not poll(UsageMonitor(store.path), 2200, 36, None)
+
+
+def test_overlapping_refresh_claims_have_one_event_and_acknowledgement_is_exact(store):
+    from concurrent.futures import ThreadPoolExecutor
+    assert store.poll("claude", 1, lambda *_: observation(1000, 36), 1000)
+    with ThreadPoolExecutor(2) as workers:
+        results = list(workers.map(lambda _: UsageMonitor(store.path).claim_alerts(1000), range(2)))
+    event, = [event for result in results for event in result]
+    store.acknowledge("another-event")
+    assert store.claim_alerts(1300) == [event]
+    store.acknowledge(event["event_id"])
+    assert not UsageMonitor(store.path).claim_alerts(1600)
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_upgrade_keeps_legacy_crossing_and_pending_id_through_reset_drift(store, acknowledged):
+    event, = poll(store, 1000, 36)
+    if acknowledged:
+        store.acknowledge(event["event_id"])
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    emitted = poll(upgraded, 4600, 36, 188199)
+    assert emitted == ([] if acknowledged else [event])
+    upgraded.acknowledge(event["event_id"])
+    assert not UsageMonitor(store.path).claim_alerts(5000)
+
+
+def test_upgrade_uses_legacy_crossing_percentage_instead_of_a_recovered_reading(store):
+    event, = poll(store, 1000, 14)
+    store.acknowledge(event["event_id"])
+    assert not poll(store, 1300, 36)
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=2")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    assert not poll(upgraded, 1600, 25)
+    lower, = poll(upgraded, 1900, 10)
+    assert lower["event_id"] != event["event_id"]
+
+
+def test_first_claim_after_upgrade_recognizes_an_actually_elapsed_week(store):
+    old, = poll(store, 1000, 36)
+    store.acknowledge(old["event_id"])
+    with store.transaction() as db:
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    new, = poll(upgraded, 188500, 36, 188200 + WEEK)
+    assert new["event_id"] != old["event_id"]
+    upgraded.acknowledge(new["event_id"])
+    assert not UsageMonitor(store.path).claim_alerts(188800)
+
+
+def test_same_provider_slots_have_independent_crossings(store):
+    slot = store.add_profile("claude")
+    credential_store.replace_oauth("claude", slot, "fixture-other", None, None, None)
+    first, = poll(store, 1000, 36)
+    store.acknowledge(first["event_id"])
+    second, = poll(store, 1300, 36, slot=slot)
+    assert second["event_id"] != first["event_id"]
+    assert second["message"].startswith("Claude profile 2:")
+    store.acknowledge(second["event_id"])
+    assert not UsageMonitor(store.path).claim_alerts(1600)

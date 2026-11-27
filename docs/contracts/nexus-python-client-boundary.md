@@ -297,7 +297,23 @@ for remote Gateways.
 ### Weekly allowance notifications
 
 `nexus.notify_quota` receives a provider, a threshold message and a stable event
-ID from the Lens usage store. The plugin uses its captured local Gateway and
+ID from the Lens usage monitor. Agent notices use fixed inclusive remaining
+allowance steps of 50, 25, 10 and 5 percent, independently of the dashboard's
+configurable coloring thresholds. Each account retains the highest crossed
+step and weekly window in SQLite across refreshes and Lens restarts. A first
+reading below several steps emits only the lowest current step; recovering
+above it never re-arms a step already crossed during that window.
+
+Countdown text, observation time and second-level reset timestamp drift do not
+create an event. A known period rolls only after its anchored reset has passed
+and the provider reports a later reset beyond the poll interval; a briefly
+missing reset does not prove a new period. Initially undated observations use
+a persisted seven-day fallback; learning their actual reset preserves their
+crossing history. Owner retirement still removes the retired login's marks.
+The v3 upgrade retains legacy acknowledged steps and exact pending IDs using
+the frozen crossing message, rather than a possibly recovered current reading.
+An unresolved retry keeps both its ID and original message. Recovery cancels
+an obsolete pending notice; a deeper new step supersedes it. The plugin uses its captured local Gateway and
 write credentials to read the current member roster. It addresses each online
 or busy agent on the subscription’s harness by stable agent ID. OpenCode Go
 and GLM use the OpenCode harness. The portable messages client posts to

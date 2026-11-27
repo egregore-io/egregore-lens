@@ -23,19 +23,13 @@ it.each([false, true])("keeps plain hook evidence lossless and neutral (chunked=
   const contract = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "one",
     operatorName: "me", inFlight: false, onSubmit: async () => {}, rows: [{ key: "nexus-hook:v1:one",
       author: "evidence", authorKind: "evidence", sessionId: "s", mine: false, when: 0, body: "Saved evidence", evidence }] });
-  // The message is the evidence row unchanged; the drawn row is its run line.
-  expect(contract.core.transcript.messages[0]).toMatchObject({ renderKind: "nexus_recording_evidence",
-    metadata: { recordingEvidence: evidence } });
-  expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence_run",
-    metadata: { evidenceRun: { records: [{ metadata: { recordingEvidence: evidence } }] } } });
-  expect(contract.core.transcript.rows[0]).not.toHaveProperty("calls");
+  expect(contract.core.transcript.messages).toEqual([]);
+  expect(contract.core.transcript.rows).toEqual([]);
   const view = render(<RecordingEvidenceTurn content="Saved evidence" role="system" metadata={{ recordingEvidence: evidence }} />);
   try {
-    expect(view.getByText(`Agent hook record · revision 7, ordinal ${chunked ? 2 : 0}`)).toBeTruthy();
-    expect(JSON.parse(view.container.querySelector("pre")!.textContent!)).toEqual(evidence);
-    expect(view.container.textContent).toContain('"output": ""');
-    expect(view.container.textContent).toContain('"optional": null');
-    expect(view.container.textContent).not.toContain("Processing record");
+    expect(view.container.innerHTML).toBe("");
+    expect(event.document.data.output).toBe("");
+    expect(event.document.data.optional).toBeNull();
     expect(JSON.stringify(evidence)).toBe(before);
   } finally { view.unmount(); }
 });

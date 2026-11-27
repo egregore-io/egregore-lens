@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
@@ -49,18 +49,14 @@ it("keeps evidence out of user/tool-success rows and preserves exact source data
   const contract = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "one", operatorName: "me",
     inFlight: false, onSubmit: async () => {}, rows: [{ key: "evidence", author: "evidence", authorKind: "evidence", sessionId: "s_one",
       mine: false, when: 0, body: row.text, evidence }] });
-  // The message keeps the evidence row exactly; the drawn row is its run line.
-  expect(contract.core.transcript.messages[0]).toMatchObject({ renderKind: "nexus_recording_evidence",
-    metadata: { recordingEvidence: evidence }, content: row.text });
-  expect(contract.core.transcript.rows[0]).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence_run",
-    metadata: { evidenceRun: { records: [{ content: row.text, metadata: { recordingEvidence: evidence } }] } } });
-  expect(contract.core.transcript.rows[0]).not.toHaveProperty("calls");
+  expect(contract.core.transcript.messages).toEqual([]);
+  expect(contract.core.transcript.rows).toEqual([]);
   const rendererPath = "./recordingEvidence";
   const { RecordingEvidenceTurn } = await import(/* @vite-ignore */ rendererPath);
-  render(<RecordingEvidenceTurn content={row.text} role="system" metadata={{ recordingEvidence: evidence }} />);
-  expect(screen.getByText(/Saved evidence/)).toBeTruthy();
-  expect(screen.getByText(/"output": ""/)).toBeTruthy();
-  expect(screen.getByText("source observation; outcome not inferred")).toBeTruthy();
+  const view = render(<RecordingEvidenceTurn content={row.text} role="system" metadata={{ recordingEvidence: evidence }} />);
+  expect(view.container.innerHTML).toBe("");
+  expect(evidence.entry.record.payload.envelope.event.data).toEqual({ output: "", value: null });
+  view.unmount();
 });
 
 function processingEvidence(chunked: boolean) {
@@ -81,32 +77,23 @@ function processingEvidence(chunked: boolean) {
       record_id: "processing", payload }, ...(chunked ? { processing: handoff } : {}) } };
 }
 
-it.each([false, true])("renders verified processing evidence and its unchanged native record (chunked=%s)", async (chunked) => {
+it.each([false, true])("retains processing records without projecting them into chat (chunked=%s)", async (chunked) => {
   const direct = processingEvidence(chunked);
   const before = JSON.stringify(direct);
   const contract = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "one", operatorName: "me",
     inFlight: false, onSubmit: async () => {}, rows: [{ key: "nexus-processing:v1:one", author: "evidence", authorKind: "evidence",
       sessionId: "s_one", mine: false, when: 0, body: "Saved evidence", evidence: direct }] });
-  const projected = contract.core.transcript.rows[0];
-  expect(contract.core.transcript.messages[0]).toMatchObject({ renderKind: "nexus_recording_evidence", metadata: { recordingEvidence: direct } });
-  expect(projected).toMatchObject({ kind: "message", renderKind: "nexus_recording_evidence_run",
-    metadata: { evidenceRun: { records: [{ metadata: { recordingEvidence: direct } }] } } });
-  expect(projected).not.toHaveProperty("calls");
+  expect(contract.core.transcript.messages).toEqual([]);
+  expect(contract.core.transcript.rows).toEqual([]);
   const rendererPath = "./recordingEvidence";
   const { RecordingEvidenceTurn } = await import(/* @vite-ignore */ rendererPath);
   const view = render(<RecordingEvidenceTurn content="Saved evidence" role="system" metadata={{ recordingEvidence: direct }} />);
   try {
-    expect(view.getByText("Processing record · revision 1, ordinal 3")).toBeTruthy();
-    const rendered = JSON.parse(view.container.querySelector("pre")!.textContent!);
-    expect(rendered).toEqual(direct);
-    expect(view.container.textContent).toContain('"output": ""');
-    expect(view.container.textContent).toContain("processed:🦀");
-    expect(view.container.textContent).toContain('"optional": null');
-    expect(view.container.textContent).toContain('"status": "failed"');
+    expect(view.container.innerHTML).toBe("");
     if (chunked) {
-      expect(rendered.entry.processing).toEqual(direct.entry.processing);
-      expect(rendered.entry.record.payload.chunkIds).toEqual(["chunk_0", "chunk_1"]);
-      expect(rendered.entry.record.payload).not.toHaveProperty("handoff");
+      expect(direct.entry.processing).toBeTruthy();
+      expect(direct.entry.record.payload.chunkIds).toEqual(["chunk_0", "chunk_1"]);
+      expect(direct.entry.record.payload).not.toHaveProperty("handoff");
     }
     expect(JSON.stringify(direct)).toBe(before);
   } finally { view.unmount(); }

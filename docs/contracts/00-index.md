@@ -2282,6 +2282,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   `/home/user/Projects/egregore-lens/src/testing/wire/snapshot.test.ts`,
   and `/home/user/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs`.
 
+T-456 supersedes the earlier saved-evidence conversation renderer: raw
+records are absent from both transcript collections, including count/run UI;
+legacy kinds render empty. Recording/log data and actual history gaps stay
+with their owners. Ordinary hydrated text/tools and quoted record labels stay.
+
 - 2026-11-27 — T-388/T-389/T-392: C40 exposes the approved compact subject
   discussion through the bundled host door for Projects Center/Overview.
   C43 adds descriptive kind-qualified asker and same-project ticket metadata,

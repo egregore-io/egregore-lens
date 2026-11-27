@@ -40,9 +40,7 @@ import { sessionDelivery } from "./laneInbox";
 import {
   NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
-  NEXUS_RECORDING_EVIDENCE_RUN_KIND,
   type RecordingEvidence,
-  type RecordingEvidenceRunMetadata,
 } from "./recordingEvidence";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
@@ -236,6 +234,10 @@ function unwrapSessionInput(row: NexusConversationRow, mode: ConversationMode): 
   return { ...row, body: unwrapPastedContent(row.body) };
 }
 
+function isRecordingRow(row: NexusConversationRow): boolean {
+  return Boolean(row.evidence) || row.authorKind === "evidence";
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
@@ -374,9 +376,9 @@ export function buildNexusChatContract(options: {
   if (!identity) {
     throw new Error("Nexus conversation identity is unavailable");
   }
-  // Saved evidence stays in the transcript's messages unchanged, but is drawn
-  // as one collapsed line per run of consecutive evidence rows.
-  let openRun: RecordingEvidenceRunMetadata | null = null;
+  // T-456: raw recording DTOs stay with the recording/log owners. Neither
+  // transcript collection carries them, and no count/placeholder is drawn.
+  let evidenceGapBefore = false;
   // An agent's session lane: what Nexus delivered to the agent lives in the
   // lane inbox (T-248) and leaves nothing in the conversation (Earl,
   // 2026-11-25: no pill, icon or line). Where it arrived is kept as a
@@ -386,9 +388,12 @@ export function buildNexusChatContract(options: {
   // drawn before it (worked into landings after the loop).
   const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
   for (const sourceRow of options.rows) {
+    if (isRecordingRow(sourceRow)) {
+      evidenceGapBefore ||= sourceRow.gapBefore === true;
+      continue;
+    }
     const row = unwrapSessionInput(sourceRow, options.mode);
-    if (row.gapBefore && rows.length > 0) {
-      openRun = null;
+    if ((row.gapBefore || evidenceGapBefore) && rows.length > 0) {
       openGroup = null;
       rows.push({
         id: `nexus-history-gap:${row.key}`,
@@ -400,6 +405,7 @@ export function buildNexusChatContract(options: {
         metadata: { source: "nexus-history-gap" },
       });
     }
+    evidenceGapBefore = false;
     // The one classification shared with the inbox, made on the row as it
     // came (it removes the paste envelope itself).
     const delivery = sessionDelivery(sourceRow, options.mode);
@@ -412,7 +418,6 @@ export function buildNexusChatContract(options: {
       const typed = delivery.typed;
       if (typed) {
         openGroup = null;
-        openRun = null;
         rows.push({
           ...message,
           id: `${row.key}:typed`,
@@ -423,28 +428,6 @@ export function buildNexusChatContract(options: {
       }
       continue;
     }
-    if (row.evidence) {
-      openGroup = null;
-      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
-      messages.push(message);
-      const record = { id: message.id, content: message.content, metadata: message.metadata ?? {} };
-      if (openRun) {
-        openRun.records.push(record);
-      } else {
-        openRun = { key: `${identity.chatId}\u0000${row.key}`, records: [record] };
-        rows.push({
-          id: `nexus-evidence-run:${row.key}`,
-          role: "system",
-          content: "",
-          timestamp: row.when,
-          kind: "message" as const,
-          renderKind: NEXUS_RECORDING_EVIDENCE_RUN_KIND,
-          metadata: { source: "nexus-recording-evidence", evidenceRun: openRun },
-        });
-      }
-      continue;
-    }
-    openRun = null;
     // Any conversation: the projection decides per mode what it draws.
     const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
@@ -542,7 +525,7 @@ export function buildNexusChatContract(options: {
   // Thread transcripts open with the channel intro hero (#39) — a plugin
   // render kind, sorted strictly before the earliest real message.
   if (options.mode === "thread") {
-    const firstWhen = options.rows[0]?.when ?? 1;
+    const firstWhen = options.rows.find(row => !isRecordingRow(row))?.when ?? 1;
     rows.unshift({
       id: `nexus-intro:${options.target}`,
       role: "assistant",

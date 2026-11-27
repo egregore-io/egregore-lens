@@ -160,10 +160,15 @@ record identities fail visibly rather than replacing immutable evidence.
 Rows use a file-and-source-bound `nexus-evidence:v1:` presentation identity,
 separate from the live aggregate occurrence namespace. Raw occurrences and live
 aggregates are not one-to-one; there is no content/native-message-id alias or
-false claim that a live aggregate is durably committed. Saved evidence and live
-aggregates are distinguished in the UI: saved evidence retains its record
-renderer; live aggregates carry no session-level label (the former Live view
-indicator was removed by the owner's decision, 2026-11-21). Projection metadata remains on
+false claim that a live aggregate is durably committed. T-456 (owner decision,
+2026-11-27) removes raw saved-record DTOs from both conversation transcript
+collections: no saved-record count, expandable run or Saved evidence row.
+Recording/log storage, payloads, native identities and paging remain unchanged.
+Legacy renderer kinds stay registered with empty renderers so cached rows
+cannot fall back to raw text. Real history gaps and ordinary hydrated chat
+text/tool rows remain; raw records do not split their tool groups or set the
+channel intro's timestamp. Live aggregates carry no session-level label (the
+former Live view indicator was removed 2026-11-21). Projection metadata remains on
 messages/tools, but provenance text is not inserted into message bodies or
 tool names. The shared chat-plane `system`
 layout envelope for the plugin evidence renderer is **not** a persisted PACT or

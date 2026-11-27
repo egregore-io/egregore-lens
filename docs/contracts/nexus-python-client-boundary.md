@@ -41,8 +41,10 @@ Lens accepts an inline `payload.event` or the unchanged chunk manifest plus
 Gateway-verified `entry.hook`. Gateway owns native fragment order/digest checking;
 Lens validates the event, exact binding, portable JSON and schema without native
 I/O. Internal `nexus.recording.hook.chunk.v1` fragments are not viewport rows.
-The whole source document, empty values and metadata remain inspectable under a
-distinct `nexus-hook:v1:` evidence identity. No tool-success, queue, activity or
+The whole source document, empty values and metadata remain available to the
+recording/log readers under a distinct `nexus-hook:v1:` evidence identity.
+T-456 excludes raw saved records from the conversation transcript entirely;
+it does not remove or rewrite those records. No tool-success, queue, activity or
 input/control state is inferred. Old source-evidence and processing records
 remain explicitly supported reads, never adopted as the new write target.
 
@@ -116,7 +118,8 @@ history request, while live observation and input/control remain independent.
 Unavailable recording must not suppress subsequent live rows or turn/queue
 state. Non-evidence rows retain live-aggregate provenance metadata; no
 session-level indicator is shown for it (removed 2026-11-21), and message bodies
-and tool names are unaltered. Saved evidence keeps its distinct renderer.
+and tool names are unaltered. Raw saved evidence has no conversation row or
+count (T-456); legacy renderer keys return no content for cached rows.
 This source change does not install packages, activate a service, move data,
 migrate existing history, or change send/steer/interrupt/queue controls.
 

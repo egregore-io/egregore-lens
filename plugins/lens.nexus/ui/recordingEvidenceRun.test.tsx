@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
-// Saved evidence is hidden from the conversation by default: one quiet line
-// per run of consecutive evidence rows, opening the same rows in place.
+// T-456: recording storage is retained; raw saved records have no chat projection.
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import {
   RecordingEvidenceRun,
   RecordingEvidenceTurn,
-  setRecordingEvidenceRunOpen,
   type RecordingEvidence,
 } from "./recordingEvidence";
 
@@ -47,65 +45,68 @@ const ROWS = [
   evidenceRow(4, "tool_call"),
 ];
 
-describe("saved evidence in a conversation", () => {
-  it("draws one line per run, in the rows' own order", () => {
-    const drawn = contract(ROWS).core.transcript.rows;
-    expect(drawn.map((row) => ("renderKind" in row && row.renderKind) || row.kind)).toEqual([
-      "message", "nexus_recording_evidence_run", "message", "nexus_recording_evidence_run",
+describe("T-456 saved records stay out of the conversation", () => {
+  it("omits raw records and count rows from both transcript collections", () => {
+    const result = contract(ROWS).core.transcript;
+    expect(result.rows.map(row => row.id)).toEqual(["m1", "m2"]);
+    expect(result.messages.map(message => message.id)).toEqual(["m1", "m2"]);
+  });
+
+  it("does not change the source records or their order", () => {
+    const before = JSON.stringify(ROWS);
+    contract(ROWS);
+    expect(JSON.stringify(ROWS)).toBe(before);
+    expect(ROWS.filter(row => row.evidence).map(row => row.evidence!.entry.revision)).toEqual([1, 2, 3, 4]);
+  });
+
+  it("leaves ordinary messages unchanged, including text that mentions saved records", () => {
+    const ordinary = [...ROWS.filter(row => !row.evidence), messageRow("quoted", "3 saved records · Saved evidence", 6)];
+    const actual = contract([...ROWS, ordinary[2]!]).core.transcript;
+    const expected = contract(ordinary).core.transcript;
+    expect(actual.rows).toEqual(expected.rows);
+    expect(actual.messages).toEqual(expected.messages);
+  });
+
+  it.each(["session", "thread", "dm"] as const)("does not leak evidence into %s projections", mode => {
+    const options = { chatPlane: createChatPlaneContract(), mode, target: "trisha", operatorName: "Earl",
+      inFlight: false, onSubmit: async () => {} };
+    const result = buildNexusChatContract({ ...options, rows: [evidenceRow(1)] }).core.transcript;
+    const empty = buildNexusChatContract({ ...options, rows: [] }).core.transcript;
+    expect(result.rows).toEqual(empty.rows);
+    expect(result.messages).toEqual(empty.messages);
+  });
+
+  it("keeps legacy direct/run renderers empty even with missing metadata", () => {
+    const source = evidenceRow(1);
+    const view = render(<>
+      <RecordingEvidenceTurn role="system" content={source.body} metadata={{ recordingEvidence: source.evidence }} />
+      <RecordingEvidenceTurn role="system" content="Saved evidence without metadata" />
+      <RecordingEvidenceRun role="system" content="3 saved records" metadata={{ evidenceRun: { key: "old-run", records: [
+        { id: source.key, content: source.body, metadata: { recordingEvidence: source.evidence } },
+      ] } }} />
+    </>);
+    expect(view.container.innerHTML).toBe("");
+  });
+
+  it("does not split ordinary tool groups around invisible source records", () => {
+    const tool = (id: string): NexusConversationRow => ({ ...messageRow(id, "", 1),
+      tool: { id, name: "read", args: "{}", result: "done", status: "completed" } });
+    const result = contract([tool("one"), evidenceRow(1), tool("two")]).core.transcript;
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ kind: "tool_call_group", calls: [{ toolCallId: "one" }, { toolCallId: "two" }] });
+  });
+
+  it("retains a real history gap from a hidden record before the next visible turn", () => {
+    const result = contract([ROWS[0]!, { ...evidenceRow(1), gapBefore: true }, ROWS[4]!]).core.transcript;
+    expect(result.rows.map(row => ("renderKind" in row && row.renderKind) || row.kind)).toEqual([
+      "message", "nexus_history_gap", "message",
     ]);
-    const runs = drawn.filter((row) => "renderKind" in row && row.renderKind === "nexus_recording_evidence_run");
-    expect(runs.map((row) => (row as unknown as { metadata: { evidenceRun: { records: unknown[] } } }).metadata.evidenceRun.records.length))
-      .toEqual([3, 1]);
   });
 
-  it("keeps every evidence row in the transcript's messages, unchanged and in order", () => {
-    const messages = contract(ROWS).core.transcript.messages;
-    expect(messages.map((message) => message.id)).toEqual(ROWS.map((row) => row.key));
-    expect(messages[1]).toMatchObject({ renderKind: "nexus_recording_evidence", metadata: { recordingEvidence: ROWS[1]!.evidence } });
-  });
-
-  it("leaves ordinary rows exactly as they were", () => {
-    const ordinary = ROWS.filter((row) => !row.evidence);
-    const withEvidence = contract(ROWS).core.transcript.rows.filter((row) => row.id === "m1" || row.id === "m2");
-    expect(withEvidence).toEqual(contract(ordinary).core.transcript.rows);
-  });
-
-  it("is hidden by default, shows the count, and opens the same rows in place", () => {
-    const run = contract(ROWS).core.transcript.rows[1] as { metadata: Record<string, unknown> };
-    const view = render(<RecordingEvidenceRun role="system" content="" metadata={run.metadata} />);
-    const toggle = screen.getByRole("button", { name: "3 saved records" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(view.container.querySelector(".nx-recording-evidence")).toBeNull();
-
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const opened = [...view.container.querySelectorAll(".nx-recording-evidence")].map((node) => node.outerHTML);
-    const direct = ROWS.filter((row) => row.evidence).slice(0, 3).map((row) => {
-      const alone = render(<RecordingEvidenceTurn role="system" content={row.body} metadata={{ recordingEvidence: row.evidence }} />);
-      const html = alone.container.querySelector(".nx-recording-evidence")!.outerHTML;
-      alone.unmount();
-      return html;
-    });
-    expect(opened).toEqual(direct);
-  });
-
-  it("remembers an opened run for this conversation, and no other", () => {
-    const first = contract(ROWS).core.transcript.rows[1] as unknown as { metadata: { evidenceRun: { key: string } } };
-    const other = buildNexusChatContract({ chatPlane: createChatPlaneContract(), mode: "session", target: "bea",
-      operatorName: "Earl", inFlight: false, onSubmit: async () => {}, rows: ROWS }).core.transcript.rows[1] as unknown as typeof first;
-    expect(other.metadata.evidenceRun.key).not.toBe(first.metadata.evidenceRun.key);
-    setRecordingEvidenceRunOpen(first.metadata.evidenceRun.key, true);
-    render(<RecordingEvidenceRun role="system" content="" metadata={first.metadata} />);
-    render(<RecordingEvidenceRun role="system" content="" metadata={other.metadata} />);
-    const [mine, theirs] = screen.getAllByRole("button", { name: "3 saved records" });
-    expect(mine!.getAttribute("aria-expanded")).toBe("true");
-    expect(theirs!.getAttribute("aria-expanded")).toBe("false");
-    setRecordingEvidenceRunOpen(first.metadata.evidenceRun.key, false);
-  });
-
-  it("says 1 saved record for a run of one", () => {
-    const run = contract(ROWS).core.transcript.rows[3] as { metadata: Record<string, unknown> };
-    render(<RecordingEvidenceRun role="system" content="" metadata={run.metadata} />);
-    expect(screen.getByRole("button", { name: "1 saved record" })).toBeTruthy();
+  it("hides classified source records with a missing evidence payload", () => {
+    const record = { ...evidenceRow(1), evidence: undefined };
+    const result = contract([record]).core.transcript;
+    expect(result.rows).toEqual([]);
+    expect(result.messages).toEqual([]);
   });
 });

@@ -568,6 +568,63 @@ describe("hook request ownership", () => {
     });
   });
 
+  describe("headed codex evidence from the real NexusStore", () => {
+    const appMember = { ...source().members[0]!, agent: "codex", agentId: "a_app", sessionId: "s_app" };
+    const headedRow = {
+      agentId: "a_app", runtimeId: "s_app", active: true, presence: "online", harness: "codex", transport: "codex-appserver",
+    };
+    const fleetFixture = (runtimes: () => unknown) => {
+      const f = fixture();
+      f.invoke.mockImplementation(async (verb: string) => {
+        if (verb === "status") return source().status;
+        if (verb === "members") return { members: [appMember] };
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return runtimes();
+        return { ok: true };
+      });
+      return f;
+    };
+
+    it("background-watches headed Codex after an actual fleet store refresh", async () => {
+      const { NexusStore } = await import("./store");
+      const f = fleetFixture(() => ({ runtimes: [headedRow] }));
+      const fleet = new NexusStore(f.ctx);
+      const off = fleet.subscribe(() => f.store.reconcile(fleet.getSnapshot()));
+      try {
+        await f.start();
+        await fleet.refresh();
+        expect(fleet.getSnapshot().members).toEqual([appMember]);
+        await vi.waitFor(() => expect(f.watches().map((w) => w.sessionId)).toContain("s_app"));
+      } finally {
+        off();
+        f.store.dispose();
+      }
+    });
+
+    it("fails closed to no background codex watch when the runtime read fails, while a mounted codex lane still watches", async () => {
+      const { NexusStore } = await import("./store");
+      const f = fleetFixture(() => {
+        throw new Error("runtimes boom");
+      });
+      const fleet = new NexusStore(f.ctx);
+      const off = fleet.subscribe(() => f.store.reconcile(fleet.getSnapshot()));
+      try {
+        await f.start();
+        await fleet.refresh();
+        expect(fleet.getSnapshot().members).toEqual([appMember]);
+        expect(fleet.getSnapshot().runtimes).toEqual([]);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(f.watches().map((w) => w.sessionId)).not.toContain("s_app");
+        const release = f.store.watchLane({ gatewayUrl: lane.gatewayUrl, agentId: "a_app", sessionId: "s_app" });
+        await vi.waitFor(() => expect(f.watches().map((w) => w.sessionId)).toContain("s_app"));
+        release();
+      } finally {
+        off();
+        f.store.dispose();
+      }
+    });
+  });
+
   it("prioritizes mounted lanes over background auto-watches at the 64-watch cap and evicts an unmounted background watch when a 65th lane mounts", async () => {
     const f = fixture();
     const activeWatchIds = new Set<string>();

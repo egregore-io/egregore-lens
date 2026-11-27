@@ -370,6 +370,11 @@ class NexusThreadsArgs(_RosterReadArgs):
     pass
 
 
+class NexusRuntimesArgs(_RosterReadArgs):
+    """`runtimes`: the fleet runtime rows. With `expectedGatewayUrl`, only that
+    Gateway's, read under the same source binding as members and threads."""
+
+
 class NexusChannelRosterArgs(_GatewaySelectorArgs):
     """`channel_roster`: one Gateway's roster, read only from that Gateway.
     The selector is required: this read has no ambient form."""

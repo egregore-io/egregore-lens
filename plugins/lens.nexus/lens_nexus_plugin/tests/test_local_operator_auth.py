@@ -465,10 +465,10 @@ def test_disconnected_status_does_not_project_local_identity(setup):
     assert status.local_operator_name is None and status.local_operator_project is None
 
 
-@pytest.mark.parametrize("route", ["threads", "members"])
+@pytest.mark.parametrize("route", ["threads", "members", "runtimes"])
 @pytest.mark.parametrize("change", ["same", "other_name", "other_project", "late_identity", "late_outage", "explicit"])
 def test_recovery_roster_is_bound_to_expected_local_viewer(setup, monkeypatch, route, change):
-    from lens_nexus_plugin.bridge_models import NexusMembersArgs, NexusThreadsArgs
+    from lens_nexus_plugin.bridge_models import NexusMembersArgs, NexusRuntimesArgs, NexusThreadsArgs
 
     backend = setup.backend
     calls, subscriptions = [], []
@@ -496,7 +496,7 @@ def test_recovery_roster_is_bound_to_expected_local_viewer(setup, monkeypatch, r
             viewer["localOperatorProject"] = "another-project"
         if change == "explicit":
             setup.values.update(bearer="another-token", bearerGatewayUrl=GATEWAY)
-        args_type = NexusMembersArgs if route == "members" else NexusThreadsArgs
+        args_type = {"members": NexusMembersArgs, "threads": NexusThreadsArgs, "runtimes": NexusRuntimesArgs}[route]
         args = args_type(expectedGatewayUrl=GATEWAY, expectedViewer=viewer)
         if change == "same":
             result = await getattr(backend, route)(args, None)
@@ -509,12 +509,12 @@ def test_recovery_roster_is_bound_to_expected_local_viewer(setup, monkeypatch, r
     assert len(subscriptions) == int(route == "members" and change == "same")
 
 
-@pytest.mark.parametrize("route", ["threads", "members"])
+@pytest.mark.parametrize("route", ["threads", "members", "runtimes"])
 def test_viewer_scoped_recovery_requires_gateway_and_complete_identity(route):
     from pydantic import ValidationError
-    from lens_nexus_plugin.bridge_models import NexusMembersArgs, NexusThreadsArgs
+    from lens_nexus_plugin.bridge_models import NexusMembersArgs, NexusRuntimesArgs, NexusThreadsArgs
 
-    args = NexusMembersArgs if route == "members" else NexusThreadsArgs
+    args = {"members": NexusMembersArgs, "threads": NexusThreadsArgs, "runtimes": NexusRuntimesArgs}[route]
     viewer = {"localOperatorName": "A", "localOperatorProject": "alpha"}
     with pytest.raises(ValidationError):
         args(expectedViewer=viewer)

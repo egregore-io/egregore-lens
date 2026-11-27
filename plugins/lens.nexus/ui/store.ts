@@ -61,6 +61,9 @@ export function membershipThread(snapshot: NexusSnapshot, name: string, source: 
   return snapshot.threads.find(thread => thread.name === name);
 }
 
+/** The Gateway's fleet read returns active runtimes only; this caps one refresh's rows. */
+const MAX_RUNTIME_ROWS = 512;
+
 const EMPTY: NexusSnapshot = {
   status: null,
   threads: [],
@@ -395,17 +398,18 @@ export class NexusStore {
     // Every read below belongs to the authority this refresh started under; if
     // it is retired before they return, they prove no roster for the new one.
     const startedUnder = this.snapshot.sourceEpoch;
-    // Bulk /runtimes has no live route (per-agent only) — sessions derive
-    // from members (each member row IS an agent session lane).
+    // Sessions derive from members (each member row IS an agent session lane).
+    // The fleet /runtimes read adds bounded runtime evidence for the same Gateway.
     const errors: Record<string, string> = {};
     const rosterArgs = status.gatewayUrl ? {
       expectedGatewayUrl: status.gatewayUrl,
       ...(recovering && status.writeAuthenticated && status.localOperatorName && status.localOperatorProject ? { expectedViewer: { localOperatorName: status.localOperatorName,
         localOperatorProject: status.localOperatorProject } } : {}),
     } : undefined;
-    const [threads, members] = await Promise.all([
+    const [threads, members, runtimes] = await Promise.all([
       this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs),
       this.read<{ members: NexusMember[] }>("members", errors, rosterArgs),
+      this.readRuntimes(rosterArgs),
     ]);
     if (this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
@@ -473,6 +477,7 @@ export class NexusStore {
         status: sameValue(previous.status, status),
         threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
         members: nextMembers,
+        runtimes: sameValue(previous.runtimes, runtimes),
         avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
         errors: sameValue(previous.errors, errors),
       },
@@ -545,6 +550,20 @@ export class NexusStore {
       ...(expectedGatewayUrl === undefined ? {} : { expectedGatewayUrl }),
     });
     return result.entries;
+  }
+
+  /** Runtime rows are evidence, not roster: a failed or malformed read yields
+   * none (fail closed) and reports no roster error. Bounded by MAX_RUNTIME_ROWS. */
+  private async readRuntimes(args?: object): Promise<readonly NexusRuntime[]> {
+    try {
+      const payload = await this.ctx.backend.invoke<{ runtimes?: unknown }>("runtimes", args);
+      const rows = payload && Array.isArray(payload.runtimes) ? payload.runtimes : [];
+      return rows
+        .filter((row): row is NexusRuntime => Boolean(row) && typeof row === "object")
+        .slice(0, MAX_RUNTIME_ROWS);
+    } catch {
+      return [];
+    }
   }
 
   private async read<T>(

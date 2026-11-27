@@ -146,6 +146,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusMembersArgs,
     NexusMembersResult,
     NexusRuntime,
+    NexusRuntimesArgs,
     NexusRuntimesResult,
     NexusSearchArgs,
     NexusSearchResult,
@@ -1554,7 +1555,7 @@ class NexusBackend:
         return {"ok": True, "url": url, "source": "storage"}
 
     @asynccontextmanager
-    async def _roster_source(self, body: NexusThreadsArgs | NexusMembersArgs):
+    async def _roster_source(self, body: NexusThreadsArgs | NexusMembersArgs | NexusRuntimesArgs):
         gateway = getattr(body, "expected_gateway_url", None)
         if not gateway:
             yield await self._nexus(), None
@@ -2193,9 +2194,11 @@ class NexusBackend:
         return NexusAgentLaunchResult(name=name, sessionId=session_id)
 
     async def runtimes(
-        self, body: NexusEmptyArgs, app_handle: "AppHandle"
+        self, body: NexusRuntimesArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
-        page = await (await self._nexus()).agents.runtimes()
+        """Active fleet runtime rows. With `expectedGatewayUrl`, only that Gateway's."""
+        async with self._roster_source(body) as (client, _captured):
+            page = await client.agents.runtimes()
         return NexusRuntimesResult.model_validate(
             page.model_dump(by_alias=True)
         )

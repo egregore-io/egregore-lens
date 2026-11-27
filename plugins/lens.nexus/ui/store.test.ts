@@ -79,6 +79,63 @@ describe("NexusStore.refresh", () => {
     expect(snapshot.loading).toBe(false);
   });
 
+  it("reads bounded runtime rows from the same Gateway with the roster", async () => {
+    const codex = { agentId: "a_app", sessionId: "s_app", name: "app", agent: "codex", role: null, presence: "online", currentWork: null };
+    const rows = Array.from({ length: 600 }, (_, i) => ({
+      agentId: `a_${i}`, runtimeId: `s_${i}`, active: true, presence: "online", harness: "codex", transport: "acp",
+    }));
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [codex] },
+      runtimes: { runtimes: [null, "bad", ...rows] },
+    });
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    const snapshot = store.getSnapshot();
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    expect(invoke.mock.calls.filter(([verb]) => verb === "runtimes")).toEqual([
+      ["runtimes", { expectedGatewayUrl: "http://g" }],
+    ]);
+    expect(snapshot.runtimes).toHaveLength(512);
+    expect(snapshot.runtimes[0]).toEqual(rows[0]);
+    expect(snapshot.rosterEpoch).toBe(snapshot.sourceEpoch);
+  });
+
+  it("fails closed to no runtime rows without a roster error when the runtime read fails", async () => {
+    const responses: Record<string, unknown> = {
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [] },
+      runtimes: { runtimes: [{ agentId: "a_app", runtimeId: "s_app", active: true, presence: "online", harness: "codex", transport: "codex-appserver" }] },
+    };
+    const failing: string[] = [];
+    const fail = vi.fn();
+    const ctx = {
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (failing.includes(verb)) throw new Error(`${verb} boom`);
+          return responses[verb];
+        }),
+      },
+      fail,
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    expect(store.getSnapshot().runtimes).toHaveLength(1);
+
+    failing.push("runtimes");
+    await store.refresh();
+    expect(store.getSnapshot().runtimes).toEqual([]);
+    expect(store.getSnapshot().errors).toEqual({});
+    expect(store.getSnapshot().rosterEpoch).toBe(store.getSnapshot().sourceEpoch);
+
+    failing.length = 0;
+    responses.runtimes = { ok: true };
+    await store.refresh();
+    expect(store.getSnapshot().runtimes).toEqual([]);
+  });
+
   it("maps avatars by the Nexus identity, not agentId", async () => {
     const { ctx } = contextWith({
       status: CONNECTED,

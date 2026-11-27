@@ -252,7 +252,8 @@ same identity and selected terminal connection.
 ## 9. Initial screen readiness (T-472)
 
 A terminal provider may return `TerminalConnection.start(): Promise<void>` when its output
-reader must be armed explicitly. Core installs size and output listeners first, then awaits
+reader must be armed explicitly. Core waits for the mounted engines (including views joining during connection setup),
+installs size and output listeners, then awaits
 `start`. Providers without this optional method retain their existing behavior. A start failure
 closes that exact connection and reports the error through the existing terminal error seat;
 closing/replacing a connection while start is pending cannot revive it later.
@@ -262,7 +263,8 @@ returns the attach ID before any terminal event is emitted. Both the daemon-sock
 CLI adapters hold their reader until `terminal_start({attachId})`. After core's listeners are
 registered, the provider starts that attachment once. Start confirms initial output delivery,
 not merely a spawned reader; an error, close or five-second initial-output timeout fails visibly.
-Size alone is not initial output. This releases the daemon's existing
+Size alone or an empty output frame is not initial output. The first screen must reach a
+ready engine directly; the bounded byte replay ring is not an engine-loading queue. This releases the daemon's existing
 ordered size/current-screen snapshot/live-byte stream; it creates no synthetic screen, cache
 as authority, Gateway lookup, keystroke, redraw command or PTY resize. Repeated start is
 idempotent. Closing an unstarted attachment cannot start or emit it later. Events for another

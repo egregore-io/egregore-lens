@@ -55,6 +55,41 @@ vi.mock("./engine/wtermGhosttyAdapter", () => ({
 }));
 
 describe("TerminalPane", () => {
+  it("review: fresh screen survives output while the first engine is still loading", async () => {
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const original = factory.getMockImplementation()!;
+    let ready!: () => void;
+    const loading = new Promise<void>(r => { ready = r; });
+    factory.mockImplementationOnce(async (...args) => {
+      await loading;
+      return original(...args);
+    });
+    let subscribed = false;
+    let output!: (bytes: string | Uint8Array) => void;
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          replayStrategy: "fresh-connection" as const,
+          onSize: () => () => {},
+          onOutput(fn) { subscribed = true; output = fn; return () => {}; },
+          async start() {
+            output("INITIAL-HEADER");
+            for (let i = 0; i < 10; i++) output(new Uint8Array(32_768));
+            output("FOOTER");
+          },
+          write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+        };
+      },
+    });
+    render(<TerminalPane pane={pane} />);
+    await act(async () => {});
+    // Permit a corrected implementation to wait to subscribe/start until engine readiness.
+    expect(factory).toHaveBeenCalled();
+    await act(async () => { ready(); });
+    await waitFor(() => expect(terminalMockState.engines[0]?.snapshotText().endsWith("FOOTER")).toBe(true));
+    expect(subscribed).toBe(true);
+    expect(terminalMockState.engines[0]!.snapshotText().includes("INITIAL-HEADER")).toBe(true);
+  });
   afterEach(() => {
     cleanup();
     clearTerminalSessionsForTest();
@@ -80,6 +115,53 @@ describe("TerminalPane", () => {
       },
     },
   } satisfies WorkbenchPane;
+
+  it("waits for a joining engine before releasing a shared initial screen", async () => {
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const original = factory.getMockImplementation()!;
+    let finishConnect!: () => void;
+    let finishMount!: () => void;
+    const connecting = new Promise<void>((resolve) => { finishConnect = resolve; });
+    const mounting = new Promise<void>((resolve) => { finishMount = resolve; });
+    const start = vi.fn();
+    let output!: (bytes: string | Uint8Array) => void;
+    const connect = vi.fn(async () => {
+      await connecting;
+      return {
+        replayStrategy: "fresh-connection" as const,
+        onSize: () => () => {},
+        onOutput(fn: typeof output) { output = fn; return () => {}; },
+        start: async () => { start(); output("WHOLE-SCREEN"); for (let i = 0; i < 10; i++) output(new Uint8Array(32_768)); output("TAIL"); },
+        write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+      };
+    });
+    registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
+    render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+    factory.mockImplementationOnce(async (...args) => { await mounting; return original(...args); });
+    render(<TerminalPane pane={{ ...pane, id: "joining-pane" }} />);
+    await act(async () => { finishConnect(); });
+    expect(start).not.toHaveBeenCalled();
+    await act(async () => { finishMount(); });
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(terminalMockState.engines).toHaveLength(2);
+    expect(terminalMockState.engines.every((engine) => engine.snapshotText().includes("WHOLE-SCREEN"))).toBe(true);
+  });
+
+  it("does not reserve a stream for an engine that was retired while loading", async () => {
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const original = factory.getMockImplementation()!;
+    let finishMount!: () => void;
+    const mounting = new Promise<void>((resolve) => { finishMount = resolve; });
+    factory.mockImplementationOnce(async (...args) => { await mounting; return original(...args); });
+    const connect = vi.fn(async () => ({ onOutput: () => () => {}, write: vi.fn(), resize: vi.fn(), close: vi.fn() }));
+    registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
+    const view = render(<TerminalPane pane={pane} />);
+    view.unmount();
+    await act(async () => { finishMount(); });
+    expect(connect).not.toHaveBeenCalled();
+    expect(terminalMockState.engines[0]?.dispose).toHaveBeenCalledTimes(1);
+  });
 
   it("connects to the endpoint and renders provider output", async () => {
     registerTerminalProvider("lens.plugins.nexus.terminal", {

@@ -237,7 +237,7 @@ class TerminalAttach(_DeferredReader):
                 if frame is None:
                     break
                 kind, payload = frame
-                if kind == FRAME_OUTPUT:
+                if kind == FRAME_OUTPUT and payload:
                     self._next(
                         {
                             "kind": "output",

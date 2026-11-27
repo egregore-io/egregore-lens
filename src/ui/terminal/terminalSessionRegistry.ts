@@ -59,6 +59,8 @@ class TerminalConnectionSession {
   private readonly replay: OutputChunk[] = [];
   private replayChars = 0;
   private readonly views = new Set<TerminalView>();
+  private readonly mountingViews = new Set<TerminalView>();
+  private readonly mountWaiters = new Set<() => void>();
   private readonly errorListeners = new Set<ErrorListener>();
 
   constructor(key: string, binding: TerminalPaneBinding, private readonly cacheable = true) {
@@ -70,11 +72,8 @@ class TerminalConnectionSession {
     this.binding = binding;
     this.refCount += 1;
     this.cancelDisposeTimer();
-    if (!this.initPromise && !this.connection && !this.errorMessage) {
-      this.initPromise = this.initialize();
-    }
-
     const view = new TerminalView(this, container);
+    this.mountingViews.add(view);
     void view.mount();
 
     let released = false;
@@ -193,10 +192,29 @@ class TerminalConnectionSession {
 
   registerView(view: TerminalView): void {
     this.views.add(view);
+    this.mountingViews.delete(view);
+    this.notifyMountsSettled();
+    if (!this.initPromise && !this.connection && !this.errorMessage) {
+      this.initPromise = this.initialize();
+    }
   }
 
   unregisterView(view: TerminalView): void {
     this.views.delete(view);
+    this.mountingViews.delete(view);
+    this.notifyMountsSettled();
+  }
+
+  private notifyMountsSettled(): void {
+    if (this.mountingViews.size && !this.disposed) return;
+    for (const resolve of this.mountWaiters) resolve();
+    this.mountWaiters.clear();
+  }
+
+  private async waitForMountedViews(): Promise<void> {
+    while (this.mountingViews.size && !this.disposed) {
+      await new Promise<void>((resolve) => this.mountWaiters.add(resolve));
+    }
   }
 
   writeInput(data: string): void {
@@ -206,12 +224,19 @@ class TerminalConnectionSession {
 
   private async initialize(): Promise<void> {
     try {
+      // The first authoritative paint goes straight into ready engines, never through an
+      // evictable replay ring while WASM loads. No attachment is reserved before a view exists.
+      await this.waitForMountedViews();
+      if (this.disposed || !this.views.size) return;
       const connection = await connectTerminalEndpoint(this.binding.endpoint);
       if (this.disposed) {
         await connection.close();
         return;
       }
       this.connection = connection;
+      // A second view can have joined while connect awaited. It also needs a ready engine.
+      await this.waitForMountedViews();
+      if (this.disposed) return;
       // Subscribe size BEFORE output: the daemon declares the pty size ahead of the screen
       // snapshot, and the snapshot must paint onto a grid of that size.
       this.unsubscribeSize =
@@ -230,6 +255,8 @@ class TerminalConnectionSession {
       this.connection = null;
       if (failed) void Promise.resolve().then(() => failed.close()).catch(() => undefined);
       this.setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      this.initPromise = null;
     }
   }
 
@@ -278,14 +305,16 @@ class TerminalConnectionSession {
   private dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.notifyMountsSettled();
     freshSessions.delete(this);
     this.cancelDisposeTimer();
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = null;
     this.unsubscribeSize?.();
     this.unsubscribeSize = null;
-    for (const view of this.views) view.dispose();
+    for (const view of new Set([...this.views, ...this.mountingViews])) view.dispose();
     this.views.clear();
+    this.mountingViews.clear();
     void this.connection?.close();
     this.connection = null;
     this.errorListeners.clear();
@@ -327,8 +356,8 @@ class TerminalView {
         onTitle: () => undefined,
       });
     } catch {
-      // A failed engine leaves the pane blank-but-hosted; connection-level failures are
-      // what surface the loud error to the user via the session error path.
+      // A failed engine cannot hold another view's initial stream behind its pending mount.
+      this.session.unregisterView(this);
       return;
     }
     if (this.disposed) {

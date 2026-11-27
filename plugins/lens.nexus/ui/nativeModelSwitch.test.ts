@@ -45,7 +45,7 @@ describe("native model switch authority and confirmation", () => {
     expect(store.beginNativeSwitch(binding, choice)).toBeNull();
   });
 
-  it("settles only a fresh native confirmation, not old or malformed facts", () => {
+  it("requires own receipt correlation before a fresh native confirmation can settle", () => {
     const initial = { ...headed, modelSwitch: { ...headed.modelSwitch,
       confirmed: { modelId: "native-old", requestedModelId: "opus", observedAt: 10, source: "native" } } };
     const store = state(initial);
@@ -57,6 +57,11 @@ describe("native model switch authority and confirmation", () => {
     }
     store.replaceCatalog(binding, { ...initial, modelSwitch: { ...initial.modelSwitch,
       confirmed: { modelId: "native-new", requestedModelId: "opus", observedAt: 11, source: "native" } } });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+    store.bindNativeMutationReceipt(binding, request.id, { requestId: 9, bindingId: "owner-a", modelId: "opus" });
+    store.replaceCatalog(binding, { ...initial, modelSwitch: { confirmed: {
+      modelId: "native-new", requestedModelId: "opus", observedAt: 11, source: "native", requestId: 9, bindingId: "owner-a",
+    } } });
     expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
     expect(store.getSnapshot(binding).reportedActive).toBeNull();
   });
@@ -76,18 +81,19 @@ describe("native model switch authority and confirmation", () => {
   it("confirms only the requested native effort and request id", () => {
     const payload = { ...headed, modelCatalog: { source: "native", options: [{ modelId: "opus", name: "Opus", efforts: ["high", "low"] }] } };
     const store = state(payload);
-    store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "high");
-    const requested = { modelId: "opus", effort: "high", requestId: 7, observedAt: 10 };
+    const own = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "high")!;
+    store.bindNativeMutationReceipt(binding, own.id, { requestId: 7, bindingId: "owner-a", modelId: "opus", effort: "high" });
+    const requested = { modelId: "opus", effort: "high", requestId: 7, bindingId: "owner-a", observedAt: 10 };
     store.replaceCatalog(binding, { ...payload, modelSwitch: { requested } });
     for (const confirmed of [
-      { modelId: "opus", effort: "high", requestId: 8, observedAt: 11, source: "native" },
-      { modelId: "opus", effort: "low", requestId: 7, observedAt: 11, source: "native" },
+      { modelId: "opus", effort: "high", requestId: 8, bindingId: "owner-a", observedAt: 11, source: "native" },
+      { modelId: "opus", effort: "low", requestId: 7, bindingId: "owner-a", observedAt: 11, source: "native" },
     ]) {
       store.replaceCatalog(binding, { ...payload, modelSwitch: { requested, confirmed } });
       expect(store.getSnapshot(binding).nativeSwitch).toBeDefined();
     }
     store.replaceCatalog(binding, { ...payload, modelSwitch: { requested,
-      confirmed: { modelId: "opus", effort: "high", requestId: 7, observedAt: 11, source: "native" } } });
+      confirmed: { modelId: "opus", effort: "high", requestId: 7, bindingId: "owner-a", observedAt: 11, source: "native" } } });
     expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
   });
 
@@ -97,8 +103,26 @@ describe("native model switch authority and confirmation", () => {
     store.settleNativeSwitch(binding, request.id, "pending");
     store.replaceCatalog(binding, { ...acp, binding: headed.binding, revision: acp.revision + 1,
       configured: [{ configId: "provider-model", value: "m/b" }] });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("pending");
+    store.acceptNativeConfiguredReceipt(binding, request.id, { configId: "provider-model", value: "wrong" });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("pending");
+    store.acceptNativeConfiguredReceipt(binding, request.id, { configId: "provider-model", value: "m/b" });
     expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
     expect(store.getSnapshot(binding).acpCatalog?.current?.id).toBe("m/b");
+    expect(store.getSnapshot(binding).reportedActive).toBeNull();
+  });
+
+  it("does not reuse another native owner's counter after a revive", () => {
+    const payload = { ...headed, modelSwitch: { ...headed.modelSwitch, bindingId: "owner-a" } };
+    const store = state(payload);
+    const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)!;
+    store.bindNativeMutationReceipt(binding, request.id, { bindingId: "owner-a", requestId: 1, modelId: "opus" });
+    store.replaceCatalog(binding, { ...payload, modelSwitch: { ...payload.modelSwitch,
+      confirmed: { bindingId: "owner-b", requestId: 1, modelId: "opus", observedAt: 30, source: "native" } } });
+    expect(store.getSnapshot(binding).nativeSwitch).toBeDefined();
+    store.replaceCatalog(binding, { ...payload, modelSwitch: { bindingId: "owner-b",
+      confirmed: { bindingId: "owner-b", requestId: 1, modelId: "opus", observedAt: 30, source: "native" } } });
+    expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
     expect(store.getSnapshot(binding).reportedActive).toBeNull();
   });
 

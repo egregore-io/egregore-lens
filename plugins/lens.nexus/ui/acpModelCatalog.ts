@@ -3,7 +3,7 @@ import type { SessionModelBinding } from "./sessionModelState";
 type NativeValue = { id: string; label: string };
 export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
 export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
-export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number };
+export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
 export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact };
 
 export type AcpModelCatalog = {
@@ -12,6 +12,7 @@ export type AcpModelCatalog = {
   reported: NativeModelObservation | null;
   switchFacts: NativeSwitchFacts;
   globalDefaultRisk: boolean;
+  nativeBindingId?: string;
   note?: string;
   revision: number;
   current: NativeValue | null;
@@ -63,6 +64,7 @@ function switchFacts(value: unknown): NativeSwitchFacts {
       facts[slot] = { modelId: fact.modelId, observedAt: Number(fact.observedAt),
         ...(text(fact.requestedModelId) ? { requestedModelId: fact.requestedModelId } : {}),
         ...(typeof fact.effort === "string" ? { effort: fact.effort } : {}),
+        ...(text(fact.bindingId) && fact.bindingId.length <= 256 ? { bindingId: fact.bindingId } : {}),
         ...(Number.isSafeInteger(fact.requestId) && Number(fact.requestId) > 0 ? { requestId: Number(fact.requestId) } : {}) };
     }
   }
@@ -142,11 +144,13 @@ export function parseAcpModelCatalog(
     }
   }
   // Ambiguous selector IDs cannot be selected through a model-only chip.
+  const switchOwner = object(payload.modelSwitch)?.bindingId;
+  const nativeBindingId = text(switchOwner) && switchOwner.length <= 256 ? switchOwner : undefined;
   const choiceCounts = new Map<string, number>();
   for (const choice of choices) choiceCounts.set(choice.id, (choiceCounts.get(choice.id) ?? 0) + 1);
   const uniqueChoices = choices.filter(choice => choiceCounts.get(choice.id) === 1).map(choice => ({ ...choice,
     offerKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, payload.revision,
-      choice.id, choice.configId ?? null, choice.efforts ?? []]),
+      choice.id, choice.configId ?? null, choice.efforts ?? [], nativeBindingId ?? null]),
   }));
   const displayModels = Array.from(names).flatMap(([id, label]) => label === null ? [] : [{ id, label }]);
   const currentId = currentIds.length === 0 ? legacyId
@@ -157,7 +161,7 @@ export function parseAcpModelCatalog(
   return {
     runtimeId: source.runtimeId, backend: payload.backend, revision: Number(payload.revision),
     reported: payload.reportedActive as NativeModelObservation | null,
-    switchFacts: switchFacts(payload.modelSwitch), globalDefaultRisk: headed?.globalDefaultRisk === true,
+    switchFacts: switchFacts(payload.modelSwitch), ...(nativeBindingId ? { nativeBindingId } : {}), globalDefaultRisk: headed?.globalDefaultRisk === true,
     ...(typeof headed?.note === "string" ? { note: headed.note } : {}),
     current: displayed(currentId, displayModels), displayModels,
     effort: displayed(effort?.currentValue, values(effort ?? null)), choices: uniqueChoices,

@@ -192,14 +192,16 @@ Every native model row carries an opaque source-owned `catalogOffer`. The
 shared picker forwards that exact row's value in `ModelSelection`, including
 across a provider/profile rerender. Lens validates the offer against the
 current exact binding, runtime, revision and offered model/config/efforts.
-A menu displayed for an old runtime cannot select the same model ID on a
-replacement runtime. Missing or stale native offers are refused; global
+The offer also includes a native binding incarnation when supplied. A menu
+displayed for an old runtime or native owner cannot select the same model ID
+on a replacement binding. Missing or stale native offers are refused; global
 workspace providers can omit the optional field and retain their existing
 behavior.
 
 `nexus.configure_model` captures Gateway, agent, session, runtime and catalog
 revision. The portable `BoundSession.configure_model` refreshes the catalog,
-checks that binding/revision and the offered method/model/effort, then makes
+checks that binding/revision, the captured optional `nativeBindingId`, and
+the offered method/model/effort, then makes
 one native JSON-RPC configuration call. The Gateway does not provide an
 atomic revision compare-and-set: the read fence rejects stale UI choices,
 while native dispatch still owns current binding and value validation.
@@ -217,11 +219,23 @@ malformed response cannot claim that no mutation occurred. Unknown outcomes
 are never retried automatically, and a pending/uncertain request blocks a
 duplicate choice in the same lane.
 
-The picker waits for fresh native switch confirmation (with source evidence),
-matching the requested model and explicit effort and, when offered by the
-native source, its request ID; or a newer ACP configured-state revision. Requested/sent facts and RPC
+The picker binds a headed request only from the mutation's own validated
+JSON-RPC result: `nativeRequest {bindingId, requestId, modelId, effort?}`.
+The direct result's root and requested binding IDs must agree. Shared latest
+requested/confirmed facts never establish ownership, even for the same model.
+Native confirmation must match that owned binding/request ID, requested model
+and explicit effort. A native owner change retires the old operation without
+claiming success or replaying it; reused counters on a new owner cannot match.
+Legacy replies without this correlation remain unconfirmed.
+
+ACP configured-state confirmation comes only from that setter's own native
+`configOptions` response: a unique model selector whose actual config ID,
+current value and offered choice match the request. It is returned as
+`configured {configId, value}`. A newer shared catalog alone cannot settle
+this caller's operation. Neither proof is accepted on rejected/unknown RPC
+results, and a direct receipt from a different captured owner is unknown. Requested/sent facts and RPC
 acknowledgement alone never confirm a switch or downgrade an already observed
-native rejection to pending. ACP configuration is evidence
+native rejection to pending or unknown, including on a late transport failure. ACP configuration is evidence
 of configured state, not of a response using that model. Model observations
 and configured-prompt apply receipts remain separate types. Late results
 cannot replace a newer runtime or retire another request. While mounted,

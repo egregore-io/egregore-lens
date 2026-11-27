@@ -3511,12 +3511,15 @@ export class NexusUi {
       value = await this.ctx.backend.invoke("configure_model", {
         name: target, agentId: binding.agentId, sessionId: binding.sessionId,
         expectedGatewayUrl: binding.gateway, runtimeId: request.runtimeId, revision: request.revision,
-        modelId: choice.id, ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
+        modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       });
     } catch {
       if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
         || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
       // Invocation errors cannot prove that no native mutation occurred.
+      if (this.sessionModels.getSnapshot(binding).nativeSwitch?.status === "rejected") {
+        throw new Error("The agent rejected this model change.");
+      }
       this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
       throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
     }
@@ -3527,6 +3530,7 @@ export class NexusUi {
     const status = result?.method === null && result.status === "rejected" && result.errorCode === -32602 ? "rejected"
       : result?.method === expectedMethod && (result.status === "acknowledged" || result.status === "rejected")
         ? result.status : "unknown";
+    if (status === "acknowledged") this.sessionModels.bindNativeMutationReceipt(binding, request.id, result?.nativeRequest);
     if (result?.catalog) {
       const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
       const returned = result.catalog as Record<string, unknown>;
@@ -3534,6 +3538,7 @@ export class NexusUi {
         this.sessionModels.replaceCatalog(binding, result.catalog);
       }
     }
+    if (status === "acknowledged") this.sessionModels.acceptNativeConfiguredReceipt(binding, request.id, result?.configured);
     this.sessionModels.settleNativeSwitch(binding, request.id, status === "acknowledged" ? "pending" : status);
     if (status === "rejected") throw new Error("The agent rejected this model change. Refresh the model list and choose another model.");
     if (status === "unknown" && this.sessionModels.getSnapshot(binding).nativeSwitch?.id === request.id) {

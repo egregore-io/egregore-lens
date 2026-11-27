@@ -2755,7 +2755,7 @@ class NexusBackend:
         try:
             result = await bound.configure_model(
                 runtime_id=body.runtime_id, revision=body.revision, model_id=body.model_id,
-                config_id=body.config_id, effort=body.effort,
+                config_id=body.config_id, effort=body.effort, native_binding_id=body.native_binding_id,
             )
         except NexusModelConfigureRefused:
             return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)

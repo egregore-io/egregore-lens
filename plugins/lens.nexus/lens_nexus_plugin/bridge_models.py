@@ -599,10 +599,18 @@ class NexusSessionModelsArgs(_ExactSessionArgs, _GatewaySelectorArgs):
 class NexusConfigureModelArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
     runtime_id: StrictStr = Field(alias="runtimeId", min_length=1, max_length=256)
+    native_binding_id: StrictStr | None = Field(default=None, alias="nativeBindingId", min_length=1, max_length=256)
     revision: StrictInt = Field(ge=0, le=9007199254740991)
     model_id: StrictStr = Field(alias="modelId", min_length=1, max_length=1024)
     config_id: StrictStr | None = Field(default=None, alias="configId", min_length=1, max_length=1024)
     effort: StrictStr | None = Field(default=None, min_length=1, max_length=1024)
+
+    @field_validator("native_binding_id")
+    @classmethod
+    def _bounded_native_binding(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or len(value.encode("utf-8")) > 256):
+            raise ValueError("nativeBindingId must be nonblank and at most 256 bytes")
+        return value
 
 
 class NexusConfigureModelResult(ConfigureSessionModelResult):
@@ -612,6 +620,8 @@ class NexusConfigureModelResult(ConfigureSessionModelResult):
             "status": self.status, "method": self.method,
             "catalog": self.catalog.model_dump(by_alias=True, exclude_unset=True) if self.catalog else None,
             "errorCode": self.error_code,
+            **({"nativeRequest": self.native_request.model_dump(by_alias=True, exclude_none=True)} if self.native_request else {}),
+            **({"configured": self.configured.model_dump(by_alias=True)} if self.configured else {}),
         }
 
 

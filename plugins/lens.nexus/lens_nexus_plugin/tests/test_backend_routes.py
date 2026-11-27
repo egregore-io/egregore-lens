@@ -4317,3 +4317,55 @@ def test_configure_model_post_ack_read_failure_never_becomes_proven_local_refusa
     assert result.catalog is None
     assert result.method == '_nexus/session/queue_model_switch'
     assert [call.method for call in calls] == ['GET', 'POST', 'GET']
+
+
+def test_configure_model_retains_direct_request_receipt_apart_from_foreign_shared_state(monkeypatch):
+    from lens.json_safety import to_jsonable
+    backend = _backend(monkeypatch)
+    calls = []
+    catalog = _configure_model_fixture()
+
+    def receive(request):
+        calls.append(request)
+        if request.method == 'GET':
+            current = dict(catalog)
+            if len(calls) > 2:
+                current['modelSwitch'] = {'requested': {'bindingId': 'binding-owner', 'requestId': 99, 'modelId': 'opus'},
+                                          'confirmed': {'bindingId': 'binding-owner', 'requestId': 99, 'modelId': 'opus'}}
+            return httpx.Response(200, json=current)
+        body = json.loads(request.content)
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': body['id'], 'result': {
+            'modelSwitch': {'bindingId': 'binding-owner', 'requested': {'bindingId': 'binding-owner', 'requestId': 7, 'modelId': 'opus', 'observedAt': 123}}
+        }})
+
+    _mock_async_client(monkeypatch, receive)
+    wire = to_jsonable(_run(backend.configure_model(_configure_model_args(), object())))
+    assert wire['nativeRequest'] == {'bindingId': 'binding-owner', 'requestId': 7, 'modelId': 'opus'}
+    assert wire['catalog']['modelSwitch']['confirmed']['requestId'] == 99
+    assert 'configured' not in wire
+
+
+def test_configure_model_displayed_owner_change_returns_proven_refusal_before_post(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+    catalog = _configure_model_fixture()
+    catalog['modelSwitch']['bindingId'] = 'revived-owner'
+
+    def receive(request):
+        calls.append(request)
+        return httpx.Response(200, json=catalog)
+
+    _mock_async_client(monkeypatch, receive)
+    result = _run(backend.configure_model(_configure_model_args(nativeBindingId='displayed-owner'), object()))
+    assert result.status == 'rejected'
+    assert result.method is None
+    assert result.error_code == -32602
+    assert result.native_request is None
+    assert [call.method for call in calls] == ['GET']
+
+
+@pytest.mark.parametrize('binding', ['', ' ', 7, 'a' * 257, 'é' * 129])
+def test_configure_model_bridge_bounds_displayed_native_binding(binding):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _configure_model_args(nativeBindingId=binding)

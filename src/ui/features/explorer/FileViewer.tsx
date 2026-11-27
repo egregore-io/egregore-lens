@@ -42,6 +42,11 @@ import {
   FileCommentMarks,
   type FileReaderComments,
 } from "@/ui/features/comments/fileReader";
+import {
+  ReviewFileDraftContext,
+  type ReviewFileDraftStore,
+  type ReviewTextDraft,
+} from "./review/reviewDraftContext";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 
@@ -178,7 +183,8 @@ export function FileViewer({
     [displayedFile?.path],
   );
   const fileType = isFilesRoute(contentType) ? contentType.fileType : "code";
-  const [reviewPath, setReviewPath] = useState<string | null>(null);
+  const [reviewOpenByPath, setReviewOpenByPath] = useState<Record<string, boolean>>({});
+  const reviewDraftsRef = useRef(new Map<string, ReviewTextDraft>());
   const reviewKind = fileType === "pdf" || fileType === "image" || fileType === "html" ? fileType : null;
   const hasPreviewMode = fileType === "markdown" || fileType === "html";
   const activeMode: FileViewMode =
@@ -200,7 +206,23 @@ export function FileViewer({
     displayedFile && hasPreviewMode && !fileEditing.editing && activeMode === "preview",
   );
   const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !fileEditing.editing);
-  const reviewing = Boolean(displayedFile && reviewPath === displayedFile.path && reviewAvailable);
+  const reviewing = Boolean(
+    displayedFile && reviewOpenByPath[displayedFile.path] && reviewAvailable,
+  );
+  const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
+    const targetPath = displayedFile?.path;
+    if (!targetPath) return null;
+    return {
+      get: () => reviewDraftsRef.current.get(targetPath) ?? null,
+      set: (draft) => {
+        if (draft && draft.edits.length > 0) {
+          reviewDraftsRef.current.set(targetPath, draft);
+        } else {
+          reviewDraftsRef.current.delete(targetPath);
+        }
+      },
+    };
+  }, [displayedFile?.path]);
   const htmlAllowRemote = Boolean(
     displayedFile && fileType === "html" && allowedRemoteHtmlByPath[displayedFile.path],
   );
@@ -429,8 +451,15 @@ export function FileViewer({
     });
   };
 
+  const closeReviewForCurrentFile = () => {
+    if (!displayedFile) return;
+    setReviewOpenByPath((current) =>
+      current[displayedFile.path] ? { ...current, [displayedFile.path]: false } : current,
+    );
+  };
+
   const requestPreviewView = () => {
-    setReviewPath(null);
+    closeReviewForCurrentFile();
     if (!displayedFile || !hasPreviewMode) return;
     if (!fileEditing.editing) {
       setActiveViewMode("preview");
@@ -448,7 +477,7 @@ export function FileViewer({
   };
 
   const requestSourceView = () => {
-    setReviewPath(null);
+    closeReviewForCurrentFile();
     if (!displayedFile || !hasPreviewMode) return;
     if (fileEditing.editing) return;
     setActiveViewMode("source");
@@ -726,7 +755,11 @@ export function FileViewer({
     status = <FilePreviewStatus file={versionPreview.file} />;
   } else if (displayedFile) {
     mainContent =
-      reviewing && renderReview && reviewKind ? renderReview(displayedFile, reviewKind) : fileType === "pdf" ? (
+      reviewing && renderReview && reviewKind ? (
+        <ReviewFileDraftContext.Provider value={reviewDraftStore}>
+          {renderReview(displayedFile, reviewKind)}
+        </ReviewFileDraftContext.Provider>
+      ) : fileType === "pdf" ? (
         <PdfFileViewer file={displayedFile} />
       ) : fileType === "image" ? (
         <ImageFileViewer file={displayedFile} />
@@ -875,7 +908,12 @@ export function FileViewer({
             {reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
                 aria-pressed={reviewing} title="Review file"
-                onClick={() => setReviewPath(reviewing ? null : displayedFile.path)}>
+                onClick={() =>
+                  setReviewOpenByPath((current) => ({
+                    ...current,
+                    [displayedFile.path]: !reviewing,
+                  }))
+                }>
                 <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
               </button>
             )}

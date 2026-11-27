@@ -91,8 +91,13 @@ function retryLink(
       (e) =>
         e.author.type === "user" && (e.kind === "note" || e.kind === "ask"),
     );
-  const frozen = latest?.recipients[0]?.recipient;
-  if (!frozen) return undefined;
+  const recipients = latest?.recipients;
+  if (
+    !recipients?.length ||
+    recipients.every((r) => r.delivery?.state === "accepted_by_bus")
+  )
+    return undefined;
+  const frozen = recipients[0].recipient;
   return (
     targets.find(
       ({ recipient }) =>
@@ -193,6 +198,15 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
   }, [port, refresh]);
 
   const latest = file?.versions.at(-1)?.number;
+  const handleEditingVersion = useCallback(
+    (next: number | null) => {
+      setEditingVersion(next);
+      if (next === null) {
+        setChosenVersion((prev) => (prev === latest ? null : prev));
+      }
+    },
+    [latest],
+  );
   const selected = chosenVersion ?? editingVersion ?? latest;
   const shown = file?.versions.find((v) => v.number === selected);
   const sourceHash = shown?.source_hash;
@@ -256,7 +270,12 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
     };
   });
   const selectVersion = (number: number) =>
-    setChosenVersion(number === latest ? null : number);
+    setChosenVersion(
+      number === latest &&
+        (editingVersion === null || editingVersion === number)
+        ? null
+        : number,
+    );
   const saved = (next: ReviewFile) => {
     ++generation.current;
     publish(next);
@@ -297,7 +316,7 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
         versions={file.versions}
         version={shown.number}
         onVersionChange={selectVersion}
-        onEditingVersion={setEditingVersion}
+        onEditingVersion={handleEditingVersion}
         notes={noteViews}
         recipientLabel={target?.label}
         deliveryDisabledReason={sendUnavailable}

@@ -46,6 +46,8 @@ export interface ReviewVersion {
 export interface ReviewCanvasRenderProps {
   tool: "note" | "edit";
   zoom: number;
+  version?: number;
+  canEditText?: boolean;
   notes: ReviewNote[];
   activeNoteId: string | null;
   draftAnchor: ReviewAnchor | null;
@@ -54,7 +56,8 @@ export interface ReviewCanvasRenderProps {
   jumpTo: { id: string; serial: number } | null;
   onPageCount: (count: number) => void;
   pendingEdits: ReviewTextEdit[];
-  onTextEdit: (edit: ReviewTextEdit) => void;
+  onTextEdit: (edit: ReviewTextEdit, baseVersion?: number) => void;
+  onTextEditActive?: (active: boolean) => void;
   card: ReactNode;
 }
 

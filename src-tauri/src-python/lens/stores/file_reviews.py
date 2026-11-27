@@ -201,11 +201,57 @@ def versions(conn, path):
     return result
 
 
+def _has_pending_send(
+    conn,
+    thread_id: str,
+    repeat: int,
+    addressed_version: int | None,
+    addressed_entry: int | None,
+) -> bool:
+    if addressed_version is not None and addressed_entry is None:
+        return False
+    threshold = max(repeat, addressed_entry or 0)
+    candidates = conn.execute(
+        """SELECT id FROM comment_entries
+           WHERE thread_id=? AND author_type='user' AND kind IN ('note','ask') AND number>?
+           ORDER BY number DESC""",
+        (thread_id, threshold),
+    ).fetchall()
+    for (entry_id,) in candidates:
+        snaps = conn.execute(
+            "SELECT id FROM comment_entry_recipients WHERE entry_id=?",
+            (entry_id,),
+        ).fetchall()
+        if not snaps:
+            continue
+        if all(
+            (
+                receipt := conn.execute(
+                    """SELECT state FROM comment_entry_receipts
+                       WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
+                    (snap_id,),
+                ).fetchone()
+            )
+            and receipt[0] == "accepted_by_bus"
+            for (snap_id,) in snaps
+        ):
+            return True
+    return False
+
+
 def return_file(conn, home, thread_id, reply_id, candidate, base, author):
-    row = conn.execute("SELECT path,hidden FROM review_marks WHERE thread_id=?", (thread_id,)).fetchone()
+    row = conn.execute(
+        """SELECT m.path, m.hidden, m.addressed_version, m.addressed_entry, COALESCE(r.through_entry, 0)
+           FROM review_marks m
+           LEFT JOIN review_repeat r ON r.thread_id = m.thread_id
+           WHERE m.thread_id = ?""",
+        (thread_id,),
+    ).fetchone()
     if not row or row[1]:
         raise ValueError("This discussion has no active review mark")
-    path = row[0]
+    path, _, addressed_version, addressed_entry, repeat = row
+    if not _has_pending_send(conn, thread_id, repeat, addressed_version, addressed_entry):
+        raise ValueError("This review note has no pending send to answer")
     candidate = canonical(str(Path(candidate).absolute()))
     if MEDIA[Path(candidate).suffix.lower()] != MEDIA[Path(path).suffix.lower()]:
         raise ValueError("Returned file must have the same media type")

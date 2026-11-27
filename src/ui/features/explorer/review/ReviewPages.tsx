@@ -73,6 +73,10 @@ export function ReviewPages(props: ReviewPagesProps) {
     if (lastJump.current === jumpTo.serial) return;
     const note = notes.find((n) => n.id === jumpTo.id);
     if (!note) return;
+    if (count > 0 && note.anchor.page > count) {
+      lastJump.current = jumpTo.serial;
+      return;
+    }
     const page = scroll.current?.querySelector<HTMLElement>(
       `[data-review-page="${note.anchor.page}"]`,
     );
@@ -98,6 +102,16 @@ export function ReviewPages(props: ReviewPagesProps) {
   };
   const pageNumbers = Array.from({ length: count }, (_, i) => i + 1);
   const displayWidth = Math.min(available, kind === "pdf" ? 770 : 1050) * zoom;
+  const activeNote = props.activeNoteId
+    ? notes.find((n) => n.id === props.activeNoteId)
+    : undefined;
+  const detachedCard = Boolean(
+    props.card &&
+      !props.draftAnchor &&
+      activeNote &&
+      count > 0 &&
+      activeNote.anchor.page > count,
+  );
   return (
     <div className="review-media-stage">
       {count > 1 && (
@@ -163,6 +177,14 @@ export function ReviewPages(props: ReviewPagesProps) {
           </div>
         )}
       </div>
+      {detachedCard && (
+        <div
+          className="review-detached-card-slot"
+          data-missing-page={activeNote!.anchor.page}
+        >
+          {props.card}
+        </div>
+      )}
     </div>
   );
 }
@@ -198,8 +220,20 @@ function ReviewSheet(props: SheetProps) {
   const [imageError, setImageError] = useState<string>();
   const [hover, setHover] = useState<ReviewAnchor>();
   const [drag, setDrag] = useState<ReviewAnchor>();
-  const [editing, setEditing] = useState<ReviewAnchor>();
+  const [editing, setEditing] = useState<{
+    anchor: ReviewAnchor;
+    value: string;
+    original: string;
+    version?: number;
+  }>();
   const down = useRef<{ id: number; point: Point; hit?: ReviewAnchor }>();
+  const editingActive = Boolean(editing?.anchor.key && tool === "edit");
+  const onTextEditActive = props.onTextEditActive;
+  useEffect(() => {
+    if (!editingActive) return;
+    onTextEditActive?.(true);
+    return () => onTextEditActive?.(false);
+  }, [editingActive, onTextEditActive]);
   const bounds = capture ?? measure;
   const mediaReady =
     kind === "html" ? Boolean(capture) : readySource === props.dataUrl;
@@ -234,10 +268,19 @@ function ReviewSheet(props: SheetProps) {
     const p = point(e),
       hit = closestTarget(bounds.targets, p, tool === "edit");
     if (tool === "edit") {
-      if (hit?.quote) {
+      if (props.canEditText === false) return;
+      if (hit?.quote && hit.key) {
         // The overlay's native focus would blur the newly mounted inline editor.
         e.preventDefault();
-        setEditing(hit);
+        setEditing({
+          anchor: hit,
+          original:
+            props.pendingEdits.find((p) => p.key === hit.key)?.before ??
+            props.texts[hit.key] ??
+            hit.quote,
+          value: edited[hit.key] ?? hit.quote,
+          version: props.version,
+        });
       }
       return;
     }
@@ -449,16 +492,13 @@ function ReviewSheet(props: SheetProps) {
           {props.card}
         </div>
       )}
-      {editing?.key && tool === "edit" && (
+      {editing?.anchor.key && tool === "edit" && (
         <TextRunEditor
-          key={editing.key}
-          anchor={editing}
-          original={
-            props.pendingEdits.find((p) => p.key === editing.key)?.before ??
-            props.texts[editing.key] ??
-            editing.quote!
-          }
-          value={edited[editing.key] ?? editing.quote!}
+          key={editing.anchor.key}
+          anchor={editing.anchor}
+          original={editing.original}
+          value={editing.value}
+          version={editing.version}
           onCommit={props.onTextEdit}
           onClose={() => setEditing(undefined)}
         />

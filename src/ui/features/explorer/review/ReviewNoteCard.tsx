@@ -9,6 +9,7 @@ interface CardProps {
   ready: boolean;
   workingAgent?: string;
   showPage: boolean;
+  missingPageVersion?: number;
   busy: boolean;
   onClose: () => void;
   onReplyDraft: (dirty: boolean) => void;
@@ -24,6 +25,7 @@ export function ReviewNoteCard({
   ready,
   workingAgent,
   showPage,
+  missingPageVersion,
   busy,
   onClose,
   onReplyDraft,
@@ -98,6 +100,13 @@ export function ReviewNoteCard({
       {note ? (
         <>
           <div className="review-card-body" ref={history}>
+            {missingPageVersion !== undefined && (
+              <div className="review-change">
+                <span>
+                  Page {note.anchor.page} is not in v{missingPageVersion}.
+                </span>
+              </div>
+            )}
             {workingAgent && (
               <div className="review-change">
                 <i className="review-spinner" />

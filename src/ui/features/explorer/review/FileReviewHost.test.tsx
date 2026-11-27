@@ -373,3 +373,55 @@ it("dismisses the recipient picker on Escape immediately after opening and on se
   );
   await waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(1));
 });
+
+it.each([
+  ["reopen", null],
+  ["keep", 2],
+] as const)(
+  "allows fresh send to the current project manager after %s when an earlier accepted recipient is unlinked",
+  async (_transition, keptVersion) => {
+    const item = mark();
+    item.kept_version = keptVersion;
+    item.sent = false;
+    item.working = false;
+    item.agent = "Bea";
+    item.entries[0].recipients = [
+      {
+        id: "snap-old",
+        origin: "thread",
+        thread_recipient_id: "row-old",
+        recipient: {
+          project_id: "p",
+          kind: "nexus-agent",
+          source: "http://127.0.0.1:8765",
+          target_id: "a_bea",
+        },
+        label: "Bea",
+        delivery: { state: "accepted_by_bus" },
+      },
+    ] as (typeof item.entries)[0]["recipients"];
+    fixture.review.open.mockResolvedValue({ ...doc(), marks: [item] });
+    fixture.review.sendEntry.mockResolvedValue({
+      ...item.entries[0],
+      id: "fresh-entry",
+      number: 2,
+      recipients: [],
+    });
+    render(open());
+    await screen.findByText("bytes-1");
+    const send = screen.getByRole("button", {
+      name: "Send 1 to Trisha",
+    }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(fixture.send).toHaveBeenCalledWith(
+        fixture.port,
+        fixture.delivery,
+        fixture.target,
+        { threadId: "thread", entryId: "fresh-entry" },
+        [],
+      ),
+    );
+  },
+);

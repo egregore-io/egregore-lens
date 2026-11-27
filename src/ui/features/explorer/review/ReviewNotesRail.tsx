@@ -85,7 +85,13 @@ export function ReviewNotesRail({
       <div className="review-list">
         {pageNumbers.map((page) => (
           <section key={page}>
-            {pages > 1 && <h4>Page {page}</h4>}
+            {(pages > 1 || (pages > 0 && page > pages)) && (
+              <h4>
+                {pages > 0 && page > pages
+                  ? `Page ${page} · not in v${version}`
+                  : `Page ${page}`}
+              </h4>
+            )}
             {filtered
               .filter((n) => n.anchor.page === page)
               .map((n) => {

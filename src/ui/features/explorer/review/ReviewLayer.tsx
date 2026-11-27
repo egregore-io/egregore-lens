@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { Check, MessageSquare, Minus, Plus, Type } from "lucide-react";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
+import { ReviewFileDraftContext } from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
 import { ReviewNotesRail } from "./ReviewNotesRail";
 import type {
@@ -15,6 +23,9 @@ export function ReviewLayer(props: ReviewLayerProps) {
   const { fileName, notes, versions, version, onVersionChange } = props;
   const latest = versions.at(-1)?.number ?? version;
   const root = useRef<HTMLDivElement>(null);
+  const draftStore = useContext(ReviewFileDraftContext);
+  const versionRef = useRef(version);
+  versionRef.current = version;
   const [tool, setTool] = useState<"note" | "edit">("note");
   const [zoom, setZoom] = useState(1);
   const [pages, setPages] = useState(1);
@@ -27,14 +38,37 @@ export function ReviewLayer(props: ReviewLayerProps) {
   } | null>(null);
   const serial = useRef(0);
   const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
-  const [edits, setEdits] = useState<ReviewTextEdit[]>([]);
-  const editBase = useRef(version);
+  const [textDraft, setTextDraft] = useState<{
+    baseVersion: number;
+    edits: ReviewTextEdit[];
+  }>(() => {
+    const saved = draftStore?.get();
+    return saved?.edits.length
+      ? { baseVersion: saved.baseVersion, edits: saved.edits }
+      : { baseVersion: version, edits: [] };
+  });
+  const edits = textDraft.edits;
+  const editBase = textDraft.baseVersion;
+  useEffect(() => {
+    draftStore?.set(textDraft.edits.length ? textDraft : null);
+  }, [draftStore, textDraft]);
+  const [textEditingVersion, setTextEditingVersion] = useState<number | null>(
+    null,
+  );
   const [replyVersion, setReplyVersion] = useState<number | null>(null);
   const pinned =
-    draft?.version ?? replyVersion ?? (edits.length ? editBase.current : null);
+    draft?.version ??
+    replyVersion ??
+    textEditingVersion ??
+    (edits.length ? editBase : null);
   useEffect(() => {
     props.onEditingVersion?.(pinned);
   }, [pinned, props.onEditingVersion]);
+  const handleTextEditActive = useCallback((editingActive: boolean) => {
+    setTextEditingVersion((prev) =>
+      editingActive ? (prev ?? versionRef.current) : null,
+    );
+  }, []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -156,15 +190,20 @@ export function ReviewLayer(props: ReviewLayerProps) {
     onVersionChange(number);
   }
 
-  function changeText(edit: ReviewTextEdit) {
-    if (busy || props.kind === "image" || version !== latest) return;
-    if (!edits.length) editBase.current = version;
-    if (editBase.current !== version) return;
-    setEdits((previous) => {
+  function changeText(edit: ReviewTextEdit, baseVersion?: number) {
+    if (busy || props.kind === "image") return;
+    const targetVersion = baseVersion ?? version;
+    if (baseVersion === undefined && version !== latest) return;
+    setTextDraft((current) => {
+      const base = current.edits.length ? current.baseVersion : targetVersion;
+      if (base !== targetVersion) return current;
       const before =
-        previous.find((old) => old.key === edit.key)?.before ?? edit.before;
-      const rest = previous.filter((old) => old.key !== edit.key);
-      return before === edit.after ? rest : [...rest, { ...edit, before }];
+        current.edits.find((old) => old.key === edit.key)?.before ??
+        edit.before;
+      const rest = current.edits.filter((old) => old.key !== edit.key);
+      const nextEdits =
+        before === edit.after ? rest : [...rest, { ...edit, before }];
+      return { baseVersion: base, edits: nextEdits };
     });
   }
 
@@ -176,7 +215,12 @@ export function ReviewLayer(props: ReviewLayerProps) {
         number={
           active?.number ?? Math.max(0, ...notes.map((n) => n.number)) + 1
         }
-        showPage={pages > 1}
+        showPage={pages > 1 || (active != null && active.anchor.page > pages)}
+        missingPageVersion={
+          active != null && pages > 0 && active.anchor.page > pages
+            ? version
+            : undefined
+        }
         ready={!!active && ready.includes(active)}
         workingAgent={
           active && working.includes(active)
@@ -290,32 +334,30 @@ export function ReviewLayer(props: ReviewLayerProps) {
             {error}
           </div>
         )}
-        {edits.length > 0 && version === editBase.current ? (
+        {edits.length > 0 && version === editBase ? (
           <div className="review-bar">
             <Type size={14} />
             <span>
               {edits.length} text {edits.length === 1 ? "edit" : "edits"}{" "}
-              {editBase.current === latest
-                ? "not saved"
-                : "from v" + editBase.current}
+              {editBase === latest ? "not saved" : "from v" + editBase}
             </span>
             <span className="review-spacer" />
             <button
               type="button"
               className="review-action"
               disabled={busy}
-              onClick={() => setEdits([])}
+              onClick={() => setTextDraft({ baseVersion: version, edits: [] })}
             >
               Discard
             </button>
             <button
               type="button"
               className="review-action is-primary"
-              disabled={busy || editBase.current !== latest}
+              disabled={busy || editBase !== latest}
               onClick={() =>
                 void perform(async () => {
                   await props.onSaveEdits(edits);
-                  setEdits([]);
+                  setTextDraft({ baseVersion: version, edits: [] });
                   setTool("note");
                 })
               }
@@ -373,6 +415,9 @@ export function ReviewLayer(props: ReviewLayerProps) {
           {props.renderCanvas({
             tool,
             zoom,
+            version,
+            canEditText:
+              version === latest && (!edits.length || editBase === latest),
             notes: visible,
             activeNoteId: active?.id ?? null,
             draftAnchor: draft?.anchor ?? null,
@@ -389,8 +434,9 @@ export function ReviewLayer(props: ReviewLayerProps) {
             },
             jumpTo,
             onPageCount: setPages,
-            pendingEdits: version === editBase.current ? edits : [],
+            pendingEdits: version === editBase ? edits : [],
             onTextEdit: changeText,
+            onTextEditActive: handleTextEditActive,
             card,
           })}
         </div>

@@ -73,9 +73,14 @@ def test_bad_note_leaves_no_thread_and_foreign_sidecar_survives(store):
 
 
 def test_agent_returns_actual_version_on_the_same_thread(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link
+
+    owner = project("Review")
+    link(owner.id, "a_trisha")
     doc = store["tmp"] / "brief.html"
     doc.write_text("<p>Old</p>")
-    mark = note(doc).marks[0]
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_trisha", label="Trisha")
     home = store["home"]
     history = cli(home, "history", mark.thread.ref)
     assert history.returncode == 0 and '"page":1' in history.stdout
@@ -328,9 +333,14 @@ def test_reopened_unsent_first_request_remains_deliverable(store):
 
 
 def test_an_external_replacement_cannot_count_as_an_agents_stale_return(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
     doc = store["tmp"] / "external.html"
     doc.write_text("<p>Old</p>")
-    mark = note(doc).marks[0]
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_bea", label="Bea")
     doc.write_text("<p>Written independently</p>")
     assert call("open", path=str(doc)).versions[-1].number == 2
     result = cli(
@@ -346,6 +356,7 @@ def test_an_external_replacement_cannot_count_as_an_agents_stale_return(store):
         "1",
     )
     assert result.returncode != 0
+    assert "changed" in result.stderr or "rebase" in result.stderr
     assert call("open", path=str(doc)).marks[0].addressed_version is None
 
 
@@ -362,3 +373,135 @@ def test_agent_snapshot_is_read_only_and_returns_detect_corrupted_bytes(store):
     original.write_text("tampered")
     with pytest.raises((ValueError, RuntimeError), match="integrity"):
         call("content", path=str(doc), version=1)
+
+
+def _send_mark(mark, project_id, agent_id="a_trisha", label="Trisha", state="accepted_by_bus"):
+    from lens.domains.comments.tests.test_comment_admission import identity
+    from lens.domains.comments.threads import comment_recipient_add_impl
+    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+    from lens.schemas import CommentRecipientAddArgs, CommentEntryAdmitArgs, CommentReceiptArgs
+
+    rid = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(project_id, agent_id)),
+            _FakeHandle(),
+        )
+    ).id
+    snap = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=mark.entries[-1].id,
+                recipients=[{"thread_recipient_id": rid, "label": label}],
+            ),
+            _FakeHandle(),
+        )
+    ).recipients[0].snapshot_id
+    receipt_args = dict(entry_recipient_id=snap, state=state, provider_id="test-provider")
+    if state == "accepted_by_bus":
+        receipt_args["message_id"] = f"m-{snap}"
+    else:
+        receipt_args["detail"] = "offline"
+    run(comment_receipt_record_impl(CommentReceiptArgs(**receipt_args), _FakeHandle()))
+
+
+def test_file_return_requires_a_matching_pending_send(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link
+    from lens.domains.comments.threads import comment_thread_reopen_impl
+    from lens.domains.comments.tests.test_comment_threads import _close
+    from lens.schemas import CommentThreadStateArgs
+
+    owner = project("Review")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "pending.html"
+    doc.write_text("<p>Old</p>")
+    mark = note(doc, project_id=owner.id).marks[0]
+    revised = doc.with_name("revised.html")
+    revised.write_text("<p>New</p>")
+
+    # Local unsent note cannot accept a version-bearing file return.
+    unsent = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Unsolicited revision",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert unsent.returncode != 0
+    state = call("open", path=str(doc))
+    assert len(state.versions) == 1
+    assert len(state.marks[0].entries) == 1
+
+    # Failed delivery still does not authorize a file return.
+    _send_mark(mark, owner.id, state="failed")
+    failed = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "After failed send",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert failed.returncode != 0
+    assert len(call("open", path=str(doc)).versions) == 1
+
+    # Accepted delivery authorizes the return.
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, state="accepted_by_bus")
+    ok = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Updated",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert call("open", path=str(doc)).versions[-1].number == 2
+
+    # A second file return without a new send is refused.
+    revised2 = doc.with_name("revised2.html")
+    revised2.write_text("<p>Third</p>")
+    duplicate = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Extra unrequested version",
+        "--review-file",
+        str(revised2),
+        "--base-version",
+        "2",
+    )
+    assert duplicate.returncode != 0
+    assert len(call("open", path=str(doc)).versions) == 2
+
+    # Reopening resets the prior send; another return requires a new Send first.
+    _close(mark.thread.id)
+    run(comment_thread_reopen_impl(CommentThreadStateArgs(thread_id=mark.thread.id), _FakeHandle()))
+    reopened = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Before resend",
+        "--review-file",
+        str(revised2),
+        "--base-version",
+        "2",
+    )
+    assert reopened.returncode != 0
+    assert len(call("open", path=str(doc)).versions) == 2

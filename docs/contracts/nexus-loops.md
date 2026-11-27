@@ -20,3 +20,8 @@ names retained during an outage remain display evidence only. Project local
 job matching continues to use its stored linked-target/source scope so an
 outage does not hide managed jobs. The editor receives current wake choices
 separately from that list scope; reconnect repopulates choices once proved.
+
+The global local-job view keeps its editor/filter identity when remote
+suggestions disappear or return. A same-Gateway outage and recovery may update
+suggestions but never discard an unsaved local reminder. Project views retain
+their existing project/source identity boundary.

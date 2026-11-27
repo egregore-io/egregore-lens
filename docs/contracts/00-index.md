@@ -2285,3 +2285,6 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 - 2026-11-27 — T-355 catch-up with Loops/Jobs: current Gateway and roster
   evidence gates new wake suggestions in project and global hosts. Cached
   linked scope remains available for local managed-job reads and controls.
+- 2026-11-27 — T-355 continuity correction: the global local-job editor's
+  identity does not follow remote suggestion/Gateway availability; unsaved
+  reminders survive same-Gateway loss and recovery in both mounted hosts.

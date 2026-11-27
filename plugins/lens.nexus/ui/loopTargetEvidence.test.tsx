@@ -29,3 +29,19 @@ it.each(["project","global"])("%s keeps local loop controls but offers no cached
  await waitFor(()=>expect([...document.querySelectorAll('datalist option')].length).toBeGreaterThan(0));
  expect(invoke.mock.calls.every(([verb])=>verb==="loops_list")).toBe(true);
 });
+
+it.each(["global","project"])("%s keeps an unsaved local loop through same-Gateway loss and recovery", async kind => {
+  evidence.snapshot = {...evidence.snapshot, gatewayOffline:false, status:{...evidence.snapshot.status!,connected:true}};
+  const view=render(host(kind));
+  fireEvent.click(await screen.findByRole("button",{name:"New loop"}));
+  fireEvent.change(screen.getByLabelText("Name"),{target:{value:"My unsaved loop"}});
+  fireEvent.change(screen.getByLabelText("Message"),{target:{value:"Preserve this reminder"}});
+  evidence.snapshot={...evidence.snapshot,gatewayOffline:true,status:{...evidence.snapshot.status!,connected:false}};
+  view.rerender(host(kind));
+  expect(screen.queryByRole("dialog",{name:"New loop"})).not.toBeNull();
+  expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("Preserve this reminder");
+  evidence.snapshot={...evidence.snapshot,gatewayOffline:false,status:{...evidence.snapshot.status!,connected:true},rosterEpoch:2,sourceEpoch:2};
+  view.rerender(host(kind));
+  expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("My unsaved loop");
+  expect(invoke.mock.calls.every(([v])=>v==="loops_list")).toBe(true);
+});

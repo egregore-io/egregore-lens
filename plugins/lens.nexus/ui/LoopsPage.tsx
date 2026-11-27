@@ -75,7 +75,7 @@ const kinds: readonly LoopKind[] = ["reminder", "script", "watcher"];
 const kindLabels = { reminder: "Reminders", script: "Scripts", watcher: "Watchers" };
 
 export function LoopsPage(props: LoopsPageProps) {
-  return <LoopsView key={JSON.stringify([props.projectId, props.gatewayUrl])} {...props} />;
+  return <LoopsView key={props.projectId ? JSON.stringify([props.projectId, props.gatewayUrl]) : "global"} {...props} />;
 }
 
 function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, gatewayUrl, onDashboard }: LoopsPageProps) {

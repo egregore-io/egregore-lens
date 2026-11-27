@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { Delivery, KindMark, LoopInspector, Target, Toggle } from "./LoopInspector";
@@ -230,7 +230,19 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
   };
   const deadlines = loops.filter(row => row.enabled && row.next_run).sort((a, b) => Date.parse(a.next_run!) - Date.parse(b.next_run!));
   const next = deadlines[0];
+  const currentManagedIds = new Set([...loops, ...globalLoops].map(row => row.id));
+  const currentManagedIdsRef = useRef(currentManagedIds);
+  currentManagedIdsRef.current = currentManagedIds;
+  const activeDeletion = deletion && currentManagedIds.has(deletion.id) ? deletion : null;
+  const activeEditor = editor === "new" ? "new" : editor && currentManagedIds.has(editor.id) ? editor : null;
   const inspected = filterPool.find(row => row.id === inspector?.id);
+  useEffect(() => {
+    if (deletion && !currentManagedIds.has(deletion.id)) setDeletion(null);
+    if (editor && editor !== "new" && !currentManagedIds.has(editor.id)) setEditor(null);
+    if (inspector && !filterPool.some(row => row.id === inspector.id)) setInspector(null);
+    // Re-evaluate staged dialogs whenever the current project/global snapshots update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deletion, editor, inspector, data, globalData]);
   const inspect = (id: string, log = false) => {
     returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setInspector({ id, logFocus: log ? Date.now() : 0 });
@@ -241,6 +253,10 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
   };
   const mutate = async (action: "run" | "set_enabled" | "delete", row: LoopRow) => {
     if (writing.current) return;
+    if (!currentManagedIdsRef.current.has(row.id)) {
+      if (action === "delete") setDeletion(null);
+      return;
+    }
     writing.current = true;
     setBusy(true);
     setFeedback({ text: "", failed: false });
@@ -292,7 +308,7 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
           </div>
           {offline && <p role="status" className="nxl-notice">Nexus loops companion is offline. The daemon companion must be running to execute fallback loops.</p>}
           {error && <p role="alert" className="nxl-error">{error} <button className="nxl-btn" onClick={() => void refresh()}>Retry</button></p>}
-          {feedback.text && !deletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
+          {feedback.text && !activeDeletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
           {!data && !error && <p role="status">Reading loops…</p>}
           {data && <>
             {filterPool.length > 0 && <div className="nxl-filters">
@@ -338,12 +354,14 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
         toggle={() => inspected.origin === "managed" && actions(inspected).toggle()}
         remove={() => inspected.origin === "managed" && actions(inspected).remove()} />}
     </div>
-    {editor && <LoopEditor row={editor === "new" ? undefined : editor} backend={backend} projectId={projectId} targets={wakeTargets}
-      scheduler={editor === "new" ? data?.scheduler : editor.scheduler} close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
-    {deletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", deletion); }}
+    {activeEditor && <LoopEditor row={activeEditor === "new" ? undefined : activeEditor} backend={backend} projectId={projectId} targets={wakeTargets}
+      scheduler={activeEditor === "new" ? data?.scheduler : activeEditor.scheduler}
+      canSubmit={activeEditor === "new" ? undefined : () => currentManagedIdsRef.current.has(activeEditor.id)}
+      close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
+    {activeDeletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", activeDeletion); }}
       footer={<><button className="nxl-btn" type="button" disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>
         <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Deleting…" : "Delete loop"}</button></>}>
-      <div className="nxl-confirm"><p>Delete {deletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
+      <div className="nxl-confirm"><p>Delete {activeDeletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
     </LoopDialog>}
   </div>;
 }

@@ -858,6 +858,10 @@ class NexusTerminalAttachArgs(_GatewaySelectorArgs):
         return self
 
 
+class NexusTerminalStartArgs(_Camel):
+    attach_id: str = Field(alias="attachId")
+
+
 class NexusTerminalInputArgs(_Camel):
     attach_id: str = Field(alias="attachId")
     data: str  # base64 of raw input bytes

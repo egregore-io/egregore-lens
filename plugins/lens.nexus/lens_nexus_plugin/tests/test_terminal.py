@@ -160,6 +160,7 @@ def test_attach_handshake_output_exit(tmp_path):
         emitted = []
         ep = TerminalEndpoint(session_id="s1", path=sock, token="tok")
         attach = await TerminalAttach.open(ep, emitted.append, attach_id="a1")
+        await attach.start()
 
         await _wait_until(
             lambda: len([e for e in emitted if e["kind"] == "output"]) == 2
@@ -200,6 +201,7 @@ def test_attach_emits_daemon_declared_size_before_snapshot_output(tmp_path):
         emitted = []
         ep = TerminalEndpoint(session_id="s1", path=sock, token="tok")
         attach = await TerminalAttach.open(ep, emitted.append, attach_id="a3")
+        await attach.start()
 
         await _wait_until(
             lambda: any(e["kind"] == "output" for e in emitted)

@@ -37,6 +37,16 @@ function isSecretProp(value: unknown): boolean {
   return isPlainObject(value) && isPlainObject(value._meta) && value._meta.isSecret === true;
 }
 
+/**
+ * An unpaired `<base>_other` free-text field (its base has no choices) is secret when its base
+ * question is secret, independently of choice pairing.
+ */
+function isSecretBaseOfOther(properties: Record<string, unknown>, id: string): boolean {
+  if (!id.endsWith("_other")) return false;
+  const baseId = id.slice(0, -"_other".length);
+  return baseId.length > 0 && Object.hasOwn(properties, baseId) && isSecretProp(properties[baseId]);
+}
+
 function trimmedString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -231,7 +241,7 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
       type: "text",
       required,
       ...(description ? { description } : {}),
-      ...(isSecretProp(rawProp) ? { secret: true } : {}),
+      ...(isSecretProp(rawProp) || isSecretBaseOfOther(properties, id) ? { secret: true } : {}),
     });
     if (typeof rawProp.default === "string") initialValues[id] = rawProp.default;
   }

@@ -9,16 +9,16 @@ import {usePermissionControls} from "./permissionControls";
 import type {LaneHookRequest} from "./hookRequests";
 
 afterEach(cleanup);
-for (const [name, secret, other] of [["plain",false,false],["secret",true,false],["secret-other",true,true]] as const) {
+for (const [name, secret, other] of [["plain",false,false],["secret",true,false],["secret-other",true,true],["secret-other-without-options",true,true],["explicit-secret-other",false,true]] as const) {
   it(name, async () => {
     const lane={gatewayUrl:"http://example.invalid",sessionId:"s",agentId:"a"};
     const prop={type:"string",title:"Answer",description:"Enter answer",
       ...(secret ? {_meta:{isSecret:true}}:{}),
-      ...(other ? {oneOf:[{const:"x",title:"x"}],default:"x"}:{})};
+      ...(other && name !== "secret-other-without-options" ? {oneOf:[{const:"x",title:"x"}],default:"x"}:{})};
     const row: LaneHookRequest={...lane,runtimeId:"s",harness:"codex",streamIncarnation:"inc",offerSeq:1,
       requestId:"codex-q:test",method:"elicitation/create",mode:"form",message:"Questions",
       state:"pending",submitting:false,createdAtMs:Date.now(),deadlineMs:60000,deadlineAtMs:Date.now()+60000,
-      requestedSchema:{type:"object",properties:{question_0:prop,...(other ? {question_0_other:{type:"string",title:"Answer (Other)"}}:{})}}};
+      requestedSchema:{type:"object",properties:{question_0:prop,...(other ? {question_0_other:{type:"string",title:"Answer (Other)",...(name === "explicit-secret-other" ? {_meta:{isSecret:true}} : {})}}:{})}}};
     const rows=[row], reply=vi.fn().mockResolvedValue(undefined);
     const store={forLane:()=>rows,watchLane:()=>()=>{},subscribe:()=>()=>{},reply,alwaysAllow:vi.fn()};
     function Bar(){
@@ -29,8 +29,10 @@ for (const [name, secret, other] of [["plain",false,false],["secret",true,false]
     }
     render(<Bar/>);
     const box=screen.getByLabelText(other ? "Answer (Other)" : "Answer") as HTMLInputElement;
-    expect.soft(box.type).toBe(secret ? "password":"text");
-    const typed=secret ? "  synthetic sample  " : "sample";
+    const sensitive = secret || name === "explicit-secret-other";
+    expect.soft(box.type).toBe(sensitive ? "password":"text");
+    if (sensitive) expect.soft(box.autocomplete).toBe("off");
+    const typed=sensitive ? "  synthetic sample  " : "sample";
     fireEvent.change(box,{target:{value:typed}});
     fireEvent.click(screen.getByRole("button",{name:"Accept"}));
     await waitFor(()=>expect(reply).toHaveBeenCalledTimes(1));

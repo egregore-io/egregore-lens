@@ -176,3 +176,16 @@ def test_old_undated_upgrade_preserves_retained_attempt_age(store):
     upgraded = UsageMonitor(store.path)
     fresh, = poll(upgraded, 1000 + 8 * 86400, 36, None)
     assert fresh["event_id"] != event["event_id"]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_upgrade_uses_exact_original_history_after_a_newer_boundary_poll(store, acknowledged):
+    event, = poll(store, 3400, 25)
+    if acknowledged:
+        store.acknowledge(event["event_id"])
+    assert store.poll("claude", 1, lambda *_: observation(3700, 25), 3700)
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    assert UsageMonitor(store.path).claim_alerts(3700) == ([] if acknowledged else [event])

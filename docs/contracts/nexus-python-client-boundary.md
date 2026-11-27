@@ -312,8 +312,8 @@ a persisted seven-day fallback that requires a post-boundary observation;
 wall-clock passage alone cannot reuse a cached reading as a new crossing.
 Learning an actual reset within that interval preserves crossing history. Owner retirement still removes the retired login's marks.
 The v3 upgrade retains legacy acknowledged steps and pending IDs. A rounded
-message represents an interval: an exact retained observation predating the
-attempt can resolve it; otherwise only guaranteed crossings are consumed.
+message represents an interval: an exact retained observation or hourly
+history point predating the attempt can resolve it; otherwise only guaranteed crossings are consumed.
 Retained attempt/observation times anchor undated legacy windows before another
 poll can replace that evidence.
 An unresolved retry keeps both its ID and original message. Recovery cancels

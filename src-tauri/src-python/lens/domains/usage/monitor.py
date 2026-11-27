@@ -144,7 +144,7 @@ class UsageMonitor:
                 for mark in db.execute("SELECT * FROM marks").fetchall():
                     percent = re.search(r"(\d+)% weekly left", mark["message"])
                     profile = (mark["provider"], mark["slot"])
-                    saved = db.execute("SELECT reading FROM profiles WHERE provider=? AND slot=?", profile).fetchone()
+                    saved = db.execute("SELECT reading,history FROM profiles WHERE provider=? AND slot=?", profile).fetchone()
                     reading = QuotaReading.model_validate_json(saved["reading"]) if saved else QuotaReading()
                     attempted = mark["retry_at"] - MIN_INTERVAL
                     started = min(attempted, reading.observed_at) if reading.observed_at is not None else attempted
@@ -152,11 +152,17 @@ class UsageMonitor:
                                (*profile, started, mark["reset_at"]))
                     if percent:
                         left = int(percent[1]) + 0.5
+                        # A newer poll can replace the reading while an exact
+                        # original point survives in the bounded hourly history.
+                        evidence = json.loads(saved["history"]) if saved else []
                         exact = weekly_window(reading, attempted)
-                        if (reading.auth_state == "ok" and reading.observed_at is not None
-                                and reading.observed_at <= attempted and exact is not None
-                                and math.floor(exact.percent_left + 0.5) == int(percent[1])):
-                            left = exact.percent_left
+                        if reading.auth_state == "ok" and reading.observed_at is not None and exact is not None:
+                            evidence.append({"at": reading.observed_at, "percent_left": exact.percent_left})
+                        start = (mark["reset_at"] - WEEK) if mark["reset_at"] is not None else attempted - WEEK
+                        prior = [point for point in evidence if start <= point["at"] <= attempted
+                                 and math.floor(point["percent_left"] + 0.5) == int(percent[1])]
+                        if prior:
+                            left = max(prior, key=lambda point: point["at"])["percent_left"]
                         db.execute("UPDATE marks SET level=? WHERE provider=? AND slot=?",
                                    (_notice_level(left), *profile))
                 db.execute("PRAGMA main.user_version=3")

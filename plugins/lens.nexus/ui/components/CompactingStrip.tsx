@@ -1,9 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Mail } from "lucide-react";
-import type { NexusLaneCompactionState } from "../sessionStreamStore";
+import type {
+  NexusCompactionEpisode,
+  NexusLaneCompactionState,
+} from "../sessionStreamStore";
 
 const CONFIRM_HOLD_MS = 1800;
 const COLLAPSE_DURATION_MS = 800;
+
+/** Fallback first-seen clock for completion episodes without an explicit store observedAtMs. */
+const fallbackObservedAt = new WeakMap<NexusCompactionEpisode, number>();
 
 export function waitingMessagesTooltip(count: number): string {
   return `${count} ${count === 1 ? "message" : "messages"} waiting · sent when compaction ends`;
@@ -21,6 +27,49 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+function resolveObservedAtMs(episode: NexusCompactionEpisode): number {
+  if (
+    typeof episode.observedAtMs === "number" &&
+    Number.isFinite(episode.observedAtMs)
+  ) {
+    return episode.observedAtMs;
+  }
+  const existing = fallbackObservedAt.get(episode);
+  if (existing !== undefined) return existing;
+  const now = Date.now();
+  fallbackObservedAt.set(episode, now);
+  return now;
+}
+
+function phaseForRemaining(
+  episode: NexusCompactionEpisode | null,
+  reduced: boolean,
+): { phase: "idle" | "shown" | "out" | "gone"; remainingHoldMs: number; remainingCollapseMs: number } {
+  if (!episode) {
+    return { phase: "idle", remainingHoldMs: 0, remainingCollapseMs: 0 };
+  }
+  const observedAt = resolveObservedAtMs(episode);
+  const elapsed = Math.max(0, Date.now() - observedAt);
+  const totalWindow = reduced
+    ? CONFIRM_HOLD_MS
+    : CONFIRM_HOLD_MS + COLLAPSE_DURATION_MS;
+  if (elapsed >= totalWindow) {
+    return { phase: "gone", remainingHoldMs: 0, remainingCollapseMs: 0 };
+  }
+  if (elapsed >= CONFIRM_HOLD_MS) {
+    return {
+      phase: "out",
+      remainingHoldMs: 0,
+      remainingCollapseMs: totalWindow - elapsed,
+    };
+  }
+  return {
+    phase: "shown",
+    remainingHoldMs: CONFIRM_HOLD_MS - elapsed,
+    remainingCollapseMs: reduced ? 0 : COLLAPSE_DURATION_MS,
+  };
+}
+
 export function CompactingStrip({
   compaction,
   waitingCount,
@@ -29,47 +78,54 @@ export function CompactingStrip({
   waitingCount: number;
 }) {
   const { active, lastCompleted } = compaction;
-  const completedKey = lastCompleted
-    ? `${lastCompleted.operationId}:${lastCompleted.endedAt ?? ""}`
-    : null;
-  const [confirmPhase, setConfirmPhase] = useState<"idle" | "shown" | "out" | "gone">("idle");
-  const dismissedKeyRef = useRef<string | null>(null);
+  const reduced = prefersReducedMotion();
+  const initialWindow = active
+    ? { phase: "idle" as const, remainingHoldMs: 0, remainingCollapseMs: 0 }
+    : phaseForRemaining(lastCompleted, reduced);
+  const [confirmPhase, setConfirmPhase] = useState<"idle" | "shown" | "out" | "gone">(
+    () => initialWindow.phase,
+  );
 
   useEffect(() => {
-    if (active) {
-      setConfirmPhase("idle");
-      return;
-    }
-    if (!completedKey) {
+    if (active || !lastCompleted) {
       // Fail-closed clear: unmount quietly, never show "Context compacted".
       setConfirmPhase("idle");
       return;
     }
-    if (dismissedKeyRef.current === completedKey) {
-      setConfirmPhase("gone");
+    const reducedNow = prefersReducedMotion();
+    const { phase, remainingHoldMs, remainingCollapseMs } = phaseForRemaining(
+      lastCompleted,
+      reducedNow,
+    );
+    setConfirmPhase(phase);
+    if (phase === "gone" || phase === "idle") {
       return;
     }
-    setConfirmPhase("shown");
-    const reduced = prefersReducedMotion();
     let collapseTimer: number | null = null;
+    if (phase === "out") {
+      collapseTimer = window.setTimeout(() => {
+        setConfirmPhase("gone");
+      }, remainingCollapseMs);
+      return () => {
+        if (collapseTimer !== null) window.clearTimeout(collapseTimer);
+      };
+    }
     const holdTimer = window.setTimeout(() => {
-      if (reduced) {
-        dismissedKeyRef.current = completedKey;
+      if (reducedNow || remainingCollapseMs <= 0) {
         setConfirmPhase("gone");
         return;
       }
       setConfirmPhase("out");
       collapseTimer = window.setTimeout(() => {
-        dismissedKeyRef.current = completedKey;
         setConfirmPhase("gone");
-      }, COLLAPSE_DURATION_MS);
-    }, CONFIRM_HOLD_MS);
+      }, remainingCollapseMs);
+    }, remainingHoldMs);
 
     return () => {
       window.clearTimeout(holdTimer);
       if (collapseTimer !== null) window.clearTimeout(collapseTimer);
     };
-  }, [active, completedKey]);
+  }, [active, lastCompleted]);
 
   if (active) {
     return (
@@ -101,17 +157,20 @@ export function CompactingStrip({
     );
   }
 
-  if (lastCompleted && (confirmPhase === "shown" || confirmPhase === "out")) {
+  // Synchronously suppress expired completions on first render (zero flash on remount).
+  const livePhase =
+    initialWindow.phase === "gone" ? "gone" : confirmPhase;
+  if (lastCompleted && (livePhase === "shown" || livePhase === "out")) {
     return (
       <div
         className={
-          confirmPhase === "out"
+          livePhase === "out"
             ? "nx-compact-strip nx-compact-strip-out"
             : "nx-compact-strip"
         }
         data-testid="nexus-compacting-strip"
         data-state="done"
-        data-phase={confirmPhase}
+        data-phase={livePhase}
         role="status"
         aria-live="polite"
       >

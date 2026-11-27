@@ -120,6 +120,47 @@ describe("CompactingStrip (approved Mock-up B)", () => {
     expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
     expect(screen.queryByText(/Context compacted/i)).toBeNull();
   });
+
+  it("does NOT re-announce an expired Context compacted confirmation when remounted 60s later", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T14:32:00Z"));
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("paul", "s_paul");
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-remount", phase: "started", source: "claude", trigger: "auto" },
+    });
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "completed",
+      compaction: {
+        operationId: "cmp-remount",
+        phase: "ended",
+        source: "claude",
+        trigger: "auto",
+        durationMs: 12_000,
+      },
+    });
+
+    const first = render(
+      <CompactingStrip compaction={store.getSnapshot("paul").compaction} waitingCount={0} />,
+    );
+    expect(screen.getByTestId("nexus-compacting-strip").textContent).toContain("Context compacted");
+    first.unmount();
+
+    // Advance 60 seconds and remount the pane with the same store snapshot
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    render(<CompactingStrip compaction={store.getSnapshot("paul").compaction} waitingCount={0} />);
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    expect(screen.queryByText(/Context compacted/i)).toBeNull();
+  });
 });
 
 describe("CompactionTranscriptMarker", () => {
@@ -272,6 +313,20 @@ describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
     expect(waitBadge.getAttribute("title")).toBe(
       "2 messages waiting · sent when compaction ends",
     );
+
+    // Loss of queue authority hides cached rail waiting badge while keeping avatar spinner
+    act(() => {
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_paul",
+        op: "queue_authority",
+        available: false,
+        phase: "refresh",
+        error: "refresh failed",
+      });
+    });
+    expect(screen.queryByTestId("nexus-rail-waiting-badge")).toBeNull();
+    expect(screen.getAllByTestId("nexus-rail-compacting-badge")).toHaveLength(1);
   });
 });
 

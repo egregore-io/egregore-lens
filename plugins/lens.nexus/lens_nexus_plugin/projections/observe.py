@@ -1897,8 +1897,18 @@ class ObserveReader:
                     (self._base_url, agent_id, session_id)
                     if self.expected_agent_id and self.expected_session_id else None
                 )
+                self.observed_agent_id = agent_id
+                self.observed_session_id = session_id
                 bound_compaction = event.get("compaction") or event.get("activeCompaction")
                 if isinstance(bound_compaction, dict):
+                    if self._compaction_has_foreign_binding(
+                        event,
+                        bound_compaction,
+                        bound_agent_id=agent_id,
+                        bound_session_id=session_id,
+                    ):
+                        self._clear_live_compaction("reset")
+                        return
                     parsed_bound = _parse_compaction_value(
                         bound_compaction, event_ts=event.get("timestamp")
                     )
@@ -2645,20 +2655,69 @@ class ObserveReader:
             self._consume_message(payload)
 
     def _compaction_has_foreign_binding(
-        self, event: dict[str, Any], value: Any
+        self,
+        event: dict[str, Any],
+        value: Any,
+        *,
+        bound_agent_id: str | None = None,
+        bound_session_id: str | None = None,
     ) -> bool:
-        expected_pairs = (
-            ("agentId", getattr(self, "expected_agent_id", None)),
-            ("sessionId", getattr(self, "expected_session_id", None)),
+        expected_agent = (
+            bound_agent_id
+            or getattr(self, "expected_agent_id", None)
+            or getattr(self, "observed_agent_id", None)
         )
-        containers = [event]
+        expected_session = (
+            bound_session_id
+            or getattr(self, "expected_session_id", None)
+            or getattr(self, "observed_session_id", None)
+        )
+        containers: list[dict[str, Any]] = [event]
         if isinstance(value, dict):
             containers.append(value)
+            for nested_key in ("compaction", "activeCompaction"):
+                nested = value.get(nested_key)
+                if isinstance(nested, dict):
+                    containers.append(nested)
+        seen_agent: str | None = expected_agent
+        seen_session: str | None = expected_session
         for container in containers:
-            for key, expected in expected_pairs:
-                if expected is not None and key in container and container[key] != expected:
+            for key in ("agentId", "agent_id"):
+                if key not in container or container[key] is None:
+                    continue
+                raw = container[key]
+                if not isinstance(raw, str) or not raw.strip():
                     return True
+                val = raw.strip()
+                if seen_agent is not None and val != seen_agent:
+                    return True
+                seen_agent = val
+            for key in (
+                "sessionId",
+                "session_id",
+                "runtimeSessionId",
+                "runtime_session_id",
+                "runtimeId",
+                "runtime_id",
+            ):
+                if key not in container or container[key] is None:
+                    continue
+                raw = container[key]
+                if not isinstance(raw, str) or not raw.strip():
+                    return True
+                val = raw.strip()
+                if seen_session is not None and val != seen_session:
+                    return True
+                seen_session = val
         return False
+
+    def _mark_compaction_terminated_locked(self, op_id: str, source: str) -> None:
+        terminated = getattr(self, "_terminated_compactions", None)
+        if terminated is None:
+            terminated = self._terminated_compactions = set()
+        if len(terminated) >= 256:
+            terminated.clear()
+        terminated.add((op_id, source))
 
     def _clear_live_compaction(self, reason: str) -> None:
         """Fail-closed clear of live compaction state without verified completion."""
@@ -2710,6 +2769,8 @@ class ObserveReader:
                 compaction_rows = self._compaction_rows = {}
             active = getattr(self, "_active_compaction", None)
             if canonical == "started":
+                if (op_id, source) in getattr(self, "_terminated_compactions", set()):
+                    return
                 # Replace any stale unended active compaction without faking completion.
                 if active is not None and (
                     active.get("operationId"),
@@ -2768,11 +2829,17 @@ class ObserveReader:
                     }
                 )
             elif canonical == "ended":
-                # Strict correlation by (operationId, source): fail closed on mismatch.
-                if active is None or (
-                    active.get("operationId"),
-                    str(active.get("source") or ""),
-                ) != (op_id, source):
+                # Strict correlation by (operationId, source): fail closed on mismatch or terminated op.
+                terminated = getattr(self, "_terminated_compactions", set())
+                if (
+                    (op_id, source) in terminated
+                    or active is None
+                    or (
+                        active.get("operationId"),
+                        str(active.get("source") or ""),
+                    )
+                    != (op_id, source)
+                ):
                     return
                 started_at = episode.get("startedAt")
                 if started_at is None:
@@ -2838,6 +2905,7 @@ class ObserveReader:
                     }
                 )
             elif canonical == "cleared":
+                self._mark_compaction_terminated_locked(op_id, source)
                 if active is None or (
                     active.get("operationId"),
                     str(active.get("source") or ""),

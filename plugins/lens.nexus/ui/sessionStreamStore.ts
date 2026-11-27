@@ -23,6 +23,8 @@ export type NexusCompactionEpisode = Readonly<{
   startedAt?: number | null;
   endedAt?: number | null;
   durationMs?: number | null;
+  /** Local wall-clock ms when Lens observed verified completion (gates confirmation window across remounts). */
+  observedAtMs?: number | null;
 }>;
 
 export type NexusLaneCompactionState = Readonly<{
@@ -1343,6 +1345,7 @@ export class NexusSessionStreamStore {
           trigger: episode.trigger ?? active.trigger ?? null,
           vendorVersion: episode.vendorVersion ?? active.vendorVersion ?? null,
           startedAt: episode.startedAt ?? active.startedAt ?? null,
+          observedAtMs: episode.observedAtMs ?? Date.now(),
         };
         this.commit(mutation.session, {
           ...current,
@@ -2118,7 +2121,8 @@ export function countWaitingMessagesDuringCompaction(
   state: NexusSessionStreamState,
   isDismissed?: (commandId: string) => boolean,
 ): number {
-  if (!state.compaction.active) return 0;
+  // Never advertise a cached waiting count when compaction is inactive or queue authority is lost.
+  if (!state.compaction.active || state.queueAuthority?.available !== true) return 0;
   let count = 0;
   for (const command of state.queueCommands.values()) {
     if (
@@ -2162,6 +2166,12 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
       ? Math.trunc(raw.durationMs)
       : null;
+  const observedAtMs =
+    typeof raw.observedAtMs === "number" &&
+    Number.isFinite(raw.observedAtMs) &&
+    raw.observedAtMs > 0
+      ? Math.trunc(raw.observedAtMs)
+      : null;
   return {
     operationId,
     phase,
@@ -2171,6 +2181,7 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     ...(startedAt !== null ? { startedAt } : {}),
     ...(endedAt !== null ? { endedAt } : {}),
     ...(durationMs !== null ? { durationMs } : {}),
+    ...(observedAtMs !== null ? { observedAtMs } : {}),
   };
 }
 

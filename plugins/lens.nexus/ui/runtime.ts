@@ -1990,6 +1990,7 @@ export class NexusUi {
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
+    const terminatedCompactionKeys = new Set<string>();
     let openLegacyCompaction: HistoryRow | null = null;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
@@ -2065,7 +2066,11 @@ export class NexusUi {
             : typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0
               ? Math.trunc(data.duration_ms)
               : null;
+        const correlationKey = rawOpId ? `${source ?? ""}\x1f${rawOpId}` : null;
         if (rawPhase === "pre" || rawPhase === "started") {
+          if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
+            continue;
+          }
           const episode: NexusCompactionEpisode = {
             operationId: rawOpId ?? base.key,
             phase: "started",
@@ -2081,14 +2086,40 @@ export class NexusUi {
             channel: "compaction",
             compaction: episode,
           };
-          if (rawOpId) {
-            openCompactionsByKey.set(`${source ?? ""}\x1f${rawOpId}`, row);
+          if (correlationKey) {
+            openCompactionsByKey.set(correlationKey, row);
           } else {
             openLegacyCompaction = row;
           }
           push(row);
+        } else if (
+          rawPhase === "cancelled" ||
+          rawPhase === "unknown" ||
+          rawPhase === "expired" ||
+          rawPhase === "retired"
+        ) {
+          if (correlationKey) {
+            terminatedCompactionKeys.add(correlationKey);
+          }
+          const existing = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompaction;
+          if (existing) {
+            if (correlationKey) {
+              openCompactionsByKey.delete(correlationKey);
+            } else {
+              openLegacyCompaction = null;
+            }
+            const index = rows.indexOf(existing);
+            if (index >= 0) {
+              if (existing.gapBefore) gapPending = true;
+              rows.splice(index, 1);
+            }
+          }
         } else if (rawPhase === "post" || rawPhase === "ended") {
-          const correlationKey = rawOpId ? `${source ?? ""}\x1f${rawOpId}` : null;
+          if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
+            continue;
+          }
           const existing = correlationKey
             ? openCompactionsByKey.get(correlationKey)
             : openLegacyCompaction;
@@ -2113,6 +2144,7 @@ export class NexusUi {
           };
           if (correlationKey) {
             openCompactionsByKey.delete(correlationKey);
+            terminatedCompactionKeys.add(correlationKey);
           } else {
             openLegacyCompaction = null;
           }

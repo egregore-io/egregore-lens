@@ -490,3 +490,115 @@ def test_rejects_malformed_or_foreign_compaction_frames():
 
     assert [m for m in mutations if m.get("op") == "compaction_state"] == []
     assert reader.tail() == []
+
+
+def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_agent():
+    # Case 1: bound observer with expected_agent_id / expected_session_id
+    mutations: list[dict] = []
+    reader = _reader(mutations, agent_id="a_paul", session_id="s_paul")
+
+    for bad_nested in (
+        {"operationId": "cmp-f1", "phase": "started", "sessionId": "s_other"},
+        {"operationId": "cmp-f2", "phase": "started", "agentId": "a_other"},
+        {"operationId": "cmp-f3", "phase": "started", "session_id": "s_other"},
+        {"operationId": "cmp-f4", "phase": "started", "agent_id": "a_other"},
+        {"operationId": "cmp-f5", "phase": "started", "sessionId": ""},
+    ):
+        _feed(
+            reader,
+            {
+                "t": "session.bound",
+                "agentId": "a_paul",
+                "sessionId": "s_paul",
+                "compaction": bad_nested,
+            },
+        )
+        _feed(
+            reader,
+            {
+                "t": "session.bound",
+                "agentId": "a_paul",
+                "sessionId": "s_paul",
+                "activeCompaction": bad_nested,
+            },
+        )
+
+    assert [m for m in mutations if m.get("op") == "compaction_state"] == []
+    assert reader.tail() == []
+
+    # Case 2: read-only observer (expected_* is None) still enforces session.bound owner
+    ro_mutations: list[dict] = []
+    ro_reader = _reader(ro_mutations, agent_id=None, session_id=None)
+    ro_reader.observed_session_id = None
+    _feed(
+        ro_reader,
+        {
+            "t": "session.bound",
+            "agentId": "a_paul",
+            "sessionId": "s_paul",
+            "compaction": {
+                "operationId": "cmp-foreign-ro",
+                "phase": "started",
+                "sessionId": "s_someone_else",
+                "trigger": "auto",
+            },
+        },
+    )
+    assert [m for m in ro_mutations if m.get("op") == "compaction_state"] == []
+    assert ro_reader.tail() == []
+
+    # Matching nested owner is accepted
+    _feed(
+        reader,
+        {
+            "t": "session.bound",
+            "agentId": "a_paul",
+            "sessionId": "s_paul",
+            "compaction": {
+                "operationId": "cmp-own",
+                "phase": "started",
+                "agentId": "a_paul",
+                "sessionId": "s_paul",
+                "trigger": "auto",
+            },
+        },
+    )
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert len(state_mutations) == 1
+    assert state_mutations[0]["state"] == "active"
+    assert state_mutations[0]["compaction"]["operationId"] == "cmp-own"
+
+
+def test_live_started_cancelled_ended_fails_closed():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "80",
+            "value": {"operationId": "cmp-x", "phase": "started", "source": "claude", "trigger": "auto"},
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "81",
+            "value": {"operationId": "cmp-x", "phase": "cancelled", "source": "claude"},
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "82",
+            "value": {"operationId": "cmp-x", "phase": "ended", "source": "claude"},
+        },
+    )
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "cleared"]
+    assert reader.tail() == []

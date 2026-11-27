@@ -194,6 +194,31 @@ describe("NexusSessionStreamStore compaction state", () => {
         store.isQueueCommandDismissed("paul", id),
       ),
     ).toBe(1);
+
+    // Loss of queue authority MUST suppress cached waiting count
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "queue_authority",
+      available: false,
+      phase: "events",
+      error: "event page poll failed",
+    });
+    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("paul"))).toBe(0);
+
+    // Restoring queue authority restores live waiting count
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "queue_authority",
+      available: true,
+      seq: 5,
+    });
+    expect(
+      countWaitingMessagesDuringCompaction(store.getSnapshot("paul"), (id) =>
+        store.isQueueCommandDismissed("paul", id),
+      ),
+    ).toBe(1);
   });
 });
 
@@ -318,6 +343,95 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       trigger: "auto",
       durationMs: 72_000,
     });
+    ui.dispose();
+  });
+
+  it("saved started -> cancelled -> ended fails closed and never shows Context compacted", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (id: string, rev: number, when: number, data: Record<string, unknown>): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_p", gateway: "http://127.0.0.1:4100", sessionId: "s_p" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          transaction_id: `tx_${rev}`,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: {
+              event: {
+                document: { kind: "thinking", data },
+              },
+            },
+          },
+        },
+        kind: "thinking",
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(
+      laneKey,
+      [
+        // Keyed by operationId: started -> cancelled -> ended
+        makeSavedDoc("ev-start-1", 1, 1_700_000_000_000, {
+          status: "compaction",
+          operationId: "cmp-cancelled-1",
+          source: "agy-screen",
+          phase: "started",
+          trigger: "manual",
+          text: "",
+        }),
+        makeSavedDoc("ev-cancel-1", 2, 1_700_000_005_000, {
+          status: "compaction",
+          operationId: "cmp-cancelled-1",
+          source: "agy-screen",
+          phase: "cancelled",
+          text: "",
+        }),
+        makeSavedDoc("ev-end-1", 3, 1_700_000_010_000, {
+          status: "compaction",
+          operationId: "cmp-cancelled-1",
+          source: "agy-screen",
+          phase: "ended",
+          text: "",
+        }),
+        // Legacy pair without operationId: pre -> unknown -> post
+        makeSavedDoc("ev-pre-2", 4, 1_700_000_020_000, {
+          status: "compaction",
+          phase: "pre",
+          trigger: "auto",
+          text: "",
+        }),
+        makeSavedDoc("ev-unk-2", 5, 1_700_000_025_000, {
+          status: "compaction",
+          phase: "unknown",
+          text: "",
+        }),
+        makeSavedDoc("ev-post-2", 6, 1_700_000_030_000, {
+          status: "compaction",
+          phase: "post",
+          text: "",
+        }),
+      ],
+      false,
+    );
+    ui.sessionStream.setFollowingHistory(laneKey, true);
+
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    const compactionRows = rows.filter((row) => row.channel === "compaction");
+    expect(compactionRows).toEqual([]);
     ui.dispose();
   });
 });

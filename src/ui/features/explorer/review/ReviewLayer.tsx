@@ -8,7 +8,10 @@ import {
 } from "react";
 import { Check, MessageSquare, Minus, Plus, Type } from "lucide-react";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
-import { ReviewFileDraftContext } from "./reviewDraftContext";
+import {
+  ReviewFileDraftContext,
+  type ReviewTextDraft,
+} from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
 import { ReviewNotesRail } from "./ReviewNotesRail";
 import type {
@@ -18,6 +21,8 @@ import type {
   ReviewTextEdit,
 } from "./reviewTypes";
 import "./ReviewLayer.css";
+
+let nextDraftToken = 1;
 
 export function ReviewLayer(props: ReviewLayerProps) {
   const { fileName, notes, versions, version, onVersionChange } = props;
@@ -38,20 +43,44 @@ export function ReviewLayer(props: ReviewLayerProps) {
   } | null>(null);
   const serial = useRef(0);
   const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
-  const [textDraft, setTextDraft] = useState<{
-    baseVersion: number;
-    edits: ReviewTextEdit[];
-  }>(() => {
+  const [textDraft, setTextDraft] = useState<ReviewTextDraft>(() => {
     const saved = draftStore?.get();
     return saved?.edits.length
-      ? { baseVersion: saved.baseVersion, edits: saved.edits }
-      : { baseVersion: version, edits: [] };
+      ? saved
+      : { token: 0, baseVersion: version, edits: [] };
   });
+  const textDraftRef = useRef(textDraft);
+  textDraftRef.current = textDraft;
   const edits = textDraft.edits;
   const editBase = textDraft.baseVersion;
   useEffect(() => {
-    draftStore?.set(textDraft.edits.length ? textDraft : null);
-  }, [draftStore, textDraft]);
+    if (!draftStore) return;
+    return draftStore.subscribe(() => {
+      const stored = draftStore.get();
+      if (!stored) {
+        if (textDraftRef.current.edits.length) {
+          const empty: ReviewTextDraft = {
+            token: 0,
+            baseVersion: versionRef.current,
+            edits: [],
+          };
+          textDraftRef.current = empty;
+          setTextDraft(empty);
+        }
+      } else if (stored.token !== textDraftRef.current.token) {
+        textDraftRef.current = stored;
+        setTextDraft(stored);
+      }
+    });
+  }, [draftStore]);
+  const applyTextDraft = useCallback(
+    (next: ReviewTextDraft) => {
+      textDraftRef.current = next;
+      setTextDraft(next);
+      draftStore?.set(next.edits.length ? next : null);
+    },
+    [draftStore],
+  );
   const [textEditingVersion, setTextEditingVersion] = useState<number | null>(
     null,
   );
@@ -194,16 +223,18 @@ export function ReviewLayer(props: ReviewLayerProps) {
     if (busy || props.kind === "image") return;
     const targetVersion = baseVersion ?? version;
     if (baseVersion === undefined && version !== latest) return;
-    setTextDraft((current) => {
-      const base = current.edits.length ? current.baseVersion : targetVersion;
-      if (base !== targetVersion) return current;
-      const before =
-        current.edits.find((old) => old.key === edit.key)?.before ??
-        edit.before;
-      const rest = current.edits.filter((old) => old.key !== edit.key);
-      const nextEdits =
-        before === edit.after ? rest : [...rest, { ...edit, before }];
-      return { baseVersion: base, edits: nextEdits };
+    const current = textDraftRef.current;
+    const base = current.edits.length ? current.baseVersion : targetVersion;
+    if (base !== targetVersion) return;
+    const before =
+      current.edits.find((old) => old.key === edit.key)?.before ?? edit.before;
+    const rest = current.edits.filter((old) => old.key !== edit.key);
+    const nextEdits =
+      before === edit.after ? rest : [...rest, { ...edit, before }];
+    applyTextDraft({
+      token: nextEdits.length ? ++nextDraftToken : 0,
+      baseVersion: base,
+      edits: nextEdits,
     });
   }
 
@@ -346,7 +377,9 @@ export function ReviewLayer(props: ReviewLayerProps) {
               type="button"
               className="review-action"
               disabled={busy}
-              onClick={() => setTextDraft({ baseVersion: version, edits: [] })}
+              onClick={() =>
+                applyTextDraft({ token: 0, baseVersion: version, edits: [] })
+              }
             >
               Discard
             </button>
@@ -354,13 +387,23 @@ export function ReviewLayer(props: ReviewLayerProps) {
               type="button"
               className="review-action is-primary"
               disabled={busy || editBase !== latest}
-              onClick={() =>
+              onClick={() => {
+                const submitted = textDraftRef.current;
+                const owner = draftStore;
                 void perform(async () => {
-                  await props.onSaveEdits(edits);
-                  setTextDraft({ baseVersion: version, edits: [] });
+                  await props.onSaveEdits(submitted.edits);
+                  if (owner) {
+                    owner.settle(submitted.token);
+                  } else if (textDraftRef.current.token === submitted.token) {
+                    applyTextDraft({
+                      token: 0,
+                      baseVersion: versionRef.current,
+                      edits: [],
+                    });
+                  }
                   setTool("note");
-                })
-              }
+                });
+              }}
             >
               Save as v{latest + 1}
             </button>

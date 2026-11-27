@@ -185,6 +185,7 @@ export function FileViewer({
   const fileType = isFilesRoute(contentType) ? contentType.fileType : "code";
   const [reviewOpenByPath, setReviewOpenByPath] = useState<Record<string, boolean>>({});
   const reviewDraftsRef = useRef(new Map<string, ReviewTextDraft>());
+  const reviewDraftListenersRef = useRef(new Map<string, Set<() => void>>());
   const reviewKind = fileType === "pdf" || fileType === "image" || fileType === "html" ? fileType : null;
   const hasPreviewMode = fileType === "markdown" || fileType === "html";
   const activeMode: FileViewMode =
@@ -212,6 +213,11 @@ export function FileViewer({
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
     const targetPath = displayedFile?.path;
     if (!targetPath) return null;
+    const notify = () => {
+      const listeners = reviewDraftListenersRef.current.get(targetPath);
+      if (!listeners) return;
+      for (const listener of listeners) listener();
+    };
     return {
       get: () => reviewDraftsRef.current.get(targetPath) ?? null,
       set: (draft) => {
@@ -220,6 +226,28 @@ export function FileViewer({
         } else {
           reviewDraftsRef.current.delete(targetPath);
         }
+        notify();
+      },
+      settle: (token) => {
+        const current = reviewDraftsRef.current.get(targetPath);
+        if (current && current.token === token) {
+          reviewDraftsRef.current.delete(targetPath);
+          notify();
+        }
+      },
+      subscribe: (listener) => {
+        let listeners = reviewDraftListenersRef.current.get(targetPath);
+        if (!listeners) {
+          listeners = new Set();
+          reviewDraftListenersRef.current.set(targetPath, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) {
+            reviewDraftListenersRef.current.delete(targetPath);
+          }
+        };
       },
     };
   }, [displayedFile?.path]);

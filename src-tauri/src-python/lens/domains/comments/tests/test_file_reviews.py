@@ -505,3 +505,57 @@ def test_file_return_requires_a_matching_pending_send(store):
     )
     assert reopened.returncode != 0
     assert len(call("open", path=str(doc)).versions) == 2
+
+
+def test_returning_on_old_send_does_not_address_newer_unsent_instruction(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link, append
+
+    owner = project("Review")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "superseded.html"
+    doc.write_text("<p>Old</p>")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_trisha", label="Trisha")
+    append(mark.thread.id, "Also tighten the footer", kind="note")
+    assert not call("open", path=str(doc)).marks[0].sent
+
+    revised = doc.with_name("revised_superseded.html")
+    revised.write_text("<p>New</p>")
+    reply = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Updated intro",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    state = call("open", path=str(doc))
+    assert not state.marks[0].sent
+    assert state.marks[0].addressed_version is None
+    side = json.loads(doc.with_name(doc.name + ".review.json").read_text())
+    assert side["marks"][0]["addressed_version"] is None
+    assert reply.returncode != 0
+    assert len(state.versions) == 1
+
+    # Sending instruction 2 then authorizes the return and binds addressed status.
+    _send_mark(state.marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+    ok = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Updated intro and footer",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert ok.returncode == 0, ok.stderr
+    final = call("open", path=str(doc))
+    assert final.versions[-1].number == 2
+    assert final.marks[0].addressed_version == 2

@@ -201,42 +201,46 @@ def versions(conn, path):
     return result
 
 
-def _has_pending_send(
+def _pending_send_entry(
     conn,
     thread_id: str,
     repeat: int,
     addressed_version: int | None,
     addressed_entry: int | None,
-) -> bool:
+) -> int | None:
     if addressed_version is not None and addressed_entry is None:
-        return False
+        return None
+    latest = conn.execute(
+        """SELECT id, number FROM comment_entries
+           WHERE thread_id=? AND author_type='user' AND kind IN ('note','ask')
+           ORDER BY number DESC LIMIT 1""",
+        (thread_id,),
+    ).fetchone()
+    if not latest:
+        return None
+    entry_id, entry_number = latest
     threshold = max(repeat, addressed_entry or 0)
-    candidates = conn.execute(
-        """SELECT id FROM comment_entries
-           WHERE thread_id=? AND author_type='user' AND kind IN ('note','ask') AND number>?
-           ORDER BY number DESC""",
-        (thread_id, threshold),
+    if entry_number <= threshold:
+        return None
+    snaps = conn.execute(
+        "SELECT id FROM comment_entry_recipients WHERE entry_id=?",
+        (entry_id,),
     ).fetchall()
-    for (entry_id,) in candidates:
-        snaps = conn.execute(
-            "SELECT id FROM comment_entry_recipients WHERE entry_id=?",
-            (entry_id,),
-        ).fetchall()
-        if not snaps:
-            continue
-        if all(
-            (
-                receipt := conn.execute(
-                    """SELECT state FROM comment_entry_receipts
-                       WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
-                    (snap_id,),
-                ).fetchone()
-            )
-            and receipt[0] == "accepted_by_bus"
-            for (snap_id,) in snaps
-        ):
-            return True
-    return False
+    if not snaps:
+        return None
+    if all(
+        (
+            receipt := conn.execute(
+                """SELECT state FROM comment_entry_receipts
+                   WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
+                (snap_id,),
+            ).fetchone()
+        )
+        and receipt[0] == "accepted_by_bus"
+        for (snap_id,) in snaps
+    ):
+        return int(entry_number)
+    return None
 
 
 def return_file(conn, home, thread_id, reply_id, candidate, base, author):
@@ -250,7 +254,8 @@ def return_file(conn, home, thread_id, reply_id, candidate, base, author):
     if not row or row[1]:
         raise ValueError("This discussion has no active review mark")
     path, _, addressed_version, addressed_entry, repeat = row
-    if not _has_pending_send(conn, thread_id, repeat, addressed_version, addressed_entry):
+    delivered_entry = _pending_send_entry(conn, thread_id, repeat, addressed_version, addressed_entry)
+    if delivered_entry is None:
         raise ValueError("This review note has no pending send to answer")
     candidate = canonical(str(Path(candidate).absolute()))
     if MEDIA[Path(candidate).suffix.lower()] != MEDIA[Path(path).suffix.lower()]:
@@ -274,10 +279,9 @@ def return_file(conn, home, thread_id, reply_id, candidate, base, author):
     else:
         returned = revision(conn, path, blob, author, [])
         conn.execute("INSERT INTO review_returns VALUES(?,?,?,?)", (path, returned, base, author))
-    seq = conn.execute("SELECT number FROM comment_entries WHERE id=?", (reply_id,)).fetchone()[0]
     conn.execute(
         "UPDATE review_marks SET addressed_version=?,addressed_entry=? WHERE thread_id=?",
-        (returned, seq, thread_id),
+        (returned, delivered_entry, thread_id),
     )
 
 

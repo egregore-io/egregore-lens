@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { FileViewer } from "./FileViewer";
 import { ReviewLayer } from "./review/ReviewLayer";
@@ -77,7 +77,14 @@ const stagedEdit: ReviewTextEdit = {
   anchor: { page: 1, x: 0.1, y: 0.1, width: 0.3, height: 0.1, key: "html:1.0", quote: "Original title" },
 };
 
-function renderFilesWithReview() {
+const newerEdit: ReviewTextEdit = {
+  ...stagedEdit,
+  after: "Newer replacement",
+};
+
+function renderFilesWithReview(options?: {
+  onSaveEdits?: (edits: ReviewTextEdit[]) => Promise<void>;
+}) {
   const files = {
     "/work/mock.html": makeFile("mock.html", "<h1>Original title</h1>"),
     "/work/other.html": makeFile("other.html", "<h1>Other</h1>"),
@@ -110,11 +117,14 @@ function renderFilesWithReview() {
             onDelete={vi.fn().mockResolvedValue(undefined)}
             onKeep={vi.fn().mockResolvedValue(undefined)}
             onSend={vi.fn().mockResolvedValue(undefined)}
-            onSaveEdits={vi.fn().mockResolvedValue(undefined)}
+            onSaveEdits={options?.onSaveEdits ?? vi.fn().mockResolvedValue(undefined)}
             renderCanvas={(controls) => (
               <div>
                 <button type="button" onClick={() => controls.onTextEdit(stagedEdit)}>
                   Stage replacement
+                </button>
+                <button type="button" onClick={() => controls.onTextEdit(newerEdit)}>
+                  Stage newer replacement
                 </button>
                 <span>
                   {controls.pendingEdits.find((e) => e.key === stagedEdit.key)?.after ?? "Original title"}
@@ -167,4 +177,49 @@ it("retains staged review edits when switching an HTML file to Preview and back"
   expect(screen.getByText("1 text edit not saved")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Save as v2" })).toBeTruthy();
   expect(screen.getByText("Staged replacement")).toBeTruthy();
+});
+
+it("settles a submitted review draft when Review closes before Save resolves", async () => {
+  let resolveSave!: () => void;
+  const onSaveEdits = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveSave = resolve;
+      }),
+  );
+  renderFilesWithReview({ onSaveEdits });
+  fireEvent.click(screen.getByRole("button", { name: "Save as v2" }));
+  expect(onSaveEdits).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Review file" }));
+  await act(async () => {
+    resolveSave();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Review file" }));
+  expect(screen.queryByText("1 text edit not saved")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save as v2" })).toBeNull();
+});
+
+it("preserves a newer review edit when an earlier in-flight Save resolves", async () => {
+  let resolveSave!: () => void;
+  const onSaveEdits = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveSave = resolve;
+      }),
+  );
+  renderFilesWithReview({ onSaveEdits });
+  fireEvent.click(screen.getByRole("button", { name: "Save as v2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review file" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review file" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stage newer replacement" }));
+  expect(screen.getByText("Newer replacement")).toBeTruthy();
+  await act(async () => {
+    resolveSave();
+  });
+  expect(screen.getByText("1 text edit not saved")).toBeTruthy();
+  expect(screen.getByText("Newer replacement")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Review file" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review file" }));
+  expect(screen.getByText("1 text edit not saved")).toBeTruthy();
+  expect(screen.getByText("Newer replacement")).toBeTruthy();
 });

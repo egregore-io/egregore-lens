@@ -2335,3 +2335,7 @@ record-free transcript policy.
 - 2026-11-26 — [C32 approval rules](./nexus-python-client-boundary.md#lens-owned-approval-rules) specifies the authority for exact matches, operator scope and the Gateway receipt required to record an automatic approval.
 
 - 2026-11-26 — [C13 lane control requests](./chat-pane-binding.md#lane-control-requests) keys rows and action buttons by request identity with held-press isolation, adds optional mock-up v2 permission presentation and `settledNotice`, and [C32 approval rules](./nexus-python-client-boundary.md#lens-owned-approval-rules) accepts optional top-level `ruleContext` on `session/request_permission` frames.
+
+- 2026-11-27 — T-457/C32: a shared Nexus topic-stream loss requests an exact
+  Gateway status confirmation even while idle. Reader/auth generations fence
+  stale signals; existing offline retention/retry preserves unsent drafts.

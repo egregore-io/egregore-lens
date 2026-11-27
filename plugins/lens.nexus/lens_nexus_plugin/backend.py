@@ -965,12 +965,22 @@ class NexusBackend:
             and self._fleet.base_url == url
             and self._fleet.topics == desired_topics
             and self._fleet_headers == headers
+            and getattr(self, "_fleet_reader_source_generation", None) == self._session_source_generation
         ):
             return
         if self._fleet is not None:
             self._fleet.stop()
 
+        reader_token = object()
+        self._fleet_reader_token = reader_token
+        source_generation = self._session_source_generation
+        self._fleet_reader_source_generation = source_generation
+
         async def emit(event: dict[str, Any]) -> None:
+            # A stopped/replaced stream can finish after a Gateway or auth move.
+            if (getattr(self, "_fleet_reader_token", None) is not reader_token
+                    or self._session_source_generation != source_generation):
+                return
             if _is_ticket_updates_event(event):
                 await self._handle_ticket_updates_event(url, event, app_handle)
                 return

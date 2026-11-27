@@ -400,3 +400,24 @@ The authenticated Gateway is responsible for attesting the project, stable tool 
 The operator can authorize an exact match for one Gateway, operator identity, agent, harness, project, tool and action. A match can select a single currently offered one-time allow option. Other requests remain pending. The plugin checks its current authenticated session, live request and enabled rule before sending the same structured Gateway response used for a manual decision.
 
 Only a confirmed first-winner response can create a rule or mark an automatic answer as successful. A terminal-first conflict belongs to the winning responder. An uncertain delivery stays uncertain. Lens persists the authorized selectors and bounded usage receipts in the plugin's private store. It excludes prompt bodies and form answers. Switching off or deleting a rule prevents subsequent matches.
+
+### Idle Gateway transport loss (T-457)
+
+The plugin's shared topic WebSocket reports a local `gateway_connection`
+signal with its exact `gatewayUrl` and `state: disconnected` when a connection
+attempt fails or an unstopped stream ends, even without application messages.
+Intentional reader shutdown emits no loss signal. Existing heartbeat and
+reconnect backoff own transport liveness; no additional frontend polling is
+introduced.
+
+The backend fences callbacks by the active reader instance and Gateway/auth
+source generation. Reuse requires the same source generation. The frontend
+ignores foreign or malformed loss signals; a matching signal requests the
+existing singleflight status read. A socket failure alone never marks the
+Gateway offline, authorizes writes, or retires a viewer. Confirmed status
+continues through the existing retained-view outage/recovery path, preserving
+channels, lane messages and unsent drafts without submitting them.
+
+Enforcement: topic socket EOF and real isolated loopback disconnect tests,
+reader replacement/auth-generation gates, store status-confirmation controls,
+and mounted idle-loss/draft/recovery checks.

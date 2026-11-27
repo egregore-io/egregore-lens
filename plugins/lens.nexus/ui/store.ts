@@ -238,8 +238,18 @@ export class NexusStore {
     currentWork?: string | null;
     thread?: string;
     dm?: string;
+    gatewayUrl?: string;
+    state?: string;
     data?: { presence?: string };
   }): void {
+    if (event.kind === "gateway_connection") {
+      // A dropped socket requests evidence; it cannot itself retire a viewer.
+      // Ignore a delayed stream signal for a Gateway this view has left.
+      if (event.state === "disconnected" && typeof event.gatewayUrl === "string" &&
+          event.gatewayUrl && event.gatewayUrl === this.snapshot.status?.gatewayUrl)
+        void this.refresh();
+      return;
+    }
     if (this.snapshot.gatewayOffline) return;
     if (event.kind === "message") {
       if (event.thread === "ticket-updates") return;

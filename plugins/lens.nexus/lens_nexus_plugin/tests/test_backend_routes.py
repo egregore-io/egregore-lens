@@ -3965,6 +3965,7 @@ class _RecordingTopicReader:
         self.base_url = base_url
         self.topics = topics
         self.headers = dict(headers)
+        self.emit = emit
         self.stopped = False
         _RecordingTopicReader.started.append(self)
 
@@ -4155,3 +4156,31 @@ def test_thread_writes_without_a_selector_keep_the_legacy_ambient_path(monkeypat
     assert [request.method for request in requests] == (
         ["GET", "PATCH"] if route == "set_thread_description" else [_THREAD_WRITES[route][2]]
     )
+
+
+def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_path):
+    backend, _state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    _RecordingTopicReader.started = []
+    monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
+    real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", real_ensure)
+    events = []
+    app = SimpleNamespace(emit=lambda name, event: events.append((name, event)))
+    backend._ensure_fleet_reader(_THREAD_A, app)
+    first = _RecordingTopicReader.started[-1]
+    backend._ensure_fleet_reader(_THREAD_B, app)
+    second = _RecordingTopicReader.started[-1]
+    _run(first.emit({"kind":"gateway_connection", "gatewayUrl":_THREAD_A, "state":"disconnected"}))
+    assert events == []
+    event = {"kind":"gateway_connection", "gatewayUrl":_THREAD_B, "state":"disconnected"}
+    _run(second.emit(event))
+    assert events == [(backend_module.FLEET_EVENT, event)]
+    backend._session_source_generation = "new-auth-generation"
+    _run(second.emit(event))
+    assert len(events) == 1
+    backend._ensure_fleet_reader(_THREAD_B, app)
+    replacement = _RecordingTopicReader.started[-1]
+    assert replacement is not second
+    assert second.stopped
+    _run(replacement.emit(event))
+    assert len(events) == 2

@@ -344,10 +344,10 @@ describe("hook request ownership", () => {
           presence: "online",
         },
         {
-          agentId: "a_codex",
-          sessionId: "s_codex",
-          agent: "codex",
-          name: "codex-peer",
+          agentId: "a_opencode",
+          sessionId: "s_opencode",
+          agent: "opencode",
+          name: "opencode-peer",
           role: null,
           currentWork: null,
           presence: "online",
@@ -452,6 +452,39 @@ describe("hook request ownership", () => {
       expect(JSON.stringify(settled)).not.toMatch(/Pick architecture|PostgreSQL|Rate limiting|Ship today|question_0/);
     } finally {
       attention.unmount();
+      f.store.dispose();
+    }
+  });
+
+  it("auto-watches live headed codex lanes alongside agy, but not offline codex or unwatched harnesses", async () => {
+    const f = fixture();
+    const codexLane = { gatewayUrl: lane.gatewayUrl, agentId: "a_codex", sessionId: "s_codex" };
+    const member = (agentId: string, sessionId: string, agent: string, presence: string) => ({
+      agentId,
+      sessionId,
+      agent,
+      name: `${agent}-${agentId}`,
+      role: null,
+      currentWork: null,
+      presence,
+    });
+    const roster: NexusSnapshot = {
+      ...source(),
+      members: [
+        ...source().members,
+        member(codexLane.agentId, codexLane.sessionId, "codex", "online"),
+        member("a_codex_off", "s_codex_off", "codex", "offline"),
+        member("a_opencode", "s_opencode", "opencode", "online"),
+        member("a_hermes", "s_hermes", "hermes", "busy"),
+      ],
+    };
+    try {
+      await f.start();
+      f.store.reconcile(roster);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
+      expect(f.watches().find((w) => w.agentId === codexLane.agentId)).toMatchObject(codexLane);
+      expect(f.watches().map((w) => w.agentId).sort()).toEqual([codexLane.agentId, lane.agentId].sort());
+    } finally {
       f.store.dispose();
     }
   });

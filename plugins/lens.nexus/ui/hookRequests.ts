@@ -25,7 +25,7 @@ export type {
 } from "./hookRequestTypes";
 type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
-const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
+const AUTO_WATCH_HARNESSES = new Set(["agy", "claude", "codex"]);
 const MAX_WATCHES = 64;
 const keyOf = (lane: Lane) => agentTerminalEndpoint("", lane).endpointId;
 type Watch = {

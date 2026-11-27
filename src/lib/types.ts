@@ -245,6 +245,8 @@ export interface RewindPolicy {
 }
 
 export interface ProviderModel {
+  /** Source-owned exact catalog offer, carried unchanged by the picker. */
+  catalogOffer?: string;
   id: string;        // "openai:gpt-4o"
   label: string;     // "GPT 4O"
   model: string;     // "gpt-4o"

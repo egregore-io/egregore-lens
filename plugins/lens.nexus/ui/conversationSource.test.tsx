@@ -50,6 +50,7 @@ async function harness(initialGateway = A, models?: unknown) {
     if (verb === "members") return roster;
     if (verb === "threads") return { threads: [] };
     if (verb === "models") return models ?? {};
+    if (verb === "configure_model") return { status: "acknowledged", method: "session/set_config_option", catalog: null };
     if (verb === "observe_tail") {
       return { events: [{ id: `live-${backend.gateway}`, role: "agent", when: 2, text: `live from ${backend.gateway}` }], turnActive: false };
     }
@@ -100,6 +101,26 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
+  it.each([false, true])("keeps a displayed model offer bound across a runtime replacement (%s)", async replace => {
+    const payload = { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } };
+    const { ui, invoke } = await harness(A, payload);
+    await mount(ui, LINKED);
+    const trigger = await screen.findByRole("button", { name: "A" });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    const choice = await screen.findByRole("menuitemcheckbox", { name: /B/ });
+    if (replace) {
+      await act(async () => { ui.sessionModels.replaceCatalog({ gateway: A, ...IDS },
+        { ...payload, revision: payload.revision + 1, binding: { ...payload.binding, runtimeId: "new-native-runtime" } }); });
+    }
+    fireEvent.click(choice);
+    await waitFor(() => {
+      if (!replace) expect(calls(invoke, "configure_model")).toHaveLength(1);
+      else expect(calls(invoke, "configure_model")).toHaveLength(0);
+    });
+    if (!replace) expect(calls(invoke, "configure_model")[0]).toMatchObject({ runtimeId: payload.binding.runtimeId, modelId: "m/b" });
+  });
+
   it("opens native model choices in the shared picker without reading the workspace provider catalog", async () => {
     const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
     await mount(ui, LINKED);

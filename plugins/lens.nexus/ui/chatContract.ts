@@ -740,7 +740,7 @@ export function createNexusSessionModelProfile(options: {
       const snapshot = await options.refreshCatalog();
       if (snapshot.catalogError) throw new Error(snapshot.catalogError);
       if (snapshot.acpCatalog && options.configureNative) return snapshot.acpCatalog.choices.map(choice => ({
-        provider: choice.id, available: true, models: [{ id: choice.id, label: choice.label, model: choice.id }],
+        provider: choice.id, available: true, models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
       }));
       return sessionModelGroups(snapshot.catalog);
     },
@@ -751,7 +751,8 @@ export function createNexusSessionModelProfile(options: {
     setModel(selection) {
       const snapshot = options.readSnapshot();
       if (snapshot.acpCatalog && options.configureNative) {
-        const choice = snapshot.acpCatalog.choices.find(value => value.id === selection.provider);
+        const choice = typeof selection.catalogOffer === "string"
+          ? snapshot.acpCatalog.choices.find(value => value.id === selection.provider && value.offerKey === selection.catalogOffer) : undefined;
         if (!choice) throw new Error("This model is no longer offered by the exact session");
         const effort = choice.efforts?.includes(selection.reasoningEffort) ? selection.reasoningEffort : undefined;
         return options.configureNative(choice, effort);

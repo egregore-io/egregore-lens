@@ -6168,6 +6168,47 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
+  it("review: an entry listed on R1 cannot write R2 when the offered id is reused", async () => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status:"acknowledged", method:"_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const snap = () => ui.sessionModelSnapshot("hugo", lane);
+      const profile = createNexusSessionModelProfile({snapshot:snap(), refreshCatalog:async()=>snap(),
+        readSnapshot:snap, setDesired:()=>false, configureNative:(c,e)=>ui.configureSessionModel("hugo",c,e,lane)});
+      const item = (await profile.listModelGroups!())[0]!.models[0]!;
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...catalog, revision:8, binding:{...catalog.binding,runtimeId:"runtime-replacement"}});
+      try { await profile.setModel({provider:item.id,reasoningEffort:"auto",catalogOffer:item.catalogOffer}); } catch {}
+      expect(invoke.mock.calls.filter(([v])=>v==="configure_model")).toEqual([]);
+    } finally { ui.dispose(); }
+  });
+  it("review: a queue acknowledgement cannot downgrade native rejection in the same reply", async () => {
+    const rejectedCatalog = {...catalog, modelSwitch:{rejected:{modelId:"opaque-native",observedAt:99}}};
+    const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: {status:"acknowledged",method:"_nexus/session/queue_model_switch",catalog:rejectedCatalog}});
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      try { await ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!, undefined,lane); } catch {}
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
+    } finally { ui.dispose(); }
+  });
+  it("review: evidence for a different effort cannot confirm the requested effort", async () => {
+    const withEfforts = {...catalog, modelCatalog:{source:"native",options:[{modelId:"opaque-native",name:"Native",efforts:["high","low"]}]}};
+    const {ctx,invoke}=fakeCtx({...CONNECTED,models:withEfforts, configure_model:{status:"acknowledged",method:"_nexus/session/queue_model_switch"}});
+    const ui=new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo",lane);
+      await ui.configureSessionModel("hugo",ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!,"high",lane);
+      expect(invoke.mock.calls.find(([v])=>v==="configure_model")?.[1]).toMatchObject({effort:"high"});
+      ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
+        {...withEfforts,modelSwitch:{confirmed:{modelId:"opaque-native",effort:"low",requestId:22,observedAt:99,source:"codex.appserver.thread/settings"}}});
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("pending");
+    } finally { ui.dispose(); }
+  });
   it("does not apply a late mutation response to a replacement runtime", async () => {
     let finish!: (value: unknown) => void;
     const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,

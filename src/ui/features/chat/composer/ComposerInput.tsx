@@ -943,6 +943,7 @@ function ModelChip() {
                                   ? profile.setModel({
                                       provider: model.id,
                                       reasoningEffort,
+                                      ...(model.catalogOffer ? { catalogOffer: model.catalogOffer } : {}),
                                     })
                                   : undefined,
                               {

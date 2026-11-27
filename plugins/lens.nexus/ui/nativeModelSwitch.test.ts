@@ -73,6 +73,24 @@ describe("native model switch authority and confirmation", () => {
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).not.toBeNull();
   });
 
+  it("confirms only the requested native effort and request id", () => {
+    const payload = { ...headed, modelCatalog: { source: "native", options: [{ modelId: "opus", name: "Opus", efforts: ["high", "low"] }] } };
+    const store = state(payload);
+    store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "high");
+    const requested = { modelId: "opus", effort: "high", requestId: 7, observedAt: 10 };
+    store.replaceCatalog(binding, { ...payload, modelSwitch: { requested } });
+    for (const confirmed of [
+      { modelId: "opus", effort: "high", requestId: 8, observedAt: 11, source: "native" },
+      { modelId: "opus", effort: "low", requestId: 7, observedAt: 11, source: "native" },
+    ]) {
+      store.replaceCatalog(binding, { ...payload, modelSwitch: { requested, confirmed } });
+      expect(store.getSnapshot(binding).nativeSwitch).toBeDefined();
+    }
+    store.replaceCatalog(binding, { ...payload, modelSwitch: { requested,
+      confirmed: { modelId: "opus", effort: "high", requestId: 7, observedAt: 11, source: "native" } } });
+    expect(store.getSnapshot(binding).nativeSwitch).toBeUndefined();
+  });
+
   it("confirms changed ACP configuration without claiming a response or apply receipt", () => {
     const store = state({ ...acp, binding: headed.binding });
     const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[1]!)!;

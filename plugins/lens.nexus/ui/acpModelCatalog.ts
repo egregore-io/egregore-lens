@@ -1,9 +1,9 @@
 import type { SessionModelBinding } from "./sessionModelState";
 
 type NativeValue = { id: string; label: string };
-export type NativeChoice = NativeValue & { configId?: string; efforts?: string[] };
+export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
 export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
-export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string };
+export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number };
 export type NativeSwitchFacts = { requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact };
 
 export type AcpModelCatalog = {
@@ -61,7 +61,9 @@ function switchFacts(value: unknown): NativeSwitchFacts {
     if (fact && text(fact.modelId) && Number.isSafeInteger(fact.observedAt)
       && (slot !== "confirmed" || text(fact.source))) {
       facts[slot] = { modelId: fact.modelId, observedAt: Number(fact.observedAt),
-        ...(text(fact.requestedModelId) ? { requestedModelId: fact.requestedModelId } : {}) };
+        ...(text(fact.requestedModelId) ? { requestedModelId: fact.requestedModelId } : {}),
+        ...(typeof fact.effort === "string" ? { effort: fact.effort } : {}),
+        ...(Number.isSafeInteger(fact.requestId) && Number(fact.requestId) > 0 ? { requestId: Number(fact.requestId) } : {}) };
     }
   }
   return facts;
@@ -140,7 +142,12 @@ export function parseAcpModelCatalog(
     }
   }
   // Ambiguous selector IDs cannot be selected through a model-only chip.
-  const uniqueChoices = choices.filter(choice => choices.filter(other => other.id === choice.id).length === 1);
+  const choiceCounts = new Map<string, number>();
+  for (const choice of choices) choiceCounts.set(choice.id, (choiceCounts.get(choice.id) ?? 0) + 1);
+  const uniqueChoices = choices.filter(choice => choiceCounts.get(choice.id) === 1).map(choice => ({ ...choice,
+    offerKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, payload.revision,
+      choice.id, choice.configId ?? null, choice.efforts ?? []]),
+  }));
   const displayModels = Array.from(names).flatMap(([id, label]) => label === null ? [] : [{ id, label }]);
   const currentId = currentIds.length === 0 ? legacyId
     : currentIds.length === 1 ? currentIds[0] : null;

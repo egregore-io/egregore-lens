@@ -10,6 +10,8 @@ export type LoopsPageProps = {
   backend: LoopsBackend;
   projectId?: string;
   targets?: readonly string[];
+  /** Current remote suggestions; distinct from stable local-list matching. */
+  wakeTargets?: readonly string[];
   gatewayUrl?: string;
   onDashboard?: () => void;
 };
@@ -76,7 +78,7 @@ export function LoopsPage(props: LoopsPageProps) {
   return <LoopsView key={JSON.stringify([props.projectId, props.gatewayUrl])} {...props} />;
 }
 
-function LoopsView({ backend, projectId, targets = [], gatewayUrl, onDashboard }: LoopsPageProps) {
+function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, gatewayUrl, onDashboard }: LoopsPageProps) {
   const { data, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl);
   const [kind, setKind] = useState<LoopKind | null>(null);
   const [agent, setAgent] = useState<string | null | undefined>(undefined);
@@ -192,7 +194,7 @@ function LoopsView({ backend, projectId, targets = [], gatewayUrl, onDashboard }
         toggle={() => inspected.origin === "managed" && actions(inspected).toggle()}
         remove={() => inspected.origin === "managed" && actions(inspected).remove()} />}
     </div>
-    {editor && <LoopEditor row={editor === "new" ? undefined : editor} backend={backend} projectId={projectId} targets={targets}
+    {editor && <LoopEditor row={editor === "new" ? undefined : editor} backend={backend} projectId={projectId} targets={wakeTargets}
       scheduler={editor === "new" ? data?.scheduler : editor.scheduler} close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
     {deletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", deletion); }}
       footer={<><button className="nxl-btn" type="button" disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>

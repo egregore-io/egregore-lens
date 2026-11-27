@@ -29,6 +29,7 @@ import {
 import type { NexusSnapshot } from "./store";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
+import { loopTargetGateway } from "./loopsApi";
 import { LoopsPage } from "./LoopsPage";
 import { Identicon } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
@@ -472,14 +473,15 @@ export function ProjectNexusIntegrationView(props: ProjectNexusProps) {
 
   if (props.mode === "expanded") {
     if (!ui.ctx) return <p role="alert">The Nexus backend is unavailable.</p>;
+    const gateway = loopTargetGateway(snapshot);
     const targets = [...agents, ...threads].flatMap(({ resolution }) => {
       if (resolution.state !== "resolved") return [];
       return resolution.kind === NEXUS_AGENT_LINK_KIND
         ? [`agent:${resolution.member.name}`, ...(resolution.member.agentId ? [`agent:${resolution.member.agentId}`] : [])]
         : [`thread:${resolution.thread.name}`];
     });
-    return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} targets={targets}
-      gatewayUrl={snapshot.status?.connected ? snapshot.status.gatewayUrl ?? undefined : undefined} />;
+    return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} targets={targets} wakeTargets={gateway ? targets : []}
+      gatewayUrl={snapshot.status?.gatewayUrl ?? undefined} />;
   }
   return <ProjectNexusLinksView {...props} snapshot={snapshot} agents={agents} threads={threads} />;
 }

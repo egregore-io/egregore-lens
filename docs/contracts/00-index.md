@@ -2281,3 +2281,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   `/home/user/Projects/egregore-lens/src/testing/wire/wireSnapshot.schema.json`,
   `/home/user/Projects/egregore-lens/src/testing/wire/snapshot.test.ts`,
   and `/home/user/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs`.
+
+- 2026-11-27 — T-355 catch-up with Loops/Jobs: current Gateway and roster
+  evidence gates new wake suggestions in project and global hosts. Cached
+  linked scope remains available for local managed-job reads and controls.

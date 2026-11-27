@@ -12,7 +12,7 @@ import {
 } from "../model";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { LoopsPage } from "../LoopsPage";
-import { loopTime, useLoopsList } from "../loopsApi";
+import { loopTargetGateway, loopTime, useLoopsList } from "../loopsApi";
 import { AgentsGrid } from "./AgentsGrid";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 import { openAgentTerminal } from "../agentBrief";
@@ -53,8 +53,10 @@ export function makeDashboard(ui: NexusUi) {
     }
 
     if (view === "loops") {
+      const gateway = loopTargetGateway(snapshot);
       return <LoopsPage backend={ui.ctx.backend}
-        targets={[...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)]}
+        targets={gateway ? [...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)] : []}
+        gatewayUrl={gateway}
         onDashboard={() => updateParams({ view: "dashboard" })} />;
     }
 

@@ -1,4 +1,4 @@
-import { parseAcpModelCatalog, type AcpModelCatalog } from "./acpModelCatalog";
+import { parseAcpModelCatalog, type AcpModelCatalog, type NativeChoice } from "./acpModelCatalog";
 
 export type SessionModelBinding = Readonly<{
   gateway: string;
@@ -99,7 +99,13 @@ export type NexusTerminalCommandReceipt = Readonly<{
   error?: ConfiguredPromptError;
 }>;
 
+export type NativeModelSwitchRequest = Readonly<{
+  id: number; runtimeId: string; revision: number; modelId: string; configId?: string;
+  observedAfter: number; status: "sending" | "pending" | "unknown" | "rejected";
+}>;
+
 export type SessionModelSnapshot = Readonly<{
+  nativeSwitch?: NativeModelSwitchRequest;
   catalog: SessionModelCatalog | null;
   acpCatalog?: AcpModelCatalog;
   catalogError?: string;
@@ -129,6 +135,7 @@ const encoder = new TextEncoder();
 
 export class NexusSessionModelState {
   private records = new Map<string, SessionModelSnapshot>();
+  private nativeSwitchSequence = 0;
   private pending = new Map<string, FrozenSessionModelPrompt>();
   private pendingCallerScope = "";
   private retryPending = new Set<string>();
@@ -188,6 +195,7 @@ export class NexusSessionModelState {
       if (acpCatalog) {
         this.commit(binding, {
           catalog: null, acpCatalog, desired: null,
+          ...reconcileNativeSwitch(current.nativeSwitch, acpCatalog),
           reportedActive: current.reportedActive, retryDraft: current.retryDraft,
         });
         return true;
@@ -198,6 +206,7 @@ export class NexusSessionModelState {
       this.commit(binding, {
         catalog: null,
         catalogError: loadError || INVALID_SESSION_MODEL_CATALOG,
+        ...(current.nativeSwitch ? { nativeSwitch: current.nativeSwitch } : {}),
         desired: null,
         reportedActive: current.reportedActive,
         retryDraft: current.retryDraft,
@@ -250,6 +259,27 @@ export class NexusSessionModelState {
       retryDraft: current.retryDraft,
     });
     return true;
+  }
+
+  beginNativeSwitch(binding: SessionModelBinding, choice: NativeChoice): NativeModelSwitchRequest | null {
+    const snapshot = this.getSnapshot(binding);
+    const catalog = snapshot.acpCatalog;
+    if (!catalog || (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected")
+      || !catalog.choices.some(value => value.id === choice.id && value.configId === choice.configId)) return null;
+    const request: NativeModelSwitchRequest = {
+      id: ++this.nativeSwitchSequence, runtimeId: catalog.runtimeId, revision: catalog.revision,
+      modelId: choice.id, ...(choice.configId ? { configId: choice.configId } : {}),
+      observedAfter: Math.max(-Infinity, ...Object.values(catalog.switchFacts).map(fact => fact.observedAt)),
+      status: "sending",
+    };
+    this.commit(binding, { ...snapshot, nativeSwitch: request });
+    return request;
+  }
+
+  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "rejected"): void {
+    const snapshot = this.getSnapshot(binding);
+    if (snapshot.nativeSwitch?.id !== id) return;
+    this.commit(binding, { ...snapshot, nativeSwitch: { ...snapshot.nativeSwitch, status } });
   }
 
   setDesired(
@@ -1124,4 +1154,20 @@ function deepFreeze<T>(value: T): T {
     deepFreeze(nested);
   }
   return value;
+}
+
+// Native facts, never the RPC acknowledgement, settle an outstanding choice.
+function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, catalog: AcpModelCatalog): { nativeSwitch?: NativeModelSwitchRequest } {
+  if (!request || request.runtimeId !== catalog.runtimeId) return {};
+  const confirmed = catalog.switchFacts.confirmed;
+  if (confirmed && (confirmed.requestedModelId ?? confirmed.modelId) === request.modelId
+    && confirmed.observedAt > request.observedAfter) return {};
+  const rejected = catalog.switchFacts.rejected;
+  if (rejected?.modelId === request.modelId && rejected.observedAt > request.observedAfter) {
+    return { nativeSwitch: { ...request, status: "rejected" } };
+  }
+  // Native ACP configuration is confirmation of configured state only. It is
+  // deliberately distinct from response-reported execution evidence.
+  if (catalog.backend === "acp" && catalog.revision > request.revision && catalog.current?.id === request.modelId) return {};
+  return { nativeSwitch: request };
 }

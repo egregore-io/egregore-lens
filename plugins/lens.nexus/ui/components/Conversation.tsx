@@ -557,6 +557,8 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const catalogAgentId = sessionAuthority?.agentId;
     const catalogSessionId = sessionAuthority?.sessionId;
     const catalogGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
+    const modelReportRevision = runtimeSnapshot?.runtime?.modelReport?.reportRevision;
+    const modelReportPhase = runtimeSnapshot?.phase;
     useEffect(() => {
       if (!active || linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
       // Eagerly read once for the mounted exact lane; picker opens can refresh
@@ -564,7 +566,22 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       void ui.refreshSessionModelCatalog(target, {
         agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway,
       }).catch(() => {});
-    }, [active, catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, runtimeSessionId, target, ui]);
+    }, [active, catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
+    // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
+    // the catalog; no timer ever resubmits a model mutation.
+    const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
+    useEffect(() => {
+      if (!active || !nativeSwitchId || linkedSourceBlocked) return;
+      let reads = 0;
+      let inFlight = false;
+      const timer = setInterval(() => {
+        if (++reads > 20) { clearInterval(timer); return; }
+        if (inFlight) return;
+        inFlight = true;
+        void ui.refreshSessionModelCatalog(target, sessionAuthority).catch(() => {}).finally(() => { inFlight = false; });
+      }, 1000);
+      return () => clearInterval(timer);
+    }, [active, linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);
     useEffect(() => {
@@ -586,6 +603,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 ui.sessionModelSnapshot(target, sessionAuthority),
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
+              configureNative: (choice, effort) => ui.configureSessionModel(target, choice, effort, sessionAuthority),
             })
           : undefined,
       [linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, runtimeSnapshot, status?.connected, target, ui],

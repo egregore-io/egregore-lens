@@ -36,7 +36,7 @@ from lens_nexus.models.hook_requests import HookReceipt, HookReply, HookRuleRequ
 from lens_nexus.transport.hook_requests import read_hook_response
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
-from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
+from lens_nexus.errors import NexusAuthError, NexusError, NexusModelConfigureRefused, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -129,6 +129,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusRailUnreadResult,
     NexusSessionModelCatalogResult,
     NexusSessionModelsArgs,
+    NexusConfigureModelArgs,
+    NexusConfigureModelResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
     NexusInterruptArgs,
@@ -2741,6 +2743,30 @@ class NexusBackend:
             raise PluginCommandError(str(err), kind="upstream") from err
         return NexusSessionModelCatalogResult.model_validate(catalog)
 
+    async def configure_model(
+        self, body: NexusConfigureModelArgs, app_handle: "AppHandle"
+    ) -> NexusConfigureModelResult:
+        """Configure one captured native session; never retry an uncertain mutation."""
+        generation = self._session_source_generation
+        client = await self._source_client(body.expected_gateway_url)
+        bound = client.sessions.bind(
+            agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+        )
+        try:
+            result = await bound.configure_model(
+                runtime_id=body.runtime_id, revision=body.revision, model_id=body.model_id,
+                config_id=body.config_id, effort=body.effort,
+            )
+        except NexusModelConfigureRefused:
+            return NexusConfigureModelResult(status="rejected", method=None, errorCode=-32602)
+        except RuntimeError as error:
+            raise PluginCommandError(
+                "Native model configuration outcome is unknown", kind="upstream"
+            ) from error
+        if generation != self._session_source_generation:
+            return NexusConfigureModelResult(status="unknown", method=result.method)
+        return NexusConfigureModelResult.model_validate(result.model_dump(by_alias=True, exclude_unset=True))
+
     async def _session_reader(
         self,
         name: str,
@@ -4063,6 +4089,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.models)
+    host.command(backend.configure_model)
     host.command(backend.prompt)
     host.command(backend.submission_recovery)
     host.command(backend.queue_dismiss)

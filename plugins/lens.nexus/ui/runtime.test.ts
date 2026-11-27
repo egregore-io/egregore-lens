@@ -6129,3 +6129,60 @@ it.each(["addThreadMember", "removeThreadMember"] as const)("refuses a stale mem
     ui.dispose();
   }
 });
+
+describe("exact native model configuration", () => {
+  const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+  const catalog = {
+    version: 1, binding: { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "runtime-native" },
+    backend: "headed", revision: 7, availability: "available", reason: null,
+    modelCatalog: { source: "native", options: [{ modelId: "opaque-native", name: "Native model", efforts: [] }] },
+    configOptions: [], selectors: [], configured: [], reportedActive: null,
+    methods: ["_nexus/session/queue_model_switch"],
+  };
+
+  it.each(["acknowledged", "unknown", "local-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: status === "local-refusal" ? "rejected" : status,
+        method: status === "local-refusal" ? null : "_nexus/session/queue_model_switch",
+        errorCode: status === "local-refusal" ? -32602 : null, catalog: null } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      const choice = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
+      const change = ui.configureSessionModel("hugo", choice, undefined, lane);
+      if (status === "acknowledged") await change;
+      else await expect(change).rejects.toThrow(status === "unknown" ? /unknown/ : /rejected/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([["configure_model", {
+        name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g",
+        runtimeId: "runtime-native", revision: 7, modelId: "opaque-native",
+      }]]);
+      expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch?.status)
+        .toBe(status === "acknowledged" ? "pending" : status === "local-refusal" ? "rejected" : "unknown");
+      expect(ui.sessionModelSnapshot("hugo", lane).reportedActive).toBeNull();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
+      if (status !== "local-refusal") {
+        await expect(ui.configureSessionModel("hugo", choice, undefined, lane)).rejects.toThrow(/awaiting/);
+        expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+      }
+    } finally { ui.dispose(); }
+  });
+
+  it("does not apply a late mutation response to a replacement runtime", async () => {
+    let finish!: (value: unknown) => void;
+    const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: () => new Promise(resolve => { finish = resolve; }) });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      const change = ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!, undefined, lane);
+      ui.sessionModels.replaceCatalog({ gateway: "http://g", agentId: lane.agentId, sessionId: lane.sessionId },
+        { ...catalog, binding: { ...catalog.binding, runtimeId: "replacement" } });
+      finish({ status: "acknowledged", method: "_nexus/session/queue_model_switch", catalog });
+      await change;
+      expect(ui.sessionModelSnapshot("hugo", lane).acpCatalog?.runtimeId).toBe("replacement");
+      expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch).toBeUndefined();
+    } finally { ui.dispose(); }
+  });
+});

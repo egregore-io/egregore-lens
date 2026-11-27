@@ -46,6 +46,8 @@ import {
   type SessionModelSnapshot,
 } from "./sessionModelState";
 
+import type { NativeChoice } from "./acpModelCatalog";
+
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
@@ -3493,6 +3495,42 @@ export class NexusUi {
     }
     this.sessionModels.replaceCatalog(binding, catalog);
     return this.sessionModels.getSnapshot(binding);
+  }
+
+  async configureSessionModel(
+    target: string, choice: NativeChoice, effort?: string, authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    const args = binding ? this.sessionReadArgs(target, authority) : null;
+    if (!binding || !args) throw new Error("Model switching requires the connected exact session");
+    const request = this.sessionModels.beginNativeSwitch(binding, choice);
+    if (!request) throw new Error("Model switching is unavailable or already awaiting confirmation");
+    let value: unknown;
+    try {
+      value = await this.ctx.backend.invoke("configure_model", {
+        name: target, agentId: binding.agentId, sessionId: binding.sessionId,
+        expectedGatewayUrl: binding.gateway, runtimeId: request.runtimeId, revision: request.revision,
+        modelId: choice.id, ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
+      });
+    } catch {
+      // Invocation errors cannot prove that no native mutation occurred.
+      this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
+      throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+    }
+    if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
+      || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
+    const result = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+    const expectedMethod = choice.configId ? "session/set_config_option" : "_nexus/session/queue_model_switch";
+    const status = result?.method === null && result.status === "rejected" && result.errorCode === -32602 ? "rejected"
+      : result?.method === expectedMethod && (result.status === "acknowledged" || result.status === "rejected")
+        ? result.status : "unknown";
+    if (result?.catalog) this.sessionModels.replaceCatalog(binding, result.catalog);
+    this.sessionModels.settleNativeSwitch(binding, request.id, status === "acknowledged" ? "pending" : status);
+    if (status === "rejected") throw new Error("The agent rejected this model change. Refresh the model list and choose another model.");
+    if (status === "unknown" && this.sessionModels.getSnapshot(binding).nativeSwitch?.id === request.id) {
+      throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+    }
   }
 
   setDesiredSessionModel(

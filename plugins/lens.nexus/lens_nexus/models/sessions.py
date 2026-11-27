@@ -321,6 +321,28 @@ class SessionModelCatalogV1(WireModel):
         return self.binding.runtime_id
 
 
+NativeModelConfigureMethod = Literal[
+    "_nexus/session/queue_model_switch", "session/set_config_option"
+]
+
+
+class ConfigureSessionModelResult(WireModel):
+    """RPC delivery outcome, never proof that the requested model ran a turn."""
+
+    status: Literal["acknowledged", "rejected", "unknown"]
+    method: NativeModelConfigureMethod | None = None
+    catalog: SessionModelCatalogV1 | None = None
+    error_code: StrictInt | None = Field(
+        default=None, alias="errorCode", ge=-9007199254740991, le=9007199254740991
+    )
+
+    @model_validator(mode="after")
+    def _proven_local_refusal(self) -> "ConfigureSessionModelResult":
+        if self.method is None and (self.status != "rejected" or self.error_code != -32602):
+            raise ValueError("only a proven local refusal may omit the native method")
+        return self
+
+
 class FrozenSessionModelSelection(WireModel):
     catalog_revision: StrictStr = Field(alias="catalogRevision")
     model_id: StrictStr = Field(alias="modelId")

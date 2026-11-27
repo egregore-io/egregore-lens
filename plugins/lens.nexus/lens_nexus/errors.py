@@ -24,6 +24,14 @@ class NexusProtocolError(NexusError):
         super().__init__(message, kind="upstream")
 
 
+class NexusModelConfigureRefused(NexusProtocolError):
+    """The configure operation proved refusal before issuing its native RPC.
+
+    Only local validation raises this type. Transport errors, malformed RPC
+    responses, and post-dispatch reads cannot establish this guarantee.
+    """
+
+
 class NexusUpstreamError(NexusError):
     def __init__(
         self,

@@ -30,7 +30,7 @@ from lens_nexus.models import (
     SessionModelCatalog,
     SessionModelCatalogV1,
 )
-from lens_nexus.models.sessions import QueueTurnObservation, PromptOutcome
+from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
 from lens_nexus.models.runtime_telemetry import RuntimeModelReport
 
 
@@ -594,6 +594,25 @@ class NexusPromptArgs(_ExactSessionMutationArgs):
 
 class NexusSessionModelsArgs(_ExactSessionArgs, _GatewaySelectorArgs):
     pass
+
+
+class NexusConfigureModelArgs(_ExactSessionArgs, _GatewaySelectorArgs):
+    expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl")
+    runtime_id: StrictStr = Field(alias="runtimeId", min_length=1, max_length=256)
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+    model_id: StrictStr = Field(alias="modelId", min_length=1, max_length=1024)
+    config_id: StrictStr | None = Field(default=None, alias="configId", min_length=1, max_length=1024)
+    effort: StrictStr | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class NexusConfigureModelResult(ConfigureSessionModelResult):
+    @model_serializer
+    def _serialize_configuration(self) -> dict[str, Any]:
+        return {
+            "status": self.status, "method": self.method,
+            "catalog": self.catalog.model_dump(by_alias=True, exclude_unset=True) if self.catalog else None,
+            "errorCode": self.error_code,
+        }
 
 
 class NexusSessionModelCatalogResult(RootModel[SessionModelCatalogV1 | SessionModelCatalog]):

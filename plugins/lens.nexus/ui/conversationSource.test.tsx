@@ -100,6 +100,16 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
+  it("opens native model choices in the shared picker without reading the workspace provider catalog", async () => {
+    const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+    await mount(ui, LINKED);
+    const trigger = await screen.findByRole("button", { name: "A" });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("menuitemcheckbox", { name: /B/ })).toBeTruthy();
+    expect(calls(invoke, "models").every(args => args.expectedGatewayUrl === A)).toBe(true);
+  });
+
   it.each([false, true])("loads the configured model before the picker opens (linked %s)", async linked => {
     const { ui, invoke } = await harness(A, {
       ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS }, methods: [],

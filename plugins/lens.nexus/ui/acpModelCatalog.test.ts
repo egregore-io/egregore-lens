@@ -106,6 +106,45 @@ describe("session model chip evidence", () => {
 });
 
 describe("exact-session ACP model projection", () => {
+  it("routes only native advertised model choices and preserves separate ACP effort", async () => {
+    const { snapshot } = read(fixture);
+    const configureNative = vi.fn(async () => {});
+    const profile = createNexusSessionModelProfile({ snapshot,
+      refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn(), configureNative });
+    expect(profile.presentation?.readOnly).toBe(false);
+    expect((await profile.listModelGroups?.())?.flatMap(group => group.models).map(model => model.id)).toEqual(["m/a", "m/b"]);
+    await profile.setModel({ provider: "m/b", reasoningEffort: "low" });
+    expect(configureNative).toHaveBeenCalledWith({ configId: "provider-model", id: "m/b", label: "B" }, undefined);
+    expect(snapshot.reportedActive).toBeNull();
+    expect(() => profile.setModel({ provider: "not-offered", reasoningEffort: "auto" })).toThrow(/no longer offered/);
+  });
+
+  it("shows pending and uncertain native changes without reporting success", () => {
+    const store = new NexusSessionModelState();
+    const target = { ...r8aFixture.binding, gateway: binding.gateway };
+    store.replaceCatalog(target, r8aFixture);
+    const request = store.beginNativeSwitch(target, store.getSnapshot(target).acpCatalog!.choices[0]!)!;
+    const profile = () => createNexusSessionModelProfile({ snapshot: store.getSnapshot(target), configureNative: vi.fn(),
+      refreshCatalog: async () => store.getSnapshot(target), readSnapshot: () => store.getSnapshot(target), setDesired: vi.fn() });
+    expect(profile().presentation).toMatchObject({ label: "Switching to Opus…", readOnly: true });
+    store.settleNativeSwitch(target, request.id, "unknown");
+    expect(profile().presentation).toMatchObject({ label: "Model change unconfirmed", readOnly: true, catalogWarning: expect.stringMatching(/unknown/) });
+    expect(profile().activeModel?.provider).toBe("claude-opus-4-1");
+  });
+
+  it("shows the native global-default warning before enabling a headed choice", () => {
+    const store = new NexusSessionModelState();
+    const target = { ...r8aFixture.binding, gateway: binding.gateway };
+    store.replaceCatalog(target, r8aFixture);
+    const snapshot = store.getSnapshot(target);
+    const profile = createNexusSessionModelProfile({ snapshot, configureNative: vi.fn(),
+      refreshCatalog: async () => snapshot, readSnapshot: () => snapshot, setDesired: vi.fn() });
+    expect(profile.presentation?.readOnly).toBe(false);
+    expect(profile.presentation?.title).toContain(r8aFixture.modelCatalog.note);
+    expect(profile.presentation?.catalogWarning).toBe(r8aFixture.modelCatalog.note);
+    expect(profile.presentation?.title).toContain("response-reported");
+  });
+
   it("accepts the r8a headed catalog shared with the portable-client regression", () => {
     const store = new NexusSessionModelState();
     const target = { ...r8aFixture.binding, gateway: binding.gateway };
@@ -162,7 +201,7 @@ describe("exact-session ACP model projection", () => {
     expect(() => profile.setModel({ provider: "m/b", reasoningEffort: "auto" })).toThrow(/exact-session catalog/);
     expect(profile.presentation).toMatchObject({
       label: "B", readOnly: true,
-      title: "Running B (response-reported). Switching models from Lens is not wired for this agent yet",
+      title: "Running B (response-reported). Configured A for the next turn. Switching models from Lens is not wired for this agent yet",
     });
   });
 

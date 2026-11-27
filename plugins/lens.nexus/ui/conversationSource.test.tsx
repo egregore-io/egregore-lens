@@ -101,6 +101,23 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
+  it("review: one switch has one confirmation budget across main and side seats", async () => {
+    const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+    await ui.refreshSessionModelCatalog("one", LINKED);
+    const choice = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
+    await ui.configureSessionModel("one", choice, undefined, LINKED);
+    const Main = makeConversation(ui);
+    const Side = makeConversation(ui, "side");
+    vi.useFakeTimers();
+    try {
+      render(<><Main active params={LINKED} updateParams={() => {}} /><Side active={false} params={LINKED} updateParams={() => {}} /></>);
+      await act(async () => {});
+      const baseline = calls(invoke, "models").length;
+      for (let i = 0; i < 22; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(calls(invoke, "configure_model")).toHaveLength(1);
+      expect(calls(invoke, "models").length - baseline).toBe(20);
+    } finally { cleanup(); vi.useRealTimers(); }
+  });
   it.each([false, true])("keeps a displayed model offer bound across a runtime replacement (%s)", async replace => {
     const payload = { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } };
     const { ui, invoke } = await harness(A, payload);

@@ -334,6 +334,10 @@ export class NexusUi {
   private sessionModelBindings = new Map<string, SessionModelBinding>();
   private sessionModelCatalogRequests = new Map<string, number>();
   private sessionModelCatalogRequestCounter = 0;
+  private nativeModelConfirmations = new Map<string, {
+    requestId: number; reads: number; refs: number; inFlight: boolean;
+    timer: ReturnType<typeof setInterval> | null;
+  }>();
   private sessionObserverRefs = new Map<
     string,
     {
@@ -656,6 +660,10 @@ export class NexusUi {
     this.sessionRecordingListeners.clear();
     this.sessionBindings.clear();
     this.sessionModelBindings.clear();
+    for (const confirmation of this.nativeModelConfirmations.values()) {
+      if (confirmation.timer !== null) clearInterval(confirmation.timer);
+    }
+    this.nativeModelConfirmations.clear();
     this.sessionModelCatalogRequests.clear();
     this.sessionModelCatalogRequestCounter = 0;
     this.sessionModels.clear();
@@ -3497,6 +3505,43 @@ export class NexusUi {
     return this.sessionModels.getSnapshot(binding);
   }
 
+  watchNativeModelConfirmation(target: string, requestId: number, authority?: NexusSessionLaneAuthority): () => void {
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    if (this.disposed || !this.laneSourceCurrent(authority) || !binding
+      || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== requestId) return () => {};
+    const key = sessionModelBindingKey(binding);
+    let confirmation = this.nativeModelConfirmations.get(key);
+    if (!confirmation || confirmation.requestId !== requestId) {
+      if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
+      confirmation = { requestId, reads: 0, refs: 0, inFlight: false, timer: null };
+      this.nativeModelConfirmations.set(key, confirmation);
+    }
+    const shared = confirmation;
+    const exact = { agentId: binding.agentId, sessionId: binding.sessionId, gatewayUrl: binding.gateway };
+    const stop = () => { if (shared.timer !== null) clearInterval(shared.timer); shared.timer = null; };
+    shared.refs++;
+    if (shared.timer === null && shared.reads < 20) {
+      shared.timer = setInterval(() => {
+        const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
+        if (this.disposed || !this.laneSourceCurrent(exact)
+          || this.reconcileSessionModelBinding(target, undefined, exact) !== binding
+          || request?.id !== requestId || request.status === "rejected") { stop(); return; }
+        if (shared.inFlight) return;
+        shared.reads++;
+        shared.inFlight = true;
+        void this.refreshSessionModelCatalog(target, exact).catch(() => {}).finally(() => { shared.inFlight = false; });
+        if (shared.reads >= 20) stop();
+      }, 1000);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--shared.refs === 0) stop();
+      // Retain the spent budget for this request across unmounts/refocus.
+    };
+  }
+
   async configureSessionModel(
     target: string, choice: NativeChoice, effort?: string, authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
@@ -4249,6 +4294,9 @@ export class NexusUi {
         );
       if (stillExact) continue;
       this.sessionModelBindings.delete(key);
+      const confirmation = this.nativeModelConfirmations.get(key);
+      if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
+      this.nativeModelConfirmations.delete(key);
       this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
       this.sessionModels.discard(binding);
     }

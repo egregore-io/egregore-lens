@@ -573,15 +573,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
     useEffect(() => {
       if (!nativeSwitchId || linkedSourceBlocked) return;
-      let reads = 0;
-      let inFlight = false;
-      const timer = setInterval(() => {
-        if (++reads > 20) { clearInterval(timer); return; }
-        if (inFlight) return;
-        inFlight = true;
-        void ui.refreshSessionModelCatalog(target, sessionAuthority).catch(() => {}).finally(() => { inFlight = false; });
-      }, 1000);
-      return () => clearInterval(timer);
+      return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);
     }, [linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);

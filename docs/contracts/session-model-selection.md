@@ -242,8 +242,10 @@ native rejection to pending or unknown, including on a late transport failure. A
 of configured state, not of a response using that model. Model observations
 and configured-prompt apply receipts remain separate types. Late results
 cannot replace a newer runtime or retire another request. While mounted,
-confirmation performs at most twenty read-only catalog checks at one-second
-intervals; reconnect and model-report revision changes refresh independently.
+confirmation shares at most twenty read-only catalog checks at one-second
+intervals per exact binding and pending request, across main/side seats and
+unmount/remount. An unmounted request pauses its schedule and retains its
+spent budget. Reconnect and model-report revision changes refresh independently.
 No confirmation read replays the mutation. Mounted exact conversations load the
 catalog and continue those bounded confirmation reads even when focus belongs
 to an adjacent inspector or another pane; keyboard focus grants no model

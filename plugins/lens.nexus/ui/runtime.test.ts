@@ -6173,6 +6173,31 @@ describe("exact native model configuration", () => {
     methods: ["_nexus/session/queue_model_switch"],
   };
 
+  it("keeps one spent confirmation budget across subscribers and remounts", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: "acknowledged", method: "_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      await ui.configureSessionModel("hugo", ui.sessionModelSnapshot("hugo",lane).acpCatalog!.choices[0]!, undefined, lane);
+      const id = ui.sessionModelSnapshot("hugo",lane).nativeSwitch!.id;
+      const count = () => invoke.mock.calls.filter(([verb]) => verb === "models").length - 1;
+      vi.useFakeTimers();
+      const release = ui.watchNativeModelConfirmation("hugo",id,lane);
+      await vi.advanceTimersByTimeAsync(7000); expect(count()).toBe(7);
+      release(); release();
+      await vi.advanceTimersByTimeAsync(5000); expect(count()).toBe(7);
+      const main = ui.watchNativeModelConfirmation("hugo",id,lane);
+      const side = ui.watchNativeModelConfirmation("hugo",id,lane);
+      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
+      main(); side();
+      const remount = ui.watchNativeModelConfirmation("hugo",id,lane);
+      await vi.advanceTimersByTimeAsync(30000); expect(count()).toBe(20);
+      remount();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+    } finally { ui.dispose(); vi.useRealTimers(); }
+  });
+
   it.each(["acknowledged", "unknown", "local-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: { status: status === "local-refusal" ? "rejected" : status,

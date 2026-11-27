@@ -3910,8 +3910,8 @@ function decisionOutcome(raw: unknown): DecisionOutcome {
   }
   return raw as DecisionOutcome;
 }
-export async function prepareDecisionOutcome(id: string, expectedRevision: number, recipient: DecisionOutcome["recipient"]): Promise<DecisionOutcome> {
-  const result = decisionOutcome(await invokeBackend<unknown>("projects.action_decision_outcome_prepare", {id, expected_revision: expectedRevision, recipient}));
+export async function prepareDecisionOutcome(id: string, expectedRevision: number, recipient: DecisionOutcome["recipient"], answerId?: string): Promise<DecisionOutcome> {
+  const result = decisionOutcome(await invokeBackend<unknown>("projects.action_decision_outcome_prepare", definedArgs({id, expected_revision: expectedRevision, recipient, answer_id: answerId})));
   if (result.decision_id !== id || Object.keys(recipient).some(key => result.recipient[key as keyof typeof recipient] !== recipient[key as keyof typeof recipient])) throw new Error("Decision notification target changed");
   return result;
 }

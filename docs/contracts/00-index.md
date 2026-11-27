@@ -2288,3 +2288,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   revision-checked metadata correction, and decision outcome notification.
   C39 permits follow-up replies on decided decisions without undoing answers.
   Asker-avatar visuals remain gated on Projects Center v7 approval.
+- 2026-11-27 — T-392 source-review correction freezes notification routing in
+  the answer transaction, recovers the immutable answer's outcome independently
+  of later answers, and retains Widget popup notification failure/Retry in the
+  persistent Actionables host.

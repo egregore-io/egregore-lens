@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 
@@ -15,12 +15,14 @@ export function useDecisionOutcomeSender(decision: Decision, delivery: CommentDe
     : targets.filter(t => t.linkId === delivery?.projectManagerLinkId);
   const target = matches.length === 1 ? matches[0] : null;
   const recipientKey = target ? identity(target) : null;
-  const current = useRef({api, decision, delivery, target, recipientKey});
-  current.current = {api, decision, delivery, target, recipientKey};
+  const answers = useMemo(() => new Map<number, string>(), [api, decision.id, decision.projectId]);
+  const shown = {answers, api, decision, delivery, target, recipientKey};
+  const current = useRef(shown);
+  current.current = shown;
   return {
     recipientLabel: target?.label ?? null, recipientKey,
     notify: async (revision: number, expected?: {recipientKey: string | null}): Promise<OutcomeResult> => {
-      const clicked = current.current;
+      const clicked = shown;
       if (!clicked.api?.prepareDecisionOutcome || !clicked.api.recordDecisionOutcome || !clicked.target || !clicked.delivery ||
           (expected && expected.recipientKey !== clicked.recipientKey)) {
         return {ok: false, message: "The asking identity is unavailable or changed. Check its project link and retry."};
@@ -28,7 +30,8 @@ export function useDecisionOutcomeSender(decision: Decision, delivery: CommentDe
       const {api, target, delivery} = clicked;
       try {
         const r = target.recipient;
-        const message = await api.prepareDecisionOutcome(clicked.decision.id, revision, {project_id:r.projectId,kind:r.kind,source:r.source,target_id:r.targetId});
+        const message = await api.prepareDecisionOutcome(clicked.decision.id, revision, {project_id:r.projectId,kind:r.kind,source:r.source,target_id:r.targetId}, clicked.answers.get(revision));
+        clicked.answers.set(revision, message.answer_id);
         if (message.status === "accepted_by_bus") return {ok:true};
         const now = current.current;
         const linked = now.delivery?.targets.some(t => identity(t) === clicked.recipientKey);

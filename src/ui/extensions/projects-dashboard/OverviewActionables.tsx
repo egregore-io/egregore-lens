@@ -19,6 +19,7 @@ import {
   type TicketOpenTarget,
 } from "@/ui/extensions/host";
 import { ActionablesBlock } from "./ActionablesBlock";
+import { DecisionNoticeLine } from "./ProjectNeedsYouPanel";
 import { DecisionAnswerCard } from "./DecisionAnswerCard";
 import { useDecisionCardSender } from "./DecisionDiscussSlot";
 import type { AdmittedDecision } from "./projectDecisions";
@@ -90,6 +91,7 @@ export function OverviewActionablesBlock({ actionables, decisions, onOpenActionB
     : null;
   return (
     <>
+      <DecisionNoticeLine decisions={decisions} />
       <ActionablesBlock items={actionables.items} unknown={actionables.unknown} onOpen={open} />
       {decision && typeof document !== "undefined"
         ? createPortal(<DecisionPopup decision={decision} decisions={decisions} opener={opener.current} onClose={() => setDecisionId(null)} />, document.body)
@@ -123,7 +125,7 @@ function DecisionPopup({ decision, decisions, opener, onClose }: {
         {answer ? (
           <DecisionAnswerCard decision={decision} baseId={baseId} answer={answer} sender={sender}
             thread={<InlineSubjectDiscussion alias={decision.ref} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref, projectId: decision.projectId }} />}
-            onRecorded={() => onClose()} {...(decisions.remove ? { remove: decisions.remove } : {})} />
+            onRecorded={(notice) => { decisions.setNotice(notice); onClose(); }} {...(decisions.remove ? { remove: decisions.remove } : {})} />
         ) : (
           <p className="lens-actionables-popup-note">{decision.ref} {decision.title}: this window cannot record an answer.</p>
         )}

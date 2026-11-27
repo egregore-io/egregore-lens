@@ -434,6 +434,8 @@ def ensure_action_board_schema(conn: Any) -> None:
             recipient_json TEXT NOT NULL, body TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('pending','accepted_by_bus','failed','unknown')),
             provider_id TEXT, message_id TEXT, detail TEXT NOT NULL DEFAULT '')"""),
+        ("column", "action_decision_outcomes.link_row_id", "ALTER TABLE action_decision_outcomes ADD COLUMN link_row_id TEXT"),
+        ("column", "action_decision_outcomes.asking_identity_json", "ALTER TABLE action_decision_outcomes ADD COLUMN asking_identity_json TEXT"),
         ("column", "action_decisions.asker_json", "ALTER TABLE action_decisions ADD COLUMN asker_json TEXT"),
         ("column", "action_decisions.linked_ticket_id", "ALTER TABLE action_decisions ADD COLUMN linked_ticket_id TEXT"),
     ))

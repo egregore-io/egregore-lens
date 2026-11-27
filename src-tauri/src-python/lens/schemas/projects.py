@@ -1445,6 +1445,8 @@ class DecisionOutcomePrepareArgs(BaseModel):
     expected_revision: StrictInt
     recipient: CommentRecipientIdentity
 
+    answer_id: StrictStr | None = None
+
 
 class DecisionOutcomeReceiptArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -1459,7 +1461,7 @@ class DecisionOutcome(BaseModel):
     id: str
     decision_id: str
     answer_id: str
-    recipient: CommentRecipientIdentity
+    recipient: CommentRecipientIdentity | None
     body: str
     delivery_key: str
     status: Literal["pending", "accepted_by_bus", "failed", "unknown"]

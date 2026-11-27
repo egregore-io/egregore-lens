@@ -427,7 +427,8 @@ def _transition(
                 raise RuntimeError(f"action decision changed during its write: {decision_id}")
             updated = _decision_from_row(_read_row(conn, decision_id))
             if decided:
-                from lens.domains.projects.action_decision_outcomes import append_system_outcome
+                from lens.domains.projects.action_decision_outcomes import append_system_outcome, freeze_outcome
+                freeze_outcome(conn, updated)
                 words = f"({change.option_key}) {change.option_label}" if change.option_key else change.text or ""
                 append_system_outcome(conn, decision_id, updated.ref, words + (f". Note: {change.note}" if change.note else ""))
             # Decided or withdrawn closes the decision's open discussions in this write.

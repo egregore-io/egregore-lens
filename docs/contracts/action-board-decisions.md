@@ -414,3 +414,12 @@ to a closed discussion. Outcome notification targets the asking identity and
 records its result independently of discussion openness; retries retain the
 same recorded answer and target. Notification failure is a quiet accessible
 mark with hover details and retry, never raw failure prose across the page.
+
+T-392 review correction: each answer transaction freezes its notification
+recipient (or the absence of one), exact runtime-link row, asking identity,
+message and key. Preparing a send never reads the decision's later asker or
+PM. It locates the immutable answer event by its recorded revision (and may
+name its answer id explicitly), so later metadata changes, reopens and answers
+cannot retarget the original outcome. Retry refuses a replaced link. Answers
+predating capture are not retroactively assigned a recipient. The Widget
+Actionables parent retains a failed outcome and Retry after its popup closes.

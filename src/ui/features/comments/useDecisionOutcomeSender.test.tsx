@@ -20,3 +20,17 @@ it("delivers a recorded outcome directly even after its discussion has closed, a
   expect((await view.result.current.notify(2)).ok).toBe(true);
   expect(delivery.send.mock.calls.map(call => call[1])).toEqual([{text:message.body,key:message.delivery_key},{text:message.body,key:message.delivery_key}]);
 });
+
+it("keeps the click's original asker when metadata changes before the recorded callback runs", async () => {
+  const alpha={linkId:"alpha",label:"alpha",state:"online" as const,recipient:{projectId:"p",kind:"nexus-agent",source:"s",targetId:"alpha"}};
+  const beta={...alpha,linkId:"beta",label:"beta",recipient:{...alpha.recipient,targetId:"beta"}};
+  const message={id:"original",answer_id:"answer",recipient:{project_id:"p",kind:"nexus-agent",source:"s",target_id:"alpha"},body:"Original answer",delivery_key:"original-key",status:"pending"};
+  const api=state.runtime.actionItems;
+  api.prepareDecisionOutcome.mockResolvedValue(message);api.recordDecisionOutcome.mockResolvedValue({...message,status:"accepted_by_bus"});
+  const delivery={targets:[alpha,beta],projectManagerLinkId:"alpha",assigneeLinkId:null,unavailableReason:null,send:vi.fn().mockResolvedValue({status:"accepted",providerId:"fake",messageId:"m1"})};
+  const hook=renderHook(({asker})=>useDecisionOutcomeSender({id:"decision",projectId:"p",asker:{kind:"agent",id:asker}},delivery),{initialProps:{asker:"alpha"}});
+  const clicked=hook.result.current;
+  hook.rerender({asker:"beta"});
+  expect((await clicked.notify(2,{recipientKey:clicked.recipientKey})).ok).toBe(true);
+  expect(delivery.send).toHaveBeenCalledWith(alpha,{text:message.body,key:message.delivery_key});
+});

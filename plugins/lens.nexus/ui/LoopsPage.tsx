@@ -1,10 +1,104 @@
-import { useRef, useState } from "react";
-import { ArrowLeft, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { Delivery, KindMark, LoopInspector, Target, Toggle } from "./LoopInspector";
 import { LoopDialog, LoopEditor } from "./LoopDialog";
 import { loopSchedule, loopTime, useLoopsList, type LoopCandidate, type LoopKind, type LoopRow, type LoopsBackend } from "./loopsApi";
 import "./loops.css";
+
+type SectionId = "attention" | "scheduled" | "found" | "global";
+type FoldChoices = Partial<Record<SectionId, boolean>>;
+const LOOPS_FOLDED_KEY = "lens.nexus.loops.folded.v1";
+const SECTION_IDS: readonly SectionId[] = ["attention", "scheduled", "found", "global"];
+
+function flushStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    void (window as { lensElectron?: { flushStorage?: () => Promise<unknown> } }).lensElectron?.flushStorage?.()?.catch(() => undefined);
+  } catch {
+    // Browser commits localStorage asynchronously when desktop flush is unavailable.
+  }
+}
+
+function readAllFolds(): Record<string, unknown> {
+  if (typeof window === "undefined") return Object.create(null);
+  try {
+    const raw: unknown = JSON.parse(window.localStorage.getItem(LOOPS_FOLDED_KEY) ?? "{}");
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return Object.create(null);
+    return Object.assign(Object.create(null), raw) as Record<string, unknown>;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+function readScopeFolds(scope: string): FoldChoices {
+  const entry = readAllFolds()[scope];
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return {};
+  const record = entry as Record<string, unknown>;
+  const out: FoldChoices = {};
+  for (const key of SECTION_IDS) {
+    if (typeof record[key] === "boolean") out[key] = record[key];
+  }
+  return out;
+}
+
+function writeScopeFolds(scope: string, choices: FoldChoices): void {
+  if (typeof window === "undefined") return;
+  const all = readAllFolds();
+  if (Object.keys(choices).length === 0) delete all[scope];
+  else all[scope] = choices;
+  try {
+    window.localStorage.setItem(LOOPS_FOLDED_KEY, JSON.stringify(all));
+  } catch {
+    return;
+  }
+  flushStorage();
+}
+
+const COLUMN_LABELS = ["On", "Loop", "Target", "Delivery", "When", "Last run", "History", "Next", "Made by", "Last change", ""] as const;
+
+function LoopGroup({ id, title, count, meta, expanded, onSetFolded, showLabels, children }: {
+  id: string;
+  title: string;
+  count: number;
+  meta?: string;
+  expanded: boolean;
+  onSetFolded(folded: boolean): void;
+  showLabels?: boolean;
+  children: ReactNode;
+}) {
+  return <section className="nxl-group" data-folded={!expanded}>
+    <h2>
+      <button
+        type="button"
+        className="nxl-group-toggle"
+        aria-expanded={expanded}
+        aria-controls={id}
+        onClick={() => onSetFolded(expanded)}
+        onKeyDown={event => {
+          if (event.key === "ArrowLeft" && expanded) {
+            event.preventDefault();
+            onSetFolded(true);
+          } else if (event.key === "ArrowRight" && !expanded) {
+            event.preventDefault();
+            onSetFolded(false);
+          }
+        }}
+      >
+        <ChevronDown size={14} className="nxl-chevron" data-open={expanded} aria-hidden="true" />
+        <span>{title}</span>{" "}
+        <small>{count}</small>
+        {meta && <>{" "}<span className="nxl-group-meta">{meta}</span></>}
+      </button>
+    </h2>
+    <div id={id} hidden={!expanded}>
+      {expanded && <>
+        {showLabels && <div className="nxl-grid nxl-labels" aria-hidden="true">{COLUMN_LABELS.map(text => <span key={text}>{text}</span>)}</div>}
+        {children}
+      </>}
+    </div>
+  </section>;
+}
 
 export type LoopsPageProps = {
   backend: LoopsBackend;
@@ -79,7 +173,11 @@ export function LoopsPage(props: LoopsPageProps) {
 }
 
 function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, gatewayUrl, onDashboard }: LoopsPageProps) {
-  const { data, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl);
+  const { data, globalData, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl);
+  const foldScope = projectId ?? "global";
+  const sectionBaseId = useId();
+  const [folded, setFolded] = useState<FoldChoices>(() => readScopeFolds(foldScope));
+  const [filterFolded, setFilterFolded] = useState<FoldChoices>({});
   const [kind, setKind] = useState<LoopKind | null>(null);
   const [agent, setAgent] = useState<string | null | undefined>(undefined);
   const [attentionOnly, setAttentionOnly] = useState(false);
@@ -93,17 +191,58 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
   const [version, setVersion] = useState(0);
   const loops = data?.loops ?? [];
   const found = data?.candidates ?? [];
-  const offline = data?.companion_ready === false && (data.scheduler === "in-process" || loops.some(row => row.scheduler === "in-process"));
+  const projectLoopIds = new Set(loops.map(row => row.id));
+  const projectCandidateIds = new Set(found.map(row => row.id));
+  const globalLoops = projectId
+    ? (globalData?.loops ?? []).filter(row => !row.project && !projectLoopIds.has(row.id))
+    : [];
+  const globalFound = projectId
+    ? (globalData?.candidates ?? []).filter(row => !projectCandidateIds.has(row.id))
+    : [];
+  const globalAll = [...globalLoops, ...globalFound];
+  const offline = data?.companion_ready === false &&
+    (data.scheduler === "in-process" || [...loops, ...globalLoops].some(row => row.scheduler === "in-process"));
   const all = [...loops, ...found];
-  const agentNames = [...new Set(all.map(row => row.target))];
+  const filterPool = [...all, ...globalAll];
+  const agentNames = [...new Set(filterPool.map(row => row.target))];
   const needsAttention = all.filter(row => row.attention).length;
+  const filterNeedsAttention = filterPool.filter(row => row.attention).length;
   const visible = (row: LoopRow | LoopCandidate) => (!kind || row.kind === kind) &&
     (agent === undefined || agent === row.target) && (!attentionOnly || !!row.attention);
   const shown = loops.filter(visible);
   const foundShown = found.filter(visible);
+  const globalLoopsShown = [
+    ...globalLoops.filter(row => visible(row) && !!row.attention),
+    ...globalLoops.filter(row => visible(row) && !row.attention),
+  ];
+  const globalFoundShown = globalFound.filter(visible);
+  const globalShownCount = globalLoopsShown.length + globalFoundShown.length;
+  const hasActiveFilter = kind !== null || agent !== undefined || attentionOnly;
+  const isFolded = (id: SectionId) => (hasActiveFilter ? filterFolded[id] === true : (folded[id] ?? id === "global"));
+  const setSectionFolded = (id: SectionId, next: boolean) => {
+    if (hasActiveFilter) {
+      setFilterFolded(old => ({ ...old, [id]: next }));
+      return;
+    }
+    const updated = { ...folded, [id]: next };
+    setFolded(updated);
+    writeScopeFolds(foldScope, updated);
+  };
   const deadlines = loops.filter(row => row.enabled && row.next_run).sort((a, b) => Date.parse(a.next_run!) - Date.parse(b.next_run!));
   const next = deadlines[0];
-  const inspected = all.find(row => row.id === inspector?.id);
+  const currentManagedIds = new Set([...loops, ...globalLoops].map(row => row.id));
+  const currentManagedIdsRef = useRef(currentManagedIds);
+  currentManagedIdsRef.current = currentManagedIds;
+  const activeDeletion = deletion && currentManagedIds.has(deletion.id) ? deletion : null;
+  const activeEditor = editor === "new" ? "new" : editor && currentManagedIds.has(editor.id) ? editor : null;
+  const inspected = filterPool.find(row => row.id === inspector?.id);
+  useEffect(() => {
+    if (deletion && !currentManagedIds.has(deletion.id)) setDeletion(null);
+    if (editor && editor !== "new" && !currentManagedIds.has(editor.id)) setEditor(null);
+    if (inspector && !filterPool.some(row => row.id === inspector.id)) setInspector(null);
+    // Re-evaluate staged dialogs whenever the current project/global snapshots update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deletion, editor, inspector, data, globalData]);
   const inspect = (id: string, log = false) => {
     returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setInspector({ id, logFocus: log ? Date.now() : 0 });
@@ -114,6 +253,10 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
   };
   const mutate = async (action: "run" | "set_enabled" | "delete", row: LoopRow) => {
     if (writing.current) return;
+    if (!currentManagedIdsRef.current.has(row.id)) {
+      if (action === "delete") setDeletion(null);
+      return;
+    }
     writing.current = true;
     setBusy(true);
     setFeedback({ text: "", failed: false });
@@ -138,9 +281,16 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
     edit: () => setEditor(row), remove: () => { setFeedback({ text: "", failed: false }); setDeletion(row); },
   });
   const groups = [
-    { title: "Needs attention", rows: shown.filter(row => !!row.attention) },
-    { title: "Scheduled and always on", rows: shown.filter(row => !row.attention) },
+    { id: "attention" as const, title: "Needs attention", rows: shown.filter(row => !!row.attention) },
+    { id: "scheduled" as const, title: "Scheduled and always on", rows: shown.filter(row => !row.attention) },
   ].filter(group => group.rows.length > 0);
+  const visibleSectionIds: SectionId[] = [
+    ...groups.map(group => group.id),
+    ...(foundShown.length > 0 ? ["found" as const] : []),
+    ...(globalShownCount > 0 ? ["global" as const] : []),
+  ];
+  const firstExpandedSection = visibleSectionIds.find(id => !isFolded(id));
+  const noProjectRows = groups.length + foundShown.length === 0;
   return <div className="nxl-shell">
     <div className="nxl-split" data-inspecting={!!inspected}>
       <main className="nxl-main" aria-label="Loops">
@@ -158,32 +308,42 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
           </div>
           {offline && <p role="status" className="nxl-notice">Nexus loops companion is offline. The daemon companion must be running to execute fallback loops.</p>}
           {error && <p role="alert" className="nxl-error">{error} <button className="nxl-btn" onClick={() => void refresh()}>Retry</button></p>}
-          {feedback.text && !deletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
+          {feedback.text && !activeDeletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
           {!data && !error && <p role="status">Reading loops…</p>}
           {data && <>
-            {all.length > 0 && <div className="nxl-filters">
+            {filterPool.length > 0 && <div className="nxl-filters">
               <div role="group" aria-label="Filter by agent"><small>Agent</small>
-                <button aria-pressed={agent === undefined} onClick={() => setAgent(undefined)}>All</button>
-                {agentNames.map(name => <button key={name ?? ""} aria-pressed={agent === name} onClick={() => setAgent(name)}>
-                  <Target name={name} /> <span>{all.filter(row => row.target === name).length}</span></button>)}
+                <button aria-pressed={agent === undefined} onClick={() => { setAgent(undefined); setFilterFolded({}); }}>All</button>
+                {agentNames.map(name => <button key={name ?? ""} aria-pressed={agent === name} onClick={() => { setAgent(name); setFilterFolded({}); }}>
+                  <Target name={name} /> <span>{filterPool.filter(row => row.target === name).length}</span></button>)}
               </div>
-              <div role="group" aria-label="Filter by kind"><small>Kind</small><button aria-pressed={!kind} onClick={() => setKind(null)}>All</button>
-                {kinds.map(k => <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>
-                  <KindMark kind={k} />{kindLabels[k]} <span>{all.filter(row => row.kind === k).length}</span></button>)}
+              <div role="group" aria-label="Filter by kind"><small>Kind</small><button aria-pressed={!kind} onClick={() => { setKind(null); setFilterFolded({}); }}>All</button>
+                {kinds.map(k => <button key={k} aria-pressed={kind === k} onClick={() => { setKind(k); setFilterFolded({}); }}>
+                  <KindMark kind={k} />{kindLabels[k]} <span>{filterPool.filter(row => row.kind === k).length}</span></button>)}
               </div>
-              <button aria-pressed={attentionOnly} className="nxl-attention-filter" onClick={() => setAttentionOnly(!attentionOnly)}>
-                <TriangleAlert size={12} />Needs attention {needsAttention}</button>
+              <button aria-pressed={attentionOnly} className="nxl-attention-filter" onClick={() => { setAttentionOnly(!attentionOnly); setFilterFolded({}); }}>
+                <TriangleAlert size={12} />Needs attention {filterNeedsAttention}</button>
             </div>}
-            {groups.map(({ title, rows }, i) => <section key={title} className="nxl-group"><h2>{title}<small>{rows.length}</small></h2>
-              {i === 0 && <div className="nxl-grid nxl-labels" aria-hidden="true">{["On", "Loop", "Target", "Delivery", "When", "Last run", "History", "Next", "Made by", "Last change", ""].map(text => <span key={text}>{text}</span>)}</div>}
+            {groups.map(({ id, title, rows }) => <LoopGroup key={id} id={`${sectionBaseId}-${id}`} title={title} count={rows.length}
+              expanded={!isFolded(id)} onSetFolded={next => setSectionFolded(id, next)} showLabels={firstExpandedSection === id}>
               <ul>{rows.map(row => <ManagedRow key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={inspected?.id === row.id}
                 inspect={log => inspect(row.id, log)} actions={actions(row)} />)}</ul>
-            </section>)}
-            {foundShown.length > 0 && <section className="nxl-group"><h2>Found on this machine <small>{foundShown.length}</small><span>Read only</span></h2>
+            </LoopGroup>)}
+            {foundShown.length > 0 && <LoopGroup id={`${sectionBaseId}-found`} title="Found on this machine" count={foundShown.length} meta="Read only"
+              expanded={!isFolded("found")} onSetFolded={next => setSectionFolded("found", next)} showLabels={firstExpandedSection === "found"}>
               <ul>{foundShown.map(row => <FoundRow key={row.id} row={row} inspect={log => inspect(row.id, log)} />)}</ul>
-            </section>}
-            {groups.length + foundShown.length === 0 && <p className="nxl-empty">{all.length
-              ? "No loops match these filters." : projectId ? "No loops for this project." : "No loops found on this machine."}</p>}
+            </LoopGroup>}
+            {projectId && noProjectRows && !hasActiveFilter && <p className="nxl-empty">No loops for this project.</p>}
+            {globalShownCount > 0 && <LoopGroup id={`${sectionBaseId}-global`} title="Global" count={globalShownCount} meta="Machine-wide"
+              expanded={!isFolded("global")} onSetFolded={next => setSectionFolded("global", next)} showLabels={firstExpandedSection === "global"}>
+              <ul>
+                {globalLoopsShown.map(row => <ManagedRow key={row.id} row={row} busy={busy} runUnavailable={offline && row.scheduler === "in-process"} selected={inspected?.id === row.id}
+                  inspect={log => inspect(row.id, log)} actions={actions(row)} />)}
+                {globalFoundShown.map(row => <FoundRow key={row.id} row={row} inspect={log => inspect(row.id, log)} />)}
+              </ul>
+            </LoopGroup>}
+            {noProjectRows && globalShownCount === 0 && (hasActiveFilter || !projectId) && <p className="nxl-empty">{filterPool.length
+              ? "No loops match these filters." : "No loops found on this machine."}</p>}
           </>}
         </div>
       </main>
@@ -194,12 +354,14 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
         toggle={() => inspected.origin === "managed" && actions(inspected).toggle()}
         remove={() => inspected.origin === "managed" && actions(inspected).remove()} />}
     </div>
-    {editor && <LoopEditor row={editor === "new" ? undefined : editor} backend={backend} projectId={projectId} targets={wakeTargets}
-      scheduler={editor === "new" ? data?.scheduler : editor.scheduler} close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
-    {deletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", deletion); }}
+    {activeEditor && <LoopEditor row={activeEditor === "new" ? undefined : activeEditor} backend={backend} projectId={projectId} targets={wakeTargets}
+      scheduler={activeEditor === "new" ? data?.scheduler : activeEditor.scheduler}
+      canSubmit={activeEditor === "new" ? undefined : () => currentManagedIdsRef.current.has(activeEditor.id)}
+      close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
+    {activeDeletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", activeDeletion); }}
       footer={<><button className="nxl-btn" type="button" disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>
         <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Deleting…" : "Delete loop"}</button></>}>
-      <div className="nxl-confirm"><p>Delete {deletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
+      <div className="nxl-confirm"><p>Delete {activeDeletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
     </LoopDialog>}
   </div>;
 }

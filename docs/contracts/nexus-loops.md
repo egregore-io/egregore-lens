@@ -25,3 +25,11 @@ The global local-job view keeps its editor/filter identity when remote
 suggestions disappear or return. A same-Gateway outage and recovery may update
 suggestions but never discard an unsaved local reminder. Project views retain
 their existing project/source identity boundary.
+
+Project-scoped Loops views also surface unscoped global managed loops (`project: null`)
+and machine-discovered jobs excluded by the project filter inside a **Global**
+collapsible section. That section starts folded by default with its item count
+visible, never includes loops explicitly assigned to another project, persists
+fold choices per scope in browser storage (flushed on toggle, with in-memory
+fallback when storage is unavailable or corrupt), and temporarily reveals
+matching rows while an active filter is applied.

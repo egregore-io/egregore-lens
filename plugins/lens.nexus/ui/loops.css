@@ -57,8 +57,17 @@
 .nxl-filters .nxl-kind svg { width: 0.75rem; }
 .nxl-attention-filter { color: var(--lens-warning); }
 .nxl-group { margin: 1.5625rem 0 0; }
-.nxl-group h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--lens-space-2); font-size: var(--lens-text-base); font-weight: 600; padding-bottom: 0.6875rem; border-bottom: 1px solid var(--lens-border-default); }
-.nxl-group h2 small, .nxl-group h2 span { color: var(--lens-text-muted); font-size: var(--lens-text-micro); font-weight: 400; }
+.nxl-group h2 { font-size: var(--lens-text-base); font-weight: 600; }
+.nxl-group-toggle {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--lens-space-2);
+  width: 100%; padding: 0 0 0.6875rem; border: 0; border-bottom: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-sm); background: transparent; color: inherit; text-align: left; cursor: pointer;
+}
+.nxl-group-toggle:hover { color: var(--lens-text-primary); }
+.nxl-group-toggle:hover .nxl-chevron { color: var(--lens-text-normal); }
+.nxl-chevron { color: var(--lens-text-muted); flex-shrink: 0; transform: rotate(-90deg); transition: transform 120ms ease; }
+.nxl-chevron[data-open=true] { transform: rotate(0deg); }
+.nxl-group h2 small, .nxl-group-meta { color: var(--lens-text-muted); font-size: var(--lens-text-micro); font-weight: 400; }
 .nxl-group h2 small { font-family: var(--lens-font-mono); }
 .nxl-grid {
   --nxl-delivery-width: 5.25rem;

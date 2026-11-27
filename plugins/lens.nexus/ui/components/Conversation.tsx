@@ -407,7 +407,21 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       if (viewAs || !status?.connected || !status.gatewayUrl || !approvalAgentId || !approvalSessionId) return null;
       return { gatewayUrl: status.gatewayUrl, agentId: approvalAgentId, sessionId: approvalSessionId };
     }, [approvalAgentId, approvalSessionId, viewAs, status?.connected, status?.gatewayUrl]);
-    const controlRequests = usePermissionControls(ui.hookRequests, approvalLane, displayTarget, writeAuthenticated);
+    // T-465 follow-up: an answer typed after Codex gave up waiting goes to the agent as a message.
+    // The chat contract is built further down; the ref is filled once it exists.
+    const lateAnswerSend = useRef<((text: string) => Promise<void>) | null>(null);
+    const sendLateAnswer = useCallback(async (text: string) => {
+      const send = lateAnswerSend.current;
+      if (!send) throw new Error("This conversation cannot send.");
+      await send(text);
+    }, []);
+    const controlRequests = usePermissionControls(
+      ui.hookRequests,
+      approvalLane,
+      displayTarget,
+      writeAuthenticated,
+      sendLateAnswer,
+    );
     // A channel, or the operator's own direct chat, is read bound to the
     // visit's Gateway so its rows can be answered item by item.
     const historyBindable = mode === "thread" || (mode === "dm" && !viewAs);
@@ -1501,6 +1515,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         laneSnapshot?.state,
       ],
     );
+    // Late answers after Codex gave up go out through this conversation's own send (session lanes
+    // need their exact authority, like the ask-user cards).
+    lateAnswerSend.current =
+      contract && contract.core?.composer && !contract.core.composer.readonly && status?.connected && writeAuthenticated &&
+      (mode !== "session" || sessionAuthority)
+        ? async (text: string) => {
+            await contract.core.composer.submit({ text });
+          }
+        : null;
 
     const elements = useMemo<InteractiveElementInstance<AskUserElementPayload>[]>(() => {
       if (!conversationIdentity || !interactive || !contract) return [];

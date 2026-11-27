@@ -1,5 +1,5 @@
 // Project Gateway-owned permissions and form elicitations into the existing chat control request capability.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   ControlRequestContract,
   ControlRequestFormField,
@@ -472,13 +472,87 @@ function formElicitationControl(
   };
 }
 
+/**
+ * T-465 follow-up: Codex closed this question itself before anyone answered (its terminal gives
+ * up after ~2 minutes). Nexus settles that as expired/timeout. The card stays, saying so, and an
+ * answer typed into it afterwards goes to the agent as an ordinary message.
+ */
+export function codexGaveUp(row: LaneHookRequest): row is FormElicitation {
+  return (
+    row.harness === "codex" &&
+    row.method === "elicitation/create" &&
+    row.mode === "form" &&
+    row.state === "expired" &&
+    row.resolvedBy === "timeout"
+  );
+}
+
+/** Any field of the offered form is secret: a late answer would be recorded in the transcript. */
+function hasSecretField(request: FormElicitation): boolean {
+  const props = isPlainObject(request.requestedSchema?.properties) ? request.requestedSchema.properties : {};
+  return Object.values(props).some((prop) => isSecretProp(prop));
+}
+
+/** The message a late answer sends: the question's headings and the answers, as plain text. */
+export function lateAnswerText(request: FormElicitation, content: Record<string, unknown>): string {
+  const { prompt } = parseRequestedSchema(request.requestedSchema);
+  const parts: string[] = [];
+  for (const field of prompt.fields) {
+    const other = field.otherField ? content[field.otherField.id] : undefined;
+    const value = typeof other === "string" && other.trim() ? other : content[field.id];
+    if (value === undefined || value === null || value === "") continue;
+    const text = Array.isArray(value) ? value.map(String).join(", ") : String(value);
+    parts.push(`${field.label}: ${text}`);
+  }
+  const answer = parts.length > 0 ? parts.join("; ") : "(no answer)";
+  return `Your question "${request.message}" timed out before I answered. My answer: ${answer}`;
+}
+
+function lateAnswerControl(
+  request: FormElicitation,
+  agentLabel: string,
+  sendLateAnswer: ((text: string) => Promise<void>) | undefined,
+  dismiss: () => void,
+): ControlRequestContract {
+  const secret = hasSecretField(request);
+  const canSend = Boolean(sendLateAnswer) && !secret;
+  const base = formElicitationControl(request, agentLabel, true, async () => undefined);
+  return {
+    ...base,
+    key: `${base.key}:gave-up`,
+    answering: false,
+    allowedActions: canSend ? ["accept", "decline"] : ["decline"],
+    presentation: {
+      ...base.presentation!,
+      kicker: `${agentLabel} · codex`,
+      title: canSend ? "Codex gave up waiting" : "Codex gave up waiting · answer in the terminal",
+      detail: canSend ? `${request.message} · your answer will be sent as a message` : request.message,
+      actionLabels: { accept: "Send late answer", decline: "Dismiss" },
+      actionTones: { accept: "primary", decline: "default" },
+      ...(canSend ? {} : { formPrompt: { fields: [] } }),
+    },
+    async respond(action, payload) {
+      if (action === "decline" || action === "cancel") {
+        dismiss();
+        return;
+      }
+      if (action !== "accept" || !canSend || !sendLateAnswer) throw new Error("This question can only be answered in the terminal.");
+      await sendLateAnswer(lateAnswerText(request, (payload ?? {}) as Record<string, unknown>));
+      dismiss();
+    },
+  };
+}
+
 export function usePermissionControls(
   store: Pick<HookRequestStore, "watchLane" | "forLane" | "subscribe" | "reply" | "alwaysAllow">,
   lane: ExactAgentIdentity | null,
   agentLabel: string,
   canAnswer: boolean,
+  /** Sends a message to this lane's agent; enables late answers after Codex gave up waiting. */
+  sendLateAnswer?: (text: string) => Promise<void>,
 ) {
   useEffect(() => (lane ? store.watchLane(lane) : undefined), [lane, store]);
+  const [dismissedGaveUp, setDismissedGaveUp] = useState<ReadonlySet<string>>(() => new Set());
   const snapshot = useCallback(() => (lane ? store.forLane(lane) : EMPTY), [lane, store]);
   const rows = useSyncExternalStore(store.subscribe, snapshot, snapshot);
   // Retained handlers from a previously displayed lane lose authority, even
@@ -502,12 +576,22 @@ export function usePermissionControls(
         (request.method === "session/request_permission" ||
           (request.method === "elicitation/create" && request.mode === "form")),
     );
-    const requests = pending.map((request) =>
-      request.method === "session/request_permission"
-        ? permissionControl(request, agentLabel, canAnswer, reply)
-        : formElicitationControl(request, agentLabel, canAnswer, reply),
+    const gaveUp = rows.filter(
+      (row): row is FormElicitation => codexGaveUp(row) && !dismissedGaveUp.has(row.requestId),
     );
-    const settledNotice = pending.length === 0 ? buildSettledNotice(rows) : null;
+    const requests = [
+      ...pending.map((request) =>
+        request.method === "session/request_permission"
+          ? permissionControl(request, agentLabel, canAnswer, reply)
+          : formElicitationControl(request, agentLabel, canAnswer, reply),
+      ),
+      ...gaveUp.map((request) =>
+        lateAnswerControl(request, agentLabel, canAnswer ? sendLateAnswer : undefined, () =>
+          setDismissedGaveUp((previous) => new Set(previous).add(request.requestId)),
+        ),
+      ),
+    ];
+    const settledNotice = requests.length === 0 ? buildSettledNotice(rows) : null;
     const ruleOffers: PermissionRuleConfirmation[] = [];
     for (const request of pending) {
       if (request.method !== "session/request_permission" || !canAnswer || request.submitting || !request.ruleOffer) {
@@ -532,5 +616,5 @@ export function usePermissionControls(
         : [],
     );
     return { requests, settledNotice, ruleOffers, ruleSettlements };
-  }, [rows, lane, agentLabel, canAnswer, binding, store]);
+  }, [rows, lane, agentLabel, canAnswer, binding, store, sendLateAnswer, dismissedGaveUp]);
 }

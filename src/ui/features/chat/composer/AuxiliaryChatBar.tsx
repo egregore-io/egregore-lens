@@ -1636,17 +1636,20 @@ function ControlRequestRow({
             <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
               {userMayAnswer ? (
                 <>
-                  <Button
-                    key={`${entry.key}:accept`}
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={entry.answering || formMissingRequired}
-                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
-                    {...guardedButtonProps("accept", submitFormAccept)}
-                  >
-                    {formatAction("accept").label}
-                  </Button>
+                  {/* A form offered without "accept" (e.g. a late card whose answer must go to the terminal) shows no Accept. */}
+                  {entry.allowedActions.includes("accept") ? (
+                    <Button
+                      key={`${entry.key}:accept`}
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={entry.answering || formMissingRequired}
+                      className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
+                      {...guardedButtonProps("accept", submitFormAccept)}
+                    >
+                      {formatAction("accept").label}
+                    </Button>
+                  ) : null}
                   <Button
                     key={`${entry.key}:decline`}
                     type="button"

@@ -560,18 +560,19 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const modelReportRevision = runtimeSnapshot?.runtime?.modelReport?.reportRevision;
     const modelReportPhase = runtimeSnapshot?.phase;
     useEffect(() => {
-      if (!active || linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
+      if (linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
       // Eagerly read once for the mounted exact lane; picker opens can refresh
-      // it. The runtime stores errors and fences stale request completions.
+      // it. Focus can belong to the adjacent brief while this composer stays
+      // visible. The runtime stores errors and fences stale completions.
       void ui.refreshSessionModelCatalog(target, {
         agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway,
       }).catch(() => {});
-    }, [active, catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
+    }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
     const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
     useEffect(() => {
-      if (!active || !nativeSwitchId || linkedSourceBlocked) return;
+      if (!nativeSwitchId || linkedSourceBlocked) return;
       let reads = 0;
       let inFlight = false;
       const timer = setInterval(() => {
@@ -581,7 +582,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         void ui.refreshSessionModelCatalog(target, sessionAuthority).catch(() => {}).finally(() => { inFlight = false; });
       }, 1000);
       return () => clearInterval(timer);
-    }, [active, linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
+    }, [linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);
     useEffect(() => {

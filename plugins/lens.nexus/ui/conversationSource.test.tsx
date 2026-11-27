@@ -143,6 +143,26 @@ describe("linked session pane on its captured Gateway", () => {
     ]);
   });
 
+  it.each([false, true])("loads native model choices while the mounted conversation does not own focus (linked %s)", async linked => {
+    const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+    const Conversation = makeConversation(ui);
+    render(<Conversation active={false} params={linked ? LINKED : { mode: "session", target: "one" }} updateParams={() => {}} />);
+    expect(await screen.findByRole("button", { name: "A" })).toBeTruthy();
+    expect(calls(invoke, "models")).toEqual([{ name: "one", ...IDS, gateway: A, expectedGatewayUrl: A }]);
+  });
+
+  it("continues bounded confirmation reads when focus belongs to the adjacent brief", async () => {
+    const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+    await ui.refreshSessionModelCatalog("one", LINKED);
+    const choice = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
+    await ui.configureSessionModel("one", choice, undefined, LINKED);
+    const Conversation = makeConversation(ui);
+    render(<Conversation active={false} params={LINKED} updateParams={() => {}} />);
+    await waitFor(() => expect(calls(invoke, "models").length).toBeGreaterThanOrEqual(3), { timeout: 2500 });
+    expect(calls(invoke, "configure_model")).toHaveLength(1);
+    expect(ui.sessionModelSnapshot("one", LINKED).nativeSwitch?.status).toBe("pending");
+  });
+
   it("carries the captured Gateway on history, queue and live reads, sends, steer and stop", async () => {
     const { ui, invoke } = await harness();
     await mount(ui, LINKED);

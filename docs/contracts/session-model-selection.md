@@ -244,7 +244,10 @@ and configured-prompt apply receipts remain separate types. Late results
 cannot replace a newer runtime or retire another request. While mounted,
 confirmation performs at most twenty read-only catalog checks at one-second
 intervals; reconnect and model-report revision changes refresh independently.
-No confirmation read replays the mutation.
+No confirmation read replays the mutation. Mounted exact conversations load the
+catalog and continue those bounded confirmation reads even when focus belongs
+to an adjacent inspector or another pane; keyboard focus grants no model
+authority and is not a catalog readiness condition.
 
 The automated tests cover native catalog admission, exact source/identity
 fences, acknowledged/rejected/unknown classification, duplicate prevention,

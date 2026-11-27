@@ -399,3 +399,219 @@ def test_tool_call_preserves_explicit_empty_or_null_without_inventing_absent(as_
             parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
         ).model_dump(by_alias=True, exclude_none=True)
         assert roundtripped["items"][0]["params"]["toolCall"] == tool_call
+
+
+SLICE2C_QUESTION_SCHEMA = {
+    "type": "object",
+    "title": "Architecture choices",
+    "properties": {
+        "question_0": {
+            "type": "string",
+            "title": "Database",
+            "description": "Which database should store session state?",
+            "oneOf": [
+                {"const": "PostgreSQL", "title": "PostgreSQL", "_meta": {"description": "ACID relational store"}},
+                {"const": "SQLite", "title": "SQLite", "description": "Embedded file store"},
+            ],
+        },
+        "question_0_other": {
+            "type": "string",
+            "title": "Database (Other)",
+            "description": "Custom answer for: Which database should store session state?",
+        },
+        "question_1": {
+            "type": "array",
+            "title": "Features",
+            "description": "Which middleware features should be enabled?",
+            "items": {
+                "anyOf": [
+                    {"const": "Auth", "title": "Auth", "_meta": {"description": "Token auth"}},
+                    {"const": "Logging", "title": "Logging", "description": "Structured JSON logs"},
+                ],
+            },
+        },
+        "question_1_other": {
+            "type": "string",
+            "title": "Features (Other)",
+            "description": "Custom answer for: Which middleware features should be enabled?",
+        },
+        "question_2": {
+            "type": "string",
+            "title": "Rollout notes",
+            "description": "Any rollout constraints?",
+        },
+    },
+}
+
+
+@pytest.mark.parametrize("as_snapshot", [True, False])
+def test_slice2c_claude_form_question_preserves_full_requested_schema(as_snapshot):
+    claude_item = {
+        **SCOPE,
+        "requestId": "claude_q1",
+        "harness": "claude",
+        "method": "elicitation/create",
+        "createdAtMs": 100,
+        "deadlineMs": 60000,
+        "deadlineAtMs": 60100,
+        "params": {
+            "sessionId": "s_test",
+            "toolCallId": "toolu_ask_1",
+            "mode": "form",
+            "message": "Architecture choices",
+            "requestedSchema": SLICE2C_QUESTION_SCHEMA,
+        },
+    }
+    cursor = {**SCOPE, "streamIncarnation": "inc-cl"}
+    raw = (
+        {"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [claude_item]}
+        if as_snapshot
+        else {"t": "acp.request", **cursor, "seq": 1, **claude_item}
+    )
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["harness"] == "claude"
+    assert projected["method"] == "elicitation/create"
+    assert projected["params"] == {
+        "mode": "form",
+        "message": "Architecture choices",
+        "requestedSchema": SLICE2C_QUESTION_SCHEMA,
+    }
+
+
+@pytest.mark.parametrize("action,content,resolved_by", [
+    (
+        "accept",
+        {
+            "question_0": "PostgreSQL",
+            "question_1": ["Auth", "Logging"],
+            "question_1_other": "Rate limiting",
+            "question_2": "Ship today",
+            "retries": 3,
+            "confirm": True,
+        },
+        "lens",
+    ),
+    ("decline", None, "lens"),
+    ("cancel", None, "cancelled"),
+    ("cancel", None, "lens"),
+])
+def test_slice2c_form_elicitation_reply_and_scrubbed_watch_state(action, content, resolved_by):
+    from lens_nexus.transport.hook_requests import HookStream, send_hook_reply
+    from lens_nexus_plugin.hook_watches import _Watch
+
+    url = "http://127.0.0.1:1"
+    auth = NexusAuth(bearer="fixture", gateway=url)
+    reply_kwargs = {"content": content} if content is not None else {}
+    reply = HookReply(
+        watchId="w",
+        gatewayUrl=url,
+        **SCOPE,
+        requestId="claude_q1",
+        method="elicitation/create",
+        action=action,
+        **reply_kwargs,
+    )
+    posted = []
+
+    async def handler(request):
+        posted.append(json.loads(request.content))
+        state = "dismissed" if action in ("decline", "cancel") else "settled"
+        return httpx.Response(200, json={
+            "requestId": "claude_q1",
+            "state": state,
+            "resolvedBy": resolved_by,
+            "settledAtMs": 555,
+        })
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            evidence = await send_hook_reply(client, reply)
+        assert evidence.first_winner is True
+        assert evidence.receipt.resolved_by == resolved_by
+        expected_body = {"runtimeId": "r_test", "method": "elicitation/create", "action": action, **reply_kwargs}
+        assert posted == [expected_body]
+
+        # Watch registry stores minimal routing state only — never requestedSchema, message, or answers.
+        watch = _Watch(
+            HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]), auth),
+            lambda _e: None,
+            {**LANE, "gatewayUrl": url, "watchId": "w"},
+        )
+        claude_item = {
+            **SCOPE,
+            "requestId": "claude_q1",
+            "harness": "claude",
+            "method": "elicitation/create",
+            "createdAtMs": 100,
+            "deadlineMs": 60000,
+            "deadlineAtMs": 60100,
+            "params": {"mode": "form", "message": "SECRET_QUESTION", "requestedSchema": SLICE2C_QUESTION_SCHEMA},
+        }
+        watch.publish({"kind": "frame", "frame": parse_frame(
+            {"t": "acp.requests.snapshot", **SCOPE, "streamIncarnation": "inc", "seq": 0, "items": [claude_item]},
+            LANE["agentId"], LANE["sessionId"],
+        )})
+        assert "SECRET_QUESTION" not in repr(watch.offers)
+        assert "PostgreSQL" not in repr(watch.offers)
+        watches = HookWatchRegistry()
+        watches._watches["w"] = watch
+        assert watches.require_offer(reply, url, auth) is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error_code", ["request_detached", "persistence_failed"])
+def test_form_elicitation_503_returns_delivery_unknown_without_corrupting_other_offers(error_code):
+    from lens_nexus.transport.hook_requests import HookStream
+    from lens_nexus_plugin.hook_watches import _Watch
+
+    url = "http://127.0.0.1:1"
+    auth = NexusAuth(bearer="fixture", gateway=url)
+    reply = HookReply(
+        watchId="w",
+        gatewayUrl=url,
+        **SCOPE,
+        requestId="claude_q1",
+        method="elicitation/create",
+        action="accept",
+        content={"question_0": "PostgreSQL"},
+    )
+
+    async def handler(_request):
+        return httpx.Response(503, json={"error": error_code, "message": "PRIVATE_ELICIT_ERR"})
+
+    async def scenario():
+        watches = HookWatchRegistry()
+        backend = NexusBackend.__new__(NexusBackend)
+        backend._host = SimpleNamespace(require_capability=Mock())
+        backend._hook_watches = watches
+        backend._captured_source = AsyncMock(return_value=(None, url, auth))
+        backend._check_captured_source = AsyncMock()
+        backend._require_portable_session_write_auth = Mock()
+        backend._client = AsyncMock(
+            side_effect=lambda: (httpx.AsyncClient(base_url=url, headers=auth.headers_for(url),
+                                                   transport=httpx.MockTransport(handler)), url)
+        )
+        watch = _Watch(
+            HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]), auth),
+            lambda _e: None,
+            {**LANE, "gatewayUrl": url, "watchId": "w"},
+        )
+        q1 = {
+            **SCOPE, "requestId": "claude_q1", "harness": "claude", "method": "elicitation/create",
+            "createdAtMs": 100, "deadlineMs": 60000, "deadlineAtMs": 60100,
+            "params": {"mode": "form", "message": "Q1", "requestedSchema": SLICE2C_QUESTION_SCHEMA},
+        }
+        q2 = {**q1, "requestId": "claude_q2"}
+        watch.publish({"kind": "frame", "frame": parse_frame(
+            {"t": "acp.requests.snapshot", **SCOPE, "streamIncarnation": "inc", "seq": 0, "items": [q1, q2]},
+            LANE["agentId"], LANE["sessionId"],
+        )})
+        watches._watches["w"] = watch
+        res = await backend.hook_request_reply(reply, None)
+        assert res.state == "delivery_unknown" and res.error == error_code
+        assert "claude_q1" not in watch.offers
+        assert "claude_q2" in watch.offers
+
+    asyncio.run(scenario())

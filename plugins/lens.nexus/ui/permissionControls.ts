@@ -1,7 +1,11 @@
-// Project Gateway-owned permissions into the existing chat control request capability.
+// Project Gateway-owned permissions and form elicitations into the existing chat control request capability.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   ControlRequestContract,
+  ControlRequestFormField,
+  ControlRequestFormFieldOption,
+  ControlRequestFormOtherField,
+  ControlRequestFormPrompt,
   ControlRequestSettledNotice,
 } from "@/ui/workbench/contracts/types";
 import {
@@ -21,7 +25,216 @@ export type PermissionRuleConfirmation = {
 };
 
 type Permission = Extract<LaneHookRequest, { method: "session/request_permission" }>;
+type FormElicitation = Extract<LaneHookRequest, { method: "elicitation/create" }> & { mode: "form" };
 const EMPTY: readonly LaneHookRequest[] = [];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function trimmedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function readOptionDescription(rec: Record<string, unknown>): string | undefined {
+  const direct = trimmedString(rec.description);
+  if (direct) return direct;
+  if (isPlainObject(rec._meta)) {
+    return trimmedString(rec._meta.description);
+  }
+  return undefined;
+}
+
+function readChoiceArray(raw: unknown): ControlRequestFormFieldOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ControlRequestFormFieldOption[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item) || typeof item.const !== "string") continue;
+    const description = readOptionDescription(item);
+    out.push({
+      value: item.const,
+      label: trimmedString(item.title) ?? item.const,
+      ...(description ? { description } : {}),
+    });
+  }
+  return out;
+}
+
+function readSchemaOptions(prop: Record<string, unknown>): ControlRequestFormFieldOption[] {
+  const fromOneOf = readChoiceArray(prop.oneOf);
+  if (fromOneOf.length > 0) return fromOneOf;
+  const fromAnyOf = readChoiceArray(prop.anyOf);
+  if (fromAnyOf.length > 0) return fromAnyOf;
+  if (Array.isArray(prop.enum)) {
+    const names = Array.isArray(prop.enumNames) ? prop.enumNames : [];
+    const out: ControlRequestFormFieldOption[] = [];
+    for (let i = 0; i < prop.enum.length; i += 1) {
+      const value = prop.enum[i];
+      if (typeof value !== "string") continue;
+      out.push({
+        value,
+        label: trimmedString(names[i]) ?? value,
+      });
+    }
+    if (out.length > 0) return out;
+  }
+  return [];
+}
+
+function isPlainTextOtherProp(raw: unknown): raw is Record<string, unknown> {
+  if (!isPlainObject(raw)) return false;
+  if (raw.type !== undefined && raw.type !== "string") return false;
+  return readSchemaOptions(raw).length === 0;
+}
+
+export function parseRequestedSchema(schema: Record<string, unknown> | undefined): {
+  prompt: ControlRequestFormPrompt;
+  hasExoticSchema: boolean;
+} {
+  let hasExoticSchema = false;
+  const properties = isPlainObject(schema?.properties) ? schema.properties : {};
+  if (schema && schema.properties !== undefined && !isPlainObject(schema.properties)) {
+    hasExoticSchema = true;
+  }
+  const requiredSet = new Set(
+    Array.isArray(schema?.required)
+      ? schema.required.filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
+
+  // Detect Slice 2C paired `<id>` + `<id>_other` companion fields so they render as one logical question.
+  const pairedOtherByBase = new Map<string, ControlRequestFormOtherField>();
+  const pairedOtherIds = new Set<string>();
+  for (const [id, rawProp] of Object.entries(properties)) {
+    if (!isPlainObject(rawProp)) continue;
+    const isSingle = readSchemaOptions(rawProp).length > 0;
+    const isMulti =
+      rawProp.type === "array" && isPlainObject(rawProp.items) && readSchemaOptions(rawProp.items).length > 0;
+    if (!isSingle && !isMulti) continue;
+    const otherId = `${id}_other`;
+    if (!Object.hasOwn(properties, otherId)) continue;
+    const otherRaw = properties[otherId];
+    if (!isPlainTextOtherProp(otherRaw)) continue;
+    const description = trimmedString(otherRaw.description);
+    pairedOtherByBase.set(id, {
+      id: otherId,
+      label: trimmedString(otherRaw.title) ?? `${trimmedString(rawProp.title) ?? id} (Other)`,
+      ...(description ? { description } : {}),
+    });
+    pairedOtherIds.add(otherId);
+  }
+
+  const fields: ControlRequestFormField[] = [];
+  const initialValues: Record<string, unknown> = {};
+
+  for (const [id, rawProp] of Object.entries(properties)) {
+    if (pairedOtherIds.has(id)) continue;
+    const required = requiredSet.has(id);
+    if (!isPlainObject(rawProp)) {
+      hasExoticSchema = true;
+      fields.push({ id, label: id, type: "text", required });
+      continue;
+    }
+    const label = trimmedString(rawProp.title) ?? id;
+    const description = trimmedString(rawProp.description);
+    const otherField = pairedOtherByBase.get(id);
+    if (otherField) {
+      const otherRaw = properties[otherField.id];
+      if (isPlainObject(otherRaw) && typeof otherRaw.default === "string" && otherRaw.default.trim()) {
+        initialValues[otherField.id] = otherRaw.default;
+      }
+    }
+
+    const singleOptions = readSchemaOptions(rawProp);
+    if (singleOptions.length > 0) {
+      fields.push({
+        id,
+        label,
+        type: "single",
+        required,
+        ...(description ? { description } : {}),
+        options: singleOptions,
+        ...(otherField ? { otherField } : {}),
+      });
+      if (typeof rawProp.default === "string") initialValues[id] = rawProp.default;
+      continue;
+    }
+
+    if (rawProp.type === "array") {
+      const multiOptions = isPlainObject(rawProp.items) ? readSchemaOptions(rawProp.items) : [];
+      if (multiOptions.length > 0) {
+        fields.push({
+          id,
+          label,
+          type: "multi",
+          required,
+          ...(description ? { description } : {}),
+          options: multiOptions,
+          ...(otherField ? { otherField } : {}),
+        });
+        if (Array.isArray(rawProp.default)) {
+          initialValues[id] = rawProp.default.filter((item): item is string => typeof item === "string");
+        }
+        continue;
+      }
+      hasExoticSchema = true;
+      fields.push({
+        id,
+        label,
+        type: "text",
+        required,
+        ...(description ? { description } : {}),
+      });
+      continue;
+    }
+
+    if (rawProp.type === "boolean") {
+      fields.push({
+        id,
+        label,
+        type: "bool",
+        required,
+        ...(description ? { description } : {}),
+      });
+      if (typeof rawProp.default === "boolean") initialValues[id] = rawProp.default;
+      continue;
+    }
+
+    if (rawProp.type === "number" || rawProp.type === "integer") {
+      fields.push({
+        id,
+        label,
+        type: "number",
+        required,
+        ...(description ? { description } : {}),
+      });
+      if (typeof rawProp.default === "number" && Number.isFinite(rawProp.default)) {
+        initialValues[id] = rawProp.default;
+      }
+      continue;
+    }
+
+    if (rawProp.type !== undefined && rawProp.type !== "string") {
+      hasExoticSchema = true;
+    }
+    fields.push({
+      id,
+      label,
+      type: "text",
+      required,
+      ...(description ? { description } : {}),
+    });
+    if (typeof rawProp.default === "string") initialValues[id] = rawProp.default;
+  }
+
+  return {
+    prompt: {
+      fields,
+      ...(Object.keys(initialValues).length > 0 ? { initialValues } : {}),
+    },
+    hasExoticSchema,
+  };
+}
 
 function formatPermissionTitle(toolCall: Permission["toolCall"]): string {
   const kind = toolCall.kind?.trim();
@@ -33,13 +246,17 @@ function formatPermissionTitle(toolCall: Permission["toolCall"]): string {
   return `${kind}: ${toolCall.title}`;
 }
 
+function settledDetailOf(row: LaneHookRequest): string {
+  return row.method === "session/request_permission" ? row.toolCall.title : row.message;
+}
+
 function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSettledNotice | null {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i];
     if (
-      row.method !== "session/request_permission" ||
       row.state === "pending" ||
-      row.settledAtMs === undefined
+      row.settledAtMs === undefined ||
+      (row.method === "elicitation/create" && row.mode !== "form")
     ) {
       continue;
     }
@@ -63,7 +280,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
         key,
         state: "expired",
         summary: "Expired",
-        detail: row.toolCall.title,
+        detail: settledDetailOf(row),
         settledAtMs: row.settledAtMs,
       };
     }
@@ -72,7 +289,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
         key,
         state: row.resolvedBy === "tui" ? "tui" : "expired",
         summary: row.resolvedBy === "cancelled" ? "Cancelled" : "Dismissed",
-        detail: row.toolCall.title,
+        detail: settledDetailOf(row),
         settledAtMs: row.settledAtMs,
       };
     }
@@ -81,7 +298,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
         key,
         state: "tui",
         summary: "Answered",
-        detail: row.toolCall.title,
+        detail: settledDetailOf(row),
         settledAtMs: row.settledAtMs,
       };
     }
@@ -93,7 +310,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
         : row.resolvedBy === "policy"
           ? "Allowed by policy"
           : "Answered in Lens",
-      detail: row.toolCall.title,
+      detail: settledDetailOf(row),
       settledAtMs: row.settledAtMs,
     };
   }
@@ -143,6 +360,7 @@ function permissionControl(
     allowedActions: [...allowedActions, cancel],
     metadata: {},
     presentation: {
+      kind: "permission",
       kicker: `${agentLabel} · ${request.harness}`,
       title: formatPermissionTitle(request.toolCall),
       detail: extractControlCommandPreview(request.toolCall.rawInput),
@@ -161,6 +379,56 @@ function permissionControl(
       if (action === cancel) return reply(request, { outcome: { outcome: "cancelled" } });
       if (!allowedActions.includes(action)) throw new Error("Choose an offered permission option.");
       return reply(request, { outcome: { outcome: "selected", optionId: action } });
+    },
+  };
+}
+
+function formElicitationControl(
+  request: FormElicitation,
+  agentLabel: string,
+  canAnswer: boolean,
+  reply: HookRequestStore["reply"],
+): ControlRequestContract {
+  const { prompt, hasExoticSchema } = parseRequestedSchema(request.requestedSchema);
+  let formattedArgs: string | undefined;
+  if (hasExoticSchema && request.requestedSchema) {
+    try {
+      formattedArgs = JSON.stringify(request.requestedSchema, null, 2);
+    } catch {
+      formattedArgs = undefined;
+    }
+  }
+  return {
+    id: request.requestId,
+    key: JSON.stringify([request.gatewayUrl, request.agentId, request.sessionId, request.runtimeId, request.requestId]),
+    targetId: request.agentId,
+    sessionId: request.sessionId,
+    purpose: "elicitation_form",
+    audience: "user",
+    placement: "dock",
+    resolution: null,
+    answering: request.submitting || !canAnswer,
+    instructions: request.message,
+    allowedActions: ["accept", "decline"],
+    metadata: {},
+    presentation: {
+      kind: "form",
+      kicker: `${agentLabel} · ${request.harness}`,
+      title: request.message,
+      actionLabels: { accept: "Accept", decline: "Decline" },
+      actionTones: { accept: "primary", decline: "danger" },
+      deadlineAtMs: request.deadlineAtMs,
+      deadlineMs: request.deadlineMs,
+      formPrompt: prompt,
+      ...(formattedArgs ? { details: { formattedArgs } } : {}),
+    },
+    async respond(action, payload) {
+      if (!canAnswer || request.submitting) throw new Error("This request is read-only.");
+      if (action === "decline" || action === "cancel") {
+        return reply(request, { action });
+      }
+      if (action !== "accept") throw new Error("Choose an offered response.");
+      return reply(request, { action: "accept", content: payload ?? {} });
     },
   };
 }
@@ -189,15 +457,23 @@ export function usePermissionControls(
       if (!binding.active) throw new Error("This lane is no longer active.");
       await store.reply(request, answer);
     };
-    const permissions = rows.filter(
-      (request): request is Permission =>
-        request.method === "session/request_permission" && request.state === "pending",
+    const pending = rows.filter(
+      (request): request is Permission | FormElicitation =>
+        request.state === "pending" &&
+        (request.method === "session/request_permission" ||
+          (request.method === "elicitation/create" && request.mode === "form")),
     );
-    const requests = permissions.map((request) => permissionControl(request, agentLabel, canAnswer, reply));
-    const settledNotice = permissions.length === 0 ? buildSettledNotice(rows) : null;
+    const requests = pending.map((request) =>
+      request.method === "session/request_permission"
+        ? permissionControl(request, agentLabel, canAnswer, reply)
+        : formElicitationControl(request, agentLabel, canAnswer, reply),
+    );
+    const settledNotice = pending.length === 0 ? buildSettledNotice(rows) : null;
     const ruleOffers: PermissionRuleConfirmation[] = [];
-    for (const request of permissions) {
-      if (!canAnswer || request.submitting || !request.ruleOffer) continue;
+    for (const request of pending) {
+      if (request.method !== "session/request_permission" || !canAnswer || request.submitting || !request.ruleOffer) {
+        continue;
+      }
       const { projectId, toolId, actionDigest, commandLabel } = request.ruleOffer;
       ruleOffers.push({
         requestId: request.requestId,

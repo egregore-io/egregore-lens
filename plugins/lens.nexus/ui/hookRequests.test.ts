@@ -323,6 +323,136 @@ describe("hook request ownership", () => {
     await expect(f.store.reply(row, selected)).rejects.toThrow();
     f.store.dispose();
   });
+
+  it("auto-watches live claude lanes alongside agy, raises waiting attention for form questions, and scrubs on settlement", async () => {
+    const f = fixture();
+    const claudeLane = { gatewayUrl: lane.gatewayUrl, agentId: "a_claude", sessionId: "s_claude" };
+    const claudeBinding = { agentId: claudeLane.agentId, sessionId: claudeLane.sessionId, runtimeId: "rt_claude" };
+    const roster: NexusSnapshot = {
+      ...source(),
+      members: [
+        ...source().members,
+        {
+          agentId: claudeLane.agentId,
+          sessionId: claudeLane.sessionId,
+          agent: "claude",
+          name: "neon",
+          role: null,
+          currentWork: null,
+          presence: "online",
+        },
+        {
+          agentId: "a_codex",
+          sessionId: "s_codex",
+          agent: "codex",
+          name: "codex-peer",
+          role: null,
+          currentWork: null,
+          presence: "online",
+        },
+      ],
+    };
+    const attention = renderHook(() => useLaneAttention(agentTerminalEndpoint("neon", claudeLane).endpointId));
+    try {
+      await f.start();
+      f.store.reconcile(roster);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
+      const claudeWatch = f.watches().find((w) => w.agentId === claudeLane.agentId);
+      expect(claudeWatch).toMatchObject(claudeLane);
+
+      const questionItem = {
+        ...claudeBinding,
+        requestId: "claude_q1",
+        harness: "claude",
+        method: "elicitation/create",
+        createdAtMs: Date.now(),
+        deadlineMs: 60_000,
+        deadlineAtMs: Date.now() + 60_000,
+        params: {
+          mode: "form",
+          message: "Pick architecture options",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              question_0: {
+                type: "string",
+                title: "Database",
+                description: "Which database should store session state?",
+                oneOf: [
+                  { const: "PostgreSQL", title: "PostgreSQL", _meta: { description: "ACID relational store" } },
+                  { const: "SQLite", title: "SQLite", description: "Embedded single-file store" },
+                ],
+              },
+              question_0_other: {
+                type: "string",
+                title: "Database (Other)",
+                description: "Custom answer for: Which database should store session state?",
+              },
+              question_1: {
+                type: "array",
+                title: "Features",
+                description: "Which middleware features should be enabled?",
+                items: {
+                  anyOf: [
+                    { const: "Auth", title: "Auth", _meta: { description: "Token verification" } },
+                    { const: "Logging", title: "Logging", description: "Structured JSON logs" },
+                  ],
+                },
+              },
+              question_1_other: {
+                type: "string",
+                title: "Features (Other)",
+                description: "Custom answer for: Which middleware features should be enabled?",
+              },
+              question_2: {
+                type: "string",
+                title: "Notes",
+                description: "Any rollout constraints?",
+              },
+            },
+          },
+        },
+      };
+
+      act(() =>
+        f.emit(claudeWatch!, {
+          t: "acp.requests.snapshot",
+          ...claudeBinding,
+          streamIncarnation: "claude-inc",
+          seq: 0,
+          items: [questionItem],
+        }),
+      );
+      expect(attention.result.current).toBe("waiting");
+      const [row] = f.store.forLane(claudeLane);
+      expect(row).toMatchObject({ method: "elicitation/create", mode: "form", harness: "claude", state: "pending" });
+
+      f.invoke.mockResolvedValue({
+        requestId: "claude_q1",
+        state: "settled",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+      });
+      await act(async () => {
+        await f.store.reply(row, {
+          action: "accept",
+          content: {
+            question_0: "PostgreSQL",
+            question_1: ["Auth", "Logging"],
+            question_1_other: "Rate limiting",
+            question_2: "Ship today",
+          },
+        });
+      });
+      expect(attention.result.current).toBeNull();
+      const [settled] = f.store.forLane(claudeLane);
+      expect(settled).toMatchObject({ state: "settled", resolvedBy: "lens" });
+      expect(JSON.stringify(settled)).not.toMatch(/Pick architecture|PostgreSQL|Rate limiting|Ship today|question_0/);
+    } finally {
+      attention.unmount();
+      f.store.dispose();
+    }
+  });
 });
 
 const digest = "ab".repeat(32);

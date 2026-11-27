@@ -389,9 +389,9 @@ recording authority follows from this local terminal capability.
 
 ## Terminal control requests
 
-The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes. The plugin owns watches and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
+The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes (`session/request_permission` and `elicitation/create` including `mode: "form"` `requestedSchema` payloads). The plugin owns watches (auto-watching live `agy` and `claude` lanes on the authenticated Gateway) and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
 
-A reply names the watch, Gateway, agent, session, runtime, request and method. The adapter checks the current offer before sending the structured reply to the Gateway. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single offer as `delivery_unknown` ("Check the terminal") without corrupting other queued requests. Permission bodies and form answers stay out of transcript recording and persistent UI state.
+A reply names the watch, Gateway, agent, session, runtime, request and method. The adapter checks the current offer before sending the structured reply to the Gateway (`outcome` for permissions; `action` plus optional `content` map on `accept` for form elicitations). A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single offer as `delivery_unknown` ("Check the terminal") without corrupting other queued requests. Permission bodies, form schemas, and form answers stay out of transcript recording and persistent UI state and are scrubbed on settlement.
 
 ## Lens-owned approval rules
 

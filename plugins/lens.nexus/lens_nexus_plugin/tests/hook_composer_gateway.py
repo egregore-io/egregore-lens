@@ -15,6 +15,8 @@ from lens_nexus_plugin.backend import register
 
 LANE = {"agentId": "a_fixture", "sessionId": "s_fixture", "runtimeId": "rt_fixture"}
 CURSOR = {**LANE, "streamIncarnation": "fixture-stream"}
+CLAUDE_LANE = {"agentId": "a_claude", "sessionId": "s_claude", "runtimeId": "rt_claude"}
+CLAUDE_CURSOR = {**CLAUDE_LANE, "streamIncarnation": "claude-fixture-stream"}
 
 
 def item(request_id, title):
@@ -26,34 +28,102 @@ def item(request_id, title):
                        "options": [{"optionId": "once", "name": "Permit fixture once", "kind": "allow_once"}]}}
 
 
+def claude_question_item(request_id):
+    now = int(time.time() * 1000)
+    return {
+        **CLAUDE_LANE,
+        "requestId": request_id,
+        "method": "elicitation/create",
+        "harness": "claude",
+        "createdAtMs": now,
+        "deadlineMs": 60000,
+        "deadlineAtMs": now + 60000,
+        "params": {
+            "sessionId": CLAUDE_LANE["sessionId"],
+            "mode": "form",
+            "message": "Architecture choices",
+            "requestedSchema": {
+                "type": "object",
+                "title": "Architecture choices",
+                "properties": {
+                    "question_0": {
+                        "type": "string",
+                        "title": "Database",
+                        "description": "Which database should store session state?",
+                        "oneOf": [
+                            {"const": "PostgreSQL", "title": "PostgreSQL", "_meta": {"description": "ACID relational store"}},
+                            {"const": "SQLite", "title": "SQLite", "description": "Embedded file store"},
+                        ],
+                    },
+                    "question_0_other": {
+                        "type": "string",
+                        "title": "Database (Other)",
+                        "description": "Custom answer for: Which database should store session state?",
+                    },
+                    "question_1": {
+                        "type": "array",
+                        "title": "Features",
+                        "description": "Which middleware features should be enabled?",
+                        "items": {
+                            "anyOf": [
+                                {"const": "Auth", "title": "Auth", "_meta": {"description": "Token auth"}},
+                                {"const": "Logging", "title": "Logging", "description": "Structured JSON logs"},
+                            ],
+                        },
+                    },
+                    "question_1_other": {
+                        "type": "string",
+                        "title": "Features (Other)",
+                        "description": "Custom answer for: Which middleware features should be enabled?",
+                    },
+                    "question_2": {
+                        "type": "string",
+                        "title": "Rollout notes",
+                        "description": "Any rollout constraints?",
+                    },
+                },
+            },
+        },
+    }
+
+
 @pytest.mark.loopback
 def test_bridge(monkeypatch):
     async def run():
-        sockets, posts = [], []
+        sockets_by_session, posts = {}, []
         async def socket(request):
             assert request.headers["Authorization"] == "Bearer fixture"
-            assert dict(request.query) == {"agentId": LANE["agentId"], "expectedSessionId": LANE["sessionId"], "historyTurns": "0"}
+            query = dict(request.query)
+            if query == {"agentId": LANE["agentId"], "expectedSessionId": LANE["sessionId"], "historyTurns": "0"}:
+                lane, cursor = LANE, CURSOR
+                items = [item("click", "First synthetic command"), item("terminal", "Second synthetic command")]
+            elif query == {"agentId": CLAUDE_LANE["agentId"], "expectedSessionId": CLAUDE_LANE["sessionId"], "historyTurns": "0"}:
+                lane, cursor = CLAUDE_LANE, CLAUDE_CURSOR
+                items = [claude_question_item("claude_q1")]
+            else:
+                raise AssertionError(f"unexpected ws query: {query}")
             ws = web.WebSocketResponse()
             await ws.prepare(request)
-            sockets.append(ws)
-            await ws.send_json({"t": "session.bound", **LANE})
-            await ws.send_json({"t": "acp.requests.snapshot", **CURSOR, "seq": 0,
-                                "items": [item("click", "First synthetic command"), item("terminal", "Second synthetic command")]})
+            sockets_by_session.setdefault(lane["sessionId"], []).append(ws)
+            await ws.send_json({"t": "session.bound", **lane})
+            await ws.send_json({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": items})
             async for _ in ws:
                 pass
             return ws
 
         async def respond(request):
             assert request.headers["Authorization"] == "Bearer fixture"
+            session_id = request.match_info["session"]
+            cursor = CLAUDE_CURSOR if session_id == CLAUDE_LANE["sessionId"] else CURSOR
             posts.append({"path": request.path, "body": await request.json()})
             receipt = {"requestId": request.match_info["request"], "state": "settled", "resolvedBy": "lens",
                        "settledAtMs": int(time.time() * 1000)}
-            await sockets[-1].send_json({"t": "acp.request.settled", **CURSOR, "seq": 1, **receipt})
+            await sockets_by_session[session_id][-1].send_json({"t": "acp.request.settled", **cursor, "seq": 1, **receipt})
             return web.json_response(receipt)
 
         app = web.Application()
         app.router.add_get("/api/agui/ws", socket)
-        app.router.add_post("/api/v1/sessions/s_fixture/acp-requests/{request}/respond", respond)
+        app.router.add_post("/api/v1/sessions/{session}/acp-requests/{request}/respond", respond)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -76,15 +146,18 @@ def test_bridge(monkeypatch):
                 elif cmd == "fixture.posts":
                     result = posts
                 elif cmd == "fixture.tui":
-                    await sockets[-1].send_json({"t": "acp.request.settled", **CURSOR, "seq": 2,
-                                                 "requestId": "terminal", "state": "settled", "resolvedBy": "tui",
-                                                 "settledAtMs": int(time.time() * 1000)})
+                    await sockets_by_session[LANE["sessionId"]][-1].send_json({
+                        "t": "acp.request.settled", **CURSOR, "seq": 2,
+                        "requestId": "terminal", "state": "settled", "resolvedBy": "tui",
+                        "settledAtMs": int(time.time() * 1000),
+                    })
                     result = True
                 else:
                     raise AssertionError("unexpected fixture command")
                 write_line({"type": "response", "ok": True, "id": msg["id"], "result": result})
         finally:
-            for ws in sockets:
-                await ws.close()
+            for session_sockets in sockets_by_session.values():
+                for ws in session_sockets:
+                    await ws.close()
             await runner.cleanup()
     asyncio.run(run())

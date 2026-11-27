@@ -117,3 +117,96 @@ it.skipIf(process.env.LENS_HOOK_E2E !== "1")("carries a composer click to Gatewa
     await host.close();
   }
 }, 20_000);
+
+it.skipIf(process.env.LENS_HOOK_E2E !== "1")("auto-watches a claude lane, renders Slice 2C form questions, and delivers structured accept content to Gateway", async () => {
+  const host = pythonHost();
+  const authority = { agentId: "a_claude", sessionId: "s_claude" };
+  const surfaces = new Map<string, SurfaceRender>();
+  const previous = window.lensElectron;
+  try {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const gatewayUrl = await host.call<string>("fixture.gateway");
+    window.lensElectron = { invoke: host.call, on: host.on } as unknown as typeof window.lensElectron;
+    const invoke = vi.fn(async (verb: string, args?: unknown) => {
+      if (verb.startsWith("hook_request")) return host.call("nexus." + verb, args);
+      switch (verb) {
+        case "status": return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl };
+        case "members": return { members: [{ name: "Neon", ...authority, agent: "claude", presence: "online" }] };
+        case "threads": return { threads: [] };
+        case "session_transcript": return { events: [] };
+        case "observe_tail": return { turnActive: false, events: [] };
+        case "queue_snapshot": return { ...authority, target: "Neon", commands: [], seq: 0, revision: 0 };
+        default: return { ok: true };
+      }
+    });
+    await plugin.activate({
+      manifest, backend: { invoke }, events: createPluginEvents(manifest.capabilities),
+      surfaces: { bind: (key: string, surface: SurfaceRender) => surfaces.set(key, surface) },
+      commands: { bind: vi.fn() }, rail: { bind: vi.fn() }, projectIntegrations: { bind: vi.fn() },
+      plugins: { bind: vi.fn() }, nav: { openSurface: vi.fn() }, fail: vi.fn(),
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext);
+
+    // Wait for background auto-watch on the claude lane BEFORE mounting the conversation surface.
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.some(
+          ([verb, args]) =>
+            verb === "hook_requests_watch" &&
+            (args as { agentId?: string; sessionId?: string })?.agentId === authority.agentId &&
+            (args as { sessionId?: string })?.sessionId === authority.sessionId,
+        ),
+      ).toBe(true),
+      { timeout: 5000 },
+    );
+
+    const Conversation = surfaces.get("nexus-conversation")!;
+    render(<Conversation active params={{ mode: "session", target: "Neon", ...authority, gatewayUrl }} updateParams={() => {}} />);
+
+    const pgRadio = await screen.findByRole("radio", { name: "PostgreSQL" }, { timeout: 5000 });
+    expect(pgRadio.closest(".lens-composer-auxbar")).toBeTruthy();
+    expect(screen.getByText("Which database should store session state?")).toBeTruthy();
+    expect(screen.getByText("ACID relational store")).toBeTruthy();
+    expect(screen.getByText("Embedded file store")).toBeTruthy();
+
+    const acceptBtn = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+    expect(acceptBtn.disabled).toBe(true);
+
+    fireEvent.click(pgRadio);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
+    fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
+    fireEvent.change(screen.getByLabelText("Rollout notes"), { target: { value: "Ship today" } });
+    expect(acceptBtn.disabled).toBe(false);
+
+    fireEvent.click(acceptBtn);
+
+    await waitFor(() => expect(screen.queryByRole("radio", { name: "PostgreSQL" })).toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByText("Answered in Lens")).toBeTruthy(), { timeout: 5000 });
+    expect(await host.call("fixture.posts")).toEqual([
+      {
+        path: "/api/v1/sessions/s_claude/acp-requests/claude_q1/respond",
+        body: {
+          runtimeId: "rt_claude",
+          method: "elicitation/create",
+          action: "accept",
+          content: {
+            question_0: "PostgreSQL",
+            question_1: ["Auth", "Logging"],
+            question_1_other: "Rate limiting",
+            question_2: "Ship today",
+          },
+        },
+      },
+    ]);
+    expect(invoke.mock.calls.some(([verb]) => verb === "post" || verb === "prompt")).toBe(false);
+  } finally {
+    cleanup();
+    plugin.deactivate?.();
+    window.lensElectron = previous;
+    vi.unstubAllGlobals();
+    localStorage.clear();
+    await host.close();
+  }
+}, 20_000);

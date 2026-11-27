@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -11,6 +11,7 @@ import {
   FileText,
   Forward,
   HelpCircle,
+  MessageSquare,
   MoreHorizontal,
   Pencil,
   Shield,
@@ -20,7 +21,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDuration } from "@/ui/design/utils/duration";
-import { Button, IconButton, Spinner } from "@/ui/design/primitives";
+import { Button, IconButton, Input, Spinner } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
@@ -882,7 +883,7 @@ function ControlRequestRow({
     "key" | "requestId" | "purpose" | "metadata" | "audience" | "allowedActions" | "sessionId"
   > & { answering?: boolean };
   presentation?: ControlRequestContract["presentation"];
-  respond(action: string): Promise<unknown>;
+  respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
   pressGuard: ControlPressGuard;
   queueIndex?: number;
   queueCount?: number;
@@ -892,7 +893,34 @@ function ControlRequestRow({
   transcriptOpen: boolean;
 }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const idPrefix = useId();
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [formState, setFormState] = useState<{
+    requestKey: string;
+    values: Record<string, unknown>;
+  }>(() => ({
+    requestKey: entry.key,
+    values: { ...(presentation?.formPrompt?.initialValues ?? {}) },
+  }));
+  const formValues = useMemo(
+    () =>
+      formState.requestKey === entry.key
+        ? formState.values
+        : { ...(presentation?.formPrompt?.initialValues ?? {}) },
+    [entry.key, formState, presentation?.formPrompt?.initialValues],
+  );
+  const updateFormValues = useCallback(
+    (updater: (prev: Record<string, unknown>) => Record<string, unknown>) => {
+      setFormState((prev) => {
+        const base =
+          prev.requestKey === entry.key
+            ? prev.values
+            : { ...(presentation?.formPrompt?.initialValues ?? {}) };
+        return { requestKey: entry.key, values: updater(base) };
+      });
+    },
+    [entry.key, presentation?.formPrompt?.initialValues],
+  );
   const deadlineAtMs = presentation?.deadlineAtMs;
   const deadlineMs = presentation?.deadlineMs;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -904,6 +932,7 @@ function ControlRequestRow({
     return () => window.clearInterval(interval);
   }, [deadlineAtMs]);
 
+  const kind = presentation?.kind ?? (presentation?.formPrompt ? "form" : "permission");
   const kicker = presentation?.kicker ?? controlRequestKicker(entry);
   const title = presentation?.title ?? controlRequestTitle(entry);
   const detail = presentation ? presentation.detail : controlRequestDetail(entry);
@@ -920,7 +949,8 @@ function ControlRequestRow({
   );
   const isPermissionBar = Boolean(
     presentation &&
-      (details ||
+      (kind === "form" ||
+        details ||
         presentation.actionTones ||
         presentation.deadlineAtMs !== undefined ||
         queueCount > 1),
@@ -967,20 +997,23 @@ function ControlRequestRow({
   );
 
   const triggerAction = useCallback(
-    (action: string) => {
+    (action: string, payload?: Record<string, unknown>) => {
       const fmt = formatAction(action);
-      fireUserAction(() => respond(action), {
-        area: "control",
-        action: "respond",
-        details: {
-          ...(presentation ? {} : { controlAction: action }),
-          requestId: entry.requestId,
-          sessionId: entry.sessionId,
+      fireUserAction(
+        () => (payload !== undefined ? respond(action, payload) : respond(action)),
+        {
+          area: "control",
+          action: "respond",
+          details: {
+            ...(presentation ? {} : { controlAction: action }),
+            requestId: entry.requestId,
+            sessionId: entry.sessionId,
+          },
+          message: presentation
+            ? "Could not answer control request."
+            : `Could not answer control request (${fmt.label}).`,
         },
-        message: presentation
-          ? "Could not answer control request."
-          : `Could not answer control request (${fmt.label}).`,
-      });
+      );
     },
     [entry.requestId, entry.sessionId, formatAction, presentation, respond],
   );
@@ -1038,6 +1071,20 @@ function ControlRequestRow({
     userMayAnswer,
   ]);
 
+  const guardedButtonProps = (action: string, onConfirmed: () => void) => ({
+    onPointerDown: () => pressGuard.beginPress(entry.key, action),
+    onMouseDown: () => pressGuard.beginPress(entry.key, action),
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key === " " || event.key === "Enter") {
+        pressGuard.beginPress(entry.key, action);
+      }
+    },
+    onClick: () => {
+      if (!pressGuard.consumeClick(entry.key, action)) return;
+      onConfirmed();
+    },
+  });
+
   const renderActionButtons = () =>
     userMayAnswer ? (
       entry.allowedActions.map((action) => {
@@ -1060,17 +1107,7 @@ function ControlRequestRow({
               fmt.tone === "danger" &&
                 "lens-composer-auxbar-control-btn-danger",
             )}
-            onPointerDown={() => pressGuard.beginPress(entry.key, action)}
-            onMouseDown={() => pressGuard.beginPress(entry.key, action)}
-            onKeyDown={(event) => {
-              if (event.key === " " || event.key === "Enter") {
-                pressGuard.beginPress(entry.key, action);
-              }
-            }}
-            onClick={() => {
-              if (!pressGuard.consumeClick(entry.key, action)) return;
-              triggerAction(action);
-            }}
+            {...guardedButtonProps(action, () => triggerAction(action))}
           >
             {fmt.label}
           </Button>
@@ -1122,6 +1159,65 @@ function ControlRequestRow({
   }
 
   const previewLine = details?.previewLine ?? detail;
+  const KickerIcon = kind === "form" ? MessageSquare : Shield;
+  const formFields = presentation?.formPrompt?.fields ?? [];
+
+  const formContent: Record<string, unknown> = {};
+  let formMissingRequired = false;
+  if (kind === "form") {
+    for (const field of formFields) {
+      const val = formValues[field.id];
+      const otherRaw = field.otherField ? formValues[field.otherField.id] : undefined;
+      const otherTrimmed = typeof otherRaw === "string" ? otherRaw.trim() : "";
+
+      if (field.type === "single") {
+        const selected = typeof val === "string" ? val.trim() : "";
+        if (otherTrimmed && field.otherField) {
+          formContent[field.otherField.id] = otherTrimmed;
+        } else if (selected) {
+          formContent[field.id] = selected;
+        } else if (field.required || field.otherField) {
+          formMissingRequired = true;
+        }
+      } else if (field.type === "multi") {
+        const selected = Array.isArray(val)
+          ? val.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : [];
+        if (selected.length > 0) formContent[field.id] = selected;
+        if (otherTrimmed && field.otherField) formContent[field.otherField.id] = otherTrimmed;
+        if ((field.required || field.otherField) && selected.length === 0 && !otherTrimmed) {
+          formMissingRequired = true;
+        }
+      } else if (field.type === "bool") {
+        if (typeof val === "boolean") {
+          formContent[field.id] = val;
+        } else if (field.required) {
+          formMissingRequired = true;
+        }
+      } else if (field.type === "number") {
+        if (typeof val === "number" && Number.isFinite(val)) {
+          formContent[field.id] = val;
+        } else if (field.required) {
+          formMissingRequired = true;
+        }
+      } else {
+        const text = typeof val === "string" ? val.trim() : "";
+        if (text) {
+          formContent[field.id] = text;
+        } else if (field.required) {
+          formMissingRequired = true;
+        }
+      }
+    }
+    if (formFields.length > 0 && Object.keys(formContent).length === 0) {
+      formMissingRequired = true;
+    }
+  }
+
+  const submitFormAccept = () => {
+    if (formMissingRequired || entry.answering) return;
+    triggerAction("accept", formContent);
+  };
 
   return (
     <div
@@ -1129,13 +1225,14 @@ function ControlRequestRow({
       tabIndex={-1}
       className="lens-composer-auxbar-perm"
       data-request-key={entry.key}
+      data-request-kind={kind}
     >
       <div className="lens-composer-auxbar-perm-head u-row u-gap-2">
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
-          <Shield className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
+          <KickerIcon className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
           <span>{kicker}</span>
         </span>
-        <span className="lens-composer-auxbar-label u-min-w-0 u-flex-1 u-truncate">
+        <span className="lens-composer-auxbar-label u-min-w-0 u-flex-1 u-truncate" title={title}>
           {title}
         </span>
         <div className="lens-composer-auxbar-perm-meta u-row u-shrink-0">
@@ -1267,32 +1364,324 @@ function ControlRequestRow({
         </div>
       )}
 
-      <div className="lens-composer-auxbar-perm-actions u-row">
-        {!detailsOpen && previewLine ? (
-          hasExpandableDetails ? (
-            <button
-              type="button"
-              className="lens-composer-auxbar-perm-oneline"
-              onClick={() => setDetailsOpen(true)}
-              title={previewLine}
-            >
-              {previewLine}
-            </button>
+      {kind === "form" ? (
+        <>
+          <div className="lens-composer-auxbar-fields">
+            {formFields.map((field, fieldIndex) => {
+              const value = formValues[field.id];
+              const otherField = field.otherField;
+              const otherValue = otherField ? formValues[otherField.id] : undefined;
+              const showDesc = Boolean(field.description && field.description !== field.label);
+              return (
+                <div key={`${entry.key}:${field.id}`} className="lens-composer-auxbar-field">
+                  <div className="lens-composer-auxbar-field-head">
+                    <span className="lens-composer-auxbar-field-label">
+                      {field.label}
+                      {field.required ? " *" : ""}
+                    </span>
+                    {showDesc && (
+                      <span className="lens-composer-auxbar-field-desc">{field.description}</span>
+                    )}
+                  </div>
+                  {field.type === "single" && field.options ? (
+                    <div className="lens-composer-auxbar-field-control">
+                      <div
+                        className="lens-composer-auxbar-field-chips"
+                        role="radiogroup"
+                        aria-label={field.label}
+                      >
+                        {field.options.map((opt, optIndex) => {
+                          const checked = value === opt.value;
+                          const descId = opt.description
+                            ? `${idPrefix}-f${fieldIndex}-o${optIndex}-desc`
+                            : undefined;
+                          return (
+                            <button
+                              key={`${entry.key}:${field.id}:${opt.value}`}
+                              type="button"
+                              role="radio"
+                              aria-checked={checked}
+                              aria-label={opt.label}
+                              aria-describedby={descId}
+                              disabled={entry.answering}
+                              title={opt.description}
+                              className="lens-composer-auxbar-chip-choice"
+                              onClick={() =>
+                                updateFormValues((prev) => ({
+                                  ...prev,
+                                  [field.id]: opt.value,
+                                  ...(otherField ? { [otherField.id]: "" } : {}),
+                                }))
+                              }
+                            >
+                              <span className="lens-composer-auxbar-chip-main">
+                                {checked && (
+                                  <Check
+                                    className="lens-composer-auxbar-chip-check"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="lens-composer-auxbar-chip-label">{opt.label}</span>
+                              </span>
+                              {opt.description && (
+                                <span id={descId} className="lens-composer-auxbar-chip-desc">
+                                  {opt.description}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {otherField && (
+                        <Input
+                          key={`${entry.key}:${otherField.id}`}
+                          type="text"
+                          aria-label={otherField.label}
+                          disabled={entry.answering}
+                          placeholder={otherField.description ?? "Other..."}
+                          className="lens-composer-auxbar-field-input"
+                          value={typeof otherValue === "string" ? otherValue : ""}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            updateFormValues((prev) => ({
+                              ...prev,
+                              [otherField.id]: raw,
+                              ...(raw.trim().length > 0 ? { [field.id]: undefined } : {}),
+                            }));
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" &&
+                              !event.repeat &&
+                              !event.nativeEvent.isComposing &&
+                              !formMissingRequired
+                            ) {
+                              event.preventDefault();
+                              submitFormAccept();
+                            }
+                          }}
+                        />
+                      )}
+                    </div>
+                  ) : field.type === "multi" && field.options ? (
+                    <div className="lens-composer-auxbar-field-control">
+                      <div
+                        className="lens-composer-auxbar-field-chips"
+                        role="group"
+                        aria-label={field.label}
+                      >
+                        {field.options.map((opt, optIndex) => {
+                          const selected = Array.isArray(value) && value.includes(opt.value);
+                          const descId = opt.description
+                            ? `${idPrefix}-f${fieldIndex}-o${optIndex}-desc`
+                            : undefined;
+                          return (
+                            <button
+                              key={`${entry.key}:${field.id}:${opt.value}`}
+                              type="button"
+                              role="checkbox"
+                              aria-checked={selected}
+                              aria-label={opt.label}
+                              aria-describedby={descId}
+                              disabled={entry.answering}
+                              title={opt.description}
+                              className="lens-composer-auxbar-chip-choice"
+                              onClick={() =>
+                                updateFormValues((prev) => {
+                                  const current = Array.isArray(prev[field.id])
+                                    ? [...(prev[field.id] as string[])]
+                                    : [];
+                                  const next = current.includes(opt.value)
+                                    ? current.filter((item) => item !== opt.value)
+                                    : [...current, opt.value];
+                                  return { ...prev, [field.id]: next };
+                                })
+                              }
+                            >
+                              <span className="lens-composer-auxbar-chip-main">
+                                {selected && (
+                                  <Check
+                                    className="lens-composer-auxbar-chip-check"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="lens-composer-auxbar-chip-label">{opt.label}</span>
+                              </span>
+                              {opt.description && (
+                                <span id={descId} className="lens-composer-auxbar-chip-desc">
+                                  {opt.description}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {otherField && (
+                        <Input
+                          key={`${entry.key}:${otherField.id}`}
+                          type="text"
+                          aria-label={otherField.label}
+                          disabled={entry.answering}
+                          placeholder={otherField.description ?? "Other..."}
+                          className="lens-composer-auxbar-field-input"
+                          value={typeof otherValue === "string" ? otherValue : ""}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            updateFormValues((prev) => ({ ...prev, [otherField.id]: raw }));
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" &&
+                              !event.repeat &&
+                              !event.nativeEvent.isComposing &&
+                              !formMissingRequired
+                            ) {
+                              event.preventDefault();
+                              submitFormAccept();
+                            }
+                          }}
+                        />
+                      )}
+                    </div>
+                  ) : field.type === "bool" ? (
+                    <div
+                      className="lens-composer-auxbar-field-chips"
+                      role="radiogroup"
+                      aria-label={field.label}
+                    >
+                      {[
+                        { val: true, label: "Yes" },
+                        { val: false, label: "No" },
+                      ].map((choice) => {
+                        const checked = value === choice.val;
+                        return (
+                          <button
+                            key={`${entry.key}:${field.id}:${choice.label}`}
+                            type="button"
+                            role="radio"
+                            aria-checked={checked}
+                            disabled={entry.answering}
+                            className="lens-composer-auxbar-chip-choice"
+                            onClick={() =>
+                              updateFormValues((prev) => ({ ...prev, [field.id]: choice.val }))
+                            }
+                          >
+                            <span className="lens-composer-auxbar-chip-main">
+                              {checked && (
+                                <Check
+                                  className="lens-composer-auxbar-chip-check"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="lens-composer-auxbar-chip-label">{choice.label}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <Input
+                      key={`${entry.key}:${field.id}`}
+                      type={field.type === "number" ? "number" : "text"}
+                      aria-label={field.label}
+                      disabled={entry.answering}
+                      placeholder={field.description ?? field.label}
+                      className="lens-composer-auxbar-field-input"
+                      value={value === undefined || value === null ? "" : String(value)}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        if (field.type === "number") {
+                          const parsed = raw.trim() === "" ? undefined : Number(raw);
+                          updateFormValues((prev) => ({
+                            ...prev,
+                            [field.id]:
+                              parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined,
+                          }));
+                        } else {
+                          updateFormValues((prev) => ({ ...prev, [field.id]: raw }));
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (
+                          event.key === "Enter" &&
+                          !event.repeat &&
+                          !event.nativeEvent.isComposing &&
+                          !formMissingRequired
+                        ) {
+                          event.preventDefault();
+                          submitFormAccept();
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="lens-composer-auxbar-perm-actions u-row">
+            <span className="lens-composer-auxbar-perm-spacer" />
+            <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+              {userMayAnswer ? (
+                <>
+                  <Button
+                    key={`${entry.key}:accept`}
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={entry.answering || formMissingRequired}
+                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
+                    {...guardedButtonProps("accept", submitFormAccept)}
+                  >
+                    {formatAction("accept").label}
+                  </Button>
+                  <Button
+                    key={`${entry.key}:decline`}
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={entry.answering}
+                    className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-danger"
+                    {...guardedButtonProps("decline", () => triggerAction("decline"))}
+                  >
+                    {formatAction("decline").label}
+                  </Button>
+                </>
+              ) : (
+                <span className="lens-composer-auxbar-meta u-shrink-0">
+                  Agent will answer
+                </span>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="lens-composer-auxbar-perm-actions u-row">
+          {!detailsOpen && previewLine ? (
+            hasExpandableDetails ? (
+              <button
+                type="button"
+                className="lens-composer-auxbar-perm-oneline"
+                onClick={() => setDetailsOpen(true)}
+                title={previewLine}
+              >
+                {previewLine}
+              </button>
+            ) : (
+              <span
+                className="lens-composer-auxbar-perm-oneline"
+                title={previewLine}
+              >
+                {previewLine}
+              </span>
+            )
           ) : (
-            <span
-              className="lens-composer-auxbar-perm-oneline"
-              title={previewLine}
-            >
-              {previewLine}
-            </span>
-          )
-        ) : (
-          <span className="lens-composer-auxbar-perm-spacer" />
-        )}
-        <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
-          {renderActionButtons()}
+            <span className="lens-composer-auxbar-perm-spacer" />
+          )}
+          <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+            {renderActionButtons()}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

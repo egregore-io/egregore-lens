@@ -25,6 +25,7 @@ export type {
 } from "./hookRequestTypes";
 type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
+const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
 const keyOf = (lane: Lane) => agentTerminalEndpoint("", lane).endpointId;
 type Watch = {
   lane: Lane;
@@ -99,7 +100,7 @@ export class HookRequestStore {
     if (source) {
       for (const member of snapshot.members) {
         if (
-          member.agent !== "agy" ||
+          !AUTO_WATCH_HARNESSES.has(member.agent) ||
           !isLivePresence(member.presence) ||
           !member.agentId ||
           !member.sessionId

@@ -51,6 +51,9 @@ import {
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
 
+/** T-479: the write-in box on every question card, in place of the harness description. */
+const WRITE_IN_PROMPT = "Type your own answer...";
+
 type HeldControlPress = {
   requestKey: string;
   action: string;
@@ -1446,7 +1449,7 @@ function ControlRequestRow({
                           autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
-                          placeholder={otherField.description ?? "Other..."}
+                          placeholder={WRITE_IN_PROMPT}
                           className="lens-composer-auxbar-field-input"
                           value={typeof otherValue === "string" ? otherValue : ""}
                           onChange={(event) => {
@@ -1531,7 +1534,7 @@ function ControlRequestRow({
                           autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
-                          placeholder={otherField.description ?? "Other..."}
+                          placeholder={WRITE_IN_PROMPT}
                           className="lens-composer-auxbar-field-input"
                           value={typeof otherValue === "string" ? otherValue : ""}
                           onChange={(event) => {

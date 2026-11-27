@@ -244,3 +244,37 @@ def test_native_allow_always_requires_a_lens_rule_but_offered_reject_still_works
     assert not dispatch.posts
     assert asyncio.run(b.hook_request_reply(choose("deny"), None)).state == "settled"
     assert dispatch.posts[-1][1]["outcome"]["optionId"] == "deny"
+
+
+def test_untimed_request_can_use_a_rule_exactly_once(dispatch):
+    """No-timer fix: an untimed request still auto-allows through a saved rule, once."""
+    b = dispatch.backend
+    req = dispatch.opening("first", ctx=CONTEXT)
+    assert asyncio.run(b.hook_request_always_allow(req, None)).rule_saved
+    item = {k: v for k, v in ITEM.items() if k not in ("deadlineMs", "deadlineAtMs")}
+    item = {**item, "requestId": "untimed", "createdAtMs": int(time.time() * 1000)}
+    stream = {"streamIncarnation": "test", "seq": 0, **SCOPE}
+    frame = parse_frame({"t": "acp.requests.snapshot", **stream, "items": [item]}, "a_test", "s_test")
+    frame["items"][0]["lensRuleContext"] = CONTEXT
+    dispatch.emit({"kind": "frame", "frame": frame})
+    req2 = HookRuleRequest(**WATCH, runtimeId="r_test", requestId="untimed", actionDigest=DIGEST,
+                           streamIncarnation="test", offerSeq=0)
+    assert asyncio.run(b.hook_request_try_rule(req2, None)).status == "answered"
+    asyncio.run(b.hook_request_try_rule(req2, None))
+    assert [path.split("/")[-2] for path, _ in dispatch.posts] == ["first", "untimed"]
+
+
+def test_untimed_request_older_than_the_rule_window_stays_manual(dispatch):
+    b = dispatch.backend
+    req = dispatch.opening("first", ctx=CONTEXT)
+    assert asyncio.run(b.hook_request_always_allow(req, None)).rule_saved
+    item = {k: v for k, v in ITEM.items() if k not in ("deadlineMs", "deadlineAtMs")}
+    item = {**item, "requestId": "old", "createdAtMs": int(time.time() * 1000) - 11 * 60 * 1000}
+    stream = {"streamIncarnation": "test", "seq": 0, **SCOPE}
+    frame = parse_frame({"t": "acp.requests.snapshot", **stream, "items": [item]}, "a_test", "s_test")
+    frame["items"][0]["lensRuleContext"] = CONTEXT
+    dispatch.emit({"kind": "frame", "frame": frame})
+    req2 = HookRuleRequest(**WATCH, runtimeId="r_test", requestId="old", actionDigest=DIGEST,
+                           streamIncarnation="test", offerSeq=0)
+    assert asyncio.run(b.hook_request_try_rule(req2, None)).status != "answered"
+    assert [path.split("/")[-2] for path, _ in dispatch.posts] == ["first"]

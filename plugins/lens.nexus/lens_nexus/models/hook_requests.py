@@ -178,8 +178,9 @@ class _Open(_Lane):
     harness: Identity
     method: Method
     created_at_ms: Counter
-    deadline_at_ms: Counter
-    deadline_ms: Counter
+    # Absent or null for an untimed request (no-timer fix): it waits until answered.
+    deadline_at_ms: Counter | None = None
+    deadline_ms: Counter | None = None
     params: _Permission | _Elicitation
     rule_context: RuleContext | None = None
     # Unratified Gateway extras (such as policyContext or lensRuleContext)

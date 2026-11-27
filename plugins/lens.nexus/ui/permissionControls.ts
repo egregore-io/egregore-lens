@@ -399,8 +399,9 @@ function permissionControl(
       actionLabels,
       actionTones,
       actionShortcuts,
-      deadlineAtMs: request.deadlineAtMs,
-      deadlineMs: request.deadlineMs,
+      ...(request.deadlineAtMs !== undefined
+        ? { deadlineAtMs: request.deadlineAtMs, deadlineMs: request.deadlineMs }
+        : {}),
       details: extractControlRequestDetails(
         request.toolCall.rawInput,
         request.toolCall.content,
@@ -449,8 +450,9 @@ function formElicitationControl(
       title: request.message,
       actionLabels: { accept: "Accept", decline: "Decline" },
       actionTones: { accept: "primary", decline: "danger" },
-      deadlineAtMs: request.deadlineAtMs,
-      deadlineMs: request.deadlineMs,
+      ...(request.deadlineAtMs !== undefined
+        ? { deadlineAtMs: request.deadlineAtMs, deadlineMs: request.deadlineMs }
+        : {}),
       formPrompt: prompt,
       ...(formattedArgs ? { details: { formattedArgs } } : {}),
     },

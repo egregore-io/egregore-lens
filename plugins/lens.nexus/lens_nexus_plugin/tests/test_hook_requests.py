@@ -825,3 +825,24 @@ def test_stale_before_dispatch_and_stale_after_dispatch_fenced_to_backend_offer(
         assert posts[-1]["content"] == {"q": "fresh-B2"}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("deadlines", [{}, {"deadlineMs": None, "deadlineAtMs": None}])
+@pytest.mark.parametrize("as_snapshot", [True, False])
+def test_untimed_request_is_accepted_without_inventing_a_deadline(deadlines, as_snapshot):
+    """No-timer fix: a request may come with no deadline; it waits until answered."""
+    item = {k: v for k, v in ITEM.items() if k not in ("deadlineMs", "deadlineAtMs")} | deadlines
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["requestId"] == "q1"
+    assert projected.get("deadlineMs") is None and projected.get("deadlineAtMs") is None
+
+
+@pytest.mark.parametrize("bad", [{"deadlineMs": "soon", "deadlineAtMs": 1}, {"deadlineMs": 1, "deadlineAtMs": -5}])
+def test_malformed_deadline_still_rejected(bad):
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    with pytest.raises(Exception):
+        parse_frame({"t": "acp.request", **cursor, "seq": 1, **ITEM, **bad}, "a_test", "s_test")

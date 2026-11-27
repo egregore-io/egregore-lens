@@ -38,7 +38,13 @@ export type LoopsBackend = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
 };
 
-type ListState = { scope: string; data: LoopsList | null; error: string };
+type ListState = { scope: string; data: LoopsList | null; globalData: LoopsList | null; error: string };
+
+function isLoopsList(value: unknown): value is LoopsList {
+  return Boolean(
+    value && typeof value === "object" && Array.isArray((value as LoopsList).loops) && Array.isArray((value as LoopsList).candidates),
+  );
+}
 
 export function useLoopsList(backend: LoopsBackend, projectId?: string, targets: readonly string[] = [], gatewayUrl?: string) {
   const scope = JSON.stringify([projectId ?? null, projectId ? [...new Set(targets)].sort() : [], projectId ? gatewayUrl ?? null : null]);
@@ -48,12 +54,24 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
     const request = ++generation.current;
     const [project, linkedTargets, gateway] = JSON.parse(scope) as [string | null, string[], string | null];
     try {
-      const data = await backend.invoke<LoopsList>("loops_list", project ? { project, targets: linkedTargets, ...(gateway ? { gatewayUrl: gateway } : {}) } : {});
-      if (!data || !Array.isArray(data.loops) || !Array.isArray(data.candidates)) throw new Error("Invalid loops list");
-      if (request === generation.current) setState({ scope, data, error: "" });
+      const scopedPromise = backend.invoke<LoopsList>(
+        "loops_list",
+        project ? { project, targets: linkedTargets, ...(gateway ? { gatewayUrl: gateway } : {}) } : {},
+      );
+      const globalPromise = project
+        ? backend.invoke<LoopsList>("loops_list", {}).then(res => (isLoopsList(res) ? res : null), () => null)
+        : Promise.resolve<LoopsList | null>(null);
+      const [data, globalData] = await Promise.all([scopedPromise, globalPromise]);
+      if (!isLoopsList(data)) throw new Error("Invalid loops list");
+      if (request === generation.current) setState({ scope, data, globalData, error: "" });
     } catch {
       if (request === generation.current) {
-        setState(old => ({ scope, data: old?.scope === scope ? old.data : null, error: "Could not refresh loops from this machine." }));
+        setState(old => ({
+          scope,
+          data: old?.scope === scope ? old.data : null,
+          globalData: old?.scope === scope ? old.globalData : null,
+          error: "Could not refresh loops from this machine.",
+        }));
       }
     }
   }, [backend, scope]);
@@ -69,7 +87,12 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
     return () => { active = false; clearTimeout(timer); generation.current++; };
   }, [refresh]);
 
-  return { data: state?.scope === scope ? state.data : null, error: state?.scope === scope ? state.error : "", refresh };
+  return {
+    data: state?.scope === scope ? state.data : null,
+    globalData: state?.scope === scope ? state.globalData : null,
+    error: state?.scope === scope ? state.error : "",
+    refresh,
+  };
 }
 
 export function loopTime(stamp: string | null) {

@@ -817,3 +817,118 @@ def test_partial_delivery_of_earlier_send_cannot_address_newer_send(store):
     done = call("open", path=str(doc))
     assert done.versions[-1].number == 2 and done.versions[-1].author == "Trisha"
     assert done.marks[0].addressed_version == 2
+
+
+def test_partially_sent_latest_mark_cannot_commit_return(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link, identity
+    from lens.domains.comments.threads import comment_recipient_add_impl
+    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+    from lens.schemas import CommentRecipientAddArgs, CommentEntryAdmitArgs, CommentReceiptArgs
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
+    link(owner.id, "a_bob")
+    doc = store["tmp"] / "partial_latest.html"
+    doc.write_text("<p>Old</p>")
+    mark = note(doc, project_id=owner.id).marks[0]
+
+    rid_bea = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_bea")),
+            _FakeHandle(),
+        )
+    ).id
+    rid_bob = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(thread_id=mark.thread.id, recipient=identity(owner.id, "a_bob")),
+            _FakeHandle(),
+        )
+    ).id
+    admitted = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=mark.entries[0].id,
+                recipients=[
+                    {"thread_recipient_id": rid_bea, "label": "Bea"},
+                    {"thread_recipient_id": rid_bob, "label": "Bob"},
+                ],
+            ),
+            _FakeHandle(),
+        )
+    )
+    by_label = {r.label: r.snapshot_id for r in admitted.recipients}
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=by_label["Bea"],
+                state="accepted_by_bus",
+                provider_id="test-provider",
+                message_id="m-bea-latest",
+            ),
+            _FakeHandle(),
+        )
+    )
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=by_label["Bob"],
+                state="failed",
+                provider_id="test-provider",
+                detail="offline",
+            ),
+            _FakeHandle(),
+        )
+    )
+
+    state = call("open", path=str(doc))
+    assert not state.marks[0].sent
+
+    revised = doc.with_name("partial_latest_v2.html")
+    revised.write_text("<p>New</p>")
+    refused = cli(
+        store["home"],
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Premature return",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert refused.returncode != 0
+    after_refusal = call("open", path=str(doc))
+    assert len(after_refusal.versions) == 1
+    assert after_refusal.marks[0].addressed_version is None
+    assert len(after_refusal.marks[0].entries) == 1
+
+    # Once the remaining recipient is also accepted_by_bus (sent=True), the return succeeds.
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=by_label["Bob"],
+                state="accepted_by_bus",
+                provider_id="test-provider",
+                message_id="m-bob-latest",
+            ),
+            _FakeHandle(),
+        )
+    )
+    assert call("open", path=str(doc)).marks[0].sent
+    ok = cli(
+        store["home"],
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Completed return",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert ok.returncode == 0, ok.stderr
+    done = call("open", path=str(doc))
+    assert done.versions[-1].number == 2
+    assert done.marks[0].addressed_version == 2

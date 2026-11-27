@@ -207,9 +207,9 @@ def _outstanding_sends(
     repeat: int,
     addressed_version: int | None,
     addressed_entry: int | None,
-) -> tuple[int | None, list[tuple[int, list[tuple[str | None, str | None, str | None]]]]]:
+) -> tuple[int | None, bool, list[tuple[int, list[tuple[str | None, str | None, str | None]]]]]:
     if addressed_version is not None and addressed_entry is None:
-        return None, []
+        return None, False, []
     threshold = max(repeat, addressed_entry or 0)
     rows = conn.execute(
         """SELECT id, number FROM comment_entries
@@ -218,8 +218,9 @@ def _outstanding_sends(
         (thread_id, threshold),
     ).fetchall()
     if not rows:
-        return None, []
+        return None, False, []
     latest_user = int(rows[-1][1])
+    latest_fully_delivered = False
     delivered: list[tuple[int, list[tuple[str | None, str | None, str | None]]]] = []
     for entry_id, entry_number in rows:
         snaps = conn.execute(
@@ -239,7 +240,9 @@ def _outstanding_sends(
                 accepted.append((label, target_id, agent_id))
         if accepted:
             delivered.append((int(entry_number), accepted))
-    return latest_user, delivered
+        if int(entry_number) == latest_user:
+            latest_fully_delivered = len(accepted) == len(snaps)
+    return latest_user, latest_fully_delivered, delivered
 
 
 def latest_pending_send_entry(conn, thread_id: str) -> int | None:
@@ -253,8 +256,10 @@ def latest_pending_send_entry(conn, thread_id: str) -> int | None:
     if not row or row[0]:
         return None
     _, addressed_version, addressed_entry, repeat = row
-    latest_user, delivered = _outstanding_sends(conn, thread_id, repeat, addressed_version, addressed_entry)
-    if latest_user is None or not delivered or delivered[-1][0] != latest_user:
+    latest_user, latest_fully_delivered, delivered = _outstanding_sends(
+        conn, thread_id, repeat, addressed_version, addressed_entry
+    )
+    if latest_user is None or not latest_fully_delivered or not delivered or delivered[-1][0] != latest_user:
         return None
     return latest_user
 
@@ -281,10 +286,12 @@ def _pending_send_entry(
     author: str,
     for_entry: int | None = None,
 ) -> int:
-    latest_user, delivered = _outstanding_sends(conn, thread_id, repeat, addressed_version, addressed_entry)
+    latest_user, latest_fully_delivered, delivered = _outstanding_sends(
+        conn, thread_id, repeat, addressed_version, addressed_entry
+    )
     if latest_user is None or not delivered:
         raise ValueError("This review note has no pending send to answer")
-    if delivered[-1][0] != latest_user:
+    if not latest_fully_delivered or delivered[-1][0] != latest_user:
         raise ValueError("This review note has a newer unsent instruction")
     latest_recipients = delivered[-1][1]
     if for_entry is not None:

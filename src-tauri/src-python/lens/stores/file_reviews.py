@@ -228,20 +228,17 @@ def _outstanding_sends(
         ).fetchall()
         if not snaps:
             continue
-        if all(
-            (
-                receipt := conn.execute(
-                    """SELECT state FROM comment_entry_receipts
-                       WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
-                    (snap_id,),
-                ).fetchone()
-            )
-            and receipt[0] == "accepted_by_bus"
-            for snap_id, _, _, _ in snaps
-        ):
-            delivered.append(
-                (int(entry_number), [(label, target_id, agent_id) for _, label, target_id, agent_id in snaps])
-            )
+        accepted: list[tuple[str | None, str | None, str | None]] = []
+        for snap_id, label, target_id, agent_id in snaps:
+            receipt = conn.execute(
+                """SELECT state FROM comment_entry_receipts
+                   WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
+                (snap_id,),
+            ).fetchone()
+            if receipt and receipt[0] == "accepted_by_bus":
+                accepted.append((label, target_id, agent_id))
+        if accepted:
+            delivered.append((int(entry_number), accepted))
     return latest_user, delivered
 
 
@@ -289,19 +286,26 @@ def _pending_send_entry(
         raise ValueError("This review note has no pending send to answer")
     if delivered[-1][0] != latest_user:
         raise ValueError("This review note has a newer unsent instruction")
+    latest_recipients = delivered[-1][1]
     if for_entry is not None:
         if for_entry not in {num for num, _ in delivered}:
             raise ValueError("This review note has no matching pending send for that entry")
         if for_entry != latest_user:
             raise ValueError("A newer review instruction is pending; fetch history and answer the latest send")
+        if not _author_matches_recipients(author, latest_recipients):
+            raise ValueError("This review send was addressed to a different recipient")
         return for_entry
     if len(delivered) == 1:
+        if not _author_matches_recipients(author, latest_recipients):
+            raise ValueError("This review send was addressed to a different recipient")
         return delivered[0][0]
     matched = [num for num, recips in delivered if _author_matches_recipients(author, recips)]
     if len(matched) == 1 and matched[0] == latest_user:
         return latest_user
     if matched and latest_user not in matched:
         raise ValueError("A newer review instruction is pending; fetch history and answer the latest send")
+    if not matched:
+        raise ValueError("This review send was addressed to a different recipient")
     raise ValueError("Multiple pending sends are open on this note; fetch history and specify --for-entry")
 
 

@@ -541,7 +541,7 @@ def test_returning_on_old_send_does_not_address_newer_unsent_instruction(store):
     assert reply.returncode != 0
     assert len(state.versions) == 1
 
-    # Sending instruction 2 then authorizes the return and binds addressed status.
+    # Sending instruction 2 then authorizes the return when identifying entry 2.
     _send_mark(state.marks[0], owner.id, agent_id="a_trisha", label="Trisha")
     ok = cli(
         store["home"],
@@ -554,8 +554,141 @@ def test_returning_on_old_send_does_not_address_newer_unsent_instruction(store):
         str(revised),
         "--base-version",
         "1",
+        "--for-entry",
+        "2",
     )
     assert ok.returncode == 0, ok.stderr
     final = call("open", path=str(doc))
     assert final.versions[-1].number == 2
     assert final.marks[0].addressed_version == 2
+
+
+def test_delayed_return_from_earlier_sender_does_not_address_newer_send_to_another_agent(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link, append
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "handoff.html"
+    doc.write_text("<p>Old</p>")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_bea", label="Bea")
+
+    append(mark.thread.id, "Rewrite the conclusion instead", kind="note")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+
+    bea_file = doc.with_name("bea_v2.html")
+    bea_file.write_text("<p>Bea old edit</p>")
+    bea_reply = cli(
+        store["home"],
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Finished instruction 1",
+        "--review-file",
+        str(bea_file),
+        "--base-version",
+        "1",
+    )
+    assert bea_reply.returncode != 0
+    mid = call("open", path=str(doc))
+    assert len(mid.versions) == 1
+    assert mid.marks[0].addressed_version is None
+    assert mid.marks[0].working
+
+    history = json.loads(cli(store["home"], "history", mark.thread.ref).stdout.splitlines()[0])
+    assert "--for-entry 2" in history["return_version"]
+
+    trisha_file = doc.with_name("trisha_v2.html")
+    trisha_file.write_text("<p>Trisha conclusion rewrite</p>")
+    trisha_reply = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Rewrote the conclusion",
+        "--review-file",
+        str(trisha_file),
+        "--base-version",
+        "1",
+    )
+    assert trisha_reply.returncode == 0, trisha_reply.stderr
+    done = call("open", path=str(doc))
+    assert done.versions[-1].number == 2 and done.versions[-1].author == "Trisha"
+    assert done.marks[0].addressed_version == 2
+
+
+def test_ambiguous_same_recipient_outstanding_sends_require_entry_identity(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link, append
+
+    owner = project("Review")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "same_agent.html"
+    doc.write_text("<p>Old</p>")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_trisha", label="Trisha")
+
+    append(mark.thread.id, "Second instruction for Trisha", kind="note")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+
+    first_file = doc.with_name("trisha_first.html")
+    first_file.write_text("<p>Only first</p>")
+    ambiguous = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Done with first",
+        "--review-file",
+        str(first_file),
+        "--base-version",
+        "1",
+    )
+    assert ambiguous.returncode != 0
+    assert len(call("open", path=str(doc)).versions) == 1
+    assert call("open", path=str(doc)).marks[0].addressed_version is None
+
+    superseded = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Done with entry 1",
+        "--review-file",
+        str(first_file),
+        "--base-version",
+        "1",
+        "--for-entry",
+        "1",
+    )
+    assert superseded.returncode != 0
+    assert len(call("open", path=str(doc)).versions) == 1
+    assert call("open", path=str(doc)).marks[0].addressed_version is None
+
+    history = json.loads(cli(store["home"], "history", mark.thread.ref).stdout.splitlines()[0])
+    assert "--for-entry 2" in history["return_version"]
+
+    second_file = doc.with_name("trisha_second.html")
+    second_file.write_text("<p>Includes second instruction</p>")
+    targeted = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Done with both",
+        "--review-file",
+        str(second_file),
+        "--base-version",
+        "1",
+        "--for-entry",
+        "2",
+    )
+    assert targeted.returncode == 0, targeted.stderr
+    done = call("open", path=str(doc))
+    assert done.versions[-1].number == 2
+    assert done.marks[0].addressed_version == 2

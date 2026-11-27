@@ -728,8 +728,10 @@ stores immutable source bytes by hash, and exports a sibling
 Human text edits extend a version with anchored replacements. A new source
 file or an agent's returned file establishes a new byte snapshot.
 
-The local `lens_thread.py reply` command accepts `--review-file` and
-`--base-version` for an addressed mark. A matching pending send and base
-version are required. The accepted file return and reply commit together.
-Speaker attribution uses the existing same-user local script provenance.
-Thread history includes the version and text-edit information used for review.
+The local `lens_thread.py reply` command accepts `--review-file`,
+`--base-version` and optional `--for-entry` for an addressed mark. A matching
+pending send (unambiguous or identified by `--for-entry`) and base version are
+required; addressed status binds to that delivered entry. The accepted file
+return and reply commit together. Speaker attribution uses the existing
+same-user local script provenance. Thread history includes the version,
+pending-send entry, and text-edit information used for review.

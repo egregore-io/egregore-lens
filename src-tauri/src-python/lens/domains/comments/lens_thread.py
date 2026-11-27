@@ -221,8 +221,10 @@ def verb_history(conn: sqlite3.Connection, args: argparse.Namespace, home: Path)
             "file":str(file_reviews.blob_path(home,path,original[2])), "edits":json.loads(original[3])}
         location["latest_rendition"] = {"version":latest, "file":str(file_reviews.blob_path(home,path,blob)),
                                         "edits":json.loads(edits)}
+        pending_entry = file_reviews.latest_pending_send_entry(conn, thread_id)
+        entry_flag = f" --for-entry {pending_entry}" if pending_entry is not None else ""
         location["return_version"] = (commands(args.id,home)["reply"] +
-                                      f" --review-file <revised-file> --base-version {latest}")
+                                      f" --review-file <revised-file> --base-version {latest}{entry_flag}")
     # First line: the whole context and the reply command; then the entries,
     # each as small as a delivered message.
     print(json.dumps({"thread": args.id, "type": subject_type, **(location or {}),
@@ -260,7 +262,9 @@ def verb_reply(conn: sqlite3.Connection, args: argparse.Namespace, home: Path) -
     if not reply_id:
         raise ValueError("Could not append the Action Board reply.")
     if args.review_file:
-        file_reviews.return_file(conn,home,thread_id,reply_id,args.review_file,args.base_version,args.who)
+        file_reviews.return_file(
+            conn, home, thread_id, reply_id, args.review_file, args.base_version, args.who, for_entry=args.for_entry
+        )
     if kind == "file_mark":
         args.export_path = str(key)
     print(f"Replied on {args.id}.")
@@ -324,6 +328,7 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
     parser.add_argument("--home", type=Path, help="Lens data home")
     parser.add_argument("--review-file",type=Path,help="Revised PDF, image or HTML for this review mark")
     parser.add_argument("--base-version",type=int,help="Version number this revision was prepared from")
+    parser.add_argument("--for-entry",type=int,help="1-based entry number of the delivered review send being answered")
     parser.add_argument("--who", help="replying agent (default: NEXUS_NAME)")
     parser.add_argument("command", choices=tuple(VERBS))
     parser.add_argument("id", help="T-n or D-n (list, open); T-n/TH-m, D-n/TH-m or TH-m (history, reply)")
@@ -332,6 +337,9 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, _Parser]:
     if args.review_file is not None or args.base_version is not None:
         if args.command != "reply" or not args.review_file or not args.base_version or args.base_version < 1:
             parser.error("--review-file and a positive --base-version belong together on a reply")
+    if args.for_entry is not None:
+        if args.command != "reply" or not args.review_file or args.for_entry < 1:
+            parser.error("--for-entry requires a positive entry number with --review-file on a reply")
     if args.command != "reply" and args.who is not None:
         parser.error("--who is for reply only")
     if args.command not in ("reply", "open") and args.text is not None:

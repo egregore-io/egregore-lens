@@ -201,49 +201,111 @@ def versions(conn, path):
     return result
 
 
+def _outstanding_sends(
+    conn,
+    thread_id: str,
+    repeat: int,
+    addressed_version: int | None,
+    addressed_entry: int | None,
+) -> tuple[int | None, list[tuple[int, list[tuple[str | None, str | None, str | None]]]]]:
+    if addressed_version is not None and addressed_entry is None:
+        return None, []
+    threshold = max(repeat, addressed_entry or 0)
+    rows = conn.execute(
+        """SELECT id, number FROM comment_entries
+           WHERE thread_id=? AND author_type='user' AND kind IN ('note','ask') AND number>?
+           ORDER BY number ASC""",
+        (thread_id, threshold),
+    ).fetchall()
+    if not rows:
+        return None, []
+    latest_user = int(rows[-1][1])
+    delivered: list[tuple[int, list[tuple[str | None, str | None, str | None]]]] = []
+    for entry_id, entry_number in rows:
+        snaps = conn.execute(
+            "SELECT id, label, target_id, agent_id FROM comment_entry_recipients WHERE entry_id=?",
+            (entry_id,),
+        ).fetchall()
+        if not snaps:
+            continue
+        if all(
+            (
+                receipt := conn.execute(
+                    """SELECT state FROM comment_entry_receipts
+                       WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
+                    (snap_id,),
+                ).fetchone()
+            )
+            and receipt[0] == "accepted_by_bus"
+            for snap_id, _, _, _ in snaps
+        ):
+            delivered.append(
+                (int(entry_number), [(label, target_id, agent_id) for _, label, target_id, agent_id in snaps])
+            )
+    return latest_user, delivered
+
+
+def latest_pending_send_entry(conn, thread_id: str) -> int | None:
+    row = conn.execute(
+        """SELECT m.hidden, m.addressed_version, m.addressed_entry, COALESCE(r.through_entry, 0)
+           FROM review_marks m
+           LEFT JOIN review_repeat r ON r.thread_id = m.thread_id
+           WHERE m.thread_id = ?""",
+        (thread_id,),
+    ).fetchone()
+    if not row or row[0]:
+        return None
+    _, addressed_version, addressed_entry, repeat = row
+    latest_user, delivered = _outstanding_sends(conn, thread_id, repeat, addressed_version, addressed_entry)
+    if latest_user is None or not delivered or delivered[-1][0] != latest_user:
+        return None
+    return latest_user
+
+
+def _author_matches_recipients(
+    author: str, recipients: list[tuple[str | None, str | None, str | None]]
+) -> bool:
+    needle = author.strip().casefold()
+    if not needle:
+        return False
+    return any(
+        bool(value) and str(value).strip().casefold() == needle
+        for triplet in recipients
+        for value in triplet
+    )
+
+
 def _pending_send_entry(
     conn,
     thread_id: str,
     repeat: int,
     addressed_version: int | None,
     addressed_entry: int | None,
-) -> int | None:
-    if addressed_version is not None and addressed_entry is None:
-        return None
-    latest = conn.execute(
-        """SELECT id, number FROM comment_entries
-           WHERE thread_id=? AND author_type='user' AND kind IN ('note','ask')
-           ORDER BY number DESC LIMIT 1""",
-        (thread_id,),
-    ).fetchone()
-    if not latest:
-        return None
-    entry_id, entry_number = latest
-    threshold = max(repeat, addressed_entry or 0)
-    if entry_number <= threshold:
-        return None
-    snaps = conn.execute(
-        "SELECT id FROM comment_entry_recipients WHERE entry_id=?",
-        (entry_id,),
-    ).fetchall()
-    if not snaps:
-        return None
-    if all(
-        (
-            receipt := conn.execute(
-                """SELECT state FROM comment_entry_receipts
-                   WHERE entry_recipient_id=? ORDER BY number DESC LIMIT 1""",
-                (snap_id,),
-            ).fetchone()
-        )
-        and receipt[0] == "accepted_by_bus"
-        for (snap_id,) in snaps
-    ):
-        return int(entry_number)
-    return None
+    author: str,
+    for_entry: int | None = None,
+) -> int:
+    latest_user, delivered = _outstanding_sends(conn, thread_id, repeat, addressed_version, addressed_entry)
+    if latest_user is None or not delivered:
+        raise ValueError("This review note has no pending send to answer")
+    if delivered[-1][0] != latest_user:
+        raise ValueError("This review note has a newer unsent instruction")
+    if for_entry is not None:
+        if for_entry not in {num for num, _ in delivered}:
+            raise ValueError("This review note has no matching pending send for that entry")
+        if for_entry != latest_user:
+            raise ValueError("A newer review instruction is pending; fetch history and answer the latest send")
+        return for_entry
+    if len(delivered) == 1:
+        return delivered[0][0]
+    matched = [num for num, recips in delivered if _author_matches_recipients(author, recips)]
+    if len(matched) == 1 and matched[0] == latest_user:
+        return latest_user
+    if matched and latest_user not in matched:
+        raise ValueError("A newer review instruction is pending; fetch history and answer the latest send")
+    raise ValueError("Multiple pending sends are open on this note; fetch history and specify --for-entry")
 
 
-def return_file(conn, home, thread_id, reply_id, candidate, base, author):
+def return_file(conn, home, thread_id, reply_id, candidate, base, author, for_entry=None):
     row = conn.execute(
         """SELECT m.path, m.hidden, m.addressed_version, m.addressed_entry, COALESCE(r.through_entry, 0)
            FROM review_marks m
@@ -254,9 +316,9 @@ def return_file(conn, home, thread_id, reply_id, candidate, base, author):
     if not row or row[1]:
         raise ValueError("This discussion has no active review mark")
     path, _, addressed_version, addressed_entry, repeat = row
-    delivered_entry = _pending_send_entry(conn, thread_id, repeat, addressed_version, addressed_entry)
-    if delivered_entry is None:
-        raise ValueError("This review note has no pending send to answer")
+    delivered_entry = _pending_send_entry(
+        conn, thread_id, repeat, addressed_version, addressed_entry, author, for_entry=for_entry
+    )
     candidate = canonical(str(Path(candidate).absolute()))
     if MEDIA[Path(candidate).suffix.lower()] != MEDIA[Path(path).suffix.lower()]:
         raise ValueError("Returned file must have the same media type")

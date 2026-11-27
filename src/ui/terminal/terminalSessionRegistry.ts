@@ -28,7 +28,8 @@ export type TerminalSessionHandle = {
  * One attach to a terminal endpoint's PTY. A pty has ONE winsize, so viewers follow
  * tmux-client semantics:
  *
- * - the CONNECTION is shared per endpoint (one attach); input from any view is forwarded;
+ * - connections are shared by default; a provider can give late views a fresh source attachment;
+ *   each view forwards input only through its own connection lifetime;
  * - each pane gets its OWN engine (a `TerminalView`) so multiple panes render + interact
  *   independently;
  * - the GRID SIZE is the pty's authoritative size. Endpoints that grant `resizePty` let the
@@ -60,7 +61,7 @@ class TerminalConnectionSession {
   private readonly views = new Set<TerminalView>();
   private readonly errorListeners = new Set<ErrorListener>();
 
-  constructor(key: string, binding: TerminalPaneBinding) {
+  constructor(key: string, binding: TerminalPaneBinding, private readonly cacheable = true) {
     this.key = key;
     this.binding = binding;
   }
@@ -92,6 +93,10 @@ class TerminalConnectionSession {
         this.release();
       },
     };
+  }
+
+  prefersFreshConnection(): boolean {
+    return this.connection?.replayStrategy === "fresh-connection";
   }
 
   forceDispose(): void {
@@ -212,8 +217,18 @@ class TerminalConnectionSession {
       this.unsubscribeSize =
         connection.onSize?.((size) => this.adoptPtySize(size.cols, size.rows)) ?? null;
       this.unsubscribeOutput = connection.onOutput((data) => this.broadcast(data));
+      await connection.start?.();
+      if (this.disposed) return;
       this.flushPendingPtyResize();
     } catch (error) {
+      if (this.disposed) return;
+      this.unsubscribeOutput?.();
+      this.unsubscribeOutput = null;
+      this.unsubscribeSize?.();
+      this.unsubscribeSize = null;
+      const failed = this.connection;
+      this.connection = null;
+      if (failed) void Promise.resolve().then(() => failed.close()).catch(() => undefined);
       this.setError(error instanceof Error ? error.message : String(error));
     }
   }
@@ -237,6 +252,10 @@ class TerminalConnectionSession {
   private release(): void {
     this.refCount = Math.max(0, this.refCount - 1);
     if (this.refCount > 0) return;
+    if (!this.cacheable) {
+      this.dispose();
+      return;
+    }
     this.disposeTimer = setTimeout(() => {
       const current = sessions.get(this.key);
       if (current !== this || this.refCount > 0) return;
@@ -259,6 +278,7 @@ class TerminalConnectionSession {
   private dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    freshSessions.delete(this);
     this.cancelDisposeTimer();
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = null;
@@ -365,6 +385,7 @@ class TerminalView {
 }
 
 const sessions = new Map<string, TerminalConnectionSession>();
+const freshSessions = new Set<TerminalConnectionSession>();
 
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,
@@ -372,6 +393,11 @@ export function acquireTerminalSession(
 ): TerminalSessionHandle {
   const key = terminalEndpointSessionKey(binding.endpoint);
   let session = sessions.get(key);
+  if (session?.prefersFreshConnection()) {
+    const fresh = new TerminalConnectionSession(key, binding, false);
+    freshSessions.add(fresh);
+    return fresh.acquire(binding, container);
+  }
   if (!session) {
     session = new TerminalConnectionSession(key, binding);
     sessions.set(key, session);
@@ -385,5 +411,7 @@ export function terminalEndpointSessionKey(endpoint: TerminalEndpointRef): strin
 
 export function clearTerminalSessionsForTest(): void {
   for (const session of sessions.values()) session.forceDispose();
+  for (const session of freshSessions) session.forceDispose();
   sessions.clear();
+  freshSessions.clear();
 }

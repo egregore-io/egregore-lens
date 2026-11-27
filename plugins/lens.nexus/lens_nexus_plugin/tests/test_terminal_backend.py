@@ -13,6 +13,7 @@ from lens_nexus_plugin import backend as backend_module
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import (
     NexusTerminalAttachArgs,
+    NexusTerminalStartArgs,
     NexusTerminalDetachArgs,
     NexusTerminalInputArgs,
     NexusTerminalResizeArgs,
@@ -445,6 +446,7 @@ def test_terminal_opens_and_streams_from_daemon_with_gateway_stopped(monkeypatch
         try:
             result = await backend.terminal_attach(NexusTerminalAttachArgs(expectedGatewayUrl="http://gw", agentId="a_hugo", sessionId="s_hugo"), app)
             attach_id = result.attach_id
+            await backend.terminal_start(NexusTerminalStartArgs(attachId=attach_id), app)
             for _ in range(100):
                 if any(e[1].get("kind") == "output" for e in app.events): break
                 await asyncio.sleep(.01)

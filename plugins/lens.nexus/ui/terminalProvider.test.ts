@@ -31,6 +31,7 @@ describe("createNexusTerminalProvider", () => {
       endpointId: "agent:hugo",
     });
     expect(invoke).toHaveBeenCalledWith("terminal_attach", { name: "hugo" });
+    expect(conn.replayStrategy).toBeUndefined();
     expect(events.on).toHaveBeenCalledWith("terminal", expect.any(Function));
 
     const outputs: Uint8Array[] = [];
@@ -59,9 +60,10 @@ describe("createNexusTerminalProvider", () => {
   it("sends only exact selectors for a lane endpoint, even after an agent rename", async () => {
     const invoke = vi.fn(async () => ({ attachId: "bound" }));
     const provider = createNexusTerminalProvider({ backend: { invoke }, events: { on: vi.fn() } } as unknown as NexusTerminalDeps);
-    await provider.connect({
+    const connection = await provider.connect({
       providerId: "lens.plugins.nexus.terminal", endpointId: 'session:["http://gw","a_hugo","s_hugo"]', title: "old name",
     });
+    expect(connection.replayStrategy).toBe("fresh-connection");
     expect(invoke).toHaveBeenCalledWith("terminal_attach", {
       expectedGatewayUrl: "http://gw", agentId: "a_hugo", sessionId: "s_hugo",
     });
@@ -144,4 +146,31 @@ describe("createNexusTerminalProvider", () => {
       name: "hugo",
     });
   });
+  it("arms exactly one reader after listeners, keeps size before snapshot, and ignores retired output", async () => {
+    let handler: ((e: unknown) => void) | undefined;
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "terminal_attach") return { attachId: "initial" };
+      if (verb === "terminal_start") {
+        handler?.({attachId:"initial",seq:1,kind:"resize",cols:120,rows:38});
+        handler?.({attachId:"other",seq:1,kind:"output",chunk:btoa("foreign")});
+        handler?.({attachId:"initial",seq:2,kind:"output",chunk:btoa("CURRENT SCREEN")});
+      }
+      return {ok:true};
+    });
+    const connection = await createNexusTerminalProvider({backend:{invoke},events:{on:(_stream,fn)=>{handler=fn;return vi.fn();}}} as NexusTerminalDeps).connect({providerId:"lens.plugins.nexus.terminal",endpointId:"agent:fixture"});
+    await expect(connection.start?.()).rejects.toThrow("listeners");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    const seen: string[] = [];
+    connection.onSize?.(size => seen.push(`size ${size.cols}x${size.rows}`));
+    connection.onOutput(data => seen.push(new TextDecoder().decode(data as Uint8Array)));
+    await Promise.all([connection.start?.(),connection.start?.()]);
+    expect(seen).toEqual(["size 120x38","CURRENT SCREEN"]);
+    expect(invoke.mock.calls.filter(([verb])=>verb==="terminal_start")).toHaveLength(1);
+    expect(invoke.mock.calls.some(([verb])=>verb==="terminal_input"||verb==="terminal_resize")).toBe(false);
+    await connection.close();
+    handler?.({attachId:"initial",seq:3,kind:"output",chunk:btoa("retired")});
+    expect(seen).toEqual(["size 120x38","CURRENT SCREEN"]);
+    await expect(connection.start?.()).rejects.toThrow("closed");
+  });
+
 });

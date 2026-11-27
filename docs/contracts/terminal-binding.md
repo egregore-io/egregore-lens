@@ -248,3 +248,39 @@ even while the new runtime read is pending under the same display name.
 Terminal selection belongs to that exact identity's presentation lifetime;
 A-to-B-to-A requires a fresh click. Mere Gateway evidence loss preserves the
 same identity and selected terminal connection.
+
+## 9. Initial screen readiness (T-472)
+
+A terminal provider may return `TerminalConnection.start(): Promise<void>` when its output
+reader must be armed explicitly. Core installs size and output listeners first, then awaits
+`start`. Providers without this optional method retain their existing behavior. A start failure
+closes that exact connection and reports the error through the existing terminal error seat;
+closing/replacing a connection while start is pending cannot revive it later.
+
+The Nexus provider reserves/authenticates its exact attachment with `terminal_attach`, which
+returns the attach ID before any terminal event is emitted. Both the daemon-socket and hosted
+CLI adapters hold their reader until `terminal_start({attachId})`. After core's listeners are
+registered, the provider starts that attachment once. Start confirms initial output delivery,
+not merely a spawned reader; an error, close or five-second initial-output timeout fails visibly.
+Size alone is not initial output. This releases the daemon's existing
+ordered size/current-screen snapshot/live-byte stream; it creates no synthetic screen, cache
+as authority, Gateway lookup, keystroke, redraw command or PTY resize. Repeated start is
+idempotent. Closing an unstarted attachment cannot start or emit it later. Events for another
+attach ID never become initial-paint evidence.
+
+The endpoint, pane carrier and runtime ownership rules in sections6–8 remain authoritative.
+This readiness door controls only the lifetime of a local stream reader.
+
+A provider that supplies a fresh authoritative screen on each connection may declare
+`TerminalConnection.replayStrategy: "fresh-connection"`. Late views of that endpoint then
+get a separate source attachment, with their own listener/start lifetime, instead of a
+bounded byte-ring fragment. Endpoint identity stays `providerId + endpointId`; this is
+resource restoration policy. Closing that late view detaches only its own stream. Default
+providers keep their shared connection/replay behavior. Nexus declares this strategy for
+exact runtime bindings, so a
+large byte burst cannot evict the only full screen and leave a later pane blank; it creates
+an additional authenticated viewer, never another PTY or agent runtime.
+
+Legacy name-only endpoints keep their existing restoration policy. A name may have been
+reassigned; it cannot authorize an automatic fresh connection to a replacement runtime.
+The initial listener-before-reader fix applies to both exact and legacy attachments.

@@ -343,7 +343,7 @@ describe("TerminalPane", () => {
       expect(resize).toHaveBeenCalledTimes(1); // initial fit
     });
 
-    // The pane grows: the observed container reports a new geometry and the observer fires.
+    // The pane expands: the observed container reports a new geometry and the observer fires.
     const container = observed[0]!.target as HTMLElement;
     expect(container).toBeTruthy();
     Object.defineProperty(container, "clientWidth", { value: 800, configurable: true });
@@ -360,10 +360,10 @@ describe("TerminalPane", () => {
     expect(resize).toHaveBeenLastCalledWith(100, 30);
   });
 
-  it("adopts the endpoint-declared pty size as the grid for pure-viewer endpoints", async () => {
+  it("adopts the endpoint-declared pty size as the cell dimensions for pure-viewer endpoints", async () => {
     // The nexus daemon declares the pty's authoritative size on attach (before the screen
     // snapshot). A viewer (resizePty absent/false) must render at THAT grid, not its pane
-    // fit — a fit-sized grid against a differently-sized pty is the mid-life-attach garble.
+    // fit — fitted dimensions against a differently-sized pty is the mid-life-attach garble.
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
         return {
@@ -440,4 +440,75 @@ describe("TerminalPane", () => {
       );
     });
   });
+  it("starts the initial screen only after size/output listeners exist, without input or resize", async () => {
+    const order: string[] = [];
+    let output: ((data: string | Uint8Array) => void) | undefined;
+    let size: ((value: { cols: number; rows: number }) => void) | undefined;
+    const write = vi.fn(); const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onSize(listener: typeof size) { order.push("size"); size = listener; return vi.fn(); },
+          onOutput(listener: typeof output) { order.push("output"); output = listener; return vi.fn(); },
+          async start() {
+            order.push("start");
+            size?.({ cols: 120, rows: 38 });
+            output?.("AGENT HEADER\nCURRENT BODY\n? for shortcuts");
+          },
+          write, resize, close: vi.fn(),
+        };
+      },
+    });
+    const view = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(view.container.textContent).toContain("AGENT HEADER\nCURRENT BODY"));
+    expect(order).toEqual(["size", "output", "start"]);
+    expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(120, 38);
+    expect(write).not.toHaveBeenCalled();
+    expect(resize).not.toHaveBeenCalled();
+  });
+
+  it("reports failed initial screen readiness and closes its own connection", async () => {
+    const close = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onSize: vi.fn(() => vi.fn()), onOutput: vi.fn(() => vi.fn()),
+          start: vi.fn(async () => { throw new Error("Current terminal screen is unavailable."); }),
+          write: vi.fn(), resize: vi.fn(), close,
+        };
+      },
+    });
+    render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Current terminal screen is unavailable."));
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("gives a late native view a fresh screen after bounded byte replay evicted its initial frame", async () => {
+    const outputs: Array<(data: string | Uint8Array) => void> = [];
+    const closes: Array<ReturnType<typeof vi.fn>> = [];
+    const connect = vi.fn(async () => {
+      const close=vi.fn(); closes.push(close);
+      return {
+        replayStrategy: "fresh-connection" as const,
+        onOutput(listener: (data: string | Uint8Array) => void) {
+          outputs.push(listener); listener("CURRENT SCREEN"); return vi.fn();
+        },
+        write:vi.fn(),resize:vi.fn(),close,
+      };
+    });
+    registerTerminalProvider("lens.plugins.nexus.terminal", {connect});
+    const first=render(<TerminalPane pane={pane} />);
+    await waitFor(()=>expect(terminalMockState.engines).toHaveLength(1));
+    await waitFor(()=>expect(terminalMockState.engines[0]?.snapshotText().includes("CURRENT SCREEN")).toBe(true));
+    act(()=>outputs[0]?.(new Uint8Array(300_000))); // valid VT no-op bytes evict the initial byte window
+    const second=render(<TerminalPane pane={{...pane,id:"late-native-view"}} />);
+    await waitFor(()=>expect(terminalMockState.engines).toHaveLength(2));
+    expect(terminalMockState.engines[1]?.snapshotText().includes("CURRENT SCREEN")).toBe(true);
+    expect(connect).toHaveBeenCalledTimes(2);
+    second.unmount();
+    expect(closes[1]).toHaveBeenCalledOnce();
+    expect(closes[0]).not.toHaveBeenCalled();
+    expect(first.container.textContent?.includes("CURRENT SCREEN")).toBe(true);
+  });
+
 });

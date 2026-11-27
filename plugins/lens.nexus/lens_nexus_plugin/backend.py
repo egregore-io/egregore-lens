@@ -78,6 +78,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusLoginArgs,
     NexusTerminalAttachArgs,
     NexusTerminalAttachResult,
+    NexusTerminalStartArgs,
     NexusTerminalDetachArgs,
     NexusTerminalInputArgs,
     NexusTerminalResizeArgs,
@@ -3961,6 +3962,19 @@ class NexusBackend:
             )
         return attach
 
+    async def terminal_start(
+        self, body: NexusTerminalStartArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        attach = self._require_attach(body.attach_id)
+        try:
+            await attach.start()
+        except RuntimeError as error:
+            if self._terminals.get(body.attach_id) is attach:
+                self._terminals.pop(body.attach_id)
+            await attach.close()
+            raise PluginCommandError(str(error), kind="not_found") from error
+        return NexusOkResult()
+
     async def terminal_input(
         self, body: NexusTerminalInputArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -4094,6 +4108,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.notify_quota)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
+    host.command(backend.terminal_start)
     host.command(backend.terminal_input)
     host.command(backend.terminal_resize)
     host.command(backend.terminal_detach)

@@ -11,6 +11,8 @@ import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBindin
  * consumers must treat each `onOutput` call as a fragment, not a full frame.
  */
 export type TerminalConnection = {
+  /** Each connection supplies a current screen; late views must reattach rather than replay a truncated byte ring. */
+  replayStrategy?: "fresh-connection";
   onOutput(listener: (data: string | Uint8Array) => void): () => void;
   /**
    * The endpoint's AUTHORITATIVE pty size, declared by the owning side (the nexus daemon
@@ -19,6 +21,8 @@ export type TerminalConnection = {
    * grid size when the endpoint grants `resizePty` so the pty can be resized to match.
    */
   onSize?(listener: (size: { cols: number; rows: number }) => void): () => void;
+  /** Arm a deferred output reader after size/output listeners are installed (C18 §9). */
+  start?(): Promise<void>;
   write(data: string): void | Promise<void>;
   resize(cols: number, rows: number): void | Promise<void>;
   close(): void | Promise<void>;

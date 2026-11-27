@@ -32,6 +32,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** `_meta.isSecret === true` on a requested-schema property. */
+function isSecretProp(value: unknown): boolean {
+  return isPlainObject(value) && isPlainObject(value._meta) && value._meta.isSecret === true;
+}
+
+/**
+ * An unpaired `<base>_other` free-text field (its base has no choices) is secret when its base
+ * question is secret, independently of choice pairing.
+ */
+function isSecretBaseOfOther(properties: Record<string, unknown>, id: string): boolean {
+  if (!id.endsWith("_other")) return false;
+  const baseId = id.slice(0, -"_other".length);
+  return baseId.length > 0 && Object.hasOwn(properties, baseId) && isSecretProp(properties[baseId]);
+}
+
 function trimmedString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -116,10 +131,13 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
     const otherRaw = properties[otherId];
     if (!isPlainTextOtherProp(otherRaw)) continue;
     const description = trimmedString(otherRaw.description);
+    // The free-text companion of a secret question is secret too.
+    const otherSecret = isSecretProp(otherRaw) || isSecretProp(rawProp);
     pairedOtherByBase.set(id, {
       id: otherId,
       label: trimmedString(otherRaw.title) ?? `${trimmedString(rawProp.title) ?? id} (Other)`,
       ...(description ? { description } : {}),
+      ...(otherSecret ? { secret: true } : {}),
     });
     pairedOtherIds.add(otherId);
   }
@@ -223,6 +241,7 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
       type: "text",
       required,
       ...(description ? { description } : {}),
+      ...(isSecretProp(rawProp) || isSecretBaseOfOther(properties, id) ? { secret: true } : {}),
     });
     if (typeof rawProp.default === "string") initialValues[id] = rawProp.default;
   }

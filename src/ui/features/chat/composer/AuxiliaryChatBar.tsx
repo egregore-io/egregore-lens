@@ -1168,7 +1168,13 @@ function ControlRequestRow({
     for (const field of formFields) {
       const val = formValues[field.id];
       const otherRaw = field.otherField ? formValues[field.otherField.id] : undefined;
-      const otherTrimmed = typeof otherRaw === "string" ? otherRaw.trim() : "";
+      // A secret value is sent exactly as typed; whitespace-only still counts as empty.
+      const otherTrimmed =
+        typeof otherRaw === "string" && otherRaw.trim().length > 0
+          ? field.otherField?.secret
+            ? otherRaw
+            : otherRaw.trim()
+          : "";
 
       if (field.type === "single") {
         const selected = typeof val === "string" ? val.trim() : "";
@@ -1201,7 +1207,8 @@ function ControlRequestRow({
           formMissingRequired = true;
         }
       } else {
-        const text = typeof val === "string" ? val.trim() : "";
+        const text =
+          typeof val === "string" && val.trim().length > 0 ? (field.secret ? val : val.trim()) : "";
         if (text) {
           formContent[field.id] = text;
         } else if (field.required) {
@@ -1435,7 +1442,8 @@ function ControlRequestRow({
                       {otherField && (
                         <Input
                           key={`${entry.key}:${otherField.id}`}
-                          type="text"
+                          type={otherField.secret ? "password" : "text"}
+                          autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
                           placeholder={otherField.description ?? "Other..."}
@@ -1519,7 +1527,8 @@ function ControlRequestRow({
                       {otherField && (
                         <Input
                           key={`${entry.key}:${otherField.id}`}
-                          type="text"
+                          type={otherField.secret ? "password" : "text"}
+                          autoComplete={otherField.secret ? "off" : undefined}
                           aria-label={otherField.label}
                           disabled={entry.answering}
                           placeholder={otherField.description ?? "Other..."}
@@ -1582,7 +1591,8 @@ function ControlRequestRow({
                   ) : (
                     <Input
                       key={`${entry.key}:${field.id}`}
-                      type={field.type === "number" ? "number" : "text"}
+                      type={field.type === "number" ? "number" : field.secret ? "password" : "text"}
+                      autoComplete={field.secret ? "off" : undefined}
                       aria-label={field.label}
                       disabled={entry.answering}
                       placeholder={field.description ?? field.label}

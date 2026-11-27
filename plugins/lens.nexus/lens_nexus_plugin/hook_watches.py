@@ -11,6 +11,20 @@ from lens_nexus.transport.hook_requests import HookStream
 from lens_nexus.transport.websocket import SessionTarget
 from .approval_rules import RuleSelector, RuleUse
 
+# An untimed request (no-timer fix) has no deadline, but a rule use still needs a bounded claim
+# window: the one-shot receipt and the in-memory attempt both expire by it. It is anchored to the
+# request's own createdAtMs, so every re-offer of the same request gets the same window and the
+# receipt-pruning floor keeps holding. A rule answers at offer time; once the window has passed,
+# the request is answered by hand.
+UNTIMED_RULE_USE_MS = 10 * 60 * 1000
+
+
+def _rule_use_deadline(item):
+    deadline = item.get("deadlineAtMs")
+    if deadline is not None:
+        return deadline
+    return item["createdAtMs"] + UNTIMED_RULE_USE_MS
+
 
 class LensRuleContext(HookArgs):
     """Internal projection from a trusted adapter. Never decode this off the ACP wire."""
@@ -100,7 +114,7 @@ class _Watch:
         if ctx and item["method"] == PERMISSION and len(once) == 1:
             rule = RuleOffer(
                 RuleSelector(item["agentId"], item["harness"], ctx.project_id, ctx.tool_id, ctx.action_digest),
-                RuleUse(item["sessionId"], item["runtimeId"], item["requestId"], item["deadlineAtMs"]),
+                RuleUse(item["sessionId"], item["runtimeId"], item["requestId"], _rule_use_deadline(item)),
                 once[0], frame["streamIncarnation"], frame["seq"],
             )
         self.receipts.pop(item["requestId"], None)

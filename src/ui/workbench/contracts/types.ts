@@ -965,6 +965,8 @@ export type ControlRequestFormField = {
   otherField?: ControlRequestFormOtherField;
   /** Secret input (`_meta.isSecret`): masked, and its text is sent exactly as typed (untrimmed). */
   secret?: boolean;
+  /** A `<question>_other` write-in shown on its own (its question has no choices). */
+  writeIn?: boolean;
 };
 
 export type ControlRequestFormPrompt = {

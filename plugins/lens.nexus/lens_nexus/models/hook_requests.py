@@ -178,8 +178,9 @@ class _Open(_Lane):
     harness: Identity
     method: Method
     created_at_ms: Counter
-    deadline_at_ms: Counter
-    deadline_ms: Counter
+    # Absent or null for an untimed request (no-timer fix): it waits until answered.
+    deadline_at_ms: Counter | None = None
+    deadline_ms: Counter | None = None
     params: _Permission | _Elicitation
     rule_context: RuleContext | None = None
     # Unratified Gateway extras (such as policyContext or lensRuleContext)
@@ -191,6 +192,14 @@ class _Open(_Lane):
         if isinstance(data, dict) and data.get("method") == ELICITATION:
             return {k: v for k, v in data.items() if k not in ("ruleContext", "rule_context")}
         return data
+
+    @model_validator(mode="after")
+    def check_deadline_pair(self):
+        # Timed requests carry both deadline fields; untimed carry neither. A one-sided pair is
+        # refused rather than guessed at (the TS reader refuses the same rows).
+        if (self.deadline_ms is None) != (self.deadline_at_ms is None):
+            raise ValueError("deadlineMs and deadlineAtMs must both be present or both absent")
+        return self
 
     @model_validator(mode="after")
     def check_params(self):

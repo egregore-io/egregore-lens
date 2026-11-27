@@ -55,8 +55,9 @@ export type LaneHookRequest = ExactAgentIdentity &
     runtimeId: string;
     harness: string;
     createdAtMs: number;
-    deadlineMs: number;
-    deadlineAtMs: number;
+    /** Absent for an untimed request: it waits until answered, with no countdown. */
+    deadlineMs?: number;
+    deadlineAtMs?: number;
     state: "pending" | HookSettlement["state"];
     resolvedBy?: HookSettlement["resolvedBy"];
     selectedOptionId?: string;
@@ -73,6 +74,8 @@ export const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 export const nonempty = (v: unknown): v is string => typeof v === "string" && !!v.trim();
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+/** An optional wire number: absent or null means "not set"; anything else must be finite. */
+const optionalFinite = (v: unknown): boolean => v === undefined || v === null || finite(v);
 function permissionOption(v: unknown): v is PermissionOption {
   return (
     object(v) &&
@@ -96,8 +99,10 @@ export function readHookRequest(
     v.sessionId !== lane.sessionId ||
     v.runtimeId !== runtimeId ||
     !finite(v.createdAtMs) ||
-    !finite(v.deadlineMs) ||
-    !finite(v.deadlineAtMs) ||
+    !optionalFinite(v.deadlineMs) ||
+    !optionalFinite(v.deadlineAtMs) ||
+    // Both deadline fields, or neither: a one-sided pair is refused, as the Python model does.
+    finite(v.deadlineMs) !== finite(v.deadlineAtMs) ||
     !object(v.params)
   )
     return null;
@@ -109,8 +114,9 @@ export function readHookRequest(
     requestId: v.requestId,
     harness: v.harness,
     createdAtMs: v.createdAtMs,
-    deadlineMs: v.deadlineMs,
-    deadlineAtMs: v.deadlineAtMs,
+    ...(finite(v.deadlineMs) && finite(v.deadlineAtMs)
+      ? { deadlineMs: v.deadlineMs, deadlineAtMs: v.deadlineAtMs }
+      : {}),
     state: "pending" as const,
     submitting: false,
   };

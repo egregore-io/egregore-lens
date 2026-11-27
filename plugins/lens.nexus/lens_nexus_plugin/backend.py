@@ -62,6 +62,7 @@ from lens_nexus_plugin.projections.observe import (
     is_steer_acceptance_timeout,
 )
 from lens_nexus_plugin import harnesses as harness_policies
+from lens_nexus_plugin.terminal.local_agent import read_local_terminal_agent
 from lens_nexus_plugin.terminal import (
     SubprocessTerminalAttach,
     TerminalAttach,
@@ -1116,6 +1117,7 @@ class NexusBackend:
         legacy_url = legacy.get("gatewayUrl")
         config = (env_url, stored_url, discovered.get("url"), discovered.get("pid"),
                   discovered.get("instanceId"), legacy_url)
+        self._remember_local_terminal_gateway(discovered)
         prior = getattr(self, "_last_gateway_selection", None)
         if prior and prior[0] != config:
             self._last_gateway_selection = prior = None
@@ -3803,46 +3805,65 @@ class NexusBackend:
     async def _session_id_for_agent(self, name: str) -> str:
         return (await self._member_for_agent(name)).session_id
 
+    def _remember_local_terminal_gateway(self, discovered: dict) -> None:
+        url = discovered.get("url")
+        if isinstance(url, str) and url:
+            self._local_terminal_gateway = (str(_nexus_home().resolve()), url.rstrip("/"))
+
+    def _check_terminal_origin(self, body: NexusTerminalAttachArgs, home: str) -> None:
+        if str(_nexus_home().resolve()) != home:
+            raise PluginCommandError("terminal local Nexus home changed during lookup", kind="user")
+        if body.expected_gateway_url is not None:
+            local = _gateway_discovery()
+            # A Gateway PID/health is not daemon terminal liveness. Retain a
+            # locally observed source binding if Gateway shutdown removes it.
+            self._remember_local_terminal_gateway(local)
+            expected = (home, body.expected_gateway_url.rstrip("/"))
+            if getattr(self, "_local_terminal_gateway", None) != expected:
+                raise PluginCommandError("terminal Gateway does not match the local Nexus home", kind="user")
+
+    async def _local_terminal_member(self, body: NexusTerminalAttachArgs) -> NexusMember:
+        selector = body.agent_id or (body.name.strip() if body.name else None)
+        assert selector is not None  # complete exact tuple or validated legacy name
+        try:
+            result = await read_local_terminal_agent(selector)
+            agent = result.get("agent")
+            rows = result.get("runtimes")
+            if not isinstance(agent, dict) or not isinstance(rows, list) or agent.get("disabled") is True:
+                raise ValueError("local terminal agent is unavailable")
+            agent_id = agent.get("agentId")
+            if not isinstance(agent_id, str) or not agent_id or (body.agent_id and agent_id != body.agent_id):
+                raise ValueError("local terminal agent does not match the pane")
+            matches = [row for row in rows if isinstance(row, dict)
+                       and row.get("agentId") == agent_id and row.get("active") is True
+                       and (not body.session_id or row.get("runtimeId") == body.session_id)]
+            if len(matches) != 1:
+                raise ValueError("local terminal agent session is unavailable")
+            runtime = matches[0]
+            return NexusMember(name=agent.get("name") or selector, agentId=agent_id,
+                sessionId=runtime["runtimeId"], agent=runtime.get("harness"),
+                presence=runtime.get("presence", "unknown"), role=agent.get("role"), currentWork=None)
+        except (OSError, ValueError, KeyError, TimeoutError, RecursionError) as error:
+            raise PluginCommandError("local daemon terminal agent/session is unavailable", kind="not_found") from error
+
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
     ) -> NexusTerminalAttachResult:
-        """Dial the agent's daemon terminal socket; stream output as events.
-
-        Strict: no manifest (no PTY-backed runtime) -> loud error, never a
-        blank pane. Attaches Lens to the REAL PTY, never observe_tail.
-        """
-        if body.expected_gateway_url is not None:
-            client, _, _ = await self._captured_source(
-                body.expected_gateway_url, mismatch="terminal Gateway no longer matches the pane"
-            )
-            roster = await client.members.list()
-            matches = [row for row in roster.members
-                       if row.agent_id == body.agent_id and row.session_id == body.session_id]
-            if len(matches) != 1 or matches[0].presence == "offline":
-                raise PluginCommandError("terminal agent session is unavailable", kind="not_found")
-            # A verified roster on a second (even loopback) Gateway is not
-            # authority for the manifest or CLI in the local Nexus home.
-            local = _gateway_discovery()
-            local_url = local.get("url")
-            if (not isinstance(local_url, str)
-                    or local_url.rstrip("/") != body.expected_gateway_url.rstrip("/")
-                    or (local.get("pid") is not None and not _pid_alive(local["pid"]))):
-                raise PluginCommandError("terminal Gateway does not match the live local Nexus home", kind="user")
-            member = matches[0]
-        else:
-            assert body.name is not None  # validated name-only legacy endpoint
-            member = await self._member_for_agent(body.name)
+        """Resolve the exact local daemon runtime, then attach independently of Gateway."""
+        home = str(_nexus_home().resolve())
+        self._check_terminal_origin(body, home)
+        member = await self._local_terminal_member(body)
+        # The awaited daemon read cannot authorize a replacement home/source.
+        self._check_terminal_origin(body, home)
         attach_id = uuid.uuid4().hex
 
         def emit(payload: dict) -> None:
             app_handle.emit(TERMINAL_EVENT, payload)
 
-        # Per-harness policy (Earl 2026-07-11): some harnesses host their
-        # terminal as a local CLI instead of a daemon pty — codex has no pty
-        # (app-server transport), so its pane runs `nexus attach <name>` and
-        # nexus itself owns the per-transport capability.
+        # Keep the per-harness local CLI adapter, pinned to the daemon's
+        # selected session. Never use name-based attach/revive as a fallback.
         command = harness_policies.terminal_attach_command(
-            member.agent, member.name, session_id=body.session_id
+            member.agent, member.name, session_id=member.session_id
         )
         if command is not None:
             attach = await SubprocessTerminalAttach.spawn(command, emit, attach_id)

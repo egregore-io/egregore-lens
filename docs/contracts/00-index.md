@@ -2315,3 +2315,13 @@ record-free transcript policy.
   for host registration. Navigation-only hosts retain Go to board fallback.
 - 2026-11-27 — T-454 lookup failures retain a visible retryable ticket dialog;
   detached hosts declare no visible rail and omit that unavailable menu action.
+
+- 2026-11-27 — T-463/C18/C32: Nexus terminals resolve exact local identity at
+  the daemon and keep their authenticated mounted stream through Gateway loss,
+  including C6 stale-PID status/roster clearing. Gateway authority stays separate.
+- 2026-11-27 — T-463 HOLD controls: implicit captured URLs survive same-source
+  loss; explicit offline source replacement retires the terminal; post-lookup
+  local-origin/home checks fence both attach adapters.
+- 2026-11-27 — T-463 replacement gate: cached terminal capability and selection
+  retire on a proved exact-runtime replacement; same-source evidence loss
+  remains continuous, and A-to-B-to-A cannot restore an older selection.

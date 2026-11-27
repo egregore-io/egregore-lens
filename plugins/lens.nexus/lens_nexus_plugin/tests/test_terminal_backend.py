@@ -63,23 +63,22 @@ def _run(coro):
 
 def test_exact_terminal_uses_session_only_even_for_same_name_and_refuses_stale_tuple(monkeypatch, tmp_path):
     from unittest.mock import AsyncMock
-    from lens_nexus.models import Member
     from pydantic import ValidationError
 
     monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
     discovery = tmp_path / "gateway.json"
     discovery.write_text(json.dumps({"url": "http://gw", "pid": os.getpid()}))
     backend = NexusBackend(_Host())
-    rows = [Member(name="hugo", sessionId=session, agentId=agent, presence="online", agent="codex")
-            for session, agent in (("s_wrong", "a_wrong"), ("s_right", "a_right"))]
-    client = SimpleNamespace(members=SimpleNamespace(list=AsyncMock(return_value=SimpleNamespace(members=rows))))
-    source = AsyncMock(return_value=(client, "http://gw", None))
-    monkeypatch.setattr(backend, "_captured_source", source)
+    async def local_agent(selector):
+        return {"agent":{"agentId":"a_right", "name":"hugo", "disabled":False},
+                "runtimes":[{"agentId":"a_right", "runtimeId":"s_right", "harness":"codex", "active":True}]}
+    local_read = AsyncMock(side_effect=local_agent)
+    monkeypatch.setattr(backend_module, "read_local_terminal_agent", local_read)
     spawn = AsyncMock(return_value=_FakeAttach())
     monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
     args = dict(expectedGatewayUrl="http://gw", agentId="a_right", sessionId="s_right")
     _run(backend.terminal_attach(NexusTerminalAttachArgs(**args), _AppHandle()))
-    assert source.await_args.args == ("http://gw",)
+    local_read.assert_awaited_once_with("a_right")
     assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_right"]
 
     for changes in ({"sessionId": "s_wrong"}, {"agentId": "a_wrong"}):
@@ -104,14 +103,10 @@ def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
     monkeypatch.setenv("NEXUS_TERMINAL_MANIFEST_DIR", str(tmp_path))  # empty dir
     backend = NexusBackend(_Host())
 
-    async def fake_member(name):
-        from lens_nexus_plugin.bridge_models import NexusMember
-        return NexusMember(
-            name="hugo", sessionId="s_hugo", agent="claude", role=None,
-            presence="online", currentWork=None,
-        )
-
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(backend_module, "read_local_terminal_agent", AsyncMock(return_value={
+        "agent":{"agentId":"a_hugo", "name":"hugo"},
+        "runtimes":[{"agentId":"a_hugo", "runtimeId":"s_hugo", "harness":"claude", "active":True}]}))
 
     with pytest.raises(PluginCommandError, match="no live terminal"):
         _run(
@@ -192,12 +187,10 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     backend = NexusBackend(_Host())
     spawned = []
 
-    async def fake_member(name):
-        from lens_nexus_plugin.bridge_models import NexusMember
-        return NexusMember(
-            name="codey3", sessionId="s_codey3", agent="codex", role=None,
-            presence="online", currentWork=None,
-        )
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(backend_module, "read_local_terminal_agent", AsyncMock(return_value={
+        "agent":{"agentId":"a_codey3", "name":"codey3"},
+        "runtimes":[{"agentId":"a_codey3", "runtimeId":"s_codey3", "harness":"codex", "active":True}]}))
 
     class _FakeSub:
         attach_id = "sub1"
@@ -207,13 +200,12 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
             spawned.append(command)
             return cls()
 
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
     monkeypatch.setattr(backend_module, "SubprocessTerminalAttach", _FakeSub)
 
     result = _run(
         backend.terminal_attach(NexusTerminalAttachArgs(name="codey3"), _AppHandle())
     )
-    assert spawned == [["nexus", "attach", "codey3"]]
+    assert spawned == [["nexus", "pty-attach", "s_codey3"]]
     assert result.attach_id in backend._terminals
 
 
@@ -412,3 +404,82 @@ def test_unauthenticated_steer_rejects_before_reader_or_journal(monkeypatch, tmp
         "error": "Sign in to message agents — no human identity is stored. Complete the Nexus sign-in, then try again.",
     }
     assert not (tmp_path / "submission-inspection.sqlite3").exists()
+
+
+def test_terminal_opens_and_streams_from_daemon_with_gateway_stopped(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from lens_nexus_plugin.terminal import FRAME_AUTH, FRAME_HELLO, FRAME_OUTPUT, encode_frame, read_frame
+
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    monkeypatch.setenv("NEXUS_TERMINAL_MANIFEST_DIR", str(tmp_path))
+    (tmp_path / "gateway.json").write_text(json.dumps({"url":"http://gw", "pid":99999999}))
+    backend = NexusBackend(_Host())
+    forbidden = AsyncMock(side_effect=AssertionError("terminal must not contact Gateway"))
+    monkeypatch.setattr(backend, "_captured_source", forbidden)
+    monkeypatch.setattr(backend, "_get", forbidden)
+    # The daemon-owned local read, independent of Gateway health.
+    local = AsyncMock(return_value={"agent":{"agentId":"a_hugo", "name":"hugo", "disabled":False},
+        "runtimes":[{"agentId":"a_hugo", "runtimeId":"s_hugo", "harness":"claude", "active":True, "presence":"online"}]})
+    monkeypatch.setattr(backend_module, "read_local_terminal_agent", local, raising=False)
+
+    async def check():
+        seen = []
+        finish = asyncio.Event()
+        async def daemon(reader, writer):
+            try:
+                seen.extend([await read_frame(reader), await read_frame(reader)])
+                writer.write(encode_frame(FRAME_OUTPUT, b"daemon without Gateway"))
+                await writer.drain()
+                await finish.wait()
+                writer.write(encode_frame(FRAME_OUTPUT, b" still streaming"))
+                await writer.drain()
+                await reader.read()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        path = str(tmp_path / "term.sock")
+        server = await asyncio.start_unix_server(daemon, path=path)
+        (tmp_path / "s_hugo.json").write_text(json.dumps({"session_id":"s_hugo", "path":path, "token":"test-token"}))
+        app = _AppHandle()
+        attach_id = None
+        try:
+            result = await backend.terminal_attach(NexusTerminalAttachArgs(expectedGatewayUrl="http://gw", agentId="a_hugo", sessionId="s_hugo"), app)
+            attach_id = result.attach_id
+            for _ in range(100):
+                if any(e[1].get("kind") == "output" for e in app.events): break
+                await asyncio.sleep(.01)
+            finish.set()
+            for _ in range(100):
+                if len([e for e in app.events if e[1].get("kind") == "output"]) == 2: break
+                await asyncio.sleep(.01)
+            outputs = [base64.b64decode(e[1]["chunk"]) for e in app.events if e[1].get("kind") == "output"]
+            assert outputs == [b"daemon without Gateway", b" still streaming"]
+            assert seen == [(FRAME_AUTH,b"test-token"),(FRAME_HELLO,b"s_hugo")]
+            forbidden.assert_not_awaited()
+        finally:
+            finish.set()
+            if attach_id:
+                await backend.terminal_detach(NexusTerminalDetachArgs(attachId=attach_id), app)
+            server.close()
+            await server.wait_closed()
+    _run(check())
+
+
+def test_terminal_retains_local_source_proof_when_gateway_removes_discovery(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path))
+    backend = NexusBackend(_Host())
+    backend._remember_local_terminal_gateway({"url":"http://gw"})
+    monkeypatch.setattr(backend_module, "read_local_terminal_agent", AsyncMock(return_value={
+        "agent":{"agentId":"a_right", "name":"same-name"},
+        "runtimes":[{"agentId":"a_right", "runtimeId":"s_right", "harness":"codex", "active":True}]}))
+    spawn = AsyncMock(return_value=_FakeAttach())
+    monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
+    args = NexusTerminalAttachArgs(expectedGatewayUrl="http://gw", agentId="a_right", sessionId="s_right")
+    _run(backend.terminal_attach(args, _AppHandle()))
+    assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_right"]
+    # A different Nexus home cannot inherit proof for an older home.
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "another-home"))
+    with pytest.raises(PluginCommandError, match="local Nexus home"):
+        _run(backend.terminal_attach(args, _AppHandle()))
+    assert spawn.await_count == 1

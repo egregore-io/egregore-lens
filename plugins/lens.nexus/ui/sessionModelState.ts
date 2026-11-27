@@ -288,7 +288,12 @@ export class NexusSessionModelState {
       || typeof proof.bindingId !== "string" || !proof.bindingId.trim() || proof.bindingId.length > 256
       || (request.offerBindingId !== undefined && proof.bindingId !== request.offerBindingId)
       || proof.modelId !== request.modelId || (request.effort !== undefined && proof.effort !== request.effort)) return;
-    this.commit(binding, { ...snapshot, nativeSwitch: { ...request, nativeRequestId: Number(proof.requestId), nativeBindingId: proof.bindingId } });
+    const correlated = { ...request, nativeRequestId: Number(proof.requestId), nativeBindingId: proof.bindingId };
+    const { nativeSwitch: _previous, ...current } = snapshot;
+    // A stream/catalog update may precede this RPC result. Reconsider retained
+    // evidence as soon as the mutation's own receipt establishes ownership.
+    this.commit(binding, { ...current, ...(snapshot.acpCatalog
+      ? reconcileNativeSwitch(correlated, snapshot.acpCatalog) : { nativeSwitch: correlated }) });
   }
 
   acceptNativeConfiguredReceipt(binding: SessionModelBinding, id: number, value: unknown): void {
@@ -1202,7 +1207,7 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   const confirmed = catalog.switchFacts.confirmed;
   if (confirmed && matches(confirmed) && owned(confirmed)) return {};
   const rejected = catalog.switchFacts.rejected;
-  if (rejected && matches(rejected) && fresh(rejected) && (rejected.requestId === undefined || owned(rejected))) {
+  if (rejected && matches(rejected) && fresh(rejected) && owned(rejected)) {
     return { nativeSwitch: { ...pending, status: "rejected" } };
   }
   // Shared ACP configured state is display evidence. Only the setter's own

@@ -74,6 +74,13 @@ describe("native model switch authority and confirmation", () => {
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
     store.replaceCatalog(binding, { ...headed, modelSwitch: { ...headed.modelSwitch,
       rejected: { modelId: "opus", observedAt: 99 } } });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+    expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).toBeNull();
+    const receipt = {bindingId:"owner-a",requestId:7,modelId:"opus"};
+    store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId:"owner-a",
+      rejected: { ...receipt, observedAt:100 } } });
+    // The rejection was already read, but only the direct receipt owns it.
+    store.bindNativeMutationReceipt(binding,request.id,receipt);
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("rejected");
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).not.toBeNull();
   });

@@ -226,7 +226,10 @@ requested/confirmed facts never establish ownership, even for the same model.
 Native confirmation must match that owned binding/request ID, requested model
 and explicit effort. A native owner change retires the old operation without
 claiming success or replaying it; reused counters on a new owner cannot match.
-Legacy replies without this correlation remain unconfirmed.
+Legacy replies without this correlation remain unconfirmed. A shared rejection
+without an owned request ID cannot release the duplicate-write guard. When
+the direct receipt arrives, Lens immediately reconciles matching confirmation
+or rejection already retained in the current catalog; no extra read is required.
 
 ACP configured-state confirmation comes only from that setter's own native
 `configOptions` response: a unique model selector whose actual config ID,

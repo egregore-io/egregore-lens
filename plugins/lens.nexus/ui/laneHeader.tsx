@@ -347,9 +347,15 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const cached = retained.current;
   const viewer = ui.store.cacheAuthority;
   const matchingViewer = !cached || viewer === cached.viewer || (disconnected && viewer == null);
-  const matchingSource = !cached || !snapshot.status?.gatewayUrl || snapshot.status.gatewayUrl === cached.identity.gatewayUrl;
-  if (cached && (!agrees || !matchingViewer || !matchingSource ||
-      (hasSelectors ? !exactAgentParamsAgree(cached.identity, params) : cached.target !== target) ||
+  const matchingSource = !cached || [snapshot.status?.gatewayUrl, snapshot.status?.offlineGatewayUrl]
+    .every(source => !source || source === cached.identity.gatewayUrl);
+  // Legacy exact-ID pairs captured the connected Gateway on entry. Omitting
+  // the URL is not a retarget; an explicitly supplied URL must still agree.
+  const matchingIdentity = !cached || (hasSelectors
+    ? agentId === cached.identity.agentId && sessionId === cached.identity.sessionId &&
+      (!hasSelector("gatewayUrl") || gatewayUrl === cached.identity.gatewayUrl)
+    : cached.target === target);
+  if (cached && (!agrees || !matchingViewer || !matchingSource || !matchingIdentity ||
       (params.me !== undefined && params.me !== ""))) retained.current = null;
   const previous = retained.current;
   // Also bridge the same-source reconnect read; never remount a live daemon
@@ -363,7 +369,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const attachmentScope = JSON.stringify([
     bound.kind === "exact" ? bound.identity : legacy,
     hasSelectors ? [gatewayUrl, agentId, sessionId] : target,
-    params.mode, params.me, snapshot.status?.gatewayUrl ?? authority?.gatewayUrl,
+    params.mode, params.me, snapshot.status?.offlineGatewayUrl ?? snapshot.status?.gatewayUrl ?? authority?.gatewayUrl,
     ui.store.cacheAuthority ?? (disconnected ? retained.current?.viewer : undefined),
   ]);
   useEffect(() => { setAttached(undefined); }, [attachmentScope]);
@@ -378,7 +384,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   );
   const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId]);
   const attention = useLaneAttention(endpoint?.endpointId);
-  const state = laneState(member, turnActive, attention);
+  const state: LaneState = disconnected ? {id:"unknown",label:"Gateway offline",tone:"neutral"} : laneState(member, turnActive, attention);
   const working = state.id === "working";
   const since = useRef<number | null>(null);
   if (working && since.current === null) since.current = Date.now();

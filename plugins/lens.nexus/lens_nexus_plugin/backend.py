@@ -3810,15 +3810,19 @@ class NexusBackend:
         if isinstance(url, str) and url:
             self._local_terminal_gateway = (str(_nexus_home().resolve()), url.rstrip("/"))
 
-    async def _local_terminal_member(self, body: NexusTerminalAttachArgs) -> NexusMember:
+    def _check_terminal_origin(self, body: NexusTerminalAttachArgs, home: str) -> None:
+        if str(_nexus_home().resolve()) != home:
+            raise PluginCommandError("terminal local Nexus home changed during lookup", kind="user")
         if body.expected_gateway_url is not None:
             local = _gateway_discovery()
             # A Gateway PID/health is not daemon terminal liveness. Retain a
             # locally observed source binding if Gateway shutdown removes it.
             self._remember_local_terminal_gateway(local)
-            expected = (str(_nexus_home().resolve()), body.expected_gateway_url.rstrip("/"))
+            expected = (home, body.expected_gateway_url.rstrip("/"))
             if getattr(self, "_local_terminal_gateway", None) != expected:
                 raise PluginCommandError("terminal Gateway does not match the local Nexus home", kind="user")
+
+    async def _local_terminal_member(self, body: NexusTerminalAttachArgs) -> NexusMember:
         selector = body.agent_id or (body.name.strip() if body.name else None)
         assert selector is not None  # complete exact tuple or validated legacy name
         try:
@@ -3846,7 +3850,11 @@ class NexusBackend:
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
     ) -> NexusTerminalAttachResult:
         """Resolve the exact local daemon runtime, then attach independently of Gateway."""
+        home = str(_nexus_home().resolve())
+        self._check_terminal_origin(body, home)
         member = await self._local_terminal_member(body)
+        # The awaited daemon read cannot authorize a replacement home/source.
+        self._check_terminal_origin(body, home)
         attach_id = uuid.uuid4().hex
 
         def emit(payload: dict) -> None:

@@ -219,3 +219,9 @@ Enforcement: stopped-Gateway backend regression with actual authenticated UDS
 streaming; mounted outage/stale-PID/reconnect and replacement controls; bounded
 CLI selector/output/cancellation checks and existing provider/codec tests.
 Source tests do not certify a packaged install or native app hand-check.
+
+T-463 source-transition correction: a legacy lane with exact agent/session
+selectors but no URL retains its Gateway captured on entry. Both `gatewayUrl`
+and `offlineGatewayUrl` in status are explicit source evidence; a different
+value retires the selection. Backend attach rechecks the Nexus home and local
+origin after the awaited identity read and before either adapter is reached.

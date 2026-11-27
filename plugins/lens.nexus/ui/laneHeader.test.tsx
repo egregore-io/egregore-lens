@@ -388,3 +388,16 @@ it("keeps an authenticated daemon terminal when stale-PID Gateway status clears 
   await act(async () => { viewer = "proved viewer"; snapshot = online; for (const listener of listeners) listener(); });
   expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
 });
+
+
+it.each(["legacy pair, same source", "different offline source"])("review %s", async scenario => {
+  const ui=fakeUi(); const initial=ui.store.getSnapshot(); let snap=initial; const listeners=new Set<()=>void>();
+  ui.store.getSnapshot=()=>snap; ui.store.subscribe=f=>{listeners.add(f);return ()=>listeners.delete(f)};
+  let viewer:string|null="viewer A"; Object.defineProperty(ui.store,"cacheAuthority",{get:()=>viewer});
+  renderLane(ui,{mode:"session",target:"trisha",agentId:"a_trisha",sessionId:"s_trisha",...(scenario==="different offline source"?{gatewayUrl:"http://gw"}:{})});
+  fireEvent.click(within(await screen.findByRole("group",{name:"Chat | Terminal"})).getByRole("button",{name:/^Terminal/}));
+  const old=await screen.findByTestId("terminal-pane-stub");
+  act(()=>{viewer=null;snap={...initial,members:[],status:{configured:false,connected:false,offlineGatewayUrl:scenario==="different offline source"?"http://gw-b":"http://gw"}};for(const fn of listeners) fn()});
+  if(scenario==="different offline source") expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  else expect(screen.queryByTestId("terminal-pane-stub")).toBe(old);
+});

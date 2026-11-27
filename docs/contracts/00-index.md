@@ -2319,3 +2319,6 @@ record-free transcript policy.
 - 2026-11-27 — T-463/C18/C32: Nexus terminals resolve exact local identity at
   the daemon and keep their authenticated mounted stream through Gateway loss,
   including C6 stale-PID status/roster clearing. Gateway authority stays separate.
+- 2026-11-27 — T-463 HOLD controls: implicit captured URLs survive same-source
+  loss; explicit offline source replacement retires the terminal; post-lookup
+  local-origin/home checks fence both attach adapters.

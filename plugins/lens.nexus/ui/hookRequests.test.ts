@@ -480,10 +480,10 @@ describe("hook request ownership", () => {
       ...extra,
     });
 
-    it("keeps a background approval watch for the headed Codex lane behind 64 headless peers", async () => {
+    it.each(["codex-appserver", "pty"])("watches the headed Codex %s lane behind 64 headless peers", async (transport) => {
       const f = fixture();
       const members = Array.from({ length: 65 }, (_, i) => codexMember(i));
-      const runtimes = members.map((m, i) => runtimeRow(m, i === 64 ? "codex-appserver" : "acp"));
+      const runtimes = members.map((m, i) => runtimeRow(m, i === 64 ? transport : "acp"));
       try {
         await f.start();
         f.store.reconcile({ ...source(), members, runtimes });
@@ -500,6 +500,7 @@ describe("hook request ownership", () => {
       const headed = codexMember("headed");
       const headless = codexMember("headless");
       const noRow = codexMember("norow");
+      const foreignPty = codexMember("foreignpty");
       const otherAgent = codexMember("otheragent");
       const otherRuntime = codexMember("otherruntime");
       const inactive = codexMember("inactive");
@@ -512,6 +513,7 @@ describe("hook request ownership", () => {
           headed,
           headless,
           noRow,
+          foreignPty,
           otherAgent,
           otherRuntime,
           inactive,
@@ -530,6 +532,7 @@ describe("hook request ownership", () => {
         runtimes: [
           runtimeRow(headed, "codex-appserver"),
           runtimeRow(headless, "acp"),
+          runtimeRow(foreignPty, "pty", { harness: "claude" }),
           runtimeRow(otherAgent, "codex-appserver", { agentId: "a_someone_else" }),
           runtimeRow(otherRuntime, "codex-appserver", { runtimeId: "s_previous_runtime" }),
           runtimeRow(inactive, "codex-appserver", { active: false }),
@@ -585,9 +588,9 @@ describe("hook request ownership", () => {
       return f;
     };
 
-    it("background-watches headed Codex after an actual fleet store refresh", async () => {
+    it.each(["codex-appserver", "pty"])("background-watches headed Codex with transport %s after a fleet refresh", async (transport) => {
       const { NexusStore } = await import("./store");
-      const f = fleetFixture(() => ({ runtimes: [headedRow] }));
+      const f = fleetFixture(() => ({ runtimes: [{ ...headedRow, transport }] }));
       const fleet = new NexusStore(f.ctx);
       const off = fleet.subscribe(() => f.store.reconcile(fleet.getSnapshot()));
       try {

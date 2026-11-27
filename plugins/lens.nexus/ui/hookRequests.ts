@@ -26,12 +26,11 @@ export type {
 type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
 const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
+type RosterMember = NexusSnapshot["members"][number];
+
 /** Headed Codex runs an app-server whose approvals arrive as hook requests.
  * Headless Codex ACP approvals are brokered by AcpEngine, so a codex lane is
  * background-watched only with exact, current headed transport evidence. */
-const HEADED_CODEX_TRANSPORT = "codex-appserver";
-type RosterMember = NexusSnapshot["members"][number];
-
 function backgroundEligible(
   member: RosterMember,
   runtimes: NexusSnapshot["runtimes"],
@@ -45,7 +44,8 @@ function backgroundEligible(
       runtime.runtimeId === member.sessionId &&
       runtime.active === true &&
       isLivePresence(runtime.presence) &&
-      runtime.transport === HEADED_CODEX_TRANSPORT,
+      (runtime.transport === "codex-appserver" ||
+        (runtime.transport === "pty" && runtime.harness === "codex")),
   );
 }
 const MAX_WATCHES = 64;

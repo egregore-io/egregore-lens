@@ -62,3 +62,19 @@ def test_later_metadata_cannot_assign_an_asker_to_an_answer_with_no_target(store
     run(action_decision_metadata_update_impl(ActionDecisionMetadataUpdateArgs(id=d.id,expected_revision=2,asker={"kind":"agent","id":"alpha"}),_FakeHandle()))
     with pytest.raises(RuntimeError,match="captured"):
         run(prepare_impl(DecisionOutcomePrepareArgs(id=d.id,expected_revision=2,recipient={"project_id":p.id,"kind":"nexus-agent","source":GATEWAY,"target_id":"alpha"}),_FakeHandle()))
+
+
+def test_parent_format_notification_without_a_captured_link_never_becomes_sendable(store, monkeypatch):
+    import sqlite3
+    from lens.domains.projects.action_decisions import action_decision_create_impl, action_decision_answer_impl
+    from lens.domains.projects.action_decision_outcomes import prepare_impl
+    from lens.schemas import ActionDecisionCreateArgs, ActionDecisionAnswerArgs, DecisionOutcomePrepareArgs
+    monkeypatch.setattr("lens.domains.projects.action_decisions.emit_change",lambda *a:None)
+    p=project();link(p.id,"alpha")
+    d=run(action_decision_create_impl(ActionDecisionCreateArgs(project_id=p.id,title="Pick",asker={"kind":"agent","id":"alpha"}),_FakeHandle()))
+    run(action_decision_answer_impl(ActionDecisionAnswerArgs(id=d.id,expected_revision=1,via="change",text="Yes"),_FakeHandle()))
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("UPDATE action_decision_outcomes SET link_row_id = NULL WHERE decision_id = ?",(d.id,))
+        conn.execute("DELETE FROM project_runtime_links WHERE project_id = ?",(p.id,))
+    with pytest.raises(RuntimeError,match="captured|linked"):
+        run(prepare_impl(DecisionOutcomePrepareArgs(id=d.id,expected_revision=2,recipient={"project_id":p.id,"kind":"nexus-agent","source":GATEWAY,"target_id":"alpha"}),_FakeHandle()))

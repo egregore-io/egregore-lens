@@ -65,7 +65,7 @@ async def prepare_impl(body: DecisionOutcomePrepareArgs, app_handle: Any) -> Dec
             raise RuntimeError("the answer's captured asking identity cannot be changed")
         recipient = body.recipient
         identity = [recipient.project_id, recipient.kind, recipient.source, recipient.target_id]
-        if _current_link(conn, identity) != row[2]:
+        if not row[2] or _current_link(conn, identity) != row[2]:
             raise RuntimeError("the captured asking identity is no longer linked to this project")
         return _read(conn, row[0])
 

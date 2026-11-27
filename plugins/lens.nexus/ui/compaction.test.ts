@@ -384,8 +384,8 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     ui.sessionStream.seed(
       laneKey,
       [
-        // Keyed by operationId: started -> cancelled -> ended
-        makeSavedDoc("ev-start-1", 1, 1_700_000_000_000, {
+        // Keyed by operationId: repeated start -> start -> cancelled -> ended
+        makeSavedDoc("ev-start-1a", 1, 1_700_000_000_000, {
           status: "compaction",
           operationId: "cmp-cancelled-1",
           source: "agy-screen",
@@ -393,33 +393,47 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
           trigger: "manual",
           text: "",
         }),
-        makeSavedDoc("ev-cancel-1", 2, 1_700_000_005_000, {
+        makeSavedDoc("ev-start-1b", 2, 1_700_000_002_000, {
+          status: "compaction",
+          operationId: "cmp-cancelled-1",
+          source: "agy-screen",
+          phase: "started",
+          trigger: "manual",
+          text: "",
+        }),
+        makeSavedDoc("ev-cancel-1", 3, 1_700_000_005_000, {
           status: "compaction",
           operationId: "cmp-cancelled-1",
           source: "agy-screen",
           phase: "cancelled",
           text: "",
         }),
-        makeSavedDoc("ev-end-1", 3, 1_700_000_010_000, {
+        makeSavedDoc("ev-end-1", 4, 1_700_000_010_000, {
           status: "compaction",
           operationId: "cmp-cancelled-1",
           source: "agy-screen",
           phase: "ended",
           text: "",
         }),
-        // Legacy pair without operationId: pre -> unknown -> post
-        makeSavedDoc("ev-pre-2", 4, 1_700_000_020_000, {
+        // Legacy pair without operationId: repeated pre -> pre -> unknown -> post
+        makeSavedDoc("ev-pre-2a", 5, 1_700_000_020_000, {
           status: "compaction",
           phase: "pre",
           trigger: "auto",
           text: "",
         }),
-        makeSavedDoc("ev-unk-2", 5, 1_700_000_025_000, {
+        makeSavedDoc("ev-pre-2b", 6, 1_700_000_022_000, {
+          status: "compaction",
+          phase: "pre",
+          trigger: "auto",
+          text: "",
+        }),
+        makeSavedDoc("ev-unk-2", 7, 1_700_000_025_000, {
           status: "compaction",
           phase: "unknown",
           text: "",
         }),
-        makeSavedDoc("ev-post-2", 6, 1_700_000_030_000, {
+        makeSavedDoc("ev-post-2", 8, 1_700_000_030_000, {
           status: "compaction",
           phase: "post",
           text: "",

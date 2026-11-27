@@ -2071,6 +2071,21 @@ export class NexusUi {
           if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
             continue;
           }
+          const existingOpen = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompaction;
+          if (existingOpen?.compaction) {
+            existingOpen.compaction = {
+              ...existingOpen.compaction,
+              trigger: trigger ?? existingOpen.compaction.trigger ?? null,
+              ...(existingOpen.compaction.startedAt != null
+                ? { startedAt: existingOpen.compaction.startedAt }
+                : startedAt !== null
+                  ? { startedAt }
+                  : {}),
+            };
+            continue;
+          }
           const episode: NexusCompactionEpisode = {
             operationId: rawOpId ?? base.key,
             phase: "started",

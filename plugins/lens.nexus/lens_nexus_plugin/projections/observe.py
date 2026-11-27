@@ -2683,7 +2683,7 @@ class ObserveReader:
         seen_session: str | None = expected_session
         for container in containers:
             for key in ("agentId", "agent_id"):
-                if key not in container or container[key] is None:
+                if key not in container:
                     continue
                 raw = container[key]
                 if not isinstance(raw, str) or not raw.strip():
@@ -2700,7 +2700,7 @@ class ObserveReader:
                 "runtimeId",
                 "runtime_id",
             ):
-                if key not in container or container[key] is None:
+                if key not in container:
                     continue
                 raw = container[key]
                 if not isinstance(raw, str) or not raw.strip():

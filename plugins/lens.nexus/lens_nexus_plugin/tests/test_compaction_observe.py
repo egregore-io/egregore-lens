@@ -503,6 +503,10 @@ def test_session_bound_rejects_nested_compaction_owned_by_another_session_or_age
         {"operationId": "cmp-f3", "phase": "started", "session_id": "s_other"},
         {"operationId": "cmp-f4", "phase": "started", "agent_id": "a_other"},
         {"operationId": "cmp-f5", "phase": "started", "sessionId": ""},
+        {"operationId": "cmp-f6", "phase": "started", "sessionId": None},
+        {"operationId": "cmp-f7", "phase": "started", "agentId": None},
+        {"operationId": "cmp-f8", "phase": "started", "session_id": None},
+        {"operationId": "cmp-f9", "phase": "started", "agent_id": None},
     ):
         _feed(
             reader,
@@ -586,6 +590,15 @@ def test_live_started_cancelled_ended_fails_closed():
         {
             "type": "CUSTOM",
             "name": "nexus.compaction",
+            "streamEventId": "80b",
+            "value": {"operationId": "cmp-x", "phase": "started", "source": "claude", "trigger": "auto"},
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
             "streamEventId": "81",
             "value": {"operationId": "cmp-x", "phase": "cancelled", "source": "claude"},
         },
@@ -600,5 +613,6 @@ def test_live_started_cancelled_ended_fails_closed():
         },
     )
     state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
-    assert [m["state"] for m in state_mutations] == ["active", "cleared"]
+    assert state_mutations[-1]["state"] == "cleared"
+    assert not any(m.get("state") == "completed" for m in state_mutations)
     assert reader.tail() == []

@@ -101,6 +101,8 @@ export function readHookRequest(
     !finite(v.createdAtMs) ||
     !optionalFinite(v.deadlineMs) ||
     !optionalFinite(v.deadlineAtMs) ||
+    // Both deadline fields, or neither: a one-sided pair is refused, as the Python model does.
+    finite(v.deadlineMs) !== finite(v.deadlineAtMs) ||
     !object(v.params)
   )
     return null;

@@ -194,6 +194,14 @@ class _Open(_Lane):
         return data
 
     @model_validator(mode="after")
+    def check_deadline_pair(self):
+        # Timed requests carry both deadline fields; untimed carry neither. A one-sided pair is
+        # refused rather than guessed at (the TS reader refuses the same rows).
+        if (self.deadline_ms is None) != (self.deadline_at_ms is None):
+            raise ValueError("deadlineMs and deadlineAtMs must both be present or both absent")
+        return self
+
+    @model_validator(mode="after")
     def check_params(self):
         if self.method == PERMISSION and isinstance(self.params, _Permission):
             ids = [option.option_id for option in self.params.options]

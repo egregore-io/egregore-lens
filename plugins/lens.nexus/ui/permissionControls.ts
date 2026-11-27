@@ -41,6 +41,12 @@ function isSecretProp(value: unknown): boolean {
  * An unpaired `<base>_other` free-text field (its base has no choices) is secret when its base
  * question is secret, independently of choice pairing.
  */
+function isWriteInOf(properties: Record<string, unknown>, id: string): boolean {
+  if (!id.endsWith("_other")) return false;
+  const baseId = id.slice(0, -"_other".length);
+  return baseId.length > 0 && Object.hasOwn(properties, baseId);
+}
+
 function isSecretBaseOfOther(properties: Record<string, unknown>, id: string): boolean {
   if (!id.endsWith("_other")) return false;
   const baseId = id.slice(0, -"_other".length);
@@ -156,12 +162,8 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
     const label = trimmedString(rawProp.title) ?? id;
     const description = trimmedString(rawProp.description);
     const otherField = pairedOtherByBase.get(id);
-    if (otherField) {
-      const otherRaw = properties[otherField.id];
-      if (isPlainObject(otherRaw) && typeof otherRaw.default === "string" && otherRaw.default.trim()) {
-        initialValues[otherField.id] = otherRaw.default;
-      }
-    }
+    // T-479: an Other box starts empty. A provider default there would be posted as if the
+    // operator had typed it, overriding the base question's own default.
 
     const singleOptions = readSchemaOptions(rawProp);
     if (singleOptions.length > 0) {
@@ -235,6 +237,7 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
     if (rawProp.type !== undefined && rawProp.type !== "string") {
       hasExoticSchema = true;
     }
+    const writeIn = isWriteInOf(properties, id);
     fields.push({
       id,
       label,
@@ -242,8 +245,10 @@ export function parseRequestedSchema(schema: Record<string, unknown> | undefined
       required,
       ...(description ? { description } : {}),
       ...(isSecretProp(rawProp) || isSecretBaseOfOther(properties, id) ? { secret: true } : {}),
+      ...(writeIn ? { writeIn: true } : {}),
     });
-    if (typeof rawProp.default === "string") initialValues[id] = rawProp.default;
+    // An unpaired write-in starts empty too; ordinary text fields keep their default.
+    if (!writeIn && typeof rawProp.default === "string") initialValues[id] = rawProp.default;
   }
 
   return {

@@ -278,3 +278,23 @@ def test_untimed_request_older_than_the_rule_window_stays_manual(dispatch):
                            streamIncarnation="test", offerSeq=0)
     assert asyncio.run(b.hook_request_try_rule(req2, None)).status != "answered"
     assert [path.split("/")[-2] for path, _ in dispatch.posts] == ["first"]
+
+
+def test_review_partial_duration_must_not_extend_auto_dispatch(dispatch):
+    b = dispatch.backend
+    req = dispatch.opening("first", ctx=CONTEXT)
+    assert asyncio.run(b.hook_request_always_allow(req, None)).rule_saved
+    item = {**ITEM, "deadlineAtMs": None, "deadlineMs": 1000,
+            "requestId": "partial", "createdAtMs": int(time.time() * 1000) - 60_000}
+    try:  # a one-sided deadline pair is refused at the wire, like other invalid items
+        frame = parse_frame({"t": "acp.requests.snapshot", "streamIncarnation": "test",
+                             "seq": 0, **SCOPE, "items": [item]}, "a_test", "s_test")
+    except ValueError:
+        frame = None
+    if frame and frame.get("items"):
+        frame["items"][0]["lensRuleContext"] = CONTEXT
+        dispatch.emit({"kind": "frame", "frame": frame})
+        partial = HookRuleRequest(**WATCH, runtimeId="r_test", requestId="partial",
+                                  actionDigest=DIGEST, streamIncarnation="test", offerSeq=0)
+        asyncio.run(b.hook_request_try_rule(partial, None))
+    assert [path.split("/")[-2] for path, _ in dispatch.posts] == ["first"]

@@ -139,4 +139,31 @@ describe("T-479 write-in", () => {
     const box = screen.getByLabelText("Region (Other)") as HTMLInputElement;
     expect(box.placeholder).toBe("Type your own answer...");
   });
+
+  it("uses the same write-in prompt for an Other companion without choices", () => {
+    const row = claudeQuestion("Provider description");
+    const props = (row as any).requestedSchema.properties;
+    delete props.question_0.oneOf;
+    props.question_0._meta = {isSecret: true};
+    mount(row);
+    const box = screen.getByLabelText("Region (Other)") as HTMLInputElement;
+    expect(box.type).toBe("password");
+    expect(box.placeholder).toBe("Type your own answer...");
+  });
+
+  it("does not submit a provider default as a typed Other answer", async () => {
+    const row = claudeQuestion("Provider description");
+    const props = (row as any).requestedSchema.properties;
+    props.question_0.default = "us-east-1";
+    props.question_0_other.default = "not-entered";
+    const {reply} = mount(row);
+    fireEvent.click(screen.getByRole("button", {name: "Accept"}));
+    await waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
+    expect(reply.mock.calls[0][1]).toEqual({action:"accept",content:{question_0:"us-east-1"}});
+  });
+});
+
+it("does not silently strip a supplied absolute deadline", () => {
+  const row = readHookRequest(wire({deadlineAtMs:6000}), lane, "s", witness);
+  expect(row === null || row.deadlineAtMs === 6000).toBe(true);
 });

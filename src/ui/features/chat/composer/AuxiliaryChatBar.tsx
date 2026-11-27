@@ -1598,7 +1598,7 @@ function ControlRequestRow({
                       autoComplete={field.secret ? "off" : undefined}
                       aria-label={field.label}
                       disabled={entry.answering}
-                      placeholder={field.description ?? field.label}
+                      placeholder={field.writeIn ? WRITE_IN_PROMPT : (field.description ?? field.label)}
                       className="lens-composer-auxbar-field-input"
                       value={value === undefined || value === null ? "" : String(value)}
                       onChange={(event) => {

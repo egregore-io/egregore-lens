@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from lens.bridge_events import emit_change
 from lens.domains.projects._helpers import (
+    _PROJECT_FIELDS,
     _ensure_project_internal_workspace,
     _json_object,
     _json_object_text,
@@ -172,6 +173,7 @@ def _read_projects_list() -> list[ProjectMeta]:
                     p.updated_at,
                     p.description,
                     p.status,
+                    p.status_revision,
                     p.color,
                     p.icon,
                     COUNT(s.session_id) AS session_count
@@ -181,7 +183,7 @@ def _read_projects_list() -> list[ProjectMeta]:
                     AND s.archived_at IS NULL
                 GROUP BY
                     p.id, p.name, p.created_at, p.updated_at,
-                    p.description, p.status, p.color, p.icon
+                    p.description, p.status, p.status_revision, p.color, p.icon
                 ORDER BY p.updated_at DESC, p.name COLLATE NOCASE ASC
                 """
             ).fetchall()
@@ -197,10 +199,11 @@ def _read_projects_list() -> list[ProjectMeta]:
             session_count=int(session_count or 0),
             description=str(description or ""),
             status=str(status or "active"),
+            status_revision=int(status_revision),
             color=str(color) if color else None,
             icon=str(icon) if icon else None,
         )
-        for (project_id, name, created_at, updated_at, description, status, color, icon, session_count) in rows
+        for (project_id, name, created_at, updated_at, description, status, status_revision, color, icon, session_count) in rows
     ]
 
 
@@ -351,10 +354,6 @@ async def update_project_impl(
     app_handle: "AppHandle",
 ) -> Project:
     project_id = _validate_project_id(body.project_id)
-    project = _read_project(project_id)
-    if project is None:
-        raise RuntimeError(f"project not found: {project_id}")
-
     now = time.time()
     fields: list[str] = ["updated_at = ?"]
     values: list[Any] = [now]
@@ -369,7 +368,7 @@ async def update_project_impl(
         fields.append("description = ?")
         values.append(str(body.description))
     if body.status is not None:
-        fields.append("status = ?")
+        fields.extend(("status = ?", "status_revision = status_revision + 1"))
         values.append(str(body.status))
     if body.color is not None:
         fields.append("color = ?")
@@ -396,16 +395,22 @@ async def update_project_impl(
         fields.append("metadata_json = ?")
         values.append(_json_object_text(body.metadata))
 
+    where = "id = ?"
     values.append(project_id)
+    if body.expected_status_revision is not None:
+        where += " AND status_revision = ?"
+        values.append(body.expected_status_revision)
     with _connect_ui_cache_db() as conn:
-        conn.execute(
-            f"UPDATE projects SET {', '.join(fields)} WHERE id = ?",
+        # The predicate, transition and returned revision all belong to this write.
+        row = conn.execute(
+            f"UPDATE projects SET {', '.join(fields)} WHERE {where} RETURNING {_PROJECT_FIELDS}",
             values,
-        )
-
-    updated = _read_project(project_id)
-    if updated is None:
-        raise RuntimeError("project update failed")
+        ).fetchone()
+        if row is None:
+            if body.expected_status_revision is not None:
+                raise RuntimeError("The project status changed. Review its current status and try again.")
+            raise RuntimeError(f"project not found: {project_id}")
+        updated = _project_from_row(row)
     emit_change(app_handle, "projects_changed", {"id": project_id, "updated": True})
     return updated
 

@@ -1,3 +1,4 @@
+import { DecisionNotificationMark } from "./DecisionNotificationMark";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Star, X } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
@@ -29,7 +30,7 @@ const BOX: Record<Mode, (ref: string) => Readonly<{ label: string; placeholder: 
   change: (ref) => ({ label: `Your answer to ${ref}`, placeholder: "Your answer, in your own words." }),
 };
 
-type Status = Readonly<{ tone: "info" | "error" | "done"; text: string }> | null;
+type Status = (Omit<DecisionNotice, "tone"> & {tone: "info" | "error" | "done"}) | null;
 
 /**
  * One open decision the user can act on, in the shape of the original
@@ -121,7 +122,9 @@ export function DecisionAnswerCard({
     // What the person saw when they clicked: who it goes to, and through what.
     // Nothing after an await may send to anyone else, or to anyone at all if
     // there was nobody then.
-    const clicked = recipient && sender ? { sender, recipient, key: sender.recipientKey ?? null } : null;
+    const who = mode === "discuss" ? recipient : sender?.outcomeRecipientLabel === undefined ? recipient : sender.outcomeRecipientLabel;
+    const key = mode === "discuss" || sender?.outcomeRecipientKey === undefined ? sender?.recipientKey : sender.outcomeRecipientKey;
+    const clicked = who && sender ? { sender, recipient: who, key: key ?? null } : null;
     if (mode === "discuss" && !clicked) {
       setStatus({ tone: "error", text: sender?.reason ?? "There is no agent to send this to. Use the thread below." });
       return;
@@ -161,10 +164,16 @@ export function DecisionAnswerCard({
       const outcome = await answer(decision, given, async () => {
         // Nobody to tell at the click: record only. Never a send, a thread or a registration.
         if (!clicked) return;
-        const told = await clicked.sender.send(`Decided ${decision.ref}: ${label}`, { recipientKey: clicked.key });
-        notice = told.ok
-          ? { tone: "done", text: `${decision.ref} recorded and sent to ${clicked.recipient}.` }
-          : { tone: "error", text: `${decision.ref} recorded. Telling ${clicked.recipient} failed: ${told.message}` };
+        const tell = async (): Promise<DecisionNotice> => {
+          let told;
+          try { told = await clicked.sender.send(`Decided ${decision.ref}: ${label}`, {
+            recipientKey: clicked.key, purpose: "outcome", revision: decision.revision + 1,
+          }); } catch { told = {ok:false as const, message:"Notification unavailable"}; }
+          return told.ok
+            ? { tone: "done", text: `${decision.ref} recorded and accepted by the bus for ${clicked.recipient}.` }
+            : { tone: "done", text: `${decision.ref} recorded.`, notification: {detail: told.message, retry:tell} };
+        };
+        notice = await tell();
       });
       if (!outcome.ok) {
         setStatus({ tone: "error", text: `Not recorded: ${outcome.message}` });
@@ -382,6 +391,7 @@ export function DecisionAnswerCard({
           role={status?.tone === "error" ? "alert" : "status"}
         >
           {status?.text ?? ""}
+          {status?.notification && <DecisionNotificationMark notification={status.notification} onRetried={setStatus} />}
         </p>
       </div>
       {thread ? <div className="lens-decision-thread">{thread}</div> : null}

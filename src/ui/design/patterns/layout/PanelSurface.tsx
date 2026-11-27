@@ -1,3 +1,4 @@
+import "./widgetPresentation.css";
 import type { HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
@@ -13,11 +14,13 @@ import { cn } from "@/lib/utils";
 export function PanelSurface({
   className,
   children,
+  variant = "default",
   ...rest
-}: HTMLAttributes<HTMLDivElement>) {
+}: HTMLAttributes<HTMLDivElement> & { variant?: "default" | "flush" }) {
   return (
     <div
       className={cn("lens-panel-surface", className)}
+      data-variant={variant}
       {...rest}
     >
       {children}

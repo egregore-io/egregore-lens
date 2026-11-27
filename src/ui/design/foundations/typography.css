@@ -20,8 +20,7 @@
     /* Display face for headings (wire dcMarkdownSpec) — same family as UI
        until a dedicated display face ships; the token keeps wire CSS 1:1. */
     --lens-font-display: var(--lens-font-ui);
-    --lens-font-chat: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
-      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --lens-font-chat: var(--lens-font-ui);
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
       monospace;
     /* Mono UI text (chips, ids, meta) — rides the code font, so the
@@ -34,6 +33,15 @@
        many); code keeps its own knob. */
     --lens-font-chat-size: var(--lens-font-ui-size);
     --lens-font-code-size: 13px;
+    --app-ui-font: var(--lens-font-ui);
+    --app-code-font: var(--lens-font-code);
+    --app-ui-font-size: var(--lens-font-ui-size);
+    --app-code-font-size: var(--lens-font-code-size);
+    --font-sans: var(--lens-font-ui);
+    --font-mono: var(--lens-font-code);
+    --default-font-family: var(--lens-font-ui);
+    --default-mono-font-family: var(--lens-font-code);
+
     /* Text ramp in rem: 1rem = 16px at the default UI size (see the root
        rule below), so these are pixel-identical to the old px values today
        and scale with the knob. */

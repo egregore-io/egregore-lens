@@ -1,0 +1,504 @@
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
+import { Check, MessageSquare, Minus, Plus, Type } from "lucide-react";
+import { ReviewAvatar, ReviewButton } from "./ReviewControls";
+import {
+  ReviewFileDraftContext,
+  type ReviewTextDraft,
+} from "./reviewDraftContext";
+import { ReviewNoteCard } from "./ReviewNoteCard";
+import { ReviewNotesRail } from "./ReviewNotesRail";
+import type {
+  ReviewAnchor,
+  ReviewCanvasRenderProps,
+  ReviewLayerProps,
+  ReviewTextEdit,
+} from "./reviewTypes";
+import "./ReviewLayer.css";
+
+let nextDraftToken = 1;
+
+export function ReviewLayer(props: ReviewLayerProps) {
+  const { fileName, notes, versions, version, onVersionChange } = props;
+  const latest = versions.at(-1)?.number ?? version;
+  const root = useRef<HTMLDivElement>(null);
+  const draftStore = useContext(ReviewFileDraftContext);
+  const versionRef = useRef(version);
+  versionRef.current = version;
+  const [tool, setTool] = useState<"note" | "edit">("note");
+  const [zoom, setZoom] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [filterReset, setFilterReset] = useState(0);
+  const [id, setId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{
+    anchor: ReviewAnchor;
+    version: number;
+    serial: number;
+  } | null>(null);
+  const serial = useRef(0);
+  const [jumpTo, setJumpTo] = useState<ReviewCanvasRenderProps["jumpTo"]>(null);
+  const [textDraft, setTextDraft] = useState<ReviewTextDraft>(() => {
+    const saved = draftStore?.get();
+    return saved?.edits.length
+      ? saved
+      : { token: 0, baseVersion: version, edits: [] };
+  });
+  const textDraftRef = useRef(textDraft);
+  textDraftRef.current = textDraft;
+  const edits = textDraft.edits;
+  const editBase = textDraft.baseVersion;
+  useEffect(() => {
+    if (!draftStore) return;
+    return draftStore.subscribe(() => {
+      const stored = draftStore.get();
+      if (!stored) {
+        if (textDraftRef.current.edits.length) {
+          const empty: ReviewTextDraft = {
+            token: 0,
+            baseVersion: versionRef.current,
+            edits: [],
+          };
+          textDraftRef.current = empty;
+          setTextDraft(empty);
+        }
+      } else if (stored.token !== textDraftRef.current.token) {
+        textDraftRef.current = stored;
+        setTextDraft(stored);
+      }
+    });
+  }, [draftStore]);
+  const applyTextDraft = useCallback(
+    (next: ReviewTextDraft) => {
+      textDraftRef.current = next;
+      setTextDraft(next);
+      draftStore?.set(next.edits.length ? next : null);
+    },
+    [draftStore],
+  );
+  const [textEditingVersion, setTextEditingVersion] = useState<number | null>(
+    null,
+  );
+  const [replyVersion, setReplyVersion] = useState<number | null>(null);
+  const pinned =
+    draft?.version ??
+    replyVersion ??
+    textEditingVersion ??
+    (edits.length ? editBase : null);
+  useEffect(() => {
+    props.onEditingVersion?.(pinned);
+  }, [pinned, props.onEditingVersion]);
+  const handleTextEditActive = useCallback((editingActive: boolean) => {
+    setTextEditingVersion((prev) =>
+      editingActive ? (prev ?? versionRef.current) : null,
+    );
+  }, []);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const visible = notes.filter((note) => note.version <= version);
+  const active = visible.find((note) => note.id === id);
+  const ready = visible.filter(
+    (note) =>
+      !note.resolved &&
+      note.state === "ready" &&
+      (note.addressedVersion ?? Infinity) <= version,
+  );
+  const readyVersion = Math.max(...ready.map((note) => note.addressedVersion!));
+  const readyBy = versions.find((v) => v.number === readyVersion)?.author;
+  const working = visible.filter(
+    (note) => !note.resolved && note.state === "working",
+  );
+  const agent =
+    working.find((note) => note.agent)?.agent ||
+    props.recipientLabel ||
+    "The agent";
+  const sendable = visible.filter(
+    (note) =>
+      !note.resolved && note.state === "unsent" && note.sendable !== false,
+  );
+  const blockSend =
+    props.deliveryDisabledReason ||
+    (busy
+      ? "Saving…"
+      : edits.length
+        ? "Save your text edits first"
+        : undefined);
+
+  async function perform(action: () => Promise<unknown>) {
+    if (inFlight.current) return false;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      return true;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  function close(restoreFocus = false) {
+    setReplyVersion(null);
+    setDraft(null);
+    setId(null);
+    setError("");
+    if (restoreFocus)
+      requestAnimationFrame(() => {
+        const pin = Array.from(
+          root.current?.querySelectorAll<HTMLElement>("[data-review-pin]") ??
+            [],
+        ).find((el) => el.dataset.reviewPin === id);
+        (
+          pin ?? root.current?.querySelector<HTMLElement>('[aria-label="Note"]')
+        )?.focus({ preventScroll: true });
+      });
+  }
+
+  function open(noteId: string, jump = false) {
+    setReplyVersion(null);
+    setDraft(null);
+    setError("");
+    setId(noteId);
+    if (jump) setJumpTo({ id: noteId, serial: ++serial.current });
+  }
+
+  function chooseTool(next: "note" | "edit") {
+    if (next === "edit" && props.kind === "image") return;
+    if (next === "edit") {
+      close();
+      if (version !== latest) onVersionChange(latest);
+    }
+    setTool(next);
+  }
+
+  function shortcut(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (
+      event.nativeEvent.isComposing ||
+      event.defaultPrevented ||
+      target.isContentEditable
+    )
+      return;
+    if (event.key === "Escape") {
+      if (active || draft) close(true);
+      else if (tool === "edit") setTool("note");
+      else return;
+    } else {
+      if (
+        target.closest(
+          "input,textarea,select,[contenteditable=true],[contenteditable=plaintext-only]",
+        ) ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      )
+        return;
+      if (event.key.toLowerCase() === "e") chooseTool("edit");
+      else if (event.key.toLowerCase() === "n") chooseTool("note");
+      else return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function changeVersion(number: number) {
+    if (number === version) return;
+    close();
+    setJumpTo(null);
+    setTool("note");
+    onVersionChange(number);
+  }
+
+  function changeText(edit: ReviewTextEdit, baseVersion?: number) {
+    if (busy || props.kind === "image") return;
+    const targetVersion = baseVersion ?? version;
+    if (baseVersion === undefined && version !== latest) return;
+    const current = textDraftRef.current;
+    const base = current.edits.length ? current.baseVersion : targetVersion;
+    if (base !== targetVersion) return;
+    const before =
+      current.edits.find((old) => old.key === edit.key)?.before ?? edit.before;
+    const rest = current.edits.filter((old) => old.key !== edit.key);
+    const nextEdits =
+      before === edit.after ? rest : [...rest, { ...edit, before }];
+    applyTextDraft({
+      token: nextEdits.length ? ++nextDraftToken : 0,
+      baseVersion: base,
+      edits: nextEdits,
+    });
+  }
+
+  const card =
+    active || draft ? (
+      <ReviewNoteCard
+        key={draft ? "draft-" + draft.serial : active!.id}
+        note={active ?? null}
+        number={
+          active?.number ?? Math.max(0, ...notes.map((n) => n.number)) + 1
+        }
+        showPage={pages > 1 || (active != null && active.anchor.page > pages)}
+        missingPageVersion={
+          active != null && pages > 0 && active.anchor.page > pages
+            ? version
+            : undefined
+        }
+        ready={!!active && ready.includes(active)}
+        workingAgent={
+          active && working.includes(active)
+            ? active.agent || props.recipientLabel || "the agent"
+            : undefined
+        }
+        onReplyDraft={(dirty) => setReplyVersion(dirty ? version : null)}
+        busy={busy}
+        onClose={() => close(true)}
+        onDelete={() => {
+          if (!active) close(true);
+          else
+            void perform(async () => {
+              await props.onDelete(active.id);
+              close(true);
+            });
+        }}
+        onResolve={() => {
+          if (active)
+            void perform(() => props.onResolve(active.id, !active.resolved));
+        }}
+        onKeep={() => {
+          if (active) void perform(() => props.onKeep(active.id));
+        }}
+        onSubmit={(body) =>
+          perform(async () => {
+            if (draft) open(await props.onCreateNote(draft.anchor, body));
+            else if (active) await props.onReply(active.id, body);
+          })
+        }
+      />
+    ) : null;
+
+  return (
+    <div className="review-layer" ref={root} onKeyDown={shortcut}>
+      <section className="review-viewer" aria-label={"Review " + fileName}>
+        <header className="review-toolbar" aria-label="Review tools">
+          <span className="review-filename" title={fileName}>
+            {fileName}
+          </span>
+          {pages > 1 && (
+            <span className="review-pages-count">{pages} pages</span>
+          )}
+          <span className="review-divider" />
+          <ReviewButton
+            label="Note"
+            title={
+              props.kind === "image"
+                ? "Drag a region (N)"
+                : "Point at text or drag a region (N)"
+            }
+            icon={MessageSquare}
+            aria-pressed={tool === "note"}
+            onClick={() => chooseTool("note")}
+          />
+          <ReviewButton
+            label="Edit text"
+            title={
+              props.kind === "image"
+                ? "No text to edit in an image"
+                : "Edit text on the page (E)"
+            }
+            icon={Type}
+            disabled={props.kind === "image"}
+            aria-pressed={tool === "edit"}
+            onClick={() => chooseTool("edit")}
+          />
+          <span className="review-spacer" />
+          <ReviewButton
+            label="Zoom out"
+            icon={Minus}
+            disabled={zoom <= 0.6}
+            onClick={() =>
+              setZoom(Math.max(0.6, Math.round((zoom - 0.2) * 10) / 10))
+            }
+          />
+          <span className="review-zoom">{Math.round(zoom * 100)}%</span>
+          <ReviewButton
+            label="Zoom in"
+            icon={Plus}
+            disabled={zoom >= 1.6}
+            onClick={() =>
+              setZoom(Math.min(1.6, Math.round((zoom + 0.2) * 10) / 10))
+            }
+          />
+          {versions.length > 1 && (
+            <>
+              <span className="review-divider" />
+              <div
+                className="review-segments"
+                role="group"
+                aria-label="Version"
+              >
+                {versions.map((v) => (
+                  <button
+                    type="button"
+                    key={v.number}
+                    aria-pressed={version === v.number}
+                    title={v.number === 1 ? "The original" : "By " + v.author}
+                    onClick={() => changeVersion(v.number)}
+                  >
+                    v{v.number}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </header>
+        {error && (
+          <div className="review-error" role="alert">
+            {error}
+          </div>
+        )}
+        {edits.length > 0 && version === editBase ? (
+          <div className="review-bar">
+            <Type size={14} />
+            <span>
+              {edits.length} text {edits.length === 1 ? "edit" : "edits"}{" "}
+              {editBase === latest ? "not saved" : "from v" + editBase}
+            </span>
+            <span className="review-spacer" />
+            <button
+              type="button"
+              className="review-action"
+              disabled={busy}
+              onClick={() =>
+                applyTextDraft({ token: 0, baseVersion: version, edits: [] })
+              }
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              className="review-action is-primary"
+              disabled={busy || editBase !== latest}
+              onClick={() => {
+                const submitted = textDraftRef.current;
+                const owner = draftStore;
+                void perform(async () => {
+                  await props.onSaveEdits(submitted.edits);
+                  if (owner) {
+                    owner.settle(submitted.token);
+                  } else if (textDraftRef.current.token === submitted.token) {
+                    applyTextDraft({
+                      token: 0,
+                      baseVersion: versionRef.current,
+                      edits: [],
+                    });
+                  }
+                  setTool("note");
+                });
+              }}
+            >
+              Save as v{latest + 1}
+            </button>
+          </div>
+        ) : working.length > 0 ? (
+          <div className="review-bar" role="status">
+            <i className="review-spinner" />
+            <span>{`Sent to ${agent} · awaiting v${latest + 1}`}</span>
+          </div>
+        ) : (
+          ready.length > 0 && (
+            <div className="review-bar">
+              {readyBy && <ReviewAvatar author={readyBy} />}
+              <span>
+                v{readyVersion}
+                {readyBy && " from " + readyBy} · {ready.length}{" "}
+                {ready.length === 1 ? "change" : "changes"} to check
+              </span>
+              <span className="review-spacer" />
+              <button
+                className="review-action"
+                type="button"
+                title="Jump to the next change"
+                onClick={() =>
+                  open(
+                    ready[
+                      (ready.findIndex((n) => n.id === id) + 1) % ready.length
+                    ].id,
+                    true,
+                  )
+                }
+              >
+                Next
+              </button>
+              <button
+                className="review-action is-primary"
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    for (const n of ready) await props.onResolve(n.id, true);
+                  })
+                }
+              >
+                <Check size={13} />
+                Accept all
+              </button>
+            </div>
+          )
+        )}
+        <div className="review-stage">
+          {props.renderCanvas({
+            tool,
+            zoom,
+            version,
+            canEditText:
+              version === latest && (!edits.length || editBase === latest),
+            notes: visible,
+            activeNoteId: active?.id ?? null,
+            draftAnchor: draft?.anchor ?? null,
+            onAnchor: (anchor) => {
+              setReplyVersion(null);
+              setId(null);
+              setDraft({ anchor, version, serial: ++serial.current });
+              setFilterReset(serial.current);
+              setError("");
+            },
+            onOpenNote: (noteId) => {
+              if (noteId === id) close(true);
+              else open(noteId);
+            },
+            jumpTo,
+            onPageCount: setPages,
+            pendingEdits: version === editBase ? edits : [],
+            onTextEdit: changeText,
+            onTextEditActive: handleTextEditActive,
+            card,
+          })}
+        </div>
+      </section>
+      <ReviewNotesRail
+        key={filterReset}
+        notes={visible}
+        activeId={active?.id ?? null}
+        pages={pages}
+        version={version}
+        onJump={(noteId) => open(noteId, true)}
+        sendable={sendable.length}
+        recipientPicker={props.recipientPicker}
+        recipientLabel={props.recipientLabel}
+        disabledReason={blockSend}
+        onSend={() =>
+          void perform(() => props.onSend(sendable.map((n) => n.id)))
+        }
+      />
+    </div>
+  );
+}

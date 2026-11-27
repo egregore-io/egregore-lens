@@ -12,11 +12,11 @@ import {
 } from "../model";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { LoopsPage } from "../LoopsPage";
-import { loopTime, useLoopsList } from "../loopsApi";
+import { loopTargetGateway, loopTime, useLoopsList } from "../loopsApi";
 import { AgentsGrid } from "./AgentsGrid";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 import { openAgentTerminal } from "../agentBrief";
-import { GatewayForm, StatusBanner } from "./StatusBanner";
+import { GatewayForm, GatewayOfflineMark, StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { HarnessMark, Presence } from "../shared";
 import { Identicon } from "../identicon";
@@ -46,11 +46,20 @@ export function makeDashboard(ui: NexusUi) {
     const online = members.filter((m) => isLivePresence(m.presence)).length;
     const sessions = new Set(members.map((m) => m.sessionId)).size;
 
+    async function setGateway(url: string | null) {
+      await ui.ctx.backend.invoke("set_gateway_url", { url });
+      if (!url || url !== snapshot.status?.gatewayUrl) ui.store.noteAuthorityChange();
+      await ui.store.refresh();
+    }
+
     if (view === "loops") {
+      const gateway = loopTargetGateway(snapshot);
       return <LoopsPage backend={ui.ctx.backend}
-        targets={[...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)]}
+        targets={gateway ? [...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)] : []}
+        gatewayUrl={gateway}
         onDashboard={() => updateParams({ view: "dashboard" })} />;
     }
+
     if (view === "agents") {
       return (
         <AgentsView
@@ -84,7 +93,7 @@ export function makeDashboard(ui: NexusUi) {
 
     return (
       <div className="nx-dash" data-testid="nexus-dashboard">
-        {(ui.showFirstBootWizard() || signInOpen) && (
+        {!snapshot.gatewayOffline && (ui.showFirstBootWizard() || signInOpen) && (
           <Wizard
             ui={ui}
             onDismiss={() => {
@@ -112,12 +121,7 @@ export function makeDashboard(ui: NexusUi) {
         <StatusBanner
           snapshot={snapshot}
           onRetry={() => void ui.store.refresh()}
-          onSetGateway={async (url) => {
-            // Probe-before-persist happens in the backend; a rejected URL
-            // surfaces its typed error in the banner and saves nothing.
-            await ui.ctx.backend.invoke("set_gateway_url", { url });
-            await ui.store.refresh();
-          }}
+          onSetGateway={setGateway}
         />
         {snapshot.status?.connected && (
           // Gateway stays reachable while CONNECTED too (operator request):
@@ -130,20 +134,16 @@ export function makeDashboard(ui: NexusUi) {
             <summary>
               Gateway: {snapshot.status.gatewayUrl ?? "auto-detect"}
             </summary>
-            <GatewayForm
-              onSetGateway={async (url) => {
-                await ui.ctx.backend.invoke("set_gateway_url", { url });
-                await ui.store.refresh();
-              }}
-            />
+            <GatewayForm onSetGateway={setGateway} />
           </details>
         )}
         {snapshot.loading && !snapshot.status && (
           <div className="nx-skeleton" />
         )}
-        <DashboardNavigation ui={ui} members={members.length} online={online} sessions={sessions}
+        <DashboardNavigation gatewayOffline={Boolean(snapshot.gatewayOffline)} ui={ui} members={members.length} online={online} sessions={sessions}
           channels={snapshot.threads.length} firstChannel={snapshot.threads[0]?.name}
           open={view => updateParams({ view })} />
+
         <div className="nx-dash-sect">
           <h3>Admin</h3>
           <div className="nx-admin-row">
@@ -158,8 +158,9 @@ export function makeDashboard(ui: NexusUi) {
   };
 }
 
-function DashboardNavigation({ ui, members, online, sessions, channels, firstChannel, open }: {
+function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, channels, firstChannel, open }: {
   ui: NexusUi;
+  gatewayOffline: boolean;
   members: number;
   online: number;
   sessions: number;
@@ -195,7 +196,7 @@ function DashboardNavigation({ ui, members, online, sessions, channels, firstCha
         >
           <span className="nx-card-label">Agents</span>
           <span className="nx-card-sub">
-            {members} on the bus · {online} online
+            {members} on the bus{!gatewayOffline && ` · ${online} online`}
           </span>
         </button>
         <button
@@ -254,6 +255,7 @@ function HarnessesView({
   const members = visibleMembers(snapshot.members);
   return (
     <div className="nx-dash" data-testid="nexus-harnesses">
+      {snapshot.gatewayOffline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
       <div className="nx-dash-sect">
         <h3>
           <button type="button" className="nx-ghostbtn" onClick={onBack}>
@@ -283,7 +285,7 @@ function HarnessesView({
                   <div className="nx-harness-copy">
                     <div className="nx-harness-name">{descriptor.name}</div>
                   </div>
-                  <HarnessStatusLine status={stats.status} />
+                  {!snapshot.gatewayOffline && <HarnessStatusLine status={stats.status} />}
                 </div>
                 <div className="nx-harness-foot">
                   <HarnessStat value={stats.agents} label="agents" />
@@ -316,6 +318,7 @@ function HarnessStatusView({
   const stats = harnessStats(members);
   return (
     <div className="nx-dash" data-testid="nexus-harness-status">
+      {snapshot.gatewayOffline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
       <div className="nx-dash-sect">
         <h3>
           <button type="button" className="nx-ghostbtn" onClick={onBack}>
@@ -329,12 +332,12 @@ function HarnessStatusView({
           </span>
           <div className="nx-status-htext">
             <h2>{descriptor.name}</h2>
-            <div className="nx-harness-statusline">
+            {!snapshot.gatewayOffline && <div className="nx-harness-statusline">
               <span className={`nx-hdot nx-hdot-${stats.status}`} />
               {statusLabel(stats.status)}
-            </div>
+            </div>}
             <div className="nx-status-sub">
-              {stats.agents} agents · {stats.sessions} active sessions on the
+              {stats.agents} agents · {stats.sessions} sessions on the
               bus
             </div>
           </div>
@@ -342,7 +345,7 @@ function HarnessStatusView({
         <div className="nx-status-tiles">
           <StatusTile label="Requests today" value="—" />
           <StatusTile label="Tokens today" value="—" />
-          <StatusTile label="Active sessions" value={stats.sessions} />
+          <StatusTile label={snapshot.gatewayOffline ? "Sessions" : "Active sessions"} value={stats.sessions} />
           <StatusTile label="Agents" value={stats.agents} />
         </div>
         <div className="nx-admin-row">
@@ -371,6 +374,7 @@ function HarnessStatusView({
               <b>{member.name}</b>
               <code>{shortSession(member.sessionId)}</code>
               <span className="nx-admin-spacer" />
+              {!snapshot.gatewayOffline && <>
               <Presence on={isLivePresence(member.presence)} />
               <span className="nx-state nx-state-active">
                 {member.presence === "busy"
@@ -378,7 +382,7 @@ function HarnessStatusView({
                   : isLivePresence(member.presence)
                     ? "active"
                     : "idle"}
-              </span>
+              </span></>}
             </button>
           ))
         ) : (
@@ -463,6 +467,7 @@ function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
 
   return (
     <div className="nx-dash" data-testid="nexus-agents">
+      {snapshot.gatewayOffline && <GatewayOfflineMark onRetry={() => void ui.store.refresh()} />}
       <div className="nx-dash-sect">
         <h3>
           <button type="button" className="nx-ghostbtn" onClick={onBack}>
@@ -470,10 +475,10 @@ function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
           </button>
           Agents — {visibleMembers(snapshot.members).length} on the bus
         </h3>
-        <LaunchAgentForm
+        {!snapshot.gatewayOffline && <LaunchAgentForm
           ui={ui}
           onLaunched={(result) => openAgentTerminal(ui, result.name)}
-        />
+        />}
         <AgentsGrid ui={ui} />
       </div>
     </div>

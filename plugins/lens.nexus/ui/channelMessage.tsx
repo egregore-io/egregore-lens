@@ -84,6 +84,7 @@ export function ChannelMessageTurn({
   timestamp,
   role,
 }: SpecialChatRowRendererProps) {
+  const readOnly = metadata?.readOnly === true;
   const author = chatItemAuthorFromMetadata(metadata);
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
@@ -106,7 +107,7 @@ export function ChannelMessageTurn({
         layout="flow"
         author={author}
         authorHover={
-          details ? (
+          details && !readOnly ? (
             <AuthorHovercard
               author={details}
               isOperator={role === "user"}
@@ -117,7 +118,7 @@ export function ChannelMessageTurn({
         timestamp={timestamp}
         avatar={<ChannelAvatar author={author} />}
         actions={
-          <ChannelMessageSocial
+          !readOnly && <ChannelMessageSocial
             author={details}
             content={content}
             nexus={nexus}

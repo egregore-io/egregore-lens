@@ -16,6 +16,17 @@ describe("StatusBanner gateway affordance", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows a compact retry for a previously verified Gateway outage", () => {
+    const retry = vi.fn();
+    const snapshot = { gatewayOffline: true, status: { configured: true, connected: false, gatewayUrl: "http://g" } } as never;
+    render(<StatusBanner snapshot={snapshot} onRetry={retry} onSetGateway={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toContain("Gateway offline");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByLabelText("Gateway URL")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it("unconfigured state shows the gateway input and submits the typed URL", async () => {
     const onSetGateway = vi.fn().mockResolvedValue(undefined);
     render(<StatusBanner snapshot={snap({ configured: false, connected: false })} onRetry={() => {}} onSetGateway={onSetGateway} />);

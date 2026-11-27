@@ -243,7 +243,8 @@ describe("ProjectIntegrationBento in an Overview slot (no onToggle)", () => {
   it("is a section named by its title heading, in the form the host gives, with no expand control", () => {
     const { rerender } = renderFixed();
     const region = screen.getByRole("region", { name: "Action Board" });
-    expect(within(region).getByRole("heading", { level: 2, name: "Action Board" })).toBeTruthy();
+    expect(region.classList.contains("lens-panel-surface")).toBe(true);
+    expect(within(region).getByRole("heading", { level: 2, name: "Action Board" }).closest(".lens-section-header-count")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
     expect(screen.getByText("expanded content")).toBeTruthy();
     rerender(

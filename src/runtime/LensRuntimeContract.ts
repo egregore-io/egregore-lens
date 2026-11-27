@@ -198,6 +198,9 @@ export interface LensActionItemsRuntime {
   /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
   listDecisions: typeof Domain.listActionDecisions;
   createDecision: typeof Domain.createActionDecision;
+  updateDecisionMetadata: typeof Domain.updateActionDecisionMetadata;
+  prepareDecisionOutcome: typeof Domain.prepareDecisionOutcome;
+  recordDecisionOutcome: typeof Domain.recordDecisionOutcome;
   answerDecision: typeof Domain.answerActionDecision;
   reopenDecision: typeof Domain.reopenActionDecision;
   withdrawDecision: typeof Domain.withdrawActionDecision;
@@ -206,6 +209,7 @@ export interface LensActionItemsRuntime {
 
 /** Core comment threads (wire domain `comments`). */
 export interface LensCommentsRuntime {
+  review: import("./types/reviews").FileReviewRuntime;
   getReplyStatus: typeof Domain.getCommentReplyStatus;
   latestEntryId: typeof Domain.latestCommentEntryId;
   listTaskSummaries: typeof Domain.listCommentTaskSummaries;

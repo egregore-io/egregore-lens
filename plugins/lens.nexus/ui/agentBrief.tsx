@@ -112,6 +112,7 @@ export function AgentBrief({
 }) {
   const snapshot = useNexusSnapshot(ui.store);
   const sourceCurrent = !gatewayUrl || snapshot.status?.gatewayUrl === gatewayUrl;
+  const liveSource = sourceCurrent && !snapshot.gatewayOffline;
   const member = sourceCurrent ? ui.memberForAgent(name, authority) : null;
   const displayName = member?.name ?? name;
   const identity = member ? memberIdentity(member) : name;
@@ -137,7 +138,7 @@ export function AgentBrief({
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
-    if (!sourceCurrent) return [];
+    if (!liveSource) return [];
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
@@ -147,7 +148,7 @@ export function AgentBrief({
     } catch {
       return [];
     }
-  }, [name, authority?.agentId, authority?.sessionId, sourceCurrent, ui.ctx.backend, readBinding]);
+  }, [name, authority?.agentId, authority?.sessionId, liveSource, ui.ctx.backend, readBinding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -221,7 +222,7 @@ export function AgentBrief({
   );
   // The legacy artifact endpoint accepts only a name, not source identity.
   // Exact briefs must not read or inherit that name's durable artifact cache.
-  const artifacts = useSessionArtifacts(sourceCurrent && !authority ? name : null, {
+  const artifacts = useSessionArtifacts(liveSource && !authority ? name : null, {
     fetch: fetchArtifacts,
     cacheScope: ui.ctx.backend,
   });
@@ -361,7 +362,7 @@ function buildAgentBriefContract({
   const capturedGateway = ui.store.getSnapshot().status?.gatewayUrl;
   const requireCurrentBinding = () => {
     const current = ui.store.getSnapshot();
-    if (!capturedGateway || current.status?.gatewayUrl !== capturedGateway ||
+    if (current.gatewayOffline || !capturedGateway || current.status?.gatewayUrl !== capturedGateway ||
         (gatewayUrl && gatewayUrl !== capturedGateway) ||
         (authority && !ui.memberForAgent(name, authority))) {
       throw new Error("Agent brief no longer matches its captured Gateway and session binding");
@@ -473,7 +474,7 @@ function buildAgentBriefContract({
     },
     telemetry,
     // Canonical telemetry owns numbers; Compact remains a separate guarded action.
-    context: {
+    context: ui.store.getSnapshot().gatewayOffline ? {} : {
       compact: async () => {
         try {
           const requireCapturedBinding = () => {
@@ -482,7 +483,7 @@ function buildAgentBriefContract({
               (candidate) => candidate.name === name,
             );
             if (
-              !capturedGateway ||
+              current.gatewayOffline || !capturedGateway ||
               capturedGateway !== current.status?.gatewayUrl ||
               !member?.agentId?.trim() ||
               !member.sessionId?.trim() ||
@@ -600,7 +601,7 @@ function buildAgentBriefContract({
             label: "Lifecycle",
             value:
               "session is durable — kill stops the process, evict also drops the runtime seat",
-            actions: [
+            actions: ui.store.getSnapshot().gatewayOffline ? [] : [
               ...(attachAction ? [attachAction] : []),
               {
                 label: "Kill",

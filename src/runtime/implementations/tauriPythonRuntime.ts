@@ -1,4 +1,5 @@
 import { usageTransport } from "./usage";
+import { fileReview } from "./fileReview";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
@@ -160,12 +161,16 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       setColumnFallback: domain.setActionColumnFallback,
       listDecisions: domain.listActionDecisions,
       createDecision: domain.createActionDecision,
+      updateDecisionMetadata: domain.updateActionDecisionMetadata,
+      prepareDecisionOutcome: domain.prepareDecisionOutcome,
+      recordDecisionOutcome: domain.recordDecisionOutcome,
       answerDecision: domain.answerActionDecision,
       reopenDecision: domain.reopenActionDecision,
       withdrawDecision: domain.withdrawActionDecision,
       listDecisionEvents: domain.listActionDecisionEvents,
     },
     comments: {
+      review: fileReview,
       getReplyStatus: domain.getCommentReplyStatus,
       latestEntryId: domain.latestCommentEntryId,
       listThreads: domain.listCommentThreads,

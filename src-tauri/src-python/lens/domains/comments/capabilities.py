@@ -55,7 +55,7 @@ from lens.domains.comments.authority import (
 )
 from lens.domains.comments.metadata import canonical_json
 from lens.domains.comments.metadata import validate_v1 as validate_metadata
-from lens.domains.comments.threads import _CHANGE_CHANNEL, _comment_write, _event, _read_thread
+from lens.domains.comments.threads import _CHANGE_CHANNEL, _comment_write, _event, _export_review_thread, _read_thread
 from lens.domains.projects.action_board_rules import entity_id, multiline_text
 from lens.schemas import CommentAdmissionResult, CommentAdmittedRecipient, CommentReplyReceipt
 from lens.schemas import CommentRecipientIdentity
@@ -705,6 +705,7 @@ async def admit_local_reply(
                 accepted_at_ms=now_ms,
             )
     if not recovered:
+        _export_review_thread(thread)
         emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "reply", entryId=receipt.reply_entry_id))
         _unlink_names([request_id])
     return receipt

@@ -1,3 +1,4 @@
+import { DecisionNotificationMark } from "./DecisionNotificationMark";
 import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { History, RotateCw, Star, TriangleAlert, Undo2 } from "lucide-react";
 import { LoadingPlaceholder, StatusBadge } from "@/ui/design/patterns";
@@ -104,6 +105,7 @@ export function DecisionNoticeLine({ decisions }: { decisions: ProjectOpenDecisi
       role={notice.tone === "error" ? "alert" : "status"}
     >
       {notice.text}
+      {notice.notification && <DecisionNotificationMark notification={notice.notification} onRetried={setNotice} />}
       {undo && reopen ? (
         <>
           {" "}

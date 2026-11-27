@@ -37,6 +37,7 @@ function membersFromMetadata(
 
 export function makeChannelIntroTurn(ui: ChannelIntroUi | null) {
   return function ChannelIntroTurn({ metadata }: SpecialChatRowRendererProps) {
+    const readOnly = metadata?.readOnly === true;
     const channel = channelFromMetadata(metadata);
     const membersCount = membersFromMetadata(metadata);
     const [description, setDescription] = useState("");
@@ -45,7 +46,7 @@ export function makeChannelIntroTurn(ui: ChannelIntroUi | null) {
     const [saving, setSaving] = useState(false);
 
     useEffect(() => {
-      if (!ui || !channel) return;
+      if (!ui || !channel || readOnly) return;
       let cancelled = false;
       setEditing(false);
       setDescription("");
@@ -59,12 +60,12 @@ export function makeChannelIntroTurn(ui: ChannelIntroUi | null) {
       return () => {
         cancelled = true;
       };
-    }, [channel]);
+    }, [channel, readOnly]);
 
     if (!channel) return null;
 
     const save = async () => {
-      if (!ui || saving) return;
+      if (!ui || saving || readOnly) return;
       setSaving(true);
       try {
         const next = draft.trim();
@@ -90,7 +91,7 @@ export function makeChannelIntroTurn(ui: ChannelIntroUi | null) {
           #
         </div>
         <div className="nx-channel-intro-name">#{channel}</div>
-        {editing ? (
+        {editing && !readOnly ? (
           <textarea
             autoFocus
             className="nx-channel-intro-descedit"
@@ -116,7 +117,7 @@ export function makeChannelIntroTurn(ui: ChannelIntroUi | null) {
                 `The start of #${channel}. Everything this channel has seen starts here.`}
               {membersCount ? ` · ${membersCount} members` : ""}
             </span>
-            {ui ? (
+            {ui && !readOnly ? (
               <button
                 type="button"
                 className="nx-channel-intro-edit"

@@ -9,6 +9,7 @@ export type ButtonVariant =
   | "link"
   | "outline"
   | "primary"
+  | "quiet"
   | "secondary";
 
 export type ButtonSize =

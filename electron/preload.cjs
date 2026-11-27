@@ -48,6 +48,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   readImageDataUrl(filePath, mimeType) {
     return ipcRenderer.invoke("lens:read-image-data-url", filePath, mimeType);
   },
+  captureReviewHtml(input) {
+    return ipcRenderer.invoke("lens:capture-review-html", input);
+  },
   readWorkspaceImageDataUrl(filePath) {
     return ipcRenderer.invoke("lens:read-workspace-image-data-url", filePath);
   },

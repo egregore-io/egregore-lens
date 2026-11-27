@@ -2,6 +2,7 @@
 // activate(ctx); the manifest declares EXISTENCE, this module binds
 // BEHAVIOR).
 import "./nexus.css";
+import "./compactionStrip.css";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { ASK_USER_ELEMENT_TYPE, askUserElementType } from "@/ui/features/chat/askUser/AskUserElement";
 import { InteractiveElementTurn, InteractiveElementReferenceTurn } from "@/ui/features/chat/interactive/InteractiveElementFrame";
@@ -24,6 +25,10 @@ import {
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import {
+  CompactionTranscriptMarker,
+  NEXUS_COMPACTION_KIND,
+} from "./components/CompactionTranscriptMarker";
 import { provideSessionBrief } from "@/ui/features/sessionBrief";
 import { AgentBrief } from "./agentBrief";
 import {
@@ -54,6 +59,7 @@ let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
+let unregisterCompactionMarker: (() => void) | null = null;
 let unregisterRecordingEvidence: (() => void) | null = null;
 let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
@@ -156,6 +162,11 @@ const plugin: LensPlugin = {
     unregisterHarnessNotice = registerChatRowRenderer(
       NEXUS_HARNESS_NOTICE_KIND,
       HarnessNoticeTurn,
+    );
+    unregisterCompactionMarker?.();
+    unregisterCompactionMarker = registerChatRowRenderer(
+      NEXUS_COMPACTION_KIND,
+      CompactionTranscriptMarker,
     );
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
@@ -320,6 +331,8 @@ const plugin: LensPlugin = {
     unregisterSignalTile = null;
     unregisterHarnessNotice?.();
     unregisterHarnessNotice = null;
+    unregisterCompactionMarker?.();
+    unregisterCompactionMarker = null;
     unregisterConversationResolver?.();
     unregisterConversationResolver = null;
     unlistenOpenLane?.();

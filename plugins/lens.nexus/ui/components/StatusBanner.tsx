@@ -61,6 +61,15 @@ export function GatewayForm({
   );
 }
 
+export function GatewayOfflineMark({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="nx-offline-mark" role="status">
+      <span title="Showing saved data. Lens retries the connection automatically.">Gateway offline</span>
+      <button type="button" className="nx-ghostbtn" onClick={onRetry} title="Retry Gateway connection">Retry</button>
+    </div>
+  );
+}
+
 export function StatusBanner({
   snapshot,
   onRetry,
@@ -72,6 +81,7 @@ export function StatusBanner({
 }) {
   const status = snapshot.status;
   if (!status || status.connected) return null;
+  if (snapshot.gatewayOffline) return <GatewayOfflineMark onRetry={onRetry} />;
   const message = !status.configured
     ? "Nexus gateway is not configured — enter a gateway URL below, or start the nexus daemon for auto-detect."
     : `Nexus gateway unreachable${status.gatewayUrl ? ` at ${status.gatewayUrl}` : ""}: ${status.error ?? "unknown error"}`;

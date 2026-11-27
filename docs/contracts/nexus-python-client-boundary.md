@@ -41,8 +41,10 @@ Lens accepts an inline `payload.event` or the unchanged chunk manifest plus
 Gateway-verified `entry.hook`. Gateway owns native fragment order/digest checking;
 Lens validates the event, exact binding, portable JSON and schema without native
 I/O. Internal `nexus.recording.hook.chunk.v1` fragments are not viewport rows.
-The whole source document, empty values and metadata remain inspectable under a
-distinct `nexus-hook:v1:` evidence identity. No tool-success, queue, activity or
+The whole source document, empty values and metadata remain available to the
+recording/log readers under a distinct `nexus-hook:v1:` evidence identity.
+T-456 excludes raw saved records from the conversation transcript entirely;
+it does not remove or rewrite those records. No tool-success, queue, activity or
 input/control state is inferred. Old source-evidence and processing records
 remain explicitly supported reads, never adopted as the new write target.
 
@@ -116,7 +118,8 @@ history request, while live observation and input/control remain independent.
 Unavailable recording must not suppress subsequent live rows or turn/queue
 state. Non-evidence rows retain live-aggregate provenance metadata; no
 session-level indicator is shown for it (removed 2026-11-21), and message bodies
-and tool names are unaltered. Saved evidence keeps its distinct renderer.
+and tool names are unaltered. Raw saved evidence has no conversation row or
+count (T-456); legacy renderer keys return no content for cached rows.
 This source change does not install packages, activate a service, move data,
 migrate existing history, or change send/steer/interrupt/queue controls.
 
@@ -294,7 +297,42 @@ for remote Gateways.
 ### Weekly allowance notifications
 
 `nexus.notify_quota` receives a provider, a threshold message and a stable event
-ID from the Lens usage store. The plugin uses its captured local Gateway and
+ID from the Lens usage monitor. Agent notices use fixed inclusive remaining
+allowance steps of 50, 25, 10 and 5 percent, independently of the dashboard's
+configurable coloring thresholds. Each account retains the highest crossed
+step and weekly window in SQLite across refreshes and Lens restarts. A first
+reading below several steps emits only the lowest current step; recovering
+above it never re-arms a step already crossed during that window.
+
+Countdown text, observation time and second-level reset timestamp drift do not
+create an event. A known period rolls only after a quota observation reaches
+its anchored reset and the provider reports a later reset beyond the poll interval; a briefly
+missing reset does not prove a new period. Initially undated observations use
+a persisted seven-day fallback that requires a post-boundary observation;
+wall-clock passage alone cannot reuse a cached reading as a new crossing.
+Learning an actual reset within that interval preserves crossing history.
+Owner retirement still removes the retired login's marks.
+
+The v3 upgrade preserves legacy pending IDs and acknowledged crossings. The
+frozen countdown bounds the original issue time; a later retry cannot move it.
+Exact observations/history identify eligible origins, excluding observations
+already replaced before every feasible issue time. Revision is an upper bound
+on polls (other writes also increment it), so coalesced histories are treated
+as incomplete rather than assuming the latest surviving reading was original.
+
+The one-time policy for irretrievably ambiguous rounded boundaries favors no
+duplicate: treat that boundary as already covered by the existing event, keep
+its UUID/text if pending, and stay silent if acknowledged. This can omit that
+one boundary notice on upgrade when its original precision was lost; deeper
+steps still notify. Demonstrably above-boundary origins do not consume a later
+true crossing. Legacy custom warnings proven above 50% are retired. Retained
+attempt/observation times anchor undated legacy windows before another poll can
+replace that evidence.
+
+An unacknowledged crossing keeps its exact ID/text through retries and recovery;
+it represents the crossing, not a new current reading. A deeper new step or a
+new weekly window supersedes it. Acknowledged crossings never re-arm on recovery.
+The plugin uses its captured local Gateway and
 write credentials to read the current member roster. It addresses each online
 or busy agent on the subscription’s harness by stable agent ID. OpenCode Go
 and GLM use the OpenCode harness. The portable messages client posts to
@@ -338,3 +376,48 @@ C32 is enforced by:
 - changing Gateway or daemon behavior;
 - model selection and command-affordance behavior;
 - changing PACTBIN2 or terminal semantics.
+
+### Local terminal identity exception (C18, T-463)
+
+Terminal attach is local daemon work, independent of Gateway availability.
+The existing daemon-backed, read-only Nexus CLI resolves local agent/runtime
+identity without a second store owner or Gateway request. The terminal adapter
+bounds its response and execution time and preserves existing caller credentials.
+It never uses a name-based revive command. C18 defines its local-origin fence,
+exact runtime checks and authenticated UDS stream. No Gateway read/write or
+recording authority follows from this local terminal capability.
+
+## Terminal control requests
+
+The Python client binds the authenticated Gateway session and validates ACP request, settlement and snapshot envelopes (`session/request_permission` and `elicitation/create` including `mode: "form"` `requestedSchema` payloads, failing closed when an explicit inner `params.sessionId` conflicts with the outer lane session). The plugin owns watches (auto-watching live `agy` and `claude` lanes on the authenticated Gateway, and live `codex` lanes only with exact headed app-server transport evidence: the snapshot's runtime row with the same `agentId` and `runtimeId` equal to the member's `sessionId` must be active, live and carry `transport: "codex-appserver"` or the fresh headed combination `harness: "codex"` and `transport: "pty"`; a headless `acp`, missing, inactive, offline or mismatched row grants no background watch because headless Codex ACP approvals are brokered by AcpEngine. The fleet store reads that evidence on each roster refresh from `GET /api/v1/runtimes` through the `runtimes` command, bound to the same `expectedGatewayUrl` (and recovery viewer) as members and threads, capped at 512 rows; a failed or malformed read yields no rows, so codex lanes get no background watch while mounted lanes still watch. Mounted lanes are strictly prioritized over background auto-watches at the 64-watch capacity ceiling) and forwards validated frames over the declared hook-requests event capability. A stream gap, disconnect or retired binding clears its pending requests. Reconnect requires a fresh snapshot. An HTTP snapshot is a standalone read.
+
+A reply names the watch, Gateway, agent, session, runtime, stream incarnation, offer sequence, request and method. The adapter verifies the live backend-observed offer identity (`runtimeId`, `streamIncarnation`, `offerSeq`) before admitting a reply and again before recording any post-await receipt, so a stale reply from an earlier incarnation or sequence can neither dispatch against nor retire a replacement offer sharing the same `requestId`. A terminal-first conflict (`409 already_settled`) supplies the winning receipt, and HTTP `503` (`persistence_failed` or `request_detached`) resolves that single matching offer as `delivery_unknown` ("Check the terminal") without corrupting other queued or replacement requests. Permission bodies, form schemas, and form answers stay out of transcript recording and persistent UI state and are scrubbed on settlement.
+
+## Lens-owned approval rules
+
+The authenticated Gateway is responsible for attesting the project, stable tool identity and complete executable action for each eligible permission request via the optional top-level `ruleContext` (`projectId`, `toolId`, optional `mcpServer`/`mcpTool`, `actionDigest`, `provenance: "native_hook" | "native_acp"`). The Gateway may omit `ruleContext` (for example on PTY-detected `agy` prompts); Lens preserves its absence and never fabricates it from display text. Requests without verifiable evidence require an operator decision. Display titles, chat navigation, terminal text and partial tool inputs cannot authorize a rule.
+
+The operator can authorize an exact match for one Gateway, operator identity, agent, harness, project, tool and action. A match can select a single currently offered one-time allow option. Other requests remain pending. The plugin checks its current authenticated session, live request and enabled rule before sending the same structured Gateway response used for a manual decision.
+
+Only a confirmed first-winner response can create a rule or mark an automatic answer as successful. A terminal-first conflict belongs to the winning responder. An uncertain delivery stays uncertain. Lens persists the authorized selectors and bounded usage receipts in the plugin's private store. It excludes prompt bodies and form answers. Switching off or deleting a rule prevents subsequent matches.
+
+### Idle Gateway transport loss (T-457)
+
+The plugin's shared topic WebSocket reports a local `gateway_connection`
+signal with its exact `gatewayUrl` and `state: disconnected` when a connection
+attempt fails or an unstopped stream ends, even without application messages.
+Intentional reader shutdown emits no loss signal. Existing heartbeat and
+reconnect backoff own transport liveness; no additional frontend polling is
+introduced.
+
+The backend fences callbacks by the active reader instance and Gateway/auth
+source generation. Reuse requires the same source generation. The frontend
+ignores foreign or malformed loss signals; a matching signal requests the
+existing singleflight status read. A socket failure alone never marks the
+Gateway offline, authorizes writes, or retires a viewer. Confirmed status
+continues through the existing retained-view outage/recovery path, preserving
+channels, lane messages and unsent drafts without submitting them.
+
+Enforcement: topic socket EOF and real isolated loopback disconnect tests,
+reader replacement/auth-generation gates, store status-confirmation controls,
+and mounted idle-loss/draft/recovery checks.

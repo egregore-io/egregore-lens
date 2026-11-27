@@ -1,4 +1,5 @@
 import {
+  lazy, Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -29,6 +30,8 @@ import { FILES_SCAFFOLD_KEY } from "@/ui/features/files/filesSurface";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+
+const FileReviewHost = lazy(() => import("./review/FileReviewHost").then(module => ({ default: module.FileReviewHost })));
 
 const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 220;
@@ -168,6 +171,11 @@ export function ExplorerSurface({
         <FileViewer
           file={explorer.activeFile}
           projectRoot={activeProjectRoot}
+          renderReview={(file, kind) => (
+            <Suspense fallback={<div role="status" aria-label="Opening file review" />}>
+              <FileReviewHost key={file.path} path={file.path} kind={kind} projectRoot={activeProjectRoot} />
+            </Suspense>
+          )}
           openPaths={openPaths}
           activePath={explorer.activePath}
           loading={explorer.fileLoading || versions.previewLoading}

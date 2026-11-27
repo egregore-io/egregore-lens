@@ -27,9 +27,9 @@ const schedules = [
   ["monthly", "Every month"], ["custom", "Custom calendar"],
 ] as const;
 
-export function LoopEditor({ row, backend, projectId, targets, scheduler, close, saved }: {
+export function LoopEditor({ row, backend, projectId, targets, scheduler, canSubmit, close, saved }: {
   row?: LoopRow; backend: LoopsBackend; projectId?: string; targets: readonly string[]; scheduler?: LoopScheduler;
-  close(): void; saved(): void;
+  canSubmit?: () => boolean; close(): void; saved(): void;
 }) {
   const [draft, setDraft] = useState<LoopDraft>(() => ({
     name: row?.name ?? "", kind: row?.kind ?? "reminder", target: row?.target ?? null,
@@ -49,6 +49,10 @@ export function LoopEditor({ row, backend, projectId, targets, scheduler, close,
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (canSubmit && !canSubmit()) {
+      close();
+      return;
+    }
     setBusy(true);
     setError("");
     try {

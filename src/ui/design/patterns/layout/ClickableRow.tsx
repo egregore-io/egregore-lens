@@ -14,6 +14,14 @@ export type ClickableRowProps = HTMLAttributes<HTMLDivElement> & {
   onPress?: (event: ClickableRowPressEvent) => void;
 };
 
+function hasNestedControl(event: ClickableRowPressEvent) {
+  if (!(event.target instanceof Element)) return false;
+  const control = event.target.closest(
+    "button, a[href], input, select, textarea, summary, [contenteditable=true], [role=button], [role=link], [role=checkbox], [role=switch], [tabindex]",
+  );
+  return control !== null && control !== event.currentTarget && event.currentTarget.contains(control);
+}
+
 export function ClickableRow({
   className,
   disabled = false,
@@ -33,12 +41,12 @@ export function ClickableRow({
       className={cn(className)}
       onClick={(event) => {
         onClick?.(event);
-        if (event.defaultPrevented || disabled) return;
+        if (event.defaultPrevented || disabled || hasNestedControl(event)) return;
         onPress?.(event);
       }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
-        if (event.defaultPrevented || disabled) return;
+        if (event.defaultPrevented || disabled || hasNestedControl(event)) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         onPress?.(event);

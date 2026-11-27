@@ -1,3 +1,4 @@
+import "./widgetPresentation.css";
 import { createElement, type HTMLAttributes, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +16,7 @@ export interface SectionHeaderCountProps
   title: ReactNode;
   titleAs?: SectionHeaderText;
   titleClassName?: string;
+  variant?: "default" | "widget";
 }
 
 export function SectionHeaderCount({
@@ -29,12 +31,14 @@ export function SectionHeaderCount({
   title,
   titleAs = "span",
   titleClassName,
+  variant = "default",
   ...props
 }: SectionHeaderCountProps) {
   return createElement(
     as,
     {
       className: cn("lens-section-header-count", className),
+      "data-variant": variant,
       ...props,
     },
     leading == null

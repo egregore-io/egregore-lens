@@ -85,7 +85,7 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                 threads.require_links(conn, owner[1], body.expected_links, covering)
         thread, replayed = threads.freeze_comment_recipients(conn, args, authority)
         location = None
-        if thread.subject_kind == "file":
+        if thread.subject_kind in ("file", "file_mark"):
             # A file comment is named by its thread alone, and says what it points at.
             discussion = thread.ref
             location = file_location(conn, thread.id)
@@ -153,7 +153,7 @@ def _parse_reply(body: str) -> tuple[str, str, str] | None:
         allowed |= set(FILE_LOCATION_FIELDS)
     if not isinstance(payload, dict) or payload.keys() - allowed:
         return None
-    if (payload.get("type") == "file") != (value["source"] == FILE_SOURCE):
+    if (payload.get("type") in ("file","file_mark")) != (value["source"] == FILE_SOURCE):
         return None
     if ("content" in payload) != (trailing is None):
         return None
@@ -200,10 +200,11 @@ async def file_thread_reply(
         if target is None:
             return False
         thread = threads._require_thread(conn, thread_id)
-        if thread.state != "open" and thread.closed_reason is not None:
+        if thread.state != "open" and thread.closed_reason is not None and not (thread.closed_reason == "decision decided" and threads.lifecycle.allows_decision_followup(conn, thread.subject_kind, thread.subject_key)):
             return False  # closed with its ticket or decision: takes no new entry
         entry_id = append_agent_reply(conn, thread.id, sender_id, target[0] or sender_id, content,
                                       provider_id=provider_id, message_id=message_id)
     if entry_id:
+        threads._export_review_thread(thread)
         threads.emit_change(app_handle, threads._CHANGE_CHANNEL, threads._event(thread, "reply", entryId=entry_id))
     return bool(entry_id)

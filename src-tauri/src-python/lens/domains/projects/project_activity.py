@@ -13,6 +13,7 @@ import sqlite3
 from typing import TYPE_CHECKING, Any
 
 from lens.domains.projects._helpers import _validate_project_id
+from lens.domains.projects.project_overview_activity import operator_json, overview_creator, overview_cte
 from lens.schemas import (
     ProjectActivityEntry,
     ProjectActivityListArgs,
@@ -113,7 +114,7 @@ def _existing_tables(conn: sqlite3.Connection) -> set[str]:
     return {str(row[0]) for row in rows}
 
 
-def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]:
+def _build_union_cte(tables: set[str], project_id: str, *, overview: bool = False) -> tuple[str, list[Any]]:
     branches: list[str] = []
     params: list[Any] = []
 
@@ -141,14 +142,26 @@ def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]
         params.append(project_id)
 
     if "action_items" in tables:
+        creator = ("lens_activity_creator(i.origin_json)" if overview else
+                   "lens_actor_from_json(i.origin_json, i.assignee_json, 'user')")
+        # One atomic Action Board write records both the transition and the
+        # completion timestamp. Keep its attributed transition on Overview,
+        # retaining completion-only records from imports and older boards.
+        distinct_completion = ""
+        if overview and "action_item_updates" in tables:
+            distinct_completion = """AND NOT EXISTS (
+                SELECT 1 FROM action_item_updates u WHERE u.item_id=i.id
+                AND u.kind='status_change' AND u.auto=1 AND u.created_at=i.completed_at
+            )"""
+        closer = "'Unknown'" if overview else "lens_actor_from_json(i.assignee_json, i.origin_json, 'user')"
         branches.append(
-            """
+            f"""
             SELECT
                 'item_created:' || i.id AS row_id,
                 'ticket_created' AS source_kind,
                 'ticket_created' AS kind,
                 0 AS auto,
-                lens_actor_from_json(i.origin_json, i.assignee_json, 'user') AS actor,
+                {creator} AS actor,
                 'Created ' || i.title AS summary,
                 i.created_at AS created_at,
                 'ticket' AS target_kind,
@@ -163,13 +176,13 @@ def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]
         params.append(project_id)
 
         branches.append(
-            """
+            f"""
             SELECT
                 'item_closed:' || i.id AS row_id,
                 'ticket_closed' AS source_kind,
                 'ticket_closed' AS kind,
                 0 AS auto,
-                lens_actor_from_json(i.assignee_json, i.origin_json, 'user') AS actor,
+                {closer} AS actor,
                 'Closed ' || i.title AS summary,
                 i.completed_at AS created_at,
                 'ticket' AS target_kind,
@@ -178,7 +191,7 @@ def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]
                 i.id AS ticket_id,
                 CASE WHEN i.ref_number IS NOT NULL THEN 'T-' || i.ref_number ELSE NULL END AS ticket_ref
             FROM action_items i
-            WHERE i.project_id = ? AND i.completed_at IS NOT NULL
+            WHERE i.project_id = ? AND i.completed_at IS NOT NULL {distinct_completion}
             """
         )
         params.append(project_id)
@@ -206,19 +219,20 @@ def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]
         params.append(project_id)
 
         if "action_decision_events" in tables:
+            decision_kind = """CASE e.action
+                WHEN 'change' THEN 'decision_changed'
+                WHEN 'reopen' THEN 'decision_reopened'
+                WHEN 'withdraw' THEN 'decision_withdrawn'
+                ELSE 'decision_answered' END"""
+            if overview:
+                decision_kind = f"""CASE WHEN lens_activity_operator(e.by_json) AND e.action != 'imported'
+                    THEN 'your_decision' ELSE {decision_kind} END"""
             branches.append(
-                """
+                f"""
                 SELECT
                     'dec_evt:' || e.id AS row_id,
                     'decision_event' AS source_kind,
-                    CASE e.action
-                        WHEN 'approve' THEN 'decision_answered'
-                        WHEN 'imported' THEN 'decision_answered'
-                        WHEN 'change' THEN 'decision_changed'
-                        WHEN 'reopen' THEN 'decision_reopened'
-                        WHEN 'withdraw' THEN 'decision_withdrawn'
-                        ELSE 'decision_answered'
-                    END AS kind,
+                    {decision_kind} AS kind,
                     0 AS auto,
                     lens_actor_from_json(e.by_json, '', 'user') AS actor,
                     CASE e.action
@@ -294,6 +308,27 @@ def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]
             if has_items
             else "NULL"
         )
+        if overview and "comment_entries" in tables:
+            ticket_report = (
+                "WHEN ce.author_type='agent' AND ti.project_id=t.project_id THEN 'agent_ticket_comment'"
+                if has_items else ""
+            )
+            branches.append(f"""
+                SELECT 'comment:' || ce.id AS row_id, 'comment_entry' AS source_kind,
+                       CASE WHEN ce.author_type='user' AND ce.source='local_user' THEN 'your_comment'
+                            {ticket_report}
+                            ELSE 'discussion_entry' END AS kind,
+                       0 AS auto, coalesce(nullif(trim(ce.author_label),''),ce.author_id) AS actor,
+                       ce.body AS summary, ce.created_at, {target_kind_expr} AS target_kind,
+                       {target_id_expr} AS target_id, {target_ref_expr} AS target_ref,
+                       {ticket_id_expr} AS ticket_id, {ticket_ref_expr} AS ticket_ref
+                FROM comment_threads t JOIN comment_entries ce ON ce.thread_id=t.id
+                {join_items} {join_decisions}
+                WHERE t.project_id=?
+            """)
+            params.append(project_id)
+        empty_threads = ("AND NOT EXISTS (SELECT 1 FROM comment_entries ce WHERE ce.thread_id=t.id)"
+                         if overview and "comment_entries" in tables else "")
         branches.append(
             f"""
             SELECT
@@ -318,7 +353,7 @@ def _build_union_cte(tables: set[str], project_id: str) -> tuple[str, list[Any]]
             FROM comment_threads t
             {join_items}
             {join_decisions}
-            WHERE t.project_id = ?
+            WHERE t.project_id = ? {empty_threads}
             """
         )
         params.append(project_id)
@@ -387,6 +422,8 @@ def query_project_activity(
     before_cursor: str | None = None,
     actor: str | None = None,
     kind: str | None = None,
+    overview: str | None = None,
+    batch_id: str | None = None,
 ) -> ProjectActivityListResult:
     cleaned_project_id = _validate_project_id(project_id)
     clamped_limit = max(1, min(MAX_LIMIT, int(limit)))
@@ -400,10 +437,18 @@ def query_project_activity(
 
     conn.create_function("lens_actor_from_json", 3, _extract_actor_from_json, deterministic=True)
     tables = _existing_tables(conn)
-    cte, base_params = _build_union_cte(tables, cleaned_project_id)
+    if overview:
+        conn.create_function("lens_activity_creator", 1, overview_creator, deterministic=True)
+        conn.create_function("lens_activity_operator", 1, operator_json, deterministic=True)
+    cte, base_params = _build_union_cte(tables, cleaned_project_id, overview=bool(overview))
     if not cte:
         return ProjectActivityListResult()
 
+    source = "activity"
+    extra = "NULL, NULL"
+    if overview:
+        cte, base_params = overview_cte(conn, tables, cleaned_project_id, cte, base_params, overview, batch_id)
+        source, extra = "overview_rows", "batch_id, batch_size"
     where_clauses: list[str] = []
     query_params: list[Any] = list(base_params)
 
@@ -424,8 +469,8 @@ def query_project_activity(
     sql = (
         f"{cte}\n"
         f"SELECT row_id, source_kind, kind, auto, actor, summary, created_at, "
-        f"target_kind, target_id, target_ref, ticket_id, ticket_ref\n"
-        f"FROM activity\n"
+        f"target_kind, target_id, target_ref, ticket_id, ticket_ref, {extra}\n"
+        f"FROM {source}\n"
         f"{where_sql}\n"
         f"ORDER BY created_at DESC, source_kind ASC, row_id DESC\n"
         f"LIMIT ?"
@@ -452,6 +497,7 @@ def query_project_activity(
                 target_ref=None if row[9] is None else str(row[9]),
                 ticket_id=None if row[10] is None else str(row[10]),
                 ticket_ref=None if row[11] is None else str(row[11]),
+                batch_id=row[12], batch_size=row[13],
             )
         )
 
@@ -459,6 +505,9 @@ def query_project_activity(
     if has_more and page_rows:
         last = page_rows[-1]
         next_cursor = _encode_cursor(float(last[6]), str(last[1]), str(last[0]))
+
+    if overview:
+        return ProjectActivityListResult(items=items, has_more=has_more, next_cursor=next_cursor)
 
     actor_rows = conn.execute(
         f"{cte}\nSELECT DISTINCT actor FROM activity WHERE actor IS NOT NULL AND TRIM(actor) != '' "
@@ -496,6 +545,8 @@ async def project_activity_list_impl(
             before_cursor=body.before_cursor,
             actor=body.actor,
             kind=body.kind,
+            overview=body.overview,
+            batch_id=body.batch_id,
         )
     finally:
         conn.close()

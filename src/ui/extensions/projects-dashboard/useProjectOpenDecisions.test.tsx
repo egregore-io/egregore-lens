@@ -330,6 +330,17 @@ describe("useProjectOpenDecisions", () => {
       await waitFor(() => expect(w.listDecided).toHaveBeenCalledTimes(2));
     });
 
+    it("refuses a captured reopen when its contribution was replaced before the next render", async () => {
+      const w = writer();
+      mounted(w);
+      await waitFor(() => expect(seen.at(-1)?.decided.state).toBe("current"));
+      const reopen = seen.at(-1)!.reopen!;
+      register(scriptedSource());
+      const outcome = await act(() => reopen({id: "d0", ref: "D-2", revision: 7}));
+      expect(outcome.ok).toBe(false);
+      expect(w.reopen).not.toHaveBeenCalled();
+    });
+
     it("sends written words as text, and reopens at the decided row's revision", async () => {
       const w = writer();
       mounted(w);

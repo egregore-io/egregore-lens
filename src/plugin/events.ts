@@ -18,6 +18,7 @@ export type EventStreamName =
   | "terminal"
   | "pact"
   | "session-stream"
+  | "hook-requests"
   | "runtime-snapshot";
 
 /** A typed handle returned by `ctx.events.on`; call to stop listening. */

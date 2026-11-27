@@ -11,7 +11,7 @@
     "test:layout": "node scripts/test-file-layout-gate.mjs",
     "smoke": "playwright test",
     "test:app": "playwright test --config=playwright.app.config.ts",
-    "test:ci": "tsc --noEmit && vitest run && npm run check:ui-styles && npm run check:ui-architecture && npm run check:plugin-schema && playwright test --config=playwright.app.config.ts",
+    "test:ci": "tsc --noEmit && vitest run && npm run check:ui-styles && npm run check:ui-architecture && npm run check:plugin-schema && npm run test:terminal-render && playwright test --config=playwright.app.config.ts",
     "check:plugin-schema": "node scripts/generate-plugin-schema.mjs --check",
     "preview": "vite preview",
     "check:ui-architecture": "node scripts/check-ui-architecture.mjs && node scripts/check-runtime-boundary.mjs && node scripts/check-ui-styles.mjs && node scripts/check-fallback-ledger.mjs",
@@ -35,7 +35,8 @@
     "electron:appimage": "node scripts/build-electron-appimage.mjs",
     "release:patch": "bash scripts/release-latest.sh patch",
     "electron:prealpha": "node scripts/build-electron-prealpha.mjs",
-    "electron:start": "electron electron/main.cjs"
+    "electron:start": "electron electron/main.cjs",
+    "test:terminal-render": "node --test tests/browser/terminal-render.test.mjs"
   },
   "dependencies": {
     "@ag-ui/client": "^0.0.57",
@@ -54,8 +55,8 @@
     "@replit/codemirror-vim": "6.4.0",
     "@tanstack/react-virtual": "^3.14.3",
     "@tauri-apps/api": "^2",
-    "@wterm/dom": "^0.3.0",
-    "@wterm/ghostty": "^0.3.0",
+    "@wterm/dom": "0.3.4",
+    "@wterm/ghostty": "0.3.4",
     "clsx": "^2.1.1",
     "katex": "^0.16.45",
     "lucide-react": "^1.14.0",

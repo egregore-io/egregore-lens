@@ -1,0 +1,22 @@
+<!doctype html>
+<html data-theme="dark"><head><meta charset="utf-8"><title>Terminal rendered-cell regression fixture</title>
+<link rel="stylesheet" href="/src/app/layer-order.css">
+<link rel="stylesheet" href="/src/app/styles/fonts.css">
+<link rel="stylesheet" href="/src/ui/design/foundations/index.css">
+<link rel="stylesheet" href="/src/ui/terminal/terminal.css">
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}#seat{width:800px;height:360px;display:flex}</style>
+</head><body><div id="seat"><div id="terminal" class="terminal-pane-host wterm"></div></div>
+<script type="module">
+import {createWtermGhosttyAdapter} from '/src/ui/terminal/engine/wtermGhosttyAdapter.ts';
+const host=document.getElementById('terminal');
+let adapter;
+const responses=[];
+const settle=()=>new Promise(resolve=>setTimeout(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)),20));
+window.terminalFixture={
+ async reset(cols=80,rows=12){adapter?.dispose();responses.length=0;await document.fonts.ready;adapter=await createWtermGhosttyAdapter(host,{cols,rows,autoResize:false,writable:true,onData:data=>responses.push(data),onTitle:()=>{}});await settle();},
+ async write(data){adapter.write(typeof data==='string'?data:new Uint8Array(data));await settle();},
+ fit(){return adapter.resizeToFit({width:host.clientWidth,height:host.clientHeight});},
+ snapshot(){return {text:adapter.snapshotText(),rows:[...host.querySelectorAll('.term-row:not(.term-scrollback-row)')].map(n=>({text:n.textContent,html:n.innerHTML,decorated:[...n.querySelectorAll('span')].filter(s=>getComputedStyle(s).textDecorationLine!=='none').map(s=>s.textContent)})),cursor:globalThis.__wterm.debug.grid().cursor,cursors:host.querySelectorAll('.term-cursor').length,responses:[...responses],overflow:host.scrollWidth>host.clientWidth,grid:host.querySelector('.term-grid').getBoundingClientRect().toJSON()};},
+ dispose(){adapter?.dispose();}
+};
+</script></body></html>

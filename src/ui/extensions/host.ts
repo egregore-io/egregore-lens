@@ -174,10 +174,11 @@ export { useOpenTaskTab, useOpenTaskTabOptional, useOpenTaskTabReplacing } from 
 export {
   PERSON_ASSIGNEES,
   entryAsksPerson,
+  installWindowReviewMetadata,
+  ticketWaitsOnPerson,
   formatWaited,
   isPersonAssignee,
   projectActionables,
-  ticketWaitsOnPerson,
   type Actionable,
   type ActionableAction,
   type ActionableDecision,
@@ -209,6 +210,7 @@ export {
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
+export { projectIconForValue } from "@/ui/features/projects/projectRailData";
 export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";
 export { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";
 export {
@@ -345,3 +347,9 @@ export function createExtensionStorage(namespace: string) {
     },
   };
 }
+
+// C40: the same compact discussion and scoped draft lifetime used by peeks.
+export { InlineSubjectDiscussion } from "@/ui/features/references/chips/PeekDiscussion";
+export { PeekReplyProvider as SubjectDiscussionProvider } from "@/ui/features/references/chips/peekReplyDraft";
+
+export { useDecisionOutcomeSender } from "@/ui/features/comments/useDecisionOutcomeSender";

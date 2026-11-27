@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { DecisionDiscussion, useDecisionNoteSender, useProjectCommentDelivery } from "@/ui/extensions/host";
+import { DecisionDiscussion, useDecisionOutcomeSender, useDecisionNoteSender, useProjectCommentDelivery } from "@/ui/extensions/host";
 import type { AdmittedDecision, UseDecisionNoteSender } from "./projectDecisions";
 
 /**
@@ -34,6 +34,7 @@ export function renderDecisionDiscuss(decision: AdmittedDecision): ReactNode {
  */
 export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
   const delivery = useProjectCommentDelivery({ projectId: decision.projectId });
+  const outcome = useDecisionOutcomeSender(decision, delivery);
   const sender = useDecisionNoteSender({
     decisionId: decision.id,
     decisionRef: decision.ref,
@@ -46,12 +47,18 @@ export const useDecisionCardSender: UseDecisionNoteSender = (decision) => {
       recipientLabel: ready ? recipientLabel : null,
       recipientKey: ready ? recipientKey : null,
       adds: ready && registers,
+      outcomeRecipientLabel: outcome.recipientLabel,
+      outcomeRecipientKey: outcome.recipientKey,
       reason: note,
-      send: async (text: string, expected?: { recipientKey: string | null }) => {
+      send: async (text: string, expected?: { recipientKey: string | null; purpose?: "outcome"; revision?: number }) => {
+        if (expected?.purpose === "outcome") {
+          const result = await outcome.notify(expected.revision!, expected);
+          return result.ok ? { ok: true as const, threadRef: decision.ref } : { ...result, saved: false };
+        }
         const result = await send(text, expected);
         return result.ok ? { ok: true as const, threadRef: `${decision.ref}/${result.threadRef}` } : result;
       },
     }),
-    [decision.ref, note, ready, recipientKey, recipientLabel, registers, send],
+    [decision.ref, note, ready, recipientKey, recipientLabel, registers, send, outcome],
   );
 };

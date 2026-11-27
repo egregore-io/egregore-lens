@@ -67,6 +67,8 @@ export type NexusStatus = {
   configured: boolean;
   connected: boolean;
   gatewayUrl?: string | null;
+  /** A transport/health failure identified this exact Gateway. It grants no write authority. */
+  offlineGatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
   error?: string | null;
   /** Send-readiness, NOT connectivity: true iff the backend holds the

@@ -320,6 +320,7 @@ export const PLUGIN_CAPABILITIES = [
   "events:terminal",
   "events:pact",
   "events:session-stream",
+  "events:hook-requests",
   "events:runtime-snapshot",
   "bus:transport",
   "agent:tools",

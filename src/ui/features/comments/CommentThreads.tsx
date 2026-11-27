@@ -267,7 +267,7 @@ function CommentThreadsPanel({
   // While paging to a requested thread, keep the composer off other threads.
   const replyThread = selectedId || requestedThread
     ? visibleThreads.find((entry) => entry.thread.id === selectedId)
-    : visibleThreads.find((entry) => entry.thread.state === "open");
+    : visibleThreads.find((entry) => (entry.thread.state === "open" || (subject.kind === "decision" && entry.thread.closedReason === "decision decided")));
   // Each fresh action decides the new-thread composer (see `composeRequest`).
   useEffect(() => {
     if (!composeRequest) return;
@@ -768,7 +768,7 @@ function CommentThreadsPanel({
   ) : null;
   /** Why a closed thread cannot reopen: its subject is closed now, or closed it for good. */
   const reopenBlocked = (thread: CommentThreadView): string | null =>
-    subjectClosed ?? (thread.closedReason ? `Closed (${thread.closedReason}): start a new discussion` : null);
+    subjectClosed ?? (thread.closedReason && !(subject.kind === "decision" && thread.closedReason === "decision decided") ? `Closed (${thread.closedReason}): start a new discussion` : null);
   const renderThread = (entry: CommentThreadState, index: number) => {
     const { thread } = entry;
     const key = commentDraftKey(identity, thread.id);
@@ -789,6 +789,7 @@ function CommentThreadsPanel({
         }))
       : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
     const open = thread.state === "open";
+    const replyable = open || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
     const active = replyThread?.thread.id === thread.id && !showNewComposer;
     const threadAction = canWrite ? (
       open ? (
@@ -842,7 +843,7 @@ function CommentThreadsPanel({
         </Button>
       ) : null;
     const composer =
-      canWrite && open && (!compact || active) ? (
+      canWrite && replyable && (!compact || active) ? (
         <CommentComposer
           ref={focus.register(key)}
           label={`Comment on ${thread.alias}`}
@@ -894,7 +895,7 @@ function CommentThreadsPanel({
           recipientsError={entry.recipientsError}
           error={entry.error}
           actions={<>
-            {compact && canWrite && open && !active && (
+            {compact && canWrite && replyable && !active && (
               <Button variant="ghost" size="xs" aria-label={`Reply to ${thread.alias}`} onClick={() => {
                 selectReply(thread.id);
                 focus.request(key);
@@ -940,7 +941,7 @@ function CommentThreadsPanel({
             request: { kind: "member" as const, threadRecipientId: rowId, target: member },
           }))
         : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
-      const open = thread.state === "open";
+      const open = thread.state === "open" || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
       const canAct = canWrite && open && members !== null;
       const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
       const all = addressed || earlierShown[thread.id] === true;

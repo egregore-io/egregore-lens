@@ -49,6 +49,18 @@
     border-color: transparent;
   }
 
+  .lens-button[data-lens-variant="quiet"] {
+    border-color: var(--lens-border-subtle);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-weight: 500;
+  }
+  .lens-button[data-lens-variant="quiet"][aria-pressed="true"] {
+    background: var(--lens-surface-selected);
+    border-color: var(--lens-border-default);
+    color: var(--lens-text-primary);
+  }
+
   .lens-button[data-lens-variant="secondary"],
   .lens-button[data-lens-variant="outline"] {
     background: var(--lens-bg-secondary);

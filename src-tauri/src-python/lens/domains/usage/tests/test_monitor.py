@@ -76,27 +76,27 @@ def test_legacy_pending_spend_stays_inert_without_confirmed_login(tmp_path, monk
         asyncio.run(dispatch("usage.redeem_reset", {"request_id": request_id, "confirmed": True}, None))
 
 
-def test_weekly_alerts_strict_boundaries_and_durable_retry(tmp_path, monkeypatch):
+def test_weekly_fixed_step_boundaries_and_durable_retry(tmp_path, monkeypatch):
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
     credential_store.replace_oauth("claude", 1, "fixture-access", None, None, None)
     store = UsageMonitor(tmp_path / "usage.db")
     def poll(now, left, reset=188200):
         store.poll("claude", 1, lambda *_: observation(now, left, reset), now)
         return store.claim_alerts(now)
-    assert not poll(1000, 40)
+    assert not poll(1000, 50.01)
     event, = poll(1300, 38)
     assert event["message"] == "Claude: 38% weekly left, 52 hours to reset"
     assert not store.claim_alerts(1301)
     retry, = UsageMonitor(store.path).claim_alerts(1600)
     assert retry == event
     store.acknowledge(retry["event_id"])
-    assert not poll(1900, 15)
-    severe, = poll(2200, 14)
+    assert not poll(1900, 25.01)
+    severe, = poll(2200, 25)
     store.acknowledge(severe["event_id"])
     assert severe["event_id"] != event["event_id"]
     assert not poll(2500, 37)
     assert not poll(2800, 1, reset=2799)
-    new, = poll(3100, 39, reset=500000)
+    new, = poll(188500, 39, reset=500000)
     assert new["event_id"] != severe["event_id"]
 
 

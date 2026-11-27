@@ -212,3 +212,13 @@ its native-window action until the host supports returning the pane.
   `conformanceGate.pluginSwitchOn.test.ts`, `paneContributions.test.ts`.
 - Chromium layout checks at 360, 420, 630 and 1400:
   `tests/browser/surface-frame-layout.mjs`.
+
+Detached native-pane ticket references use the shared popup host, mounted in
+that window. Their ephemeral structural layout is not a visible rail. The
+window supplies the chat presentation preference without changing the pane's
+session binding, instance state or main-window persisted layout.
+
+T-454 lookup-failure correction: host rail availability is explicit. Detached
+panes do not offer a right-rail reference action for their structural layout.
+A failed ticket lookup stays in a visible shared dialog with Retry; it does
+not close the overlay into an invisible rail. Retry refreshes the alias cache.

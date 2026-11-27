@@ -8,6 +8,7 @@ import type { RecordingEvidence } from "./recordingEvidence";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
+import { HookRequestStore } from "./hookRequests";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -16,6 +17,7 @@ import {
   isSourceNewer,
   normalizeTurnObservation,
   rowIdentity,
+  type NexusCompactionEpisode,
   type NexusQueueCommand,
   type NexusQueueDismissal,
   type NexusQueueState,
@@ -154,7 +156,8 @@ type HistoryRow = {
   evidence?: RecordingEvidence;
   projection?: "live-aggregate";
   key: string;
-  channel?: "reasoning" | null;
+  channel?: "reasoning" | "compaction" | null;
+  compaction?: NexusCompactionEpisode | null;
   occurrenceId?: string | null;
   messageId?: string | null;
   author: string;
@@ -290,6 +293,7 @@ export class NexusUi {
   readonly unread: RailUnreadTracker;
   /** Read state of the lane inbox in agents' session lanes (T-248). */
   readonly inbox: LaneInboxReads;
+  readonly hookRequests: HookRequestStore;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -321,6 +325,8 @@ export class NexusUi {
   >();
   private sessionRecordingRequest = 0;
   private historySourceEpoch = {};
+  private offlineRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private offlineRetryDelay = 2_000;
   private gatewayHistoryTimer: ReturnType<typeof setTimeout> | null = null;
   private gatewayHistoryPolling = false;
   private sessionRecordingListeners = new Map<string, Set<() => void>>();
@@ -363,6 +369,53 @@ export class NexusUi {
   >();
   private disposed = false;
 
+  private assertGatewayOnline(): void {
+    if (this.store.getSnapshot().gatewayOffline || this.store.replacingPublishedAuthority)
+      throw new Error("Gateway offline or reconnecting; this view is read-only");
+  }
+
+  private async readGateway<T>(verb: string, args: object, gateway?: string): Promise<T> {
+    this.assertGatewayOnline();
+    const epoch = this.store.getSnapshot().sourceEpoch;
+    try {
+      const result = await this.ctx.backend.invoke<T>(verb, args);
+      if (this.disposed) throw new Error("Session runtime was disposed during read");
+      if (epoch !== this.store.getSnapshot().sourceEpoch)
+        throw new Error("Session authentication source changed during read");
+      return result;
+    } catch (error) {
+      if (!this.disposed) {
+        const sessionId = "sessionId" in args && typeof args.sessionId === "string" ? args.sessionId : undefined;
+        const thread = verb === "thread_history" && "name" in args && typeof args.name === "string" ? args.name : undefined;
+        const checkFailedRead = thread || (sessionId && ["queue_snapshot", "session_transcript", "observe_tail"].includes(verb));
+        this.store.reportGatewayFailure(error, gateway, epoch, checkFailedRead ? {
+          key: JSON.stringify([verb, sessionId, thread]), sessionId, thread,
+          read: async () => {
+            const result = await this.ctx.backend.invoke(verb, args);
+            if (verb === "queue_snapshot" && queueSnapshotSessionId(result) !== sessionId)
+              throw new Error("Recovered queue does not match the captured runtime session");
+          },
+        } : undefined);
+      }
+      throw error;
+    }
+  }
+
+  private reconcileOfflineRetry(): void {
+    if (this.disposed || !this.store.getSnapshot().gatewayOffline) {
+      if (this.offlineRetryTimer !== null) clearTimeout(this.offlineRetryTimer);
+      this.offlineRetryTimer = null;
+      this.offlineRetryDelay = 2_000;
+      return;
+    }
+    if (this.offlineRetryTimer !== null) return;
+    this.offlineRetryTimer = setTimeout(() => {
+      this.offlineRetryTimer = null;
+      this.offlineRetryDelay = Math.min(this.offlineRetryDelay * 2, 30_000);
+      void this.store.refresh().finally(() => this.reconcileOfflineRetry());
+    }, this.offlineRetryDelay);
+  }
+
   private async readSessionSource<T>(
     verb: "queue_snapshot" | "observe_tail" | "submission_recovery",
     args: object,
@@ -378,7 +431,7 @@ export class NexusUi {
     const expected = typeof named === "string" && named ? named : undefined;
     if (expected && expected !== gateway)
       throw new Error("Session source is linked on another Gateway");
-    const result = await this.ctx.backend.invoke<T>(verb, args);
+    const result = await this.readGateway<T>(verb, args, expected ?? gateway ?? undefined);
     if (this.disposed)
       throw new Error("Session runtime was disposed during read");
     if (
@@ -471,6 +524,7 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.hookRequests = new HookRequestStore(ctx, () => this.store.refresh());
     this.unread = new RailUnreadTracker({
       invoke: (command, args) => this.ctx.backend.invoke(command, args),
       store: this.store,
@@ -494,18 +548,39 @@ export class NexusUi {
     let recoveryConnected = false;
     let historySource = "";
     let publishedEpoch: number | undefined;
+    let previousViewer: string | null = null;
+    let wasOffline = false;
     const unsubscribeStore = this.store.subscribe(() => {
-      const { status, sourceEpoch } = this.store.getSnapshot();
+      const snapshot = this.store.getSnapshot();
+      this.hookRequests.reconcile(snapshot);
+      const { status, sourceEpoch, gatewayOffline } = snapshot;
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
       const viewer = this.store.cacheAuthority;
       if (viewer !== undefined) this.retiredColdViewers.clear();
       const previewRetired = viewer !== undefined && this.keptViewer !== null && this.keptViewer !== viewer;
-      if (previewRetired || (status && publishedEpoch !== undefined && sourceEpoch !== publishedEpoch)) {
+      const epochChanged = publishedEpoch !== undefined && sourceEpoch !== publishedEpoch;
+      if (previewRetired || epochChanged) {
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
-        this.clearKeptSessions();
+        this.sessionStream.clearAllCompactions();
+        const outageTransition = wasOffline || gatewayOffline;
+        if (outageTransition && !this.sessionLoginPending) this.sessionSourceEpoch = {};
+        if (!previewRetired && outageTransition && viewer && viewer === previousViewer) {
+          // A transport change retires requests but keeps this viewer's rows and cursors.
+          this.sessionBootstraps.clear();
+          this.sessionPageLoads.clear();
+          this.sessionDeltaLoads.clear();
+        } else {
+          this.clearKeptSessions();
+          this.channelLanes.clear();
+        }
+      } else if (gatewayOffline && !wasOffline) {
+        this.sessionStream.clearAllCompactions();
       }
-      if (status) publishedEpoch = sourceEpoch;
+      if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
+      previousViewer = viewer ?? null;
+      wasOffline = Boolean(gatewayOffline);
+      this.reconcileOfflineRetry();
       if (nextHistorySource !== historySource) {
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
@@ -530,6 +605,8 @@ export class NexusUi {
           lifecycle?: string;
           sessionId?: string;
           currentWork?: string | null;
+          gatewayUrl?: string;
+          state?: string;
           data?: { presence?: string };
         },
       ),
@@ -540,7 +617,7 @@ export class NexusUi {
     const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
       "session-stream",
       (mutation) => {
-        if (this.store.replacingPublishedAuthority) return;
+        if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return;
         const fenced = this.fenceSessionMutation(mutation);
         if (!fenced) return;
         this.pendingSessionMutations.push(fenced);
@@ -558,6 +635,8 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.reconcileOfflineRetry();
+    this.hookRequests.dispose();
     this.unread.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
     this.gatewayHistoryTimer = null;
@@ -841,14 +920,14 @@ export class NexusUi {
 
   /** Keep one backend observer per mounted runtime lane, including side chat. */
   private scheduleGatewayHistoryPoll(): void {
-    if (this.disposed || this.gatewayHistoryTimer !== null || this.gatewayHistoryPolling ||
+    if (this.disposed || this.store.getSnapshot().gatewayOffline || this.gatewayHistoryTimer !== null || this.gatewayHistoryPolling ||
         this.store.getSnapshot().status?.recordingMode !== "gateway" ||
         ![...this.sessionObserverRefs.values()].some(entry => entry.count > 0 &&
           entry.gateway === this.store.getSnapshot().status?.gatewayUrl &&
           !entry.historyFailureCurrent?.())) return;
     this.gatewayHistoryTimer = setTimeout(() => {
       this.gatewayHistoryTimer = null;
-      if (this.disposed || this.store.getSnapshot().status?.recordingMode !== "gateway") return;
+      if (this.disposed || this.store.getSnapshot().gatewayOffline || this.store.getSnapshot().status?.recordingMode !== "gateway") return;
       const gateway = this.store.getSnapshot().status?.gatewayUrl;
       const lanes = [...this.sessionObserverRefs.entries()].filter(([, entry]) =>
         entry.count > 0 && entry.gateway === gateway && !entry.historyFailureCurrent?.() &&
@@ -1092,6 +1171,7 @@ export class NexusUi {
     name: string,
     password: string,
   ): Promise<string | null> {
+    if (this.store.getSnapshot().gatewayOffline) this.store.noteAuthorityChange();
     this.historySourceEpoch = {};
     this.sessionSourceEpoch = {};
     this.clearKeptSessions();
@@ -1225,7 +1305,7 @@ export class NexusUi {
   private channelLaneIo(): ChannelLaneIo {
     // Resolved at call time: lanes are made before the constructor body runs.
     const invoke = <T,>(verb: string, args: Record<string, unknown>) =>
-      this.ctx.backend.invoke<T>(verb, args);
+      this.readGateway<T>(verb, args, typeof args.expectedGatewayUrl === "string" ? args.expectedGatewayUrl : undefined);
     return {
       cached: async (name, gateway) =>
         (await invoke<{ entries?: ChannelEntry[] }>("thread_history_cached", {
@@ -1426,7 +1506,7 @@ export class NexusUi {
     const args = this.sessionHistoryArgs(target, authority);
     const status = this.store.getSnapshot().status;
     const sessionId = args.sessionId;
-    if (this.sessionLoginPending || this.store.replacingPublishedAuthority || !args.expectedGatewayUrl || !args.agentId ||
+    if (this.sessionLoginPending || this.store.getSnapshot().gatewayOffline || this.store.replacingPublishedAuthority || !args.expectedGatewayUrl || !args.agentId ||
         typeof sessionId !== "string" || !sessionId ||
         (status && (!this.laneSourceCurrent(authority) || status.recordingMode !== "gateway")))
       return Promise.resolve();
@@ -1498,7 +1578,7 @@ export class NexusUi {
     const generation = this.sessionPactGenerations.get(key) ?? 0;
     const existing = this.sessionBootstraps.get(key);
     if (existing?.generation === generation) return existing.promise;
-    if (this.store.replacingPublishedAuthority) return Promise.resolve();
+    if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return Promise.resolve();
     if (gatewayHistory) this.restoreKeptSession(target, authority);
     const recordingRequest = ++this.sessionRecordingRequest;
     const startRevision = this.sessionStream.getSnapshot(key).revision;
@@ -1909,6 +1989,9 @@ export class NexusUi {
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
+    const openCompactionsByKey = new Map<string, HistoryRow>();
+    const terminatedCompactionKeys = new Set<string>();
+    const openLegacyCompactionsBySource = new Map<string, HistoryRow>();
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -1919,7 +2002,11 @@ export class NexusUi {
     };
     for (const event of events) {
       if (!event.evidence) continue;
-      if (rows.length > 0 && breaks.has(rowIdentity(event))) gapPending = true;
+      if (rows.length > 0 && breaks.has(rowIdentity(event))) {
+        gapPending = true;
+        // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
+        openLegacyCompactionsBySource.clear();
+      }
       const document = savedHookDocument(event);
       if (!document) {
         if (unresolved) push(unresolved(event));
@@ -1941,6 +2028,178 @@ export class NexusUi {
         presence: member?.presence ?? null,
         currentWork: member?.currentWork ?? null,
       };
+      if (
+        (kind === "thinking" && data.status === "compaction") ||
+        kind === "compaction"
+      ) {
+        const rawPhase =
+          typeof data.phase === "string" ? data.phase.trim().toLowerCase() : "";
+        const rawOpId =
+          typeof data.operationId === "string" && data.operationId.trim()
+            ? data.operationId.trim()
+            : typeof data.operation_id === "string" && data.operation_id.trim()
+              ? data.operation_id.trim()
+              : null;
+        const source =
+          typeof data.source === "string" && data.source.trim()
+            ? data.source.trim()
+            : null;
+        const trigger =
+          data.trigger === "auto" || data.trigger === "manual"
+            ? data.trigger
+            : null;
+        const startedAt =
+          typeof data.startedAt === "number" && Number.isFinite(data.startedAt)
+            ? Math.trunc(data.startedAt)
+            : typeof data.started_at === "number" && Number.isFinite(data.started_at)
+              ? Math.trunc(data.started_at)
+              : event.when > 0
+                ? event.when
+                : null;
+        const endedAt =
+          typeof data.endedAt === "number" && Number.isFinite(data.endedAt)
+            ? Math.trunc(data.endedAt)
+            : typeof data.ended_at === "number" && Number.isFinite(data.ended_at)
+              ? Math.trunc(data.ended_at)
+              : event.when > 0
+                ? event.when
+                : null;
+        const explicitDurationMs =
+          typeof data.durationMs === "number" && Number.isFinite(data.durationMs) && data.durationMs >= 0
+            ? Math.trunc(data.durationMs)
+            : typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0
+              ? Math.trunc(data.duration_ms)
+              : null;
+        const correlationKey = rawOpId ? `${source ?? ""}\x1f${rawOpId}` : null;
+        const legacySourceKey = source ?? "";
+        if (rawPhase === "pre" || rawPhase === "started") {
+          if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
+            continue;
+          }
+          const existingOpen = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          const sameLegacyEpisode =
+            correlationKey !== null ||
+            !existingOpen?.compaction?.trigger ||
+            !trigger ||
+            existingOpen.compaction.trigger === trigger;
+          if (existingOpen?.compaction && sameLegacyEpisode) {
+            existingOpen.compaction = {
+              ...existingOpen.compaction,
+              trigger: trigger ?? existingOpen.compaction.trigger ?? null,
+              ...(existingOpen.compaction.startedAt != null
+                ? { startedAt: existingOpen.compaction.startedAt }
+                : startedAt !== null
+                  ? { startedAt }
+                  : {}),
+            };
+            continue;
+          }
+          const episode: NexusCompactionEpisode = {
+            operationId: rawOpId ?? base.key,
+            phase: "started",
+            ...(source ? { source } : {}),
+            ...(trigger ? { trigger } : {}),
+            ...(startedAt !== null ? { startedAt } : {}),
+          };
+          const row: HistoryRow = {
+            ...base,
+            ...agentFields,
+            body: "",
+            tool: null,
+            channel: "compaction",
+            compaction: episode,
+          };
+          if (correlationKey) {
+            openCompactionsByKey.set(correlationKey, row);
+          } else {
+            openLegacyCompactionsBySource.set(legacySourceKey, row);
+          }
+          push(row);
+        } else if (
+          rawPhase === "cancelled" ||
+          rawPhase === "unknown" ||
+          rawPhase === "expired" ||
+          rawPhase === "retired"
+        ) {
+          if (correlationKey) {
+            terminatedCompactionKeys.add(correlationKey);
+          }
+          const existing = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          if (
+            existing &&
+            (correlationKey !== null ||
+              !existing.compaction?.trigger ||
+              !trigger ||
+              existing.compaction.trigger === trigger)
+          ) {
+            if (correlationKey) {
+              openCompactionsByKey.delete(correlationKey);
+            } else {
+              openLegacyCompactionsBySource.delete(legacySourceKey);
+            }
+            const index = rows.indexOf(existing);
+            if (index >= 0) {
+              rows.splice(index, 1);
+              if (existing.gapBefore) {
+                // Keep the unread-history divider at the exact boundary where the
+                // removed marker stood: attach it to the already-drawn row now at
+                // `index`, or defer to `gapPending` only if no row follows it yet.
+                if (index < rows.length) {
+                  if (index > 0) rows[index]!.gapBefore = true;
+                } else if (rows.length > 0) {
+                  gapPending = true;
+                }
+              }
+            }
+          }
+        } else if (rawPhase === "post" || rawPhase === "ended") {
+          if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
+            continue;
+          }
+          const existing = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          if (!existing || !existing.compaction) {
+            // Unmatched completion fails closed: never fabricate a compacted row.
+            continue;
+          }
+          if (
+            correlationKey === null &&
+            existing.compaction.trigger &&
+            trigger &&
+            existing.compaction.trigger !== trigger
+          ) {
+            // Unkeyed legacy completion with a different trigger never ends another episode.
+            continue;
+          }
+          const prev = existing.compaction;
+          const resolvedStart = prev.startedAt ?? null;
+          const resolvedEnd = endedAt;
+          const durationMs =
+            explicitDurationMs ??
+            (resolvedStart !== null && resolvedEnd !== null && resolvedEnd >= resolvedStart
+              ? resolvedEnd - resolvedStart
+              : null);
+          existing.compaction = {
+            ...prev,
+            phase: "ended",
+            trigger: trigger ?? prev.trigger ?? null,
+            ...(resolvedEnd !== null ? { endedAt: resolvedEnd } : {}),
+            ...(durationMs !== null ? { durationMs } : {}),
+          };
+          if (correlationKey) {
+            openCompactionsByKey.delete(correlationKey);
+            terminatedCompactionKeys.add(correlationKey);
+          } else {
+            openLegacyCompactionsBySource.delete(legacySourceKey);
+          }
+        }
+        continue;
+      }
       if ((kind === "text" || (unresolved && kind === "thinking")) && typeof data.text === "string") {
         push({ ...base, ...agentFields, body: data.text, tool: null,
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}) });
@@ -2069,7 +2328,10 @@ export class NexusUi {
       when: event.when,
       summary: null,
       body: event.text,
-      ...(event.channel === "reasoning" ? { channel: event.channel } : {}),
+      ...(event.channel === "reasoning" || event.channel === "compaction"
+        ? { channel: event.channel }
+        : {}),
+      ...(event.compaction ? { compaction: event.compaction } : {}),
       presence:
         event.role === "operator"
           ? null
@@ -2654,6 +2916,7 @@ export class NexusUi {
     commandId: string,
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
+    this.assertGatewayOnline();
     const key = this.sessionLaneKey(target, authority);
     const command = this.sessionStream
       .getSnapshot(key)
@@ -2889,7 +3152,7 @@ export class NexusUi {
     const exact = authority ?? (member?.agentId && member.sessionId
       ? { agentId: member.agentId, sessionId: member.sessionId } : undefined);
     this.openConversation("session", target, exact);
-    this.openAgentBrief(target, exact);
+    if (!this.store.getSnapshot().gatewayOffline) this.openAgentBrief(target, exact);
   }
 
   /** Open an agent's SESSION BRIEF in the right rail. The brief surface has
@@ -2975,6 +3238,7 @@ export class NexusUi {
 
   /** Create a channel then refresh + open it. */
   async createThread(name: string, members: string[] = []): Promise<void> {
+    this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     if (!clean) return;
     try {
@@ -2990,6 +3254,7 @@ export class NexusUi {
   }
 
   async renameThread(name: string, nextName: string): Promise<string | null> {
+    this.assertGatewayOnline();
     const oldName = name.trim().replace(/^#+\s*/, "");
     const clean = nextName.trim().replace(/^#+\s*/, "");
     if (!oldName || !clean) return null;
@@ -3015,6 +3280,7 @@ export class NexusUi {
     currentName: string,
     nextName: string,
   ): Promise<string | null> {
+    this.assertGatewayOnline();
     const stableSource = source.trim();
     const previous = currentName.trim();
     const clean = nextName.trim();
@@ -3043,6 +3309,7 @@ export class NexusUi {
 
   /** Stop the live process while preserving the daemon-owned identity. */
   async killAgent(source: string): Promise<void> {
+    this.assertGatewayOnline();
     const stableSource = source.trim();
     if (!stableSource) return;
     try {
@@ -3059,6 +3326,7 @@ export class NexusUi {
 
   /** Delete the daemon-owned identity; durable PACT history is not touched. */
   async deleteAgent(source: string, currentName: string): Promise<void> {
+    this.assertGatewayOnline();
     const stableSource = source.trim();
     const name = currentName.trim();
     if (!stableSource || !name) return;
@@ -3115,6 +3383,7 @@ export class NexusUi {
   }
 
   async deleteThread(name: string): Promise<void> {
+    this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     if (!clean) return;
     try {
@@ -3140,6 +3409,7 @@ export class NexusUi {
   }
 
   async addThreadMember(name: string, member: string, source?: ChannelMembershipSource): Promise<void> {
+    this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     const cleanMember = member.trim();
     if (!clean || !cleanMember) return;
@@ -3159,6 +3429,7 @@ export class NexusUi {
   }
 
   async removeThreadMember(name: string, member: string, source?: ChannelMembershipSource): Promise<void> {
+    this.assertGatewayOnline();
     const clean = name.trim().replace(/^#+\s*/, "");
     const cleanMember = member.trim();
     if (!clean || !cleanMember) return;
@@ -3205,6 +3476,7 @@ export class NexusUi {
   }
 
   async setThreadDescription(name: string, description: string): Promise<void> {
+    this.assertGatewayOnline();
     try {
       await this.ctx.backend.invoke("set_thread_description", {
         name,
@@ -3496,6 +3768,7 @@ export class NexusUi {
     idempotencyKey: string;
     gatewayUrl: string;
   }): Promise<unknown> {
+    this.assertGatewayOnline();
     return this.ctx.backend.invoke("dm_agent", {
       agentId: input.agentId,
       name: input.name,
@@ -3518,6 +3791,7 @@ export class NexusUi {
       gatewayUrl?: string;
     } = {},
   ): Promise<void> {
+    this.assertGatewayOnline();
     if (mode === "thread" || mode === "dm") {
       const gatewayUrl = options.gatewayUrl;
       if (gatewayUrl !== undefined) {
@@ -3888,13 +4162,13 @@ export class NexusUi {
     if (!args.expectedGatewayUrl || !args.agentId || !args.sessionId) {
       return Promise.reject(new Error("Gateway recording unavailable: history requires exact Gateway, agentId and sessionId"));
     }
-    return this.ctx.backend.invoke<NexusTranscriptPageWire>("session_transcript", { ...args, ...page });
+    return this.readGateway<NexusTranscriptPageWire>("session_transcript", { ...args, ...page }, String(args.expectedGatewayUrl));
   }
 
   private captureHistoryRead(target: string, authority?: NexusSessionLaneAuthority): () => boolean {
     const epoch = this.historySourceEpoch;
     const scope = JSON.stringify(this.sessionHistoryArgs(target, authority));
-    return () => !this.disposed && !this.store.replacingPublishedAuthority && epoch === this.historySourceEpoch &&
+    return () => !this.disposed && !this.store.getSnapshot().gatewayOffline && !this.store.replacingPublishedAuthority && epoch === this.historySourceEpoch &&
       this.laneSourceCurrent(authority) &&
       scope === JSON.stringify(this.sessionHistoryArgs(target, authority));
   }
@@ -3959,6 +4233,7 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
   ) {
+    this.assertGatewayOnline();
     const member = this.memberForAgent(target, authority);
     // The captured source of the lane is both what is validated and what is
     // sent; a lane linked on another Gateway cannot mutate at all.
@@ -3980,9 +4255,11 @@ export class NexusUi {
       );
     }
     const exact = { agentId, sessionId };
+    const epoch = this.store.getSnapshot().sourceEpoch;
     return {
       args: { name: target, agentId, sessionId, expectedGatewayUrl: gateway },
       isCurrent: () =>
+        this.store.getSnapshot().sourceEpoch === epoch &&
         this.store.getSnapshot().status?.gatewayUrl === gateway &&
         this.memberForAgent(target, exact) !== null &&
         (authority !== undefined ||

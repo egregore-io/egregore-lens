@@ -167,6 +167,15 @@ describe("dashboard decisions source", () => {
     expect(decisionReads().at(-1)?.args).toEqual({ project_id: "p1", state: "open", limit: 5 });
   });
 
+  it("follows every bounded page for a Projects Center owner", async () => {
+    seed(12, "p1");
+    const scope = { kind: "project", projectId: "p1" } as const;
+    const home = { ...owner(scope), readNextPage: (cursor: string) => runtime.listDecisions({ ...input(scope), cursor }) };
+    subscribe(home);
+    await vi.waitFor(() => expect(refs(readDashboardDecisions(home))).toHaveLength(12));
+    expect(decisionReads()).toHaveLength(3);
+  });
+
   it("keeps the backend's total when a page holds fewer rows than it", async () => {
     const short = owner({ kind: "all" }, async () => page([decision("D-1", "One"), decision("D-2", "Two")], 7));
     subscribe(short);

@@ -31,6 +31,7 @@ const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
   fleet: FLEET_EVENT,
   pact: PACT_EVENT,
   "session-stream": SESSION_STREAM_EVENT,
+  "hook-requests": "nexus:hook-requests",
   "runtime-snapshot": "lens:runtime-snapshot",
 };
 
@@ -40,6 +41,7 @@ const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
   fleet: "events:fleet",
   pact: "events:pact",
   "session-stream": "events:session-stream",
+  "hook-requests": "events:hook-requests",
   "runtime-snapshot": "events:runtime-snapshot",
 };
 

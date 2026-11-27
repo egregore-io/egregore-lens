@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from .config import NexusAuth, nexus_home, normalize_gateway_url, resolve_gateway
-from .errors import NexusError
+from .errors import NexusError, NexusUpstreamError
 from .models import Status
 from .resources import (
     AgentsResource,
@@ -116,7 +116,15 @@ class Nexus:
         try:
             await transport.get("/api/v1/health")
         except RuntimeError as error:
+            # The Lens transport attaches its checked source. Standalone HTTP
+            # retains the transport cause or the explicit upstream status code.
+            offline = getattr(error, "offline_gateway_url", None) == transport.gateway
+            if isinstance(error, NexusUpstreamError):
+                offline = isinstance(error.__cause__, httpx.TransportError) or (
+                    error.status_code is not None and 500 <= error.status_code < 600
+                )
             return Status(
+                offlineGatewayUrl=transport.gateway if offline else None,
                 configured=True,
                 connected=False,
                 gatewayUrl=transport.gateway,

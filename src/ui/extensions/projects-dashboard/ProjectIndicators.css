@@ -1,0 +1,24 @@
+@layer lens-features {
+  .project-indicator-count {
+    flex: none;
+    min-height: 1.3em;
+    padding-inline: var(--lens-space-1);
+    font: 500 var(--lens-text-micro)/1.2 var(--lens-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .project-indicator-count:not([data-tone]) { color: var(--lens-text-muted); }
+  .project-indicator-count[data-tone="working"] { color: var(--lens-good); }
+  .project-indicator-count[data-tone="needs"] { color: var(--lens-warning); }
+  .project-indicator-count[data-tone="blocked"] { color: var(--lens-danger); }
+  .project-indicator-count[data-tone="review"] { color: var(--lens-accent); }
+  .project-manager-avatar { position: relative; flex: none; font-size: var(--lens-text-micro); }
+  .project-manager-avatar > svg { width: 100%; height: 100%; }
+  .project-manager-avatar small {
+    position: absolute;
+    inset: auto -.25em -.25em auto;
+    min-height: 0;
+    padding-inline: .25em;
+    font: 650 var(--lens-text-micro)/1.1 var(--lens-font-mono);
+    border-radius: var(--lens-radius-xs);
+  }
+}

@@ -698,6 +698,7 @@ export type ChatQueueAddOnCapability = {
 
 export type ChatControlRequestsAddOnCapability = {
   requests: ControlRequestContract[];
+  settledNotice?: ControlRequestSettledNotice | null;
 };
 
 export type ChatAuxiliariesAddOnCapability = {
@@ -925,6 +926,56 @@ export type ControlRequestResolution = {
   resolvedAt: number;
 };
 
+export type ControlRequestDiffLine = {
+  kind: "add" | "del" | "ctx";
+  text: string;
+};
+
+export type ControlRequestDetails = {
+  previewLine?: string;
+  path?: string;
+  command?: string;
+  diffLines?: readonly ControlRequestDiffLine[];
+  formattedArgs?: string;
+};
+
+export type ControlRequestKind = "permission" | "form";
+
+export type ControlRequestFormFieldOption = {
+  value: string;
+  label: string;
+  description?: string;
+};
+
+export type ControlRequestFormOtherField = {
+  id: string;
+  label: string;
+  description?: string;
+};
+
+export type ControlRequestFormField = {
+  id: string;
+  label: string;
+  type: "single" | "multi" | "bool" | "text" | "number";
+  required?: boolean;
+  description?: string;
+  options?: readonly ControlRequestFormFieldOption[];
+  otherField?: ControlRequestFormOtherField;
+};
+
+export type ControlRequestFormPrompt = {
+  fields: readonly ControlRequestFormField[];
+  initialValues?: Readonly<Record<string, unknown>>;
+};
+
+export type ControlRequestSettledNotice = {
+  key: string;
+  state: "lens" | "tui" | "expired" | "unknown";
+  summary: string;
+  detail?: string;
+  settledAtMs: number;
+};
+
 export type ControlRequestContract = {
   id: string;
   key: string;
@@ -937,7 +988,21 @@ export type ControlRequestContract = {
   metadata: Record<string, unknown>;
   placement: "dock" | "overlay" | "modal";
   resolution: ControlRequestResolution | null;
-  respond(action: string): Promise<unknown>;
+  answering?: boolean;
+  presentation?: {
+    kind?: ControlRequestKind;
+    kicker: string;
+    title: string;
+    detail?: string;
+    actionLabels: Record<string, string>;
+    actionTones?: Record<string, "primary" | "default" | "danger">;
+    actionShortcuts?: Record<string, string>;
+    deadlineAtMs?: number;
+    deadlineMs?: number;
+    details?: ControlRequestDetails;
+    formPrompt?: ControlRequestFormPrompt;
+  };
+  respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
 };
 
 export type DockEntryContract = {

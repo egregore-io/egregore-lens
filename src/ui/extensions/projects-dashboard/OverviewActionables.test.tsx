@@ -2,7 +2,8 @@
 // The Overview's Actionables, wired: a ticket opens in the right rail, a
 // decision as its answer card in a pop-up, a question at its comment (the
 // ticket opened at that thread). Sources unread: the count says so.
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const openTaskTab = vi.fn();
@@ -13,7 +14,8 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   useOpenTaskTabOptional: () => openTaskTab,
   openTicketAnywhere: (...args: unknown[]) => openTicketAnywhere(...args),
 }));
-vi.mock("./DecisionDiscussSlot", () => ({ useDecisionCardSender: () => null }));
+const senders = vi.hoisted(() => ({current: null as unknown}));
+vi.mock("./DecisionDiscussSlot", () => ({ useDecisionCardSender: () => senders.current }));
 
 import { OverviewActionablesBlock, useOverviewActionables } from "./OverviewActionables";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
@@ -42,6 +44,7 @@ const threads = [{ taskId: "t2", threadId: "th1", state: "open", count: 1, creat
 
 afterEach(() => {
   cleanup();
+  senders.current = null;
   openTaskTab.mockClear();
   openTicketAnywhere.mockClear();
   openTicketAnywhere.mockImplementation(() => "rail");
@@ -84,10 +87,38 @@ describe("the Overview's Actionables", () => {
     expect(onOpenActionBoardTab).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^Open T-2 Recorder window: answer/ }));
     expect(onOpenActionBoardTab).toHaveBeenCalledWith("t2", "th1");
-    fireEvent.click(screen.getByRole("button", { name: /^Open D-45/ }));
+    const trigger = screen.getByRole("button", { name: /^Open D-45/ });
+    trigger.focus();
+    fireEvent.click(trigger);
     const popup = await screen.findByRole("dialog", { name: "D-45 Which recorder owns the window?" });
+    expect(popup.closest(".lens-dialog-frame-overlay")).toBeTruthy();
+    expect(popup.contains(document.activeElement)).toBe(true);
     expect(within(popup).getByText("The daemon")).toBeTruthy();
     act(() => void fireEvent.keyDown(window, { key: "Escape" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
+});
+
+
+it("keeps the Widget decision outcome warning and Retry after the popup closes", async () => {
+  const send = vi.fn().mockResolvedValueOnce({ok:false,saved:false,message:"Gateway offline"}).mockResolvedValue({ok:true,threadRef:"unused"});
+  senders.current = {recipientLabel:"triage",recipientKey:"triage",send};
+  function Widget() {
+    const [recorded, setRecorded] = useState(false);
+    const [notice, setNotice] = useState<import("./projectDecisions").DecisionNotice | null>(null);
+    const owned = {...decisions(),notice,setNotice,view:{state:"current" as const,decisions:recorded?[]:[decision],openTotal:recorded?0:1,readAt:now},
+      answer:async (_d: unknown,_a: unknown,once?:()=>Promise<void>) => {await once?.();setRecorded(true);return {ok:true as const,revision:2};}};
+    const actionables=useOverviewActionables({projectId:"p1",actions:[],actionsUnavailable:false,decisions:owned,discussionThreads:[]});
+    return <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={()=>{}} />;
+  }
+  render(<Widget />);
+  fireEvent.click(screen.getByRole("button",{name:/Open D-45/}));
+  fireEvent.click(await screen.findByRole("button",{name:/Approve A: The daemon/}));
+  const mark=await screen.findByRole("img",{name:"Decision notification needs attention"});
+  expect(mark.getAttribute("title")).toBe("Gateway offline");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Retry decision notification"}));
+  expect(await screen.findByText(/accepted by the bus for trisha/)).toBeTruthy();
+  expect(send).toHaveBeenCalledTimes(2);
 });

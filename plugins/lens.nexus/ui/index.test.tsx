@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
 import { ChannelMessageTurn } from "./channelMessage";
 import { makeConversation } from "./components/Conversation";
+import { makeDashboard } from "./components/Dashboard";
 import { NexusUi } from "./runtime";
 import type {
   PluginContext,
@@ -74,6 +75,7 @@ function fakeCtx(
     identity?: { name: string } | null;
     chatPlane?: PluginContext["chatPlane"] | null;
     runtimeListenerReady?: boolean;
+    hookListenerReady?: boolean;
   } = {},
 ) {
   const bound = {
@@ -140,7 +142,8 @@ function fakeCtx(
         eventHandlers.set(stream, handlers);
         const unsubscribe = vi.fn(() => handlers.delete(handler));
         eventUnsubscribers.push(unsubscribe);
-        if (stream === "runtime-snapshot" && overrides.runtimeListenerReady) {
+        if ((stream === "runtime-snapshot" && overrides.runtimeListenerReady) ||
+            (stream === "hook-requests" && overrides.hookListenerReady)) {
           Object.assign(unsubscribe, { ready: Promise.resolve() });
         }
         return unsubscribe;
@@ -299,18 +302,35 @@ function exactIntegratorStreamMutation<T extends Record<string, unknown>>(
 }
 
 describe("activate", () => {
-  it("disposes fleet and session-stream subscriptions on deactivate", () => {
+  it("disposes fleet, session and request subscriptions on deactivate", () => {
     const { ctx, eventUnsubscribers, eventStreams } = fakeCtx();
     plugin.activate(ctx);
 
-    expect(eventStreams()).toEqual(["fleet", "session-stream"]);
-    expect(eventUnsubscribers).toHaveLength(2);
+    expect(eventStreams().sort()).toEqual(["fleet", "hook-requests", "session-stream"]);
+    expect(eventUnsubscribers).toHaveLength(3);
     plugin.deactivate?.();
     expect(
       eventUnsubscribers.every(
         (unsubscribe) => unsubscribe.mock.calls.length === 1,
       ),
     ).toBe(true);
+  });
+
+  it("observes an active agy lane at startup before any Nexus surface opens", async () => {
+    const { ctx } = fakeCtx({
+      hookListenerReady: true,
+      responses: {
+        status: { configured: true, connected: true, gatewayUrl: "http://g", writeAuthenticated: true },
+        members: { members: [{ name: "one", presence: "busy", agent: "agy", agentId: "a1", sessionId: "s1" }] },
+        threads: { threads: [] },
+        hook_requests_watch: { ok: true },
+        hook_requests_unwatch: { ok: true },
+      },
+    });
+    await plugin.activate(ctx);
+    await waitFor(() => expect(ctx.backend.invoke).toHaveBeenCalledWith("hook_requests_watch", {
+      gatewayUrl: "http://g", agentId: "a1", sessionId: "s1", watchId: expect.any(String),
+    }));
   });
 
   it("requires the kernel:chat-plane capability before binding surfaces", () => {
@@ -872,6 +892,38 @@ describe("dashboard", () => {
       }),
     );
     expect(kv.get("identity")).toEqual({ name: "Operator", registered: true });
+  });
+
+  it("keeps the verified roster and channel navigation available while its Gateway is offline", async () => {
+    let online = true;
+    const { ctx } = fakeCtx({ responses: {
+      ...CONNECTED,
+      status: () => online
+        ? { ...CONNECTED.status, localOperatorName: "Operator", localOperatorProject: "default" }
+        : { configured: false, connected: false, offlineGatewayUrl: "http://g", error: "no healthy nexus gateway" },
+    } });
+    const ui = new NexusUi(ctx);
+    const Dashboard = makeDashboard(ui);
+    const view = render(<Dashboard params={{}} updateParams={() => {}} active />);
+    try {
+      await screen.findByText("1 on the bus · 1 online");
+      online = false;
+      await act(async () => { await ui.store.refresh(); });
+      expect(screen.getByText("Gateway offline")).toBeTruthy();
+      expect(screen.getByText("1 on the bus")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByLabelText("Gateway URL")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Channels\s*1/ }));
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-conversation",
+        expect.objectContaining({ mode: "thread", target: "core-leads" }), expect.anything(), expect.anything());
+      online = true;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("1 on the bus · 1 online");
+      expect(screen.queryByText("Gateway offline")).toBeNull();
+    } finally {
+      view.unmount();
+      ui.dispose();
+    }
   });
 
   it("gateway down renders the loud banner, never a silent empty", async () => {

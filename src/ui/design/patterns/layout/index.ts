@@ -15,3 +15,6 @@ export {
   SectionHeaderCount,
   type SectionHeaderCountProps,
 } from "./SectionHeaderCount";
+export { StyledRow, TicketPresenter, type StyledRowProps, type TicketPresenterProps } from "./StyledRow";
+
+export { CardSurface } from "./CardSurface";

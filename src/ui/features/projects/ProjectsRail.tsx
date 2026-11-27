@@ -1,3 +1,4 @@
+import { PROJECTS_CENTER_TITLE } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import { useEffect } from "react";
 import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
@@ -148,6 +149,7 @@ export function ProjectsRail({
 
   const renderProjectsSections = () => (
     <ProjectsRailSections
+      homePaneId={activeMainSurfaceId}
       activeAncestorIds={rail.activeAncestorIds}
       activeDashboardProjectId={
         projectsConsoleActive ? projectDashboardProjectId(activeMainSurface) : null
@@ -168,7 +170,7 @@ export function ProjectsRail({
           "lens.projects",
           "projects-dashboard",
           projectId ? { projectId } : {},
-          { chrome: "main", slot: "main", title: projectId ? "Control Center" : "Projects" },
+          { chrome: "main", slot: "main", title: projectId ? "Control Center" : PROJECTS_CENTER_TITLE },
         );
       }}
       onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
@@ -296,14 +298,18 @@ export function ProjectsRail({
     }
     return (
       <div className="lens-rail-domain-panel" data-rail-domain="sessions">
-        <div className="lens-rail-nav u-shrink-0" data-rail-band="primary-nav">
-          <PrimaryRailNav
-            ready={rail.ready}
-            onNewChat={() => rail.startNewChat(null)}
-            onSearch={rail.openSessionSearch}
-          />
-        </div>
-        <Separator />
+        {!rail.projectsHomeActive && (
+          <>
+            <div className="lens-rail-nav u-shrink-0" data-rail-band="primary-nav">
+              <PrimaryRailNav
+                ready={rail.ready}
+                onNewChat={() => rail.startNewChat(null)}
+                onSearch={rail.openSessionSearch}
+              />
+            </div>
+            <Separator />
+          </>
+        )}
         {renderProjectsSections()}
         {rail.activeProjectRailScope ? (
           <>

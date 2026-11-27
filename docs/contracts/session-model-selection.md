@@ -153,6 +153,28 @@ separate daemon report. See `core/crates/nexus/src/daemon/pty_supervisor.rs:1523
 `core/crates/nexus-pty/src/lib.rs:108`, and the headed case in
 `gateway/src/routes/api/v1/sessionAcp.test.ts:125`.
 
+### Current Gateway v1 compatibility (r8a)
+
+At Nexus `d91b89e3`, `gateway/src/server/acp/session.ts` extends the same v1
+projection. Lens accepts the current shape as well as the older null-report
+shape above:
+
+- `reportedActive` is null or native evidence with `kind` (`configured` or
+  `responseReported`), nonempty `modelId` and `source`, a safe integer
+  `observedAt`, and optional effort/native observation metadata. A report is
+  not a configured-prompt apply receipt and cannot grant submit authority.
+- `availability` also admits `unavailable`; `reason` is string or null.
+- Headed catalogs may include `modelCatalog` (source and native model options,
+  with effort choices), `modelSwitch` delivery facts and `reportedActiveReason`.
+  The portable client retains those fields without treating a requested or
+  sent switch as confirmation.
+
+Both the portable Python client and renderer accept non-null reports and
+continue to reject malformed report fields. The shared r8a source-shaped
+fixture is `plugins/lens.nexus/tests/fixtures/session-model-catalog-r8a.json`.
+This compatibility repair does not itself enable the v1 switching controls;
+those remain subject to the native acknowledgement and exact-binding rules.
+
 ### Unversioned configured-prompt catalog
 
 Lens continues to accept the July shape with its top-level binding, adapter

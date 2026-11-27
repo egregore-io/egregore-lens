@@ -31,7 +31,7 @@ export function makeNexusPane(ui: NexusUi) {
       setBrief(null);
     }, [lane?.target]);
 
-    if (brief) {
+    if (brief && !snapshot.gatewayOffline) {
       return (
         <div className="nx-side" data-testid="nexus-pane">
           <AgentBrief
@@ -88,7 +88,7 @@ export function makeNexusPane(ui: NexusUi) {
                     ) : (
                       <HarnessBadge kind={member.agent} />
                     )}
-                    <Presence on={isLivePresence(member.presence)} />
+                    {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
                   </span>
                   <span className="nx-member-meta">
                     {thread ? "in this thread" : "on the bus"}
@@ -98,7 +98,7 @@ export function makeNexusPane(ui: NexusUi) {
             );
             // TI-2: operator rows are NOT navigable; agent rows drill into
             // the brief IN PLACE (TI-3).
-            return isOperator ? (
+            return isOperator || snapshot.gatewayOffline ? (
               <div
                 key={member.agentId ?? member.sessionId}
                 className="nx-member"

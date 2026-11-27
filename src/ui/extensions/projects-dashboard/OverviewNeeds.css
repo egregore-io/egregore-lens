@@ -1,0 +1,4 @@
+@layer lens-features {
+  .pov-needs > .project-need-heading { padding: var(--lens-space-2) var(--lens-space-3); }
+  .pov-needs > .project-need-heading + * { border-block-start: var(--lens-border-width) solid var(--lens-border-default); }
+}

@@ -8,5 +8,6 @@
     --lens-radius-lg: 0.625rem;
     --lens-radius-xl: 0.75rem;
     --lens-radius-full: 999px;
+    --lens-radius-pill: var(--lens-radius-full);
   }
 }

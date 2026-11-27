@@ -1,3 +1,4 @@
+import type { ComposerDraft } from "../composer/ComposerDraft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
@@ -38,22 +39,25 @@ export function useImageAttachment({
   unsupportedActionReason,
   unavailableReason,
   onAttached,
+  draftStore,
 }: {
   canAttachImages: boolean;
   unsupportedActionReason?: string | null;
   unavailableReason?: string | null;
   onAttached?: () => void;
+  draftStore?: ComposerDraft;
 }) {
   // Optional: contract-rendered chats without a runtime cannot attach —
   // the affordance hides instead of the renderer crashing.
   const runtime = useLensRuntimeOptional();
-  const [attachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
+  const [localAttachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
+  const attachments = draftStore?.getSnapshot().attachments ?? localAttachments;
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const attachmentsRef = useRef<ComposerImageAttachment[]>([]);
 
   useEffect(() => {
-    attachmentsRef.current = attachments;
-  }, [attachments]);
+    attachmentsRef.current = localAttachments;
+  }, [localAttachments]);
 
   useEffect(() => {
     return () => {
@@ -102,7 +106,8 @@ export function useImageAttachment({
           previewUrl: previewUrlFromBlob(compressed.blob),
         };
         setAttachmentError(null);
-        setAttachments((current) => [...current, attachment]);
+        if (draftStore) draftStore.addAttachment(attachment);
+        else setAttachments((current) => [...current, attachment]);
         onAttached?.();
       } catch (error) {
         surfaceUserActionError(error, {
@@ -114,6 +119,7 @@ export function useImageAttachment({
     },
     [
       canAttachImages,
+      draftStore,
       onAttached,
       runtime,
       unavailableReason,
@@ -151,19 +157,24 @@ export function useImageAttachment({
   );
 
   const removeAttachment = useCallback((id: string) => {
+    if (draftStore) return draftStore.removeAttachment(id);
     setAttachments((current) => {
       const removed = current.find((item) => item.id === id);
       if (removed) revokeAttachmentPreview(removed);
       return current.filter((item) => item.id !== id);
     });
-  }, []);
+  }, [draftStore]);
 
   const clearAttachments = useCallback(() => {
+    if (draftStore) {
+      for (const item of draftStore.getSnapshot().attachments) draftStore.removeAttachment(item.id);
+      return;
+    }
     setAttachments((current) => {
       current.forEach(revokeAttachmentPreview);
       return [];
     });
-  }, []);
+  }, [draftStore]);
 
   const discardUnsupportedAttachments = useCallback(() => {
     clearAttachments();

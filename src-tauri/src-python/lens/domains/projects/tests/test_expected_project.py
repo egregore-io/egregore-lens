@@ -54,3 +54,24 @@ def test_no_expectation_keeps_the_door_unchanged(events):
     from lens.schemas import ActionItemUpdateArgs
     moved = _run(action_item_update_impl(ActionItemUpdateArgs(id=item.id, patch={"egregoreProjectId": p2}), _FakeHandle()))
     assert moved.egregoreProjectId == p2
+
+
+def test_a_review_write_checks_the_displayed_version_and_records_feedback_atomically(events):
+    from lens.domains.projects.action_items import action_item_update_impl
+    from lens.schemas import ActionItemUpdateArgs
+    item = _create("Design")
+    def review(stamp, note):
+        return _run(action_item_update_impl(ActionItemUpdateArgs(
+            id=item.id, patch={"status": "in_progress"}, expected_updated_at=stamp, update_note=note,
+        ), _FakeHandle()))
+    changed = review(item.updatedAt, "Please adjust the layout.")
+    assert changed.latestUpdate.body == "Please adjust the layout."
+    assert changed.updatedAt > item.updatedAt
+    before = len(events)
+    with pytest.raises(RuntimeError, match="changed"):
+        review(item.updatedAt, "Old answer")
+    assert _list()[item.id].latestUpdate.body == "Please adjust the layout."
+    with pytest.raises((RuntimeError, ValueError), match="500"):
+        review(changed.updatedAt, "x" * 501)
+    assert _list()[item.id].updatedAt == changed.updatedAt
+    assert len(events) == before

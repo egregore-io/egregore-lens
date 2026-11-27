@@ -136,10 +136,10 @@ describe("project-scoped rail", () => {
     expect(screen.getByRole("button", { name: "Lens" }).getAttribute("aria-current")).toBe("page");
   });
 
-  it("keeps Projects home on the all-projects dashboard", () => {
+  it("keeps Projects Center on the all-projects dashboard", () => {
     const { element, onOpenProjectDashboard } = rail({ scoped: true });
     render(element);
-    fireEvent.click(screen.getByRole("button", { name: "Projects home" }));
+    fireEvent.click(screen.getByRole("button", { name: "Projects Center" }));
     expect(onOpenProjectDashboard).toHaveBeenCalledWith(null);
   });
 });
@@ -164,11 +164,18 @@ describe("default rail project rows", () => {
     expect(onOpenProjectDashboard).not.toHaveBeenCalled();
   });
 
-  it("keeps the home index rows navigating (Projects and each project)", () => {
+  it("expands the Fleet in place and opens the project only through Go to project", async () => {
     const onOpenProjectDashboard = vi.fn();
     render(rail({ homeActive: true, onOpenProjectDashboard }).element);
-    fireEvent.click(screen.getByRole("button", { name: /^⊞\s*Projects/ }));
-    fireEvent.click(screen.getByRole("button", { name: /^LE\s*Lens/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Projects Center" }));
+    const row = screen.getByRole("button", { name: "Lens" });
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(row);
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("group", { name: "Lens Fleet" })).toBeTruthy();
+    expect(onOpenProjectDashboard.mock.calls).toEqual([[null]]);
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Go to project" }));
     expect(onOpenProjectDashboard.mock.calls).toEqual([[null], ["p1"]]);
   });
 });
@@ -221,7 +228,6 @@ describe("focus after a rail row opens its project", () => {
 
   const starts: Array<[string, SwapState, RegExp]> = [
     ["a default-rail project row", { scopeProject: null, homeActive: false }, /^Other/],
-    ["a Projects home index row", { scopeProject: null, homeActive: true }, /^OT\s*Other/],
     ["a Switch project row", { scopeProject: project, homeActive: false }, /^Other$/],
   ];
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import {
@@ -109,7 +110,11 @@ export function useProjectRailData(ready: boolean) {
 
   useEffect(() => {
     window.addEventListener("lens:sessions-refresh", refresh);
-    return () => window.removeEventListener("lens:sessions-refresh", refresh);
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
+    return () => {
+      window.removeEventListener("lens:sessions-refresh", refresh);
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, refresh);
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -170,7 +175,6 @@ export function useProjectRailData(ready: boolean) {
   }, []);
 
   useSubscribe("sessions_changed", refresh);
-  useSubscribe("projects_changed", refresh);
 
   return {
     archivePort,

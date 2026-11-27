@@ -70,6 +70,24 @@ describe("NexusRailSection launch affordance", () => {
     });
   });
 
+  it("keeps saved destinations available and disables creation during a Gateway outage", () => {
+    const { ui, openAgentSession } = makeUi();
+    const offline = { ...snapshot, gatewayOffline: true, status: { configured: true, connected: false } };
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue(offline);
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+    expect((screen.getByTestId("nexus-rail-new-agent") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "New channel" }) as HTMLButtonElement).disabled).toBe(true);
+
+    const channel = screen.getByRole("button", { name: /egregore-lens/ });
+    fireEvent.contextMenu(channel);
+    expect(screen.queryByText("Delete channel")).toBeNull();
+    fireEvent.click(channel);
+    expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
+    fireEvent.click(screen.getByRole("button", { name: /dexter/i }));
+    expect(openAgentSession).toHaveBeenCalledWith("dexter", { agentId: "agent-dexter", sessionId: "s_dexter0001" });
+  });
+
   it("groups threads truthfully as global without canonical project links", () => {
     const { ui } = makeUi();
     const Rail = makeRailSection(ui);

@@ -3368,6 +3368,68 @@ def test_status_health_unreachable_is_disconnected(monkeypatch):
 
     assert result.connected is False
     assert result.error is not None
+    assert result.offline_gateway_url == "http://localhost:19999"
+
+
+@pytest.mark.parametrize(("status_code", "offline"), [(503, True), (401, False), (403, False), (404, False)])
+def test_only_server_health_failures_identify_an_offline_gateway(monkeypatch, status_code, offline):
+    backend = _csrf_backend(monkeypatch, _PairStorage())
+    _mock_async_client(monkeypatch, lambda request: httpx.Response(status_code, json={}))
+    result = _run(backend.status(None, None))
+    assert not result.connected
+    assert result.offline_gateway_url == ("http://localhost:19999" if offline else None)
+
+
+@pytest.mark.parametrize(("stored", "discovery", "alive", "retained"), [
+    ("http://one", {"url": "http://one", "pid": 17}, True, "http://one"),
+    ("http://one", {"url": "http://two", "pid": 17}, True, None),
+    (None, {"url": "http://one", "pid": 17}, False, None),
+    (None, {}, True, None),
+])
+def test_offline_hint_requires_an_unambiguous_failed_candidate(monkeypatch, stored, discovery, alive, retained):
+    backend = _csrf_backend(monkeypatch, _PairStorage())
+
+    async def unhealthy(url):
+        return False
+
+    async def resolve():
+        return await backend_module.resolve_gateway_url(
+            env_url=None, stored_url=stored, discovery=discovery, legacy_url=None,
+            probe=unhealthy, pid_alive=lambda pid: alive,
+        )
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve)
+    result = _run(backend.status(None, None))
+    assert not result.connected
+    assert result.gateway_url is None
+    assert result.offline_gateway_url == retained
+
+
+def test_only_the_previous_healthy_selection_is_retained_with_dead_fallbacks(monkeypatch, tmp_path):
+    discovery = {"url": "http://one", "pid": 17, "instanceId": "first"}
+    legacy = tmp_path / "nexus.json"
+    legacy.write_text('{"gatewayUrl":"http://two"}')
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_gateway_discovery", lambda: discovery)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: legacy)
+    resolver = backend_module.resolve_gateway_url
+    reachable = {"http://one"}
+
+    async def probe(url):
+        return url in reachable
+
+    async def resolve(**kwargs):
+        return await resolver(**kwargs, probe=probe, pid_alive=lambda pid: True)
+
+    monkeypatch.setattr(backend_module, "resolve_gateway_url", resolve)
+    backend = NexusBackend(type("Host", (), {"storage": _PairStorage()})())
+    assert _run(backend._resolve_gateway()) == ("http://one", "discovery")
+    reachable.clear()
+    result = _run(backend.status(None, None))
+    assert result.offline_gateway_url == "http://one"
+    assert result.gateway_url is None and not result.connected
+    discovery["instanceId"] = "replacement"
+    assert _run(backend.status(None, None)).offline_gateway_url is None
 
 
 def test_session_reader_bearer_only_writes_without_cookie(monkeypatch):
@@ -3903,6 +3965,7 @@ class _RecordingTopicReader:
         self.base_url = base_url
         self.topics = topics
         self.headers = dict(headers)
+        self.emit = emit
         self.stopped = False
         _RecordingTopicReader.started.append(self)
 
@@ -4093,3 +4156,31 @@ def test_thread_writes_without_a_selector_keep_the_legacy_ambient_path(monkeypat
     assert [request.method for request in requests] == (
         ["GET", "PATCH"] if route == "set_thread_description" else [_THREAD_WRITES[route][2]]
     )
+
+
+def test_retired_topic_reader_cannot_report_connection_loss(monkeypatch, tmp_path):
+    backend, _state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    _RecordingTopicReader.started = []
+    monkeypatch.setattr(backend_module, "TopicEventReader", _RecordingTopicReader)
+    real_ensure = NexusBackend._ensure_fleet_reader.__get__(backend)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", real_ensure)
+    events = []
+    app = SimpleNamespace(emit=lambda name, event: events.append((name, event)))
+    backend._ensure_fleet_reader(_THREAD_A, app)
+    first = _RecordingTopicReader.started[-1]
+    backend._ensure_fleet_reader(_THREAD_B, app)
+    second = _RecordingTopicReader.started[-1]
+    _run(first.emit({"kind":"gateway_connection", "gatewayUrl":_THREAD_A, "state":"disconnected"}))
+    assert events == []
+    event = {"kind":"gateway_connection", "gatewayUrl":_THREAD_B, "state":"disconnected"}
+    _run(second.emit(event))
+    assert events == [(backend_module.FLEET_EVENT, event)]
+    backend._session_source_generation = "new-auth-generation"
+    _run(second.emit(event))
+    assert len(events) == 1
+    backend._ensure_fleet_reader(_THREAD_B, app)
+    replacement = _RecordingTopicReader.started[-1]
+    assert replacement is not second
+    assert second.stopped
+    _run(replacement.emit(event))
+    assert len(events) == 2

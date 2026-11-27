@@ -35,6 +35,16 @@ function values(option: Record<string, unknown> | null): NativeValue[] {
   });
 }
 
+// Gateway r8a reports native model evidence here; this is not a configured-
+// prompt apply receipt and must not grant Lens selection or submit authority.
+function validReportedActive(value: unknown): boolean {
+  if (value === null) return true;
+  const report = object(value);
+  return report !== null && (report.kind === "configured" || report.kind === "responseReported")
+    && text(report.modelId) && text(report.source) && Number.isSafeInteger(report.observedAt)
+    && (report.effort === undefined || typeof report.effort === "string");
+}
+
 function displayed(id: unknown, options: NativeValue[]): NativeValue | null {
   return text(id) ? options.find(option => option.id === id) ?? { id, label: id } : null;
 }
@@ -46,8 +56,8 @@ export function parseAcpModelCatalog(
   if (payload.version !== 1 || source?.agentId !== binding.agentId || source.sessionId !== binding.sessionId
     || !text(source.runtimeId) || !Number.isSafeInteger(payload.revision) || Number(payload.revision) < 0
     || (payload.backend !== "acp" && payload.backend !== "headed" && payload.backend !== "unsupported")
-    || (payload.availability !== "available" && payload.availability !== "unsupported")
-    || (payload.reason !== null && typeof payload.reason !== "string") || payload.reportedActive !== null
+    || (payload.availability !== "available" && payload.availability !== "unavailable" && payload.availability !== "unsupported")
+    || (payload.reason !== null && typeof payload.reason !== "string") || !validReportedActive(payload.reportedActive)
     || !Array.isArray(payload.configOptions) || !Array.isArray(payload.selectors)
     || !Array.isArray(payload.configured) || !Array.isArray(payload.methods)
     || !payload.methods.every(method => typeof method === "string")) return null;

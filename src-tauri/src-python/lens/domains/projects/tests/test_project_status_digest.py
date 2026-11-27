@@ -237,3 +237,30 @@ def test_digest_sample_rows_carry_their_column_kind(tmp_path: Path, monkeypatch:
     assert rows["Reviewing"]["kind"] == "active"
     assert rows["Queued"]["kind"] == "not_started"
     assert digest.in_progress_actions == 1
+
+
+def test_catalog_and_project_summary_read_the_same_registered_turn(tmp_path, monkeypatch):
+    from lens.domains.projects.concierge import _read_project_sessions
+    from lens.domains.projects.crud import create_project_impl, set_session_project_impl
+    from lens.domains.sessions import session_admin
+    from lens.schemas import CreateProjectArgs, SetSessionProjectArgs
+
+    sid = "working-session"
+    running = {sid: "send:current"}
+    root = _wire(tmp_path, monkeypatch, running=running)
+    monkeypatch.setattr(session_admin, "SESSIONS_ROOT", root)
+    handle = _FakeHandle()
+    project = _run(create_project_impl(CreateProjectArgs(name="Lens"), handle))
+    _write_session(root, sid)
+    path = root / sid / "meta.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "chat_head": {"kind": "message", "role": "user"}}))
+    _run(set_session_project_impl(SetSessionProjectArgs(session_id=sid, project_id=project.id), handle))
+
+    def catalog():
+        return session_admin.list_sessions(None).sessions[0]
+
+    for row in [catalog(), _read_project_sessions(project.id)[0]]:
+        assert (row.id, row.project_id, row.is_running, row.active_task_id) == (sid, project.id, True, "send:current")
+    assert catalog().awaiting_assistant
+    running.clear()
+    assert (catalog().is_running, catalog().active_task_id) == (False, None)

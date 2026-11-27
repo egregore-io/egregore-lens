@@ -30,9 +30,12 @@ import {
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
+import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
+import type { NexusCompactionEpisode } from "./sessionStreamStore";
 import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
@@ -40,9 +43,7 @@ import { sessionDelivery } from "./laneInbox";
 import {
   NEXUS_HISTORY_GAP_KIND,
   NEXUS_RECORDING_EVIDENCE_KIND,
-  NEXUS_RECORDING_EVIDENCE_RUN_KIND,
   type RecordingEvidence,
-  type RecordingEvidenceRunMetadata,
 } from "./recordingEvidence";
 import { NEXUS_INTERACTIVE_ELEMENT_KIND, NEXUS_INTERACTIVE_REFERENCE_KIND, type NexusInteractiveProjection } from "./interactiveElements";
 import { INTERACTIVE_ELEMENT_ID_KEY, INTERACTIVE_REFERENCE_LABEL_KEY } from "@/ui/features/chat/interactive/InteractiveElementFrame";
@@ -54,7 +55,8 @@ export type NexusConversationRow = {
   gapBefore?: boolean;
   projection?: "live-aggregate";
   key: string;
-  channel?: "reasoning" | null;
+  channel?: "reasoning" | "compaction" | null;
+  compaction?: NexusCompactionEpisode | null;
   /** Presentation identity for a marked source occurrence, never native provenance. */
   occurrenceId?: string | null;
   /** Stable upstream message identity, separate from the render key's stream
@@ -236,6 +238,10 @@ function unwrapSessionInput(row: NexusConversationRow, mode: ConversationMode): 
   return { ...row, body: unwrapPastedContent(row.body) };
 }
 
+function isRecordingRow(row: NexusConversationRow): boolean {
+  return Boolean(row.evidence) || row.authorKind === "evidence";
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
@@ -250,6 +256,14 @@ export function toChatMessage(
     renderKind: NEXUS_RECORDING_EVIDENCE_KIND,
     timestamp: row.when,
     metadata: { source: "nexus-recording-evidence", recordingEvidence: row.evidence },
+  };
+  if (row.channel === "compaction") return {
+    id: row.key,
+    role: "system",
+    content: row.body,
+    renderKind: NEXUS_COMPACTION_KIND,
+    timestamp: row.when,
+    metadata: { source: "nexus-compaction", compaction: row.compaction ?? null },
   };
   const summary = row.summary ?? summarizeBody(row.body);
   const authorKind = row.authorKind === "human" ? "human" : "agent";
@@ -330,6 +344,7 @@ export function buildNexusChatContract(options: {
   rows: readonly NexusConversationRow[];
   interactive?: NexusInteractiveProjection;
   membersCount?: number;
+  readOnly?: boolean;
   inFlight: boolean;
   identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
@@ -347,6 +362,7 @@ export function buildNexusChatContract(options: {
   profile?: NexusSessionModelProfile;
   telemetry?: NexusComposerTelemetry;
   workingDirectory?: NexusComposerWorkingDirectory;
+  controlRequests?: ChatControlRequestsAddOnCapability;
   pagination?: {
     hasBefore: boolean;
     loadingBefore: boolean;
@@ -373,9 +389,19 @@ export function buildNexusChatContract(options: {
   if (!identity) {
     throw new Error("Nexus conversation identity is unavailable");
   }
-  // Saved evidence stays in the transcript's messages unchanged, but is drawn
-  // as one collapsed line per run of consecutive evidence rows.
-  let openRun: RecordingEvidenceRunMetadata | null = null;
+  // T-456: raw recording DTOs stay with the recording/log owners. Neither
+  // transcript collection carries them, and no count/placeholder is drawn.
+  let historyGapPending = false;
+  const beforeVisibleRow = (row: NexusConversationRow) => {
+    if (!historyGapPending) return;
+    historyGapPending = false;
+    if (rows.length === 0) return;
+    openGroup = null;
+    rows.push({
+      id: `nexus-history-gap:${row.key}`, role: "system", content: "", timestamp: row.when,
+      kind: "message", renderKind: NEXUS_HISTORY_GAP_KIND, metadata: { source: "nexus-history-gap" },
+    });
+  };
   // An agent's session lane: what Nexus delivered to the agent lives in the
   // lane inbox (T-248) and leaves nothing in the conversation (Owner,
   // 2026-11-25: no pill, icon or line). Where it arrived is kept as a
@@ -385,20 +411,11 @@ export function buildNexusChatContract(options: {
   // drawn before it (worked into landings after the loop).
   const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
   for (const sourceRow of options.rows) {
-    const row = unwrapSessionInput(sourceRow, options.mode);
-    if (row.gapBefore && rows.length > 0) {
-      openRun = null;
-      openGroup = null;
-      rows.push({
-        id: `nexus-history-gap:${row.key}`,
-        role: "system",
-        content: "",
-        timestamp: row.when,
-        kind: "message" as const,
-        renderKind: NEXUS_HISTORY_GAP_KIND,
-        metadata: { source: "nexus-history-gap" },
-      });
+    historyGapPending ||= sourceRow.gapBefore === true;
+    if (isRecordingRow(sourceRow)) {
+      continue;
     }
+    const row = unwrapSessionInput(sourceRow, options.mode);
     // The one classification shared with the inbox, made on the row as it
     // came (it removes the paste envelope itself).
     const delivery = sessionDelivery(sourceRow, options.mode);
@@ -410,8 +427,8 @@ export function buildNexusChatContract(options: {
       // What the person typed after a paste stays theirs, in the conversation.
       const typed = delivery.typed;
       if (typed) {
+        beforeVisibleRow(row);
         openGroup = null;
-        openRun = null;
         rows.push({
           ...message,
           id: `${row.key}:typed`,
@@ -422,28 +439,7 @@ export function buildNexusChatContract(options: {
       }
       continue;
     }
-    if (row.evidence) {
-      openGroup = null;
-      const message = toChatMessage(row, options.mode, options.target, options.surfaceRole ?? "main");
-      messages.push(message);
-      const record = { id: message.id, content: message.content, metadata: message.metadata ?? {} };
-      if (openRun) {
-        openRun.records.push(record);
-      } else {
-        openRun = { key: `${identity.chatId}\u0000${row.key}`, records: [record] };
-        rows.push({
-          id: `nexus-evidence-run:${row.key}`,
-          role: "system",
-          content: "",
-          timestamp: row.when,
-          kind: "message" as const,
-          renderKind: NEXUS_RECORDING_EVIDENCE_RUN_KIND,
-          metadata: { source: "nexus-recording-evidence", evidenceRun: openRun },
-        });
-      }
-      continue;
-    }
-    openRun = null;
+    beforeVisibleRow(row);
     // Any conversation: the projection decides per mode what it draws.
     const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
@@ -479,7 +475,10 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
-    const discussion = !row.evidence && row.channel !== "reasoning" ? parseTaskDiscussion(row.body) : null;
+    const discussion =
+      !row.evidence && row.channel !== "reasoning" && row.channel !== "compaction"
+        ? parseTaskDiscussion(row.body)
+        : null;
     const message = toChatMessage(
       discussion ? { ...row, body: discussion.content, summary: summarizeBody(discussion.content) } : row,
       options.mode,
@@ -508,17 +507,22 @@ export function buildNexusChatContract(options: {
     // supported harness notice get the notice tile (presentation only, never
     // authority).
     const renderKind =
-      row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
-        ? "provider_reasoning"
-        : options.mode === "thread" || options.mode === "dm"
-        ? NEXUS_CHANNEL_MESSAGE_KIND
-        : row.mine && parseHarnessNotice(row.body)
-            ? NEXUS_HARNESS_NOTICE_KIND
-            : null;
+      row.evidence
+        ? NEXUS_RECORDING_EVIDENCE_KIND
+        : row.channel === "compaction"
+          ? NEXUS_COMPACTION_KIND
+          : row.channel === "reasoning" && !row.mine
+            ? "provider_reasoning"
+            : options.mode === "thread" || options.mode === "dm"
+              ? NEXUS_CHANNEL_MESSAGE_KIND
+              : row.mine && parseHarnessNotice(row.body)
+                ? NEXUS_HARNESS_NOTICE_KIND
+                : null;
     rows.push({
       ...message,
       kind: "message" as const,
       ...(renderKind ? { renderKind } : {}),
+      ...(options.readOnly ? { metadata: { ...message.metadata, readOnly: true } } : {}),
     });
   }
   if (options.landings) {
@@ -529,10 +533,12 @@ export function buildNexusChatContract(options: {
       if (!mark.delivery) continue;
       let landing: string | undefined;
       for (let index = mark.before; landing === undefined && index < rows.length; index += 1) {
-        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+        const candidate = rows[index]!;
+        if (candidate.kind === "message" && candidate.renderKind !== NEXUS_HISTORY_GAP_KIND) landing = candidate.id;
       }
       for (let index = mark.before - 1; landing === undefined && index >= 0; index -= 1) {
-        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+        const candidate = rows[index]!;
+        if (candidate.kind === "message" && candidate.renderKind !== NEXUS_HISTORY_GAP_KIND) landing = candidate.id;
       }
       if (landing) options.landings.set(mark.key, landing);
     }
@@ -540,7 +546,7 @@ export function buildNexusChatContract(options: {
   // Thread transcripts open with the channel intro hero (#39) — a plugin
   // render kind, sorted strictly before the earliest real message.
   if (options.mode === "thread") {
-    const firstWhen = options.rows[0]?.when ?? 1;
+    const firstWhen = options.rows.find(row => !isRecordingRow(row))?.when ?? 1;
     rows.unshift({
       id: `nexus-intro:${options.target}`,
       role: "assistant",
@@ -550,6 +556,7 @@ export function buildNexusChatContract(options: {
       renderKind: NEXUS_CHANNEL_INTRO_KIND,
       metadata: {
         channel: options.target,
+        ...(options.readOnly ? { readOnly: true } : {}),
         source: "nexus",
         ...(options.membersCount ? { membersCount: options.membersCount } : {}),
       },
@@ -567,6 +574,7 @@ export function buildNexusChatContract(options: {
       ...(options.pagination ? { pagination: options.pagination } : {}),
     },
     composer: {
+      readonly: options.readOnly,
       placeholder: composerPlaceholder(
         options.mode,
         options.target,
@@ -617,6 +625,7 @@ export function buildNexusChatContract(options: {
         kinds: ["image"],
       },
       ...(options.queue ? { queue: options.queue } : {}),
+      ...(options.mode === "session" && options.controlRequests ? { controlRequests: options.controlRequests } : {}),
       // Thread mode only: the posting-identity chip is Nexus chrome.
       // Exact-session model state uses the generic profile seat and cannot
       // appear on thread/DM lanes.

@@ -43,6 +43,7 @@ export type Capability =
   | "events:pact"
   | "events:session-stream"
   | "events:runtime-snapshot"
+  | "events:hook-requests"
   | "network:localhost"
   | "network:internet"
   | "sidecar"
@@ -224,6 +225,7 @@ export type ProjectFleetLinkRow = Readonly<{
   label: string;
   state: ProjectFleetLinkState;
   activity?: ProjectFleetLinkActivity;
+  currentWork?: string;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays its fallback text. */
   detailMark?: PresentationMark;
@@ -290,7 +292,7 @@ export type ProjectIntegrationBinding = {
 };
 
 export type EventStream =
-  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream" | "runtime-snapshot";
+  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream" | "runtime-snapshot" | "hook-requests";
 
 export interface PluginStorage {
   has(key: string): boolean;

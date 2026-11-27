@@ -55,6 +55,7 @@ export type ProjectFleetLinkMember = {
   state: ProjectFleetLinkState;
   /** Optional provider-reported live work state (working / waiting / idle). */
   activity?: ProjectFleetLinkActivity;
+  currentWork?: string;
   /** The state as a word; rows show it only when the state is not online. */
   statusLabel: string;
   /** Provider-supplied detail of a live row (rendered instead of kindLabel). */
@@ -196,11 +197,13 @@ export function buildProjectFleetLinkMembers({
         ? row.state
         : "unavailable";
       const activity = readLinkActivity(row);
+      const currentWork = state === "online" ? readCurrentWork(row) : null;
       members.push({
         ...base,
         label: boundedText(row.label) ?? stored,
         state,
         ...(activity ? { activity } : {}),
+        ...(currentWork ? { currentWork } : {}),
         statusLabel: state,
         detail: boundedText(row.detail),
         // Read once and validated inside the containment; a malformed or
@@ -219,6 +222,14 @@ export function buildProjectFleetLinkMembers({
       a.linkId.localeCompare(b.linkId)
     );
   });
+}
+
+function readCurrentWork(row: ProjectFleetLinkRow): string | null {
+  try {
+    return boundedText(row.currentWork)?.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 function readLinkActivity(row: ProjectFleetLinkRow): ProjectFleetLinkActivity | undefined {

@@ -53,17 +53,44 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
   const refresh = useCallback(async () => {
     const request = ++generation.current;
     const [project, linkedTargets, gateway] = JSON.parse(scope) as [string | null, string[], string | null];
-    try {
-      const scopedPromise = backend.invoke<LoopsList>(
-        "loops_list",
-        project ? { project, targets: linkedTargets, ...(gateway ? { gatewayUrl: gateway } : {}) } : {},
+    let resolvedGlobal: LoopsList | null = null;
+    let globalSucceeded = false;
+
+    const scopedPromise = backend.invoke<LoopsList>(
+      "loops_list",
+      project ? { project, targets: linkedTargets, ...(gateway ? { gatewayUrl: gateway } : {}) } : {},
+    );
+
+    // Optional unscoped machine catalog read runs independently so a slow or
+    // failing secondary scan never blocks available project rows.
+    if (project) {
+      void backend.invoke<LoopsList>("loops_list", {}).then(
+        res => {
+          if (!isLoopsList(res)) return;
+          globalSucceeded = true;
+          resolvedGlobal = res;
+          if (request !== generation.current) return;
+          setState(old => (old?.scope === scope ? { ...old, globalData: res } : old));
+        },
+        () => {
+          // Optional machine catalog read failed; keep the project view clean.
+        },
       );
-      const globalPromise = project
-        ? backend.invoke<LoopsList>("loops_list", {}).then(res => (isLoopsList(res) ? res : null), () => null)
-        : Promise.resolve<LoopsList | null>(null);
-      const [data, globalData] = await Promise.all([scopedPromise, globalPromise]);
+    }
+
+    try {
+      const data = await scopedPromise;
       if (!isLoopsList(data)) throw new Error("Invalid loops list");
-      if (request === generation.current) setState({ scope, data, globalData, error: "" });
+      if (request === generation.current) {
+        setState(old => ({
+          scope,
+          data,
+          globalData: project
+            ? (globalSucceeded ? resolvedGlobal : old?.scope === scope ? old.globalData : null)
+            : null,
+          error: "",
+        }));
+      }
     } catch {
       if (request === generation.current) {
         setState(old => ({

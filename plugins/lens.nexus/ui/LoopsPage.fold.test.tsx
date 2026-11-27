@@ -307,4 +307,133 @@ describe("T-471: Global fold on the Loops page", () => {
     expect(restored.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("pm-notice")).toBeNull();
   });
+
+  it("renders available project rows immediately while the optional machine catalog read is still deferred, then reveals Global on arrival", async () => {
+    let resolveGlobal!: (value: unknown) => void;
+    const deferredGlobal = new Promise(resolve => { resolveGlobal = resolve; });
+    const invoke = vi.fn((verb: string, args?: Record<string, unknown>) => {
+      if (verb === "loops_list") {
+        if (args?.project) {
+          return Promise.resolve({ loops: [projectLoop], candidates: [projectCandidate], scheduler: "systemd", companion_ready: true });
+        }
+        return deferredGlobal;
+      }
+      return Promise.resolve({ entries: [] });
+    });
+
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha"]} />);
+
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+    expect(screen.getByText("trisha-stale-check")).toBeTruthy();
+    expect(screen.queryByText("Reading loops…")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
+
+    await act(async () => {
+      resolveGlobal({
+        loops: [projectLoop, otherProjectLoop, globalManagedLoop],
+        candidates: [projectCandidate, globalCandidate],
+        scheduler: "systemd",
+        companion_ready: true,
+      });
+      await Promise.resolve();
+    });
+
+    const toggle = await screen.findByRole("button", { name: /^Global\b/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("2");
+  });
+
+  it("drops a stale deferred machine catalog reply after switching projects or scopes", async () => {
+    let resolveFirstGlobal!: (value: unknown) => void;
+    const firstGlobal = new Promise(resolve => { resolveFirstGlobal = resolve; });
+    let globalCalls = 0;
+
+    const invoke = vi.fn((verb: string, args?: Record<string, unknown>) => {
+      if (verb === "loops_list") {
+        if (args?.project === "lens") {
+          return Promise.resolve({ loops: [projectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+        }
+        if (args?.project === "erp") {
+          return Promise.resolve({ loops: [otherProjectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+        }
+        globalCalls += 1;
+        if (globalCalls === 1) return firstGlobal;
+        return Promise.resolve({ loops: [otherProjectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+      }
+      return Promise.resolve({ entries: [] });
+    });
+
+    const view = render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha"]} />);
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+
+    view.rerender(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="erp" targets={["agent:BEA"]} />);
+    expect(await screen.findByText("ERP deploy check")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
+
+    await act(async () => {
+      resolveFirstGlobal({
+        loops: [projectLoop, globalManagedLoop],
+        candidates: [globalCandidate],
+        scheduler: "systemd",
+        companion_ready: true,
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
+    expect(screen.getByText("ERP deploy check")).toBeTruthy();
+  });
+
+  it("drops a stale deferred machine catalog reply after targets change within the same project instance", async () => {
+    let resolveFirstGlobal!: (value: unknown) => void;
+    const firstGlobal = new Promise(resolve => { resolveFirstGlobal = resolve; });
+    let globalCalls = 0;
+
+    const invoke = vi.fn((verb: string, args?: Record<string, unknown>) => {
+      if (verb === "loops_list") {
+        if (args?.project === "lens") {
+          return Promise.resolve({ loops: [projectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+        }
+        globalCalls += 1;
+        if (globalCalls === 1) return firstGlobal;
+        return Promise.resolve({ loops: [projectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+      }
+      return Promise.resolve({ entries: [] });
+    });
+
+    const view = render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha"]} />);
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+
+    view.rerender(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha", "agent:bob"]} />);
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+
+    await act(async () => {
+      resolveFirstGlobal({
+        loops: [projectLoop, globalManagedLoop],
+        candidates: [globalCandidate],
+        scheduler: "systemd",
+        companion_ready: true,
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
+  });
+
+  it("keeps available project rows visible with no error banner when the optional machine catalog read rejects", async () => {
+    const invoke = vi.fn((verb: string, args?: Record<string, unknown>) => {
+      if (verb === "loops_list") {
+        if (args?.project) {
+          return Promise.resolve({ loops: [projectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+        }
+        return Promise.reject(new Error("machine scan failed"));
+      }
+      return Promise.resolve({ entries: [] });
+    });
+
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha"]} />);
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
+  });
 });

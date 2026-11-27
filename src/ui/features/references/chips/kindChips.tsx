@@ -4,7 +4,7 @@
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
 import { useContext, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
-import { AgentLaneOpened, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
+import { AgentLaneOpened, ReferenceRailAvailable, TicketReferenceTarget, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
@@ -45,7 +45,8 @@ import { ReferencePeek, useInsidePeek } from "./ReferencePeek";
 function useOpenContext() {
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
-  return { ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}) };
+  const railAvailable = useContext(ReferenceRailAvailable);
+  return { ...(layout && railAvailable ? { layout } : {}), ...(navigation ? { navigation } : {}) };
 }
 
 /** Inside a card or a row: the chip opens its thing, nothing around it does. */
@@ -112,9 +113,11 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   // A click opens the ticket over the window (Earl: "Modal overlay"); where no
   // overlay is mounted, the right rail. Never a split.
   const open = () => {
-    if (!openReferenceOverlay({ kind: "ticket", alias })) openReference(reference, context);
+    if (openReferenceOverlay({ kind: "ticket", alias })) return;
+    if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
   const ticketTarget = useContext(TicketReferenceTarget);
+  const railAvailable = useContext(ReferenceRailAvailable);
   const source: SourceTarget = { kind: "ticket", alias };
   return (
     <ReferencePeek
@@ -135,8 +138,11 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         className="lens-ref-link"
         {...linkActivation((alternate, from) => {
           if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
-          if (ticketTarget === "rail" && !alternate) {
-            if (openTicketAnywhere(alias, "rail", from) === "fallback" && context.layout) openTaskTab(context.layout, alias);
+          if (ticketTarget === "rail" && railAvailable && !alternate) {
+            if (openTicketAnywhere(alias, "rail", from) === "fallback") {
+              if (context.layout) openTaskTab(context.layout, alias);
+              else open();
+            }
           } else open();
         })}
       />

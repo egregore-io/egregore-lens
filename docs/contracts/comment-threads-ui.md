@@ -1164,3 +1164,24 @@ the current answer, exact linked recipient, message and idempotency key before
 sending; accepted-by-bus receipts never imply the recipient read the message.
 Failed/unknown receipts retain the frozen message for a retry. Identity ids
 are canonical ids (for Nexus, the runtime link's agent target id), never names.
+
+### Ticket references inside chat (T-454, Earl 2026-11-27)
+
+The shared ChatPanel selects right-rail activation for ordinary ticket-chip
+clicks in all chat adapters, independent of the active project or a mounted
+Action Board surface. The chip first uses the registered ticket opener, then
+its actual layout's canonical task door. Explicit alternate gestures and the
+context menu retain popup activation. A host without a layout falls back to
+its overlay/navigation path rather than silently dropping a rail click.
+
+A detached NativePaneWindow advertises popup ticket presentation because its
+ephemeral layout does not draw a rail. It mounts the shared reference overlay
+host; a chat chip opens a visible ticket there instead of mutating invisible
+layout state. An overlay ticket waits until its popup host has mounted and
+registered. A navigation-only host uses the same Go to board destination when
+both overlay and layout decline the click.
+
+T-454 lookup-failure correction: host rail availability is explicit. Detached
+panes do not offer a right-rail reference action for their structural layout.
+A failed ticket lookup stays in a visible shared dialog with Retry; it does
+not close the overlay into an invisible rail. Retry refreshes the alias cache.

@@ -6,6 +6,12 @@ import type { ReferenceScope as ReferenceScopeValue } from "./references";
 /** A modal relinquishes the workbench after an agent link successfully opens its lane. */
 export const AgentLaneOpened = createContext<(() => void) | undefined>(undefined);
 
+/** A detached host may provide structural layout state without drawing a rail. */
+export const ReferenceRailAvailable = createContext(true);
+
+/** Chat hosts choose their visible ticket presentation. */
+export const ChatTicketReferenceTarget = createContext<"rail" | "popup">("rail");
+
 export const TicketReferenceTarget = createContext<"rail" | "popup">("popup");
 
 const ScopeContext = createContext<ReferenceScopeValue | null>(null);

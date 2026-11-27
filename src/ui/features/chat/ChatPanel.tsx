@@ -10,12 +10,14 @@
 // one panel — same shell, same virtualization, same classes.
 import {
   useCallback,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
 import { PanelSurface } from "@/ui/design/patterns";
 import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -88,6 +90,7 @@ export function ChatPanel({
   footerStatus,
   ...rest
 }: ChatPanelProps) {
+  const ticketTarget = useContext(ChatTicketReferenceTarget);
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const [chromeTopPx, setChromeTopPx] = useState(48);
@@ -201,6 +204,7 @@ export function ChatPanel({
   }, []);
 
   return (
+    <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
@@ -289,6 +293,7 @@ export function ChatPanel({
     </ChatContractProvider>
     </ChatQuoteNavigationContext.Provider>
     </ChatRowRevealContext.Provider>
+    </TicketReferenceTarget.Provider>
   );
 }
 

@@ -10,11 +10,11 @@
 //   conversation".
 // Decisions and messages share one shell (the pop-up's shape). One overlay
 // at a time; Esc or a click outside closes it.
-import { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AgentLaneOpened, ReferenceRailAvailable } from "@/ui/features/references/ReferenceScope";
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Copy, X } from "lucide-react";
-import { IconButton, Identicon } from "@/ui/design/primitives";
+import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
@@ -28,8 +28,9 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
-import { DecisionMark, MessageMark } from "./ReferenceChip";
-import { useAliasData } from "./referenceLoaders";
+import { DecisionMark, MessageMark, TicketMark } from "./ReferenceChip";
+import { refreshReferenceData } from "./referenceData";
+import { aliasKey, useAliasData } from "./referenceLoaders";
 import { goToSource, sourceLabel, type SourceTarget } from "./referenceSource";
 
 export type OverlayTarget =
@@ -77,8 +78,16 @@ const TicketPopupHost = lazy(() =>
   import("@/ui/extensions/action-board/ActionBoardTicketPopup").then((module) => ({ default: module.ActionBoardTicketPopupHost })),
 );
 
+/** Passive readiness runs after the suspended popup host has mounted and registered. */
+function ReadyTicketPopupHost({ onReady }: { onReady: () => void }) {
+  useEffect(onReady, [onReady]);
+  return <TicketPopupHost />;
+}
+
 /** Mounted once in the workbench: draws the overlay (and hosts the ticket pop-up anywhere in the app). */
 export function ReferenceOverlayRoot() {
+  const [ticketHostReady, setTicketHostReady] = useState(false);
+  const onTicketHostReady = useCallback(() => setTicketHostReady(true), []);
   useEffect(() => {
     roots += 1;
     return () => {
@@ -88,8 +97,8 @@ export function ReferenceOverlayRoot() {
   const target = useSyncExternalStore(subscribe, readReferenceOverlay, readReferenceOverlay);
   return (
     <>
-      <Suspense fallback={null}><TicketPopupHost /></Suspense>
-      {target?.kind === "ticket" ? <TicketOpener key={target.alias} alias={target.alias} /> : null}
+      <Suspense fallback={null}><ReadyTicketPopupHost onReady={onTicketHostReady} /></Suspense>
+      {target?.kind === "ticket" && ticketHostReady ? <TicketOpener key={target.alias} alias={target.alias} /> : null}
       {target && target.kind !== "ticket" && typeof document !== "undefined"
         ? createPortal(<OverlayShellFor target={target} />, document.body)
         : null}
@@ -97,30 +106,43 @@ export function ReferenceOverlayRoot() {
   );
 }
 
-/** A ticket: its id from the store, then the Action Board's pop-up; a ticket not on the board opens in the rail. */
+/** Resolve the ticket before opening; a failed read stays visible and retryable. */
 function TicketOpener({ alias }: { alias: string }) {
   const layout = useLayoutPortOptional();
+  const railAvailable = useContext(ReferenceRailAvailable);
   const state = useAliasData(alias, "task");
+  const [popupUnavailable, setPopupUnavailable] = useState(false);
   useEffect(() => {
-    if (!state || state.status === "loading") return;
+    setPopupUnavailable(false);
+    if (state.status !== "ready" || state.data.kind !== "task") return;
+    const task = state.data.task;
     let live = true;
     void (async () => {
-      const task = state.status === "ready" && state.data.kind === "task" ? state.data.task : null;
-      let shown = false;
-      if (task) {
+      try {
         const open = await import("@/ui/extensions/action-board/actionBoardTicketOpen");
         if (!live) return;
-        shown = open.openTicketPopup({ id: task.id, ref: task.ref ?? alias });
-        if (shown) open.publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? alias, target: "popup", from: null, surfaceId: null });
+        if (open.openTicketPopup({ id: task.id, ref: task.ref ?? alias })) {
+          open.publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? alias, target: "popup", from: null, surfaceId: null });
+          closeReferenceOverlay();
+        } else if (layout && railAvailable) {
+          openTaskTab(layout, alias);
+          closeReferenceOverlay();
+        } else setPopupUnavailable(true);
+      } catch {
+        if (live) setPopupUnavailable(true);
       }
-      if (!shown && layout) openTaskTab(layout, alias);
-      closeReferenceOverlay();
     })();
-    return () => {
-      live = false;
-    };
-  }, [alias, layout, state]);
-  return null;
+    return () => { live = false; };
+  }, [alias, layout, railAvailable, state]);
+  const failed = state.status === "missing" || state.status === "unavailable" || popupUnavailable;
+  if (!failed) return null;
+  return createPortal(
+    <ReferenceOverlayShell label={`Ticket ${alias}`} mark={<TicketMark status={null} scope="" />} title={alias} source={null} copy={alias}>
+      <p className="lens-refoverlay-note">{state.status === "missing" ? `No ticket ${alias} on this board now.` : `Could not load ${alias}. Try again.`}</p>
+      <Button variant="quiet" size="sm" aria-label={`Retry ${alias}`} onClick={() => refreshReferenceData(aliasKey(alias))}>Retry</Button>
+    </ReferenceOverlayShell>,
+    document.body,
+  );
 }
 
 function OverlayShellFor({ target }: { target: Exclude<OverlayTarget, { kind: "ticket" }> }) {

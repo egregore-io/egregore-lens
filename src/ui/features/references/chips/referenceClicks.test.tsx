@@ -70,9 +70,10 @@ vi.mock("@/stores/extensions/extensionStore", async (original) => ({
 }));
 vi.mock("@/stores/workbench/layout", async (original) => ({
   ...(await original<object>()),
-  useLayoutPortOptional: () => layout,
+  useLayoutPortOptional: () => noLayout.current ? null : layout,
 }));
 
+const noLayout = vi.hoisted(() => ({current:false}));
 const task = { id: "task-242", ref: "T-242", title: "Message refused", description: "", status: "in_review", assignee: { type: "profile", id: "neon" }, project: "Nexus", egregoreProjectId: "p1", updatedAt: 0 };
 const decided = { id: "dec-45", ref: "D-45", project_id: "p1", title: "Report inside the lane?", context: "", options: [{ key: "a", label: "Yes", description: "" }], recommended_key: "a", state: "decided", asked_by: { type: "agent", id: "t", label: "trisha" }, answer: { option_label: "Yes", option_key: "a", text: null, note: "", by: { type: "user", id: "e", label: "Earl" } }, created_at: 0, decided_at: 0 };
 const open = { ...decided, id: "dec-46", ref: "D-46", state: "open", answer: null, title: "Open one?" };
@@ -309,4 +310,17 @@ describe("the right-click menu, the same for every kind", () => {
     await settle();
     expect(calls.to).toEqual([expect.objectContaining({ params: expect.objectContaining({ tab: "action-board" }) })]);
   });
+});
+
+
+it("uses board navigation when a chat ticket host has neither layout nor overlay", async () => {
+  noLayout.current=true;
+  try {
+    render(<ProjectReferenceScope projectId="p1" ticketTarget="rail"><ReferenceText text="T-242" /></ProjectReferenceScope>);
+    await waitFor(()=>expect(chip("ticket").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("ticket"));
+    await waitFor(()=>expect(calls.to).toHaveLength(1));
+    expect(calls.to[0]).toMatchObject({extensionId:"lens.projects",params:{projectId:"p1",tab:"action-board",taskId:"task-242"}});
+    expect(calls.layout).toEqual([]);
+  }finally{noLayout.current=false;}
 });

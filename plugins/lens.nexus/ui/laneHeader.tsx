@@ -116,6 +116,7 @@ export function buildLaneHeader({
   onInterrupt,
   avatarSeed,
   card,
+  gatewayOffline = false,
 }: {
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -126,17 +127,18 @@ export function buildLaneHeader({
   face: LaneFace;
   setFace: (face: LaneFace) => void;
   onInterrupt: () => void;
+  gatewayOffline?: boolean;
   avatarSeed: string;
   /** Shown in the details card; accepted here so callers pass one record. */
   model?: string | null;
   card?: ReactNode;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
-  const state = laneState(member, turnActive, attention);
+  const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
   const harness = harnessLabel(member);
   const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const offline = state.id === "offline" || runtime?.presence === "offline";
-  const mark = member ? memberPresenceMark(member) : null;
+  const mark = member && !gatewayOffline ? memberPresenceMark(member) : null;
   const items: SurfaceHeaderItem[] = [];
   if (harness) {
     items.push({
@@ -297,41 +299,76 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         legacy.mode === "session" && legacy.target === target && !legacy.me &&
         selectors.every(key => legacy[key] === params[key])
       ));
-  const member = target && connectedGateway && complete && agrees &&
+  const liveMember = target && connectedGateway && complete && agrees &&
     (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
     ? ui.memberForAgent(target, hasSelectors ? { gatewayUrl: connectedGateway, agentId, sessionId } : undefined)
     : null;
-  const memberAgentId = member?.agentId;
-  const memberSessionId = member?.sessionId;
-  const authority = useMemo<ExactAgentIdentity | undefined>(() =>
+  const memberAgentId = liveMember?.agentId;
+  const memberSessionId = liveMember?.sessionId;
+  const liveAuthority = useMemo<ExactAgentIdentity | undefined>(() =>
     connectedGateway && memberAgentId && memberSessionId
       ? { gatewayUrl: connectedGateway, agentId: memberAgentId, sessionId: memberSessionId }
       : undefined, [connectedGateway, memberAgentId, memberSessionId]);
-  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, authority
-    ? { gatewayUrl: authority.gatewayUrl, agentId: authority.agentId, runtimeId: authority.sessionId }
+  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, liveAuthority
+    ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
     : undefined);
   // Older hosts have no runtime stream. Accept REST evidence only for the
   // exact owner of this read, including when the pane is retargeted in place.
   const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
   const hasWatch = runtimeSnapshot !== undefined;
   useEffect(() => {
-    if (hasWatch || !authority) return;
+    if (hasWatch || !liveAuthority) return;
     let cancelled = false;
     void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
-      agentId: authority.agentId, expectedGatewayUrl: authority.gatewayUrl,
+      agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
     }).then(result => {
       if (cancelled) return;
-      const rows = result.runtimes.filter(row => row.agentId === authority.agentId && row.runtimeId === authority.sessionId);
-      setRestRead({ owner: authority, runtime: selectRuntime(rows) });
+      const rows = result.runtimes.filter(row => row.agentId === liveAuthority.agentId && row.runtimeId === liveAuthority.sessionId);
+      setRestRead({ owner: liveAuthority, runtime: selectRuntime(rows) });
     }).catch(() => { if (!cancelled) setRestRead(undefined); });
     return () => { cancelled = true; };
-  }, [authority, hasWatch, ui]);
-  const runtime = runtimeSnapshot
+  }, [liveAuthority, hasWatch, ui]);
+  const liveRuntime = runtimeSnapshot
     ? runtimeSnapshot.phase === "ready" ? runtimeSnapshot.runtime ?? null : null
-    : restRead && restRead.owner === authority ? restRead.runtime : null;
+    : restRead && restRead.owner === liveAuthority ? restRead.runtime : null;
+  // Only a last-proved exact lane supplies terminal presentation. Its daemon
+  // connection is independent of Gateway status (including C6 stale-PID loss).
+  // Every new attach still revalidates the local agent/session at the daemon.
+  const disconnected = snapshot.status?.connected !== true;
+  const retained = useRef<{ member: NexusMember; identity: ExactAgentIdentity; runtime: NexusRuntime; viewer: string | null | undefined; target: string } | null>(null);
+  if (!disconnected) {
+    if (liveMember && liveAuthority && liveRuntime) {
+      retained.current = {member:liveMember, identity:liveAuthority, runtime:liveRuntime, viewer:ui.store.cacheAuthority, target};
+    } else if (!liveAuthority || retained.current?.viewer !== ui.store.cacheAuthority ||
+        runtimeSnapshot?.phase === "ready" || (restRead?.owner === liveAuthority && restRead.runtime === null)) {
+      retained.current = null;
+    }
+  }
+  const cached = retained.current;
+  const viewer = ui.store.cacheAuthority;
+  const matchingViewer = !cached || viewer === cached.viewer || (disconnected && viewer == null);
+  const matchingSource = !cached || !snapshot.status?.gatewayUrl || snapshot.status.gatewayUrl === cached.identity.gatewayUrl;
+  if (cached && (!agrees || !matchingViewer || !matchingSource ||
+      (hasSelectors ? !exactAgentParamsAgree(cached.identity, params) : cached.target !== target) ||
+      (params.me !== undefined && params.me !== ""))) retained.current = null;
+  const previous = retained.current;
+  // Also bridge the same-source reconnect read; never remount a live daemon
+  // terminal just because fresh Gateway runtime evidence is still pending.
+  const held = previous && (disconnected || liveAuthority) ? previous : null;
+  const member = liveMember ?? held?.member ?? null;
+  const authority = liveAuthority ?? held?.identity;
+  const runtime = liveRuntime ?? held?.runtime ?? null;
   const laneKey = authority ? ui.sessionLaneKey(target, authority) : null;
   const [attached, setAttached] = useState<ExactAgentIdentity>();
-  const terminalOpen = !!authority && attached === authority && !!runtime && runtime.presence !== "offline" &&
+  const attachmentScope = JSON.stringify([
+    bound.kind === "exact" ? bound.identity : legacy,
+    hasSelectors ? [gatewayUrl, agentId, sessionId] : target,
+    params.mode, params.me, snapshot.status?.gatewayUrl ?? authority?.gatewayUrl,
+    ui.store.cacheAuthority ?? (disconnected ? retained.current?.viewer : undefined),
+  ]);
+  useEffect(() => { setAttached(undefined); }, [attachmentScope]);
+  const terminalOpen = !!authority && attached?.gatewayUrl === authority.gatewayUrl &&
+    attached.agentId === authority.agentId && attached.sessionId === authority.sessionId && !!runtime && runtime.presence !== "offline" &&
     member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
   const setFace = (next: LaneFace) => setAttached(next === "terminal" ? authority : undefined);
   const turnActive = useSyncExternalStore(
@@ -339,7 +376,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),
     () => false,
   );
-  const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority]);
+  const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId]);
   const attention = useLaneAttention(endpoint?.endpointId);
   const state = laneState(member, turnActive, attention);
   const working = state.id === "working";
@@ -372,6 +409,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         member,
         runtime,
         turnActive,
+        gatewayOffline: disconnected,
         attention,
         workingSince: since.current,
         now,

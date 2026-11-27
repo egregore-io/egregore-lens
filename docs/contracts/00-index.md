@@ -2315,3 +2315,7 @@ record-free transcript policy.
   for host registration. Navigation-only hosts retain Go to board fallback.
 - 2026-11-27 — T-454 lookup failures retain a visible retryable ticket dialog;
   detached hosts declare no visible rail and omit that unavailable menu action.
+
+- 2026-11-27 — T-463/C18/C32: Nexus terminals resolve exact local identity at
+  the daemon and keep their authenticated mounted stream through Gateway loss,
+  including C6 stale-PID status/roster clearing. Gateway authority stays separate.

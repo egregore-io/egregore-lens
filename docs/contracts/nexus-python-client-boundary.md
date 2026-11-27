@@ -376,3 +376,13 @@ C32 is enforced by:
 - changing Gateway or daemon behavior;
 - model selection and command-affordance behavior;
 - changing PACTBIN2 or terminal semantics.
+
+### Local terminal identity exception (C18, T-463)
+
+Terminal attach is local daemon work, independent of Gateway availability.
+The existing daemon-backed, read-only Nexus CLI resolves local agent/runtime
+identity without a second store owner or Gateway request. The terminal adapter
+bounds its response and execution time and preserves existing caller credentials.
+It never uses a name-based revive command. C18 defines its local-origin fence,
+exact runtime checks and authenticated UDS stream. No Gateway read/write or
+recording authority follows from this local terminal capability.

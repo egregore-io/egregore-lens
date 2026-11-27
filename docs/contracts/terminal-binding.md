@@ -185,3 +185,37 @@ Nexus terminals open as interactive viewports: `writable: true`,
 `resizePty: false`. They can send input and render output, but pane resize and
 font/viewport changes must not mutate the shared PTY winsize or other attached
 terminal viewports.
+
+## 8. Gateway-independent Nexus terminals (T-463)
+
+The local daemon owns terminal identity and bytes. `terminal_attach` must not
+resolve a Gateway, read its members, or require its PID/health before dialing
+the daemon terminal socket. The bounded existing `nexus --json agents show`
+read verifies the local durable agent and its exact active runtime through the
+daemon. It preserves the host's CLI caller credentials; it never mints a caller,
+opens a store, or revives a session. Exact bindings must match both returned
+agent and session IDs. Legacy names resolve once to an exact local session.
+A harness CLI adapter then uses session-only `nexus pty-attach`, while the raw
+PTY path keeps the authenticated manifest + Auth/Hello daemon socket protocol.
+
+Gateway URL on a persisted exact endpoint is an origin fence, not a liveness
+probe. It must match this Nexus home's local discovery URL or this process's
+previously observed local discovery binding if shutdown removed the file.
+A different local URL or Nexus home, unknown local origin, mismatched or
+inactive runtime fails visibly. A stale Gateway PID cannot veto a live daemon
+terminal. This does not change C6's Gateway status or stale-PID exclusions.
+
+A selected lane terminal retains its own endpoint and mounted connection when
+Gateway status disappears, including C6 clearing the roster entirely. The
+last proved exact lane's attach capability may keep the Chat/Terminal switch
+available during that loss; each new attach revalidates at the daemon. This
+historical capability never authorizes a Gateway mutation or claims live
+Gateway presence. The header says Gateway offline and omits Interrupt. Changed
+pane selectors, a different source or a proved replacement viewer retire the
+selection; returning to old labels cannot restore it automatically. Same-source
+reconnect reads do not remount an already authenticated daemon terminal.
+
+Enforcement: stopped-Gateway backend regression with actual authenticated UDS
+streaming; mounted outage/stale-PID/reconnect and replacement controls; bounded
+CLI selector/output/cancellation checks and existing provider/codec tests.
+Source tests do not certify a packaged install or native app hand-check.

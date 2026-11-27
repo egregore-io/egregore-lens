@@ -303,3 +303,88 @@ describe("the lane in its frame", () => {
     expect(within(row).getByRole("button", { name: "Members (1)" })).toBeTruthy();
   });
 });
+
+
+it("keeps the selected terminal and can flip back to it during a proved Gateway outage", async () => {
+  const ui = fakeUi();
+  const online = ui.store.getSnapshot();
+  let snapshot = online;
+  const listeners = new Set<() => void>();
+  ui.store.getSnapshot = () => snapshot;
+  ui.store.subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+  renderLane(ui, {mode:"session", target:"trisha", gatewayUrl:"http://gw", agentId:"a_trisha", sessionId:"s_trisha"});
+  const switcher = await screen.findByRole("group", {name:"Chat | Terminal"});
+  fireEvent.click(within(switcher).getByRole("button", {name:/^Terminal/}));
+  const terminal = await screen.findByTestId("terminal-pane-stub");
+  act(() => {
+    snapshot = {...online, gatewayOffline:true, status:{...online.status!, connected:false, writeAuthenticated:false}};
+    for (const listener of listeners) listener();
+  });
+  expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
+  expect(screen.queryByRole("button", {name:"Interrupt trisha"})).toBeNull();
+  const offlineSwitcher = screen.getByRole("group", {name:"Chat | Terminal"});
+  fireEvent.click(within(offlineSwitcher).getByRole("button", {name:"Chat"}));
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  fireEvent.click(within(offlineSwitcher).getByRole("button", {name:/^Terminal/}));
+  expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
+});
+
+
+it.each(["source", "viewer", "session"])("retires a held terminal on %s replacement", async change => {
+  const ui = fakeUi();
+  const online = ui.store.getSnapshot();
+  let snapshot = online;
+  let viewer = "original viewer";
+  Object.defineProperty(ui.store, "cacheAuthority", {get:() => viewer});
+  const listeners = new Set<() => void>();
+  ui.store.getSnapshot = () => snapshot;
+  ui.store.subscribe = listener => {listeners.add(listener); return () => listeners.delete(listener);};
+  const params = {mode:"session", target:"trisha", gatewayUrl:"http://gw", agentId:"a_trisha", sessionId:"s_trisha"};
+  const Framed = makeFramedConversation(ui, Chat as never);
+  const pane = (values: typeof params) => <SurfaceFrame frameKey="held-lane" placement="rail" title="trisha" policy={() => ({placement:"rail",title:"trisha",handlers:{}})}>
+    <Framed {...({params:values,active:true,updateParams:()=>{}} as unknown as SurfaceRenderProps)} />
+  </SurfaceFrame>;
+  const view = render(pane(params));
+  fireEvent.click(within(await screen.findByRole("group", {name:"Chat | Terminal"})).getByRole("button", {name:/^Terminal/}));
+  await screen.findByTestId("terminal-pane-stub");
+  act(() => {
+    snapshot = {...online,gatewayOffline:true,status:{...online.status!,connected:false}};
+    for (const listener of listeners) listener();
+  });
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeTruthy();
+  if (change === "session") view.rerender(pane({...params,sessionId:"s_replaced"}));
+  else act(() => {
+    if (change === "viewer") { viewer = "another viewer"; snapshot = {...snapshot}; }
+    else snapshot = {...snapshot,status:{...snapshot.status!,gatewayUrl:"http://other"}};
+    for (const listener of listeners) listener();
+  });
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  // Returning the original labels/scope must not resurrect the old selection.
+  act(() => { viewer = "original viewer"; snapshot = {...online,gatewayOffline:true,status:{...online.status!,connected:false}}; for (const listener of listeners) listener(); });
+  view.rerender(pane(params));
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+});
+
+
+it("keeps an authenticated daemon terminal when stale-PID Gateway status clears the roster", async () => {
+  const ui = fakeUi();
+  const online = ui.store.getSnapshot();
+  let snapshot = online;
+  let viewer: string | null = "proved viewer";
+  Object.defineProperty(ui.store, "cacheAuthority", {get:() => viewer});
+  const listeners = new Set<() => void>();
+  ui.store.getSnapshot = () => snapshot;
+  ui.store.subscribe = listener => {listeners.add(listener); return () => listeners.delete(listener);};
+  renderLane(ui, {mode:"session",target:"trisha",gatewayUrl:"http://gw",agentId:"a_trisha",sessionId:"s_trisha"});
+  fireEvent.click(within(await screen.findByRole("group", {name:"Chat | Terminal"})).getByRole("button", {name:/^Terminal/}));
+  const terminal = await screen.findByTestId("terminal-pane-stub");
+  act(() => {
+    viewer = null;
+    snapshot = {...online,gatewayOffline:false,status:{connected:false,configured:false},members:[]};
+    for (const listener of listeners) listener();
+  });
+  expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
+  expect(screen.queryByRole("button", {name:"Interrupt trisha"})).toBeNull();
+  await act(async () => { viewer = "proved viewer"; snapshot = online; for (const listener of listeners) listener(); });
+  expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
+});

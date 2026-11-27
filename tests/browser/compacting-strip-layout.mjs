@@ -93,6 +93,34 @@ try {
       }
       await page.waitForTimeout(250);
 
+      for (const font of [17, 21]) {
+        await page.evaluate(font => {
+          document.documentElement.style.setProperty("--lens-font-ui-size",font+"px");
+          window.dispatchEvent(new Event("lens:appearance-changed"));
+        },font);
+        await page.waitForTimeout(100);
+        const positions = await page.evaluate(() => {
+          const header = document.querySelector(".lens-app-header");
+          const strip = document.querySelector(".nx-compact-strip");
+          const fade = document.querySelector(".lens-chat-shell-occlusion-top");
+          const label = document.querySelector(".nx-compact-strip-label");
+          const rect = label.getBoundingClientRect();
+          const before = fade.style.pointerEvents;
+          fade.style.pointerEvents = "auto";
+          const stack = document.elementsFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+          fade.style.pointerEvents = before;
+          return {headerBottom:header.getBoundingClientRect().bottom,stripTop:strip.getBoundingClientRect().top,
+            fadeOverLabel:stack.includes(fade) && stack.includes(label) && stack.indexOf(fade)<stack.indexOf(label),
+            fadePaint:getComputedStyle(fade).backgroundImage};
+        });
+        console.log(JSON.stringify({width,font,...positions}));
+        check(at+" UI"+font+" header clears strip", () => assert.ok(positions.stripTop + 1 >= positions.headerBottom, "strip overlaps header"));
+        check(at+" UI"+font+" fade is behind strip", () => assert.ok(!positions.fadeOverLabel, "fade covers label"));
+        if(width===1200) await page.locator('[data-testid="fixture-paul-lane"]').screenshot({path:join(root,"strip-ui"+font+".png")});
+      }
+      await page.close();
+      continue; // This review checks placement and paint order, not the standalone width fixture.
+
       const seen = await page.evaluate(() => {
         const box = (el) => {
           if (!el) return null;

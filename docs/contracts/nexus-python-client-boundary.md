@@ -297,7 +297,42 @@ for remote Gateways.
 ### Weekly allowance notifications
 
 `nexus.notify_quota` receives a provider, a threshold message and a stable event
-ID from the Lens usage store. The plugin uses its captured local Gateway and
+ID from the Lens usage monitor. Agent notices use fixed inclusive remaining
+allowance steps of 50, 25, 10 and 5 percent, independently of the dashboard's
+configurable coloring thresholds. Each account retains the highest crossed
+step and weekly window in SQLite across refreshes and Lens restarts. A first
+reading below several steps emits only the lowest current step; recovering
+above it never re-arms a step already crossed during that window.
+
+Countdown text, observation time and second-level reset timestamp drift do not
+create an event. A known period rolls only after a quota observation reaches
+its anchored reset and the provider reports a later reset beyond the poll interval; a briefly
+missing reset does not prove a new period. Initially undated observations use
+a persisted seven-day fallback that requires a post-boundary observation;
+wall-clock passage alone cannot reuse a cached reading as a new crossing.
+Learning an actual reset within that interval preserves crossing history.
+Owner retirement still removes the retired login's marks.
+
+The v3 upgrade preserves legacy pending IDs and acknowledged crossings. The
+frozen countdown bounds the original issue time; a later retry cannot move it.
+Exact observations/history identify eligible origins, excluding observations
+already replaced before every feasible issue time. Revision is an upper bound
+on polls (other writes also increment it), so coalesced histories are treated
+as incomplete rather than assuming the latest surviving reading was original.
+
+The one-time policy for irretrievably ambiguous rounded boundaries favors no
+duplicate: treat that boundary as already covered by the existing event, keep
+its UUID/text if pending, and stay silent if acknowledged. This can omit that
+one boundary notice on upgrade when its original precision was lost; deeper
+steps still notify. Demonstrably above-boundary origins do not consume a later
+true crossing. Legacy custom warnings proven above 50% are retired. Retained
+attempt/observation times anchor undated legacy windows before another poll can
+replace that evidence.
+
+An unacknowledged crossing keeps its exact ID/text through retries and recovery;
+it represents the crossing, not a new current reading. A deeper new step or a
+new weekly window supersedes it. Acknowledged crossings never re-arm on recovery.
+The plugin uses its captured local Gateway and
 write credentials to read the current member roster. It addresses each online
 or busy agent on the subscription’s harness by stable agent ID. OpenCode Go
 and GLM use the OpenCode harness. The portable messages client posts to

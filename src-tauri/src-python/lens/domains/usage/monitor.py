@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import time
 import uuid
@@ -22,6 +23,11 @@ PROVIDERS = ("claude", "codex", "agy", "opencode-go", "glm")
 LEGACY_OUTBOUND = ("codex", "opencode-go", "glm")
 MIN_INTERVAL = 300
 WEEK = 7 * 86400
+NOTICE_STEPS = (50, 25, 10, 5)
+
+
+def _notice_level(left):
+    return sum(left <= step for step in NOTICE_STEPS)
 
 
 def _gate_root():
@@ -97,6 +103,12 @@ class UsageMonitor:
                 event_id TEXT, message TEXT, retry_at INTEGER,
                 PRIMARY KEY(provider,slot))""")
 
+            # Window identity survives changing countdowns, rounded reset times
+            # and readings above the last notified threshold.
+            db.execute("""CREATE TABLE IF NOT EXISTS notice_windows (
+                provider TEXT, slot INTEGER, started_at INTEGER NOT NULL, reset_at INTEGER,
+                PRIMARY KEY(provider,slot))""")
+
             columns = {r["name"] for r in db.execute("PRAGMA table_info(profiles)")}
             if "owner" not in columns:
                 db.execute("ALTER TABLE profiles ADD COLUMN owner TEXT")
@@ -116,13 +128,75 @@ class UsageMonitor:
                 db.executemany("""UPDATE profiles SET reading='{}',history='[]',stale=0,
                     revision=revision+1 WHERE provider=?""", [(p,) for p in LEGACY_OUTBOUND])
                 db.executemany("DELETE FROM marks WHERE provider=?", [(p,) for p in LEGACY_OUTBOUND])
+                db.executemany("DELETE FROM notice_windows WHERE provider=?", [(p,) for p in LEGACY_OUTBOUND])
             elif version == 1:
                 # An older signed-out row may still own the previous login's alerts and history.
                 for row in db.execute("SELECT provider,slot,reading FROM profiles").fetchall():
                     if row["provider"] in LEGACY_OUTBOUND and json.loads(row["reading"]).get("auth_state") == "not_seen":
                         self._retire_login(db, (row["provider"], row["slot"]))
-            if version < 2:
-                db.execute("PRAGMA main.user_version=2")
+            if version < 3:
+                # Keep both acknowledged crossings and the exact pending event.
+                # Prior levels used configurable warning/alert cutoffs.
+                # A rounded legacy percentage is only an interval. Retained
+                # observations/history and the frozen countdown constrain its
+                # possible origin; the last retry is not a second crossing.
+                for mark in db.execute("SELECT * FROM marks").fetchall():
+                    percent = re.search(r"(\d+)% weekly left", mark["message"])
+                    profile = (mark["provider"], mark["slot"])
+                    saved = db.execute("SELECT reading,history,revision,owner,last_attempt FROM profiles WHERE provider=? AND slot=?", profile).fetchone()
+                    reading = QuotaReading.model_validate_json(saved["reading"]) if saved else QuotaReading()
+                    attempted = mark["retry_at"] - MIN_INTERVAL
+                    started = min(attempted, reading.observed_at) if reading.observed_at is not None else attempted
+                    db.execute("INSERT OR IGNORE INTO notice_windows VALUES (?,?,?,?)",
+                               (*profile, started, mark["reset_at"]))
+                    if percent:
+                        rounded = int(percent[1])
+                        evidence = json.loads(saved["history"]) if saved else []
+                        exact = weekly_window(reading, attempted)
+                        if reading.auth_state == "ok" and reading.observed_at is not None and exact is not None:
+                            evidence.append({"at": reading.observed_at, "percent_left": exact.percent_left})
+                        start = (mark["reset_at"] - WEEK) if mark["reset_at"] is not None else attempted - WEEK
+                        points = sorted({(point["at"], point["percent_left"]) for point in evidence
+                                         if start <= point["at"] <= attempted})
+                        earliest, latest = start, attempted
+                        hours = re.search(r", (\d+) hours? to reset$", mark["message"])
+                        if hours and mark["reset_at"] is not None:
+                            # floor((reset-issued)/3600 + .5) freezes a range
+                            # for the original claim, not for later retries.
+                            earliest = max(earliest, mark["reset_at"] - (int(hours[1]) + .5) * 3600)
+                            latest = min(latest, mark["reset_at"] - (int(hours[1]) - .5) * 3600)
+                        possible = []
+                        for index, (at, left) in enumerate(points):
+                            following = points[index + 1][0] if index + 1 < len(points) else float("inf")
+                            if at <= latest and following > earliest and math.floor(left + .5) == rounded:
+                                possible.append(_notice_level(left))
+                        # One-time ambiguity policy: prefer no duplicate notice.
+                        # If feasible origins disagree (or the exact sample was
+                        # lost), consider the boundary covered by the existing
+                        # UUID. Exact above-boundary origins leave it unconsumed.
+                        ambiguous_level = _notice_level(max(0, rounded - .5))
+                        level = max(possible) if possible else ambiguous_level
+                        # v2 increments revision for every poll reservation and
+                        # never decreases it. Other changes only add writes.
+                        # More writes than retained observations can represent
+                        # an original point erased by hourly coalescing. Do not
+                        # claim the one surviving recovery proves the origin.
+                        baseline = int(bool(saved and saved["owner"]))
+                        if profile[1] == 1 and profile[0] in LEGACY_OUTBOUND:
+                            baseline += 1  # v0 initial primary-row quarantine
+                        complete = saved is not None and saved["revision"] <= len({point["at"] for point in evidence}) + baseline
+                        if (saved is not None and reading.auth_state == "ok" and reading.observed_at is not None
+                                and reading.observed_at <= earliest and saved["last_attempt"] <= earliest):
+                            # The latest poll already preceded every possible
+                            # issue time; older coalesced points cannot replace
+                            # the original notice's known current observation.
+                            complete = True
+                        if not complete:
+                            level = max(level, ambiguous_level)
+                        db.execute("UPDATE marks SET level=? WHERE provider=? AND slot=?", (level, *profile))
+                        if not level:
+                            db.execute("UPDATE marks SET event_id=NULL WHERE provider=? AND slot=?", profile)
+                db.execute("PRAGMA main.user_version=3")
 
     @contextmanager
     def transaction(self, *, outbound=False, removing=False):
@@ -258,6 +332,7 @@ class UsageMonitor:
         db.execute("""UPDATE profiles SET reading='{}',history='[]',stale=0,revision=revision+1
                       WHERE provider=? AND slot=?""", profile)
         db.execute("DELETE FROM marks WHERE provider=? AND slot=?", profile)
+        db.execute("DELETE FROM notice_windows WHERE provider=? AND slot=?", profile)
 
     @staticmethod
     def _record(db, current, reading, now):
@@ -388,14 +463,45 @@ class UsageMonitor:
                                AND slot=? AND owner=?""", (slot, owner))
             return outcome
 
+    @staticmethod
+    def _notice_period(db, profile, reset, observed_at):
+        """Return whether a proven new weekly window replaces the old one.
+
+        A future endpoint changing by one second is still the current window.
+        Known windows roll only after their anchored end AND a later reset.
+        An initially undated window gets a durable seven-day fallback; learning
+        its real reset adopts that date without re-arming previous crossings.
+        """
+        period = db.execute("SELECT * FROM notice_windows WHERE provider=? AND slot=?", profile).fetchone()
+        if period is None:
+            legacy = db.execute("SELECT reset_at FROM marks WHERE provider=? AND slot=?", profile).fetchone()
+            end = legacy["reset_at"] if legacy else reset
+            db.execute("INSERT INTO notice_windows VALUES (?,?,?,?)", (*profile, observed_at, end))
+            if not legacy:
+                return False
+            period = db.execute("SELECT * FROM notice_windows WHERE provider=? AND slot=?", profile).fetchone()
+        end = period["reset_at"]
+        if end is None:
+            rollover = observed_at >= period["started_at"] + WEEK
+            if reset is not None and not rollover:
+                db.execute("UPDATE notice_windows SET reset_at=? WHERE provider=? AND slot=?", (reset, *profile))
+        else:
+            # A temporarily missing date cannot prove another weekly window.
+            rollover = reset is not None and observed_at >= end and reset > end + MIN_INTERVAL
+            if reset is not None and end < reset <= end + MIN_INTERVAL:
+                db.execute("UPDATE notice_windows SET reset_at=? WHERE provider=? AND slot=?", (reset, *profile))
+        if rollover:
+            db.execute("UPDATE notice_windows SET started_at=?,reset_at=? WHERE provider=? AND slot=?",
+                       (observed_at, reset, *profile))
+        return rollover
+
     def claim_alerts(self, now):
-        """One durable Nexus event per weekly threshold and reset period."""
+        """One durable event at each fixed weekly step; retries reuse its ID."""
         events = []
         names = {"claude": "Claude", "codex": "Codex", "agy": "agy", "glm": "GLM",
                  "opencode-go": "OpenCode Go"}
         with self.transaction() as db:
             self._sync_accounts(db)
-            warn, alert = db.execute("SELECT warn,alert FROM settings").fetchone()
             for row in db.execute("SELECT * FROM profiles WHERE enabled AND NOT retired AND NOT stale"):
                 reading = QuotaReading.model_validate_json(row["reading"])
                 if reading.auth_state != "ok":
@@ -406,20 +512,17 @@ class UsageMonitor:
                 if window.resets_at is None and now - reading.observed_at > MIN_INTERVAL:
                     continue
                 profile = (row["provider"], row["slot"])
-                mark = db.execute("SELECT * FROM marks WHERE provider=? AND slot=?", profile).fetchone()
                 left, reset = window.percent_left, window.resets_at
-                level = 2 if left < alert else 1 if left < warn else 0
-                if mark and mark["reset_at"] == reset:
-                    if reset is None and level == 0:
-                        db.execute("DELETE FROM marks WHERE provider=? AND slot=?", profile)
-                    if level < mark["level"]:
-                        db.execute("UPDATE marks SET event_id=NULL WHERE provider=? AND slot=?", profile)
-                    if level <= mark["level"]:
-                        if level == mark["level"] and mark["event_id"] and mark["retry_at"] <= now:
-                            events.append(dict(provider=profile[0], event_id=mark["event_id"], message=mark["message"]))
-                            db.execute("UPDATE marks SET retry_at=? WHERE event_id=?",
-                                       (now+MIN_INTERVAL, mark["event_id"]))
-                        continue
+                new_period = self._notice_period(db, profile, reset, reading.observed_at)
+                if new_period:
+                    db.execute("DELETE FROM marks WHERE provider=? AND slot=?", profile)
+                mark = db.execute("SELECT * FROM marks WHERE provider=? AND slot=?", profile).fetchone()
+                level = _notice_level(left)
+                if mark and level <= mark["level"]:
+                    if mark["event_id"] and mark["retry_at"] <= now:
+                        events.append(dict(provider=profile[0], event_id=mark["event_id"], message=mark["message"]))
+                        db.execute("UPDATE marks SET retry_at=? WHERE event_id=?", (now+MIN_INTERVAL, mark["event_id"]))
+                    continue
                 if not level:
                     continue
                 label = names[profile[0]]

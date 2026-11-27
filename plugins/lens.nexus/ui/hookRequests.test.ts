@@ -453,6 +453,144 @@ describe("hook request ownership", () => {
       f.store.dispose();
     }
   });
+
+  it("prioritizes mounted lanes over background auto-watches at the 64-watch cap and evicts an unmounted background watch when a 65th lane mounts", async () => {
+    const f = fixture();
+    const activeWatchIds = new Set<string>();
+    const activeSessions = new Map<string, string>();
+    let maxConcurrent = 0;
+    f.invoke.mockImplementation(async (verb: string, args: Record<string, unknown>) => {
+      if (verb === "hook_requests_watch") {
+        if (activeWatchIds.size >= 64) {
+          throw new Error("duplicate hook watch or capacity reached");
+        }
+        activeWatchIds.add(String(args.watchId));
+        activeSessions.set(String(args.watchId), String(args.sessionId));
+        maxConcurrent = Math.max(maxConcurrent, activeWatchIds.size);
+      } else if (verb === "hook_requests_unwatch") {
+        activeWatchIds.delete(String(args.watchId));
+        activeSessions.delete(String(args.watchId));
+      }
+      return { ok: true };
+    });
+
+    const makeMember = (index: number, agent: "claude" | "agy" | "codex") => ({
+      agentId: `a_bg_${index}`,
+      sessionId: `s_bg_${index}`,
+      agent,
+      name: `agent-${index}`,
+      role: null,
+      currentWork: null,
+      presence: "online",
+    });
+    const bgMembers = Array.from({ length: 65 }, (_, i) => makeMember(i, i % 2 === 0 ? "claude" : "agy"));
+    const roster65: NexusSnapshot = { ...source(), members: bgMembers };
+
+    try {
+      await f.start();
+      f.store.reconcile(roster65);
+      await vi.waitFor(() => expect(activeWatchIds.size).toBe(64));
+      expect(maxConcurrent).toBeLessThanOrEqual(64);
+
+      // Mount a 65th lane (a codex lane or the 65th claude lane not in the initial 64).
+      const mounted65 = { gatewayUrl: lane.gatewayUrl, agentId: "a_mounted_65", sessionId: "s_mounted_65" };
+      const unwatchMounted = f.store.watchLane(mounted65);
+      await vi.waitFor(() =>
+        expect([...activeSessions.values()]).toContain(mounted65.sessionId),
+      );
+      expect(activeWatchIds.size).toBe(64);
+      expect(maxConcurrent).toBeLessThanOrEqual(64);
+
+      // Deliver a live question to the mounted 65th lane to prove it is actively watched.
+      const mountedWatch = f.watches().find((w) => w.sessionId === mounted65.sessionId);
+      expect(mountedWatch).toBeTruthy();
+      f.emit(mountedWatch!, {
+        t: "acp.requests.snapshot",
+        agentId: mounted65.agentId,
+        sessionId: mounted65.sessionId,
+        runtimeId: "rt_m65",
+        streamIncarnation: "inc-m65",
+        seq: 0,
+        items: [
+          {
+            agentId: mounted65.agentId,
+            sessionId: mounted65.sessionId,
+            runtimeId: "rt_m65",
+            requestId: "q_m65",
+            harness: "claude",
+            method: "elicitation/create",
+            createdAtMs: Date.now(),
+            deadlineMs: 60_000,
+            deadlineAtMs: Date.now() + 60_000,
+            params: {
+              mode: "form",
+              message: "Mounted lane question",
+              requestedSchema: { type: "object", properties: { q: { type: "string" } } },
+            },
+          },
+        ],
+      });
+      expect(f.store.forLane(mounted65)).toHaveLength(1);
+
+      unwatchMounted();
+      await vi.waitFor(() =>
+        expect([...activeSessions.values()]).not.toContain(mounted65.sessionId),
+      );
+      expect(activeWatchIds.size).toBeLessThanOrEqual(64);
+    } finally {
+      f.store.dispose();
+    }
+  });
+
+  it("rejects elicitation/create with an explicit conflicting inner params.sessionId while accepting omitted or matching sessionId", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [w1] = f.watches();
+      const makeFormItem = (requestId: string, extraParams: Record<string, unknown> = {}) => ({
+        ...binding,
+        requestId,
+        harness: "claude",
+        method: "elicitation/create",
+        createdAtMs: Date.now(),
+        deadlineMs: 60_000,
+        deadlineAtMs: Date.now() + 60_000,
+        params: {
+          mode: "form",
+          message: "Question",
+          requestedSchema: { type: "object", properties: { q: { type: "string" } } },
+          ...extraParams,
+        },
+      });
+
+      // Explicit matching sessionId AND omitted sessionId are both accepted.
+      f.emit(w1, snap([makeFormItem("q_match", { sessionId: lane.sessionId }), makeFormItem("q_omit")]));
+      expect(f.store.forLane(lane).map((r) => r.requestId)).toEqual(["q_match", "q_omit"]);
+
+      // Explicit conflicting inner params.sessionId on live acp.request fails closed and resets the watch.
+      f.emit(w1, {
+        t: "acp.request",
+        ...makeFormItem("q_conflict_live", { sessionId: "s_foreign" }),
+        streamIncarnation: "inc",
+        seq: 1,
+      });
+      expect(f.store.forLane(lane)).toHaveLength(0);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
+
+      // Explicit conflicting inner params.sessionId inside snapshot also fails closed.
+      const w2 = f.watches()[1]!;
+      f.emit(w2, snap([makeFormItem("q_conflict_snap", { sessionId: "s_foreign" })], "inc-2"));
+      expect(f.store.forLane(lane)).toHaveLength(0);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(3));
+
+      // Explicit empty/null params.sessionId also fails closed.
+      const w3 = f.watches()[2]!;
+      f.emit(w3, snap([makeFormItem("q_null_snap", { sessionId: null })], "inc-3"));
+      expect(f.store.forLane(lane)).toHaveLength(0);
+    } finally {
+      f.store.dispose();
+    }
+  });
 });
 
 const digest = "ab".repeat(32);

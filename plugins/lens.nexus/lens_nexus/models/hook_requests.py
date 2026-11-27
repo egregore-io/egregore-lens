@@ -124,11 +124,24 @@ class _Permission(HookWire):
 
 
 class _Elicitation(HookWire):
+    session_id: Segment | None = Field(default=None, exclude=True)
     mode: Literal["url", "form"]
     message: Text
     requested_schema: BoundedMap | None = None
     url: Text | None = None
     elicitation_id: Identity | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_explicit_session_id(cls, data):
+        if isinstance(data, dict):
+            has_camel = "sessionId" in data
+            has_snake = "session_id" in data
+            if has_camel and has_snake and data["sessionId"] != data["session_id"]:
+                raise ValueError("conflicting inner session id")
+            if (has_camel and data["sessionId"] is None) or (has_snake and data["session_id"] is None):
+                raise ValueError("invalid inner session id")
+        return data
 
 
 class _Lane(HookWire):
@@ -184,6 +197,8 @@ class _Open(_Lane):
             if self.params.session_id == self.session_id and len(ids) == len(set(ids)):
                 return self
         if self.method == ELICITATION and isinstance(self.params, _Elicitation):
+            if self.params.session_id is not None and self.params.session_id != self.session_id:
+                raise ValueError("foreign inner session id")
             if ((self.params.mode == "url" and self.params.url)
                     or (self.params.mode == "form" and self.params.requested_schema is not None)):
                 return self

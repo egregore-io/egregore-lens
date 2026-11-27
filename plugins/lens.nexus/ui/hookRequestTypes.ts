@@ -46,7 +46,7 @@ export type HookSettlement = {
   settledAtMs: number;
   error?: HookDeliveryError;
 };
-export type HookOfferWitness = { streamIncarnation: string; offerSeq: number };
+export type HookOfferWitness = { streamIncarnation: string; offerSeq: number; offerInstance?: number };
 
 export type LaneHookRequest = ExactAgentIdentity &
   HookOfferWitness &
@@ -159,6 +159,11 @@ export function readHookRequest(
     };
   }
   if (v.method !== "elicitation/create" || (p.mode !== "url" && p.mode !== "form") || !nonempty(p.message))
+    return null;
+  if (
+    (Object.hasOwn(p, "sessionId") && p.sessionId !== lane.sessionId) ||
+    (Object.hasOwn(p, "session_id") && p.session_id !== lane.sessionId)
+  )
     return null;
   if (p.mode === "url" ? !nonempty(p.url) : !object(p.requestedSchema)) return null;
   return {

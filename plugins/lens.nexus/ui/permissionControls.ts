@@ -250,6 +250,19 @@ function settledDetailOf(row: LaneHookRequest): string {
   return row.method === "session/request_permission" ? row.toolCall.title : row.message;
 }
 
+function controlRequestKey(request: LaneHookRequest): string {
+  return JSON.stringify([
+    request.gatewayUrl,
+    request.agentId,
+    request.sessionId,
+    request.runtimeId,
+    request.streamIncarnation,
+    request.offerSeq,
+    request.requestId,
+    ...(request.offerInstance !== undefined ? [request.offerInstance] : []),
+  ]);
+}
+
 function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSettledNotice | null {
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     const row = rows[i];
@@ -260,7 +273,7 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
     ) {
       continue;
     }
-    const key = `${row.requestId}:${row.settledAtMs}:${row.state}:${row.resolvedBy ?? ""}`;
+    const key = `${row.requestId}:${row.streamIncarnation}:${row.offerSeq}:${row.offerInstance ?? ""}:${row.settledAtMs}:${row.state}:${row.resolvedBy ?? ""}`;
     if (row.state === "delivery_unknown") {
       return {
         key,
@@ -348,7 +361,7 @@ function permissionControl(
   );
   return {
     id: request.requestId,
-    key: JSON.stringify([request.gatewayUrl, request.agentId, request.sessionId, request.runtimeId, request.requestId]),
+    key: controlRequestKey(request),
     targetId: request.agentId,
     sessionId: request.sessionId,
     purpose: "tool_permission",
@@ -400,7 +413,7 @@ function formElicitationControl(
   }
   return {
     id: request.requestId,
-    key: JSON.stringify([request.gatewayUrl, request.agentId, request.sessionId, request.runtimeId, request.requestId]),
+    key: controlRequestKey(request),
     targetId: request.agentId,
     sessionId: request.sessionId,
     purpose: "elicitation_form",

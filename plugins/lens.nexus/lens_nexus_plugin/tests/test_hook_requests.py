@@ -615,3 +615,46 @@ def test_form_elicitation_503_returns_delivery_unknown_without_corrupting_other_
         assert "claude_q2" in watch.offers
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("as_snapshot", [True, False])
+@pytest.mark.parametrize("mode,mode_fields", [
+    ("form", {"requestedSchema": SLICE2C_QUESTION_SCHEMA}),
+    ("url", {"url": "https://example.test/auth", "elicitationId": "e1"}),
+])
+@pytest.mark.parametrize("bad_inner_session", [
+    {"sessionId": "s_foreign"},
+    {"session_id": "s_foreign"},
+    {"sessionId": ""},
+    {"sessionId": None},
+    {"sessionId": "s_test", "session_id": "s_foreign"},
+])
+def test_elicitation_rejects_explicit_conflicting_or_invalid_inner_session_id(
+    as_snapshot, mode, mode_fields, bad_inner_session
+):
+    bad_item = {
+        **SCOPE,
+        "requestId": "claude_bad_sess",
+        "harness": "claude",
+        "method": "elicitation/create",
+        "createdAtMs": 100,
+        "deadlineMs": 60000,
+        "deadlineAtMs": 60100,
+        "params": {
+            "mode": mode,
+            "message": "Question",
+            **mode_fields,
+            **bad_inner_session,
+        },
+    }
+    cursor = {**SCOPE, "streamIncarnation": "inc-cl"}
+    raw = (
+        {"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [bad_item]}
+        if as_snapshot
+        else {"t": "acp.request", **cursor, "seq": 1, **bad_item}
+    )
+    with pytest.raises(ValueError):
+        parse_frame(raw, "a_test", "s_test")
+    if as_snapshot:
+        with pytest.raises(ValueError):
+            parse_snapshot({**SCOPE, "items": [bad_item]}, agent_id="a_test", session_id="s_test")

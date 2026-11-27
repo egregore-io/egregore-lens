@@ -1300,6 +1300,226 @@ it("projects Slice 2C Claude form questions (single oneOf + _other, multi items.
   mounted.unmount();
 });
 
+it("Bob: a replacement offer cannot receive the old draft or held accept", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl", sessionId: "s_cl" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl" };
+  const invoke = vi.fn().mockResolvedValue({ ok: true });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+
+    const snap = (inc: string, msg: string) => ({ t:"acp.requests.snapshot", ...binding, streamIncarnation:inc, seq:0,
+      items:[{...binding,requestId:"same",harness:"claude",method:"elicitation/create",
+      createdAtMs:Date.now(),deadlineMs:60000,deadlineAtMs:Date.now()+60000,
+      params:{mode:"form",message:msg,requestedSchema:{type:"object",properties:{q:{type:"string",title:"Answer"}},required:["q"]}}}]});
+    act(()=>onHookEvent({...watch, kind:"frame",frame:snap("A","First question")}));
+    fireEvent.change(screen.getByRole("textbox",{name:"Answer"}),{target:{value:"First answer only"}});
+    fireEvent.pointerDown(screen.getByRole("button",{name:"Accept"}));
+    act(()=>{
+      onHookEvent({...watch,kind:"disconnected"});
+      onHookEvent({...watch,kind:"frame",frame:snap("B","Different question")});
+    });
+    expect(screen.getByText("Different question")).toBeTruthy();
+    const box=screen.getByRole("textbox",{name:"Answer"}) as HTMLInputElement;
+    expect.soft(box.value).toBe("");
+    fireEvent.click(screen.getByRole("button",{name:"Accept"}));
+    expect(invoke.mock.calls.filter(([verb])=>verb==="hook_request_reply")).toEqual([]);
+  } finally {view.unmount();cleanup();store.dispose();}
+});
+
+it("fences a prefilled replacement offer that reuses requestId across reconnect against held Space/mouse Accept", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl2", sessionId: "s_cl2" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl2" };
+  const invoke = vi.fn().mockResolvedValue({ ok: true });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude-2", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+    const snap = (inc: string, msg: string, def: string) => ({
+      t: "acp.requests.snapshot",
+      ...binding,
+      streamIncarnation: inc,
+      seq: 0,
+      items: [
+        {
+          ...binding,
+          requestId: "same",
+          harness: "claude",
+          method: "elicitation/create",
+          createdAtMs: Date.now(),
+          deadlineMs: 60_000,
+          deadlineAtMs: Date.now() + 60_000,
+          params: {
+            mode: "form",
+            message: msg,
+            requestedSchema: {
+              type: "object",
+              properties: { q: { type: "string", title: "Answer", default: def } },
+              required: ["q"],
+            },
+          },
+        },
+      ],
+    });
+
+    act(() => onHookEvent({ ...watch, kind: "frame", frame: snap("inc-1", "Q1", "d1") }));
+    const accept1 = screen.getByRole("button", { name: "Accept" });
+    accept1.focus();
+    fireEvent.keyDown(accept1, { key: " " });
+    act(() => {
+      onHookEvent({ ...watch, kind: "disconnected" });
+      onHookEvent({ ...watch, kind: "frame", frame: snap("inc-2", "Q2", "d2") });
+    });
+    expect((screen.getByRole("textbox", { name: "Answer" }) as HTMLInputElement).value).toBe("d2");
+    const accept2 = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+    expect(accept2.disabled).toBe(false);
+    fireEvent.keyUp(accept2, { key: " " });
+    fireEvent.click(accept2);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply")).toEqual([]);
+  } finally {
+    view.unmount();
+    cleanup();
+    store.dispose();
+  }
+});
+
 it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Slice 2C question, and scrubs on settlement", async () => {
   const lane = { gatewayUrl: "http://gateway", agentId: "a_cl", sessionId: "s_cl" };
   const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl" };

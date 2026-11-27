@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "binding": {
+    "agentId": "a_target",
+    "runtimeId": "r_target",
+    "sessionId": "s_target"
+  },
+  "backend": "headed",
+  "revision": 4,
+  "availability": "available",
+  "reason": null,
+  "modelCatalog": {
+    "source": "claude.documented_aliases",
+    "options": [
+      {
+        "modelId": "opus",
+        "name": "Opus",
+        "alias": true,
+        "efforts": []
+      }
+    ],
+    "globalDefaultRisk": true,
+    "note": "Claude Code resolves family aliases at runtime. Account availability and effort levels are unknown. /model may also update the user's global default."
+  },
+  "modelSwitch": {
+    "requested": null,
+    "sent": null,
+    "confirmed": null,
+    "rejected": null
+  },
+  "configOptions": [],
+  "selectors": [],
+  "configured": [],
+  "reportedActive": {
+    "kind": "responseReported",
+    "modelId": "claude-opus-4-1",
+    "source": "claude.transcript.message",
+    "observedAt": 1234,
+    "nativeSessionId": "root"
+  },
+  "methods": [
+    "_nexus/session/queue_model_switch"
+  ]
+}

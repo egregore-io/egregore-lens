@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import fixture from "../tests/fixtures/session-model-catalog-v1.json";
+import r8aFixture from "../tests/fixtures/session-model-catalog-r8a.json";
 import { createNexusSessionModelProfile } from "./chatContract";
 import { NexusSessionModelState, type SessionModelSnapshot } from "./sessionModelState";
 import { createRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
@@ -105,6 +106,46 @@ describe("session model chip evidence", () => {
 });
 
 describe("exact-session ACP model projection", () => {
+  it("accepts the r8a headed catalog shared with the portable-client regression", () => {
+    const store = new NexusSessionModelState();
+    const target = { ...r8aFixture.binding, gateway: binding.gateway };
+    expect(store.replaceCatalog(target, r8aFixture)).toBe(true);
+    expect(store.getSnapshot(target).catalogError).toBeUndefined();
+    expect(store.getSnapshot(target).reportedActive).toBeNull();
+  });
+
+  it.each(["configured", "responseReported"])("accepts r8a %s model evidence without granting prompt authority", kind => {
+    const { snapshot, profile } = read({ ...fixture, reportedActive: {
+      kind, modelId: "m/a", source: "native", observedAt: 42, nativeSessionId: "native-session", effort: "low",
+    } });
+    expect(snapshot.catalogError).toBeUndefined();
+    expect(snapshot.acpCatalog?.choices).toHaveLength(2);
+    expect(profile.presentation?.catalogWarning).toBeUndefined();
+    expect(snapshot.catalog).toBeNull();
+    expect(snapshot.reportedActive).toBeNull();
+  });
+
+  it("accepts a current unavailable catalog without reporting a schema error", () => {
+    const { snapshot, profile } = read({ ...fixture, availability: "unavailable", reason: "native catalog not ready" });
+    expect(snapshot.catalogError).toBeUndefined();
+    expect(snapshot.acpCatalog?.choices).toEqual([]);
+    expect(profile.presentation?.catalogWarning).toBeUndefined();
+  });
+
+  it.each([
+    {}, "model", [],
+    { kind: "requested", modelId: "m/a", source: "native", observedAt: 42 },
+    { kind: "configured", modelId: "", source: "native", observedAt: 42 },
+    { kind: "configured", modelId: "m/a", source: "", observedAt: 42 },
+    { kind: "configured", modelId: "m/a", source: "native", observedAt: 0.5 },
+    { kind: "configured", modelId: "m/a", source: "native", observedAt: Number.MAX_SAFE_INTEGER + 1 },
+    { kind: "configured", modelId: "m/a", source: "native", observedAt: 42, effort: false },
+  ])("rejects malformed reportedActive evidence %#", reportedActive => {
+    const { snapshot, profile } = read({ ...fixture, reportedActive });
+    expect(snapshot.catalogError).toMatch(/catalog/i);
+    expect(profile.presentation?.catalogWarning).toMatch(/invalid.*catalog/i);
+  });
+
   it("shows the v1 configured label read-only even when native switching is advertised", () => {
     const { snapshot, profile } = read(fixture);
     expect(snapshot.catalog).toBeNull();

@@ -249,6 +249,37 @@ class ConfiguredSessionModelOption(WireModel):
     value: Any = None
 
 
+class ReportedSessionModel(WireModel):
+    """Native observation; configured state is not response-generation evidence."""
+
+    kind: Literal["configured", "responseReported"]
+    model_id: StrictStr = Field(alias="modelId", min_length=1)
+    source: StrictStr = Field(min_length=1)
+    observed_at: StrictInt = Field(alias="observedAt", ge=-9007199254740991, le=9007199254740991)
+    effort: StrictStr | None = None
+    provider_id: StrictStr | None = Field(default=None, alias="providerId")
+    native_session_id: StrictStr | None = Field(default=None, alias="nativeSessionId")
+    native_turn_id: StrictStr | None = Field(default=None, alias="nativeTurnId")
+    native_message_id: StrictStr | None = Field(default=None, alias="nativeMessageId")
+    native_reported_at: StrictInt | None = Field(
+        default=None, alias="nativeReportedAt", ge=-9007199254740991, le=9007199254740991
+    )
+
+
+class HeadedSessionModelOption(WireModel):
+    model_id: StrictStr = Field(alias="modelId", min_length=1)
+    name: StrictStr
+    efforts: list[StrictStr]
+    alias: StrictBool | None = None
+
+
+class HeadedSessionModelCatalog(WireModel):
+    source: StrictStr = Field(min_length=1)
+    options: list[HeadedSessionModelOption]
+    global_default_risk: StrictBool | None = Field(default=None, alias="globalDefaultRisk")
+    note: StrictStr | None = None
+
+
 class SessionModelCatalogV1(WireModel):
     """Gateway projection of native ACP configuration for the exact binding."""
 
@@ -256,14 +287,18 @@ class SessionModelCatalogV1(WireModel):
     binding: SessionModelCatalogBinding
     backend: Literal["acp", "headed", "unsupported"]
     revision: StrictInt = Field(ge=0, le=9007199254740991)
-    availability: Literal["available", "unsupported"]
-    reason: Literal["headed_config_unsupported", "native_model_catalog_unavailable"] | None
+    availability: Literal["available", "unavailable", "unsupported"]
+    reason: StrictStr | None
     # Gateway retains the raw native options, including groups and ACP extensions.
     config_options: list[Any] = Field(alias="configOptions")
     selectors: list[dict[str, Any]]
     configured: list[ConfiguredSessionModelOption]
     models: Any = None
-    reported_active: None = Field(alias="reportedActive")
+    reported_active: ReportedSessionModel | None = Field(alias="reportedActive")
+    reported_active_reason: StrictStr | None = Field(default=None, alias="reportedActiveReason")
+    model_catalog: HeadedSessionModelCatalog | None = Field(default=None, alias="modelCatalog")
+    # Switch delivery facts are forwarded, never interpreted as an applied receipt.
+    model_switch: dict[str, Any] | None = Field(default=None, alias="modelSwitch")
     methods: list[StrictStr]
 
     @field_validator("version", mode="before")

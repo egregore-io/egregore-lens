@@ -868,7 +868,7 @@ function ModelChip() {
         </Button>
       </DropdownMenuTrigger>
       {warning}
-      <DropdownMenuContent align="start" className="lens-composer-model-menu">
+      <DropdownMenuContent align="start" side="top" className="lens-composer-model-menu">
         <div
           className="lens-composer-model-search u-relative"
           onKeyDown={(event) => {

@@ -188,6 +188,11 @@ unsupported, ambiguous or absent choices remain read-only. A native
 `globalDefaultRisk` and its original `note` appear in the chip title before
 selection; they survive the Python bridge unchanged.
 
+The shared model menu prefers the space above the composer, with native
+collision fallback. Its search stays visible and the list shrinks to the
+available height with its own scrollbar; the outer menu must not clip
+unreachable model rows below the viewport.
+
 Every native model row carries an opaque source-owned `catalogOffer`. The
 shared picker forwards that exact row's value in `ModelSelection`, including
 across a provider/profile rerender. Lens validates the offer against the

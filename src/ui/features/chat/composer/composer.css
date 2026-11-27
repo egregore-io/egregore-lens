@@ -283,12 +283,15 @@
   }
 
   .lens-composer-model-menu {
+    display: flex;
+    flex-direction: column;
     min-width: 320px;
     overflow: hidden;
     padding: var(--lens-space-1);
   }
 
   .lens-composer-model-search {
+    flex-shrink: 0;
     margin-bottom: var(--lens-space-1);
   }
 
@@ -342,6 +345,7 @@
   }
 
   .lens-composer-model-list {
+    min-height: 0;
     max-height: 12rem;
     /* The menu wrapper is overflow:hidden — without a scrollbar here,
        providers past 12rem were simply unreachable. */

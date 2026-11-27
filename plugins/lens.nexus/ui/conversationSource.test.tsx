@@ -101,6 +101,47 @@ async function mount(ui: NexusUi, params: Record<string, unknown>) {
 }
 
 describe("linked session pane on its captured Gateway", () => {
+  it("review: last real pane release pauses and remount resumes the pending switch", async () => {
+    const {ui, invoke} = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+    const Pane = makeConversation(ui);
+    const seat = () => render(<Pane active params={LINKED} updateParams={() => {}} />);
+    vi.useFakeTimers();
+    try {
+      const first = seat();
+      await act(async () => {});
+      const pick = ui.sessionModelSnapshot("one", LINKED).acpCatalog!.choices[1]!;
+      await act(async () => { await ui.configureSessionModel("one", pick, undefined, LINKED); });
+      const id = ui.sessionModelSnapshot("one", LINKED).nativeSwitch!.id;
+      const count = () => calls(invoke,"models").length;
+      const start = count();
+      await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+      expect(count()-start).toBe(7);
+      first.unmount(); await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(count()-start).toBe(7);
+      seat(); await act(async () => {});
+      const resumed = count();
+      expect.soft(ui.sessionModelSnapshot("one", LINKED).nativeSwitch?.id).toBe(id);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+      expect(count()-resumed).toBe(13);
+      expect(calls(invoke,"configure_model")).toHaveLength(1);
+    } finally { cleanup(); vi.useRealTimers(); }
+  });
+  it("invalidates a retained closed-pane model switch when its Gateway changes", async () => {
+    const { ui, invoke, switchTo } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
+    const Pane = makeConversation(ui);
+    const first = render(<Pane active params={LINKED} updateParams={() => {}} />);
+    await screen.findByRole("button", { name: "A" });
+    const choice = ui.sessionModelSnapshot("one",LINKED).acpCatalog!.choices[1]!;
+    await act(async () => { await ui.configureSessionModel("one",choice,undefined,LINKED); });
+    first.unmount(); await act(async () => {});
+    expect(ui.sessionModelSnapshot("one",LINKED).nativeSwitch).toBeDefined();
+    await switchTo(B); await switchTo(A);
+    render(<Pane active params={LINKED} updateParams={() => {}} />);
+    await screen.findByRole("button", { name: "A" });
+    expect(ui.sessionModelSnapshot("one",LINKED).nativeSwitch).toBeUndefined();
+    expect(calls(invoke,"configure_model")).toHaveLength(1);
+  });
+
   it("review: one switch has one confirmation budget across main and side seats", async () => {
     const { ui, invoke } = await harness(A, { ...modelCatalog, binding: { ...modelCatalog.binding, ...IDS } });
     await ui.refreshSessionModelCatalog("one", LINKED);

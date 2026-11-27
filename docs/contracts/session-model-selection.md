@@ -245,7 +245,9 @@ cannot replace a newer runtime or retire another request. While mounted,
 confirmation shares at most twenty read-only catalog checks at one-second
 intervals per exact binding and pending request, across main/side seats and
 unmount/remount. An unmounted request pauses its schedule and retains its
-spent budget. Reconnect and model-report revision changes refresh independently.
+spent budget and pending operation across an ordinary pane release. Gateway,
+agent/session, runtime and native-owner replacement retain their existing
+invalidation fences. Reconnect and model-report revision changes refresh independently.
 No confirmation read replays the mutation. Mounted exact conversations load the
 catalog and continue those bounded confirmation reads even when focus belongs
 to an adjacent inspector or another pane; keyboard focus grants no model

@@ -1005,6 +1005,7 @@ export class NexusUi {
           pending.sessionId,
           pending.authority,
           pending.gateway,
+          true,
         );
         void this.ctx.backend
           .invoke("observe_stop", {
@@ -4283,7 +4284,7 @@ export class NexusUi {
     const snapshot = this.store.getSnapshot();
     const gateway = snapshot.status?.gatewayUrl?.trim() ?? "";
     const connected = snapshot.status?.connected === true;
-    for (const [key, binding] of this.sessionModelBindings) {
+    for (const binding of this.sessionModelBindings.values()) {
       const stillExact =
         connected &&
         binding.gateway === gateway &&
@@ -4293,12 +4294,7 @@ export class NexusUi {
             member.sessionId === binding.sessionId,
         );
       if (stillExact) continue;
-      this.sessionModelBindings.delete(key);
-      const confirmation = this.nativeModelConfirmations.get(key);
-      if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
-      this.nativeModelConfirmations.delete(key);
-      this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
-      this.sessionModels.discard(binding);
+      this.removeSessionModelBindingReference(binding);
     }
   }
 
@@ -4352,6 +4348,7 @@ export class NexusUi {
     sessionId: string | null,
     authority?: NexusSessionLaneAuthority,
     gateway?: string,
+    preservePending = false,
   ): void {
     const exact = normalizeSessionLaneAuthority(authority);
     const exactGateway = gateway?.trim() || null;
@@ -4376,6 +4373,14 @@ export class NexusUi {
             );
           })();
     if (matches.length !== 1) return;
+    const binding = matches[0];
+    const pending = this.sessionModels.getSnapshot(binding).nativeSwitch;
+    const snapshot = this.store.getSnapshot();
+    // Closing a pane cannot cancel an already dispatched native operation.
+    // Source/owner invalidation uses the unconditional discard path instead.
+    if (preservePending && pending && pending.status !== "rejected"
+      && snapshot.status?.connected && snapshot.status.gatewayUrl === binding.gateway
+      && snapshot.members.some(member => member.agentId === binding.agentId && member.sessionId === binding.sessionId)) return;
     this.removeSessionModelBindingReference(matches[0]);
   }
 
@@ -4397,8 +4402,12 @@ export class NexusUi {
   private removeSessionModelBindingReference(
     binding: SessionModelBinding,
   ): void {
-    this.sessionModelBindings.delete(sessionModelBindingKey(binding));
-    this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
+    const key = sessionModelBindingKey(binding);
+    this.sessionModelBindings.delete(key);
+    const confirmation = this.nativeModelConfirmations.get(key);
+    if (confirmation && confirmation.timer !== null) clearInterval(confirmation.timer);
+    this.nativeModelConfirmations.delete(key);
+    this.sessionModelCatalogRequests.delete(key);
     this.sessionModels.discard(binding);
   }
 

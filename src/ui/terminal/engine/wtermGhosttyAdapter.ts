@@ -28,7 +28,7 @@ export async function createWtermGhosttyAdapter(
   const terminal = new WTerm(host, {
     cols: options.cols,
     rows: options.rows,
-    core,
+    core: invalidateCursorVisibility(core),
     autoResize: options.autoResize ?? typeof ResizeObserver !== "undefined",
     cursorBlink: true,
     debug: true,
@@ -90,6 +90,34 @@ export async function createWtermGhosttyAdapter(
  * this is currently a no-op kept for a stable test API.
  */
 export function resetGhosttyCoreForTest(): void {}
+
+/** wterm 0.3.4 invalidates a cursor row on position changes, but not visibility
+ * changes. Keep using its public core contract: only mark the affected cursor
+ * rows dirty when visibility changes between rendered frames. VT state stays
+ * entirely in Ghostty; no private renderer fields or replacement parser. */
+function invalidateCursorVisibility(core: GhosttyCore): GhosttyCore {
+  let previous: ReturnType<GhosttyCore["getCursor"]> | undefined;
+  const methods = new Map<PropertyKey, unknown>();
+  const isDirtyRow = (row: number): boolean => {
+    const cursor = core.getCursor();
+    return core.isDirtyRow(row) || Boolean(previous && previous.visible !== cursor.visible &&
+      (row === previous.row || row === cursor.row));
+  };
+  const clearDirty = () => {
+    previous = { ...core.getCursor() };
+    core.clearDirty();
+  };
+  return new Proxy(core, {
+    get(target, property) {
+      if (property === "isDirtyRow") return isDirtyRow;
+      if (property === "clearDirty") return clearDirty;
+      const value = Reflect.get(target, property, target);
+      if (typeof value !== "function") return value;
+      if (!methods.has(property)) methods.set(property, value.bind(target));
+      return methods.get(property);
+    },
+  });
+}
 
 function resizeTerminalToFit(
   terminal: WTerm,

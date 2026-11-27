@@ -100,6 +100,22 @@ is:
 dev and packaged Electron resolve the actual `.wasm` bytes instead of an HTML
 SPA fallback.
 
+The DOM renderer/core are pinned together at `@wterm` 0.3.4. Its Ghostty
+serializer ignores reused render-state styles for default-style cells, so
+erase/replacement cannot resurrect an old underline, inverse fill or color.
+Cell width/grapheme metadata reaches the renderer instead of painting wide
+continuation cells as extra spaces. The Lens adapter uses the public core
+dirty-row contract to invalidate the previous/current cursor rows when cursor
+visibility changes without movement. Each terminal owns that render history;
+Ghostty remains the sole VT state/parser owner.
+
+`npm run test:terminal-render` checks actual WASM/DOM cell rendering in a
+backend-free browser fixture: shortened thinking/tool rows, cursor visibility,
+wide-cell geometry, rendition reset, fitted-row overflow and split UTF-8
+batches. It runs in CI. Native evidence additionally replays captured read-only
+agy/Claude output at the operator's UI size and native zoom; a capture never
+grants input or backing-PTY resize authority.
+
 ## 5. Provider law
 
 Terminal providers are plugin-owned and registered through the kernel terminal

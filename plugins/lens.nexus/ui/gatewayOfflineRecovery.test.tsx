@@ -90,8 +90,12 @@ async function workbench(options: { post?: Promise<unknown>; images?: boolean } 
     if (verb === "submission_recovery") return { sessionId: lane.sessionId, entries: [], dismissed: [] };
     return {};
   });
+  const eventHandlers = new Map<string, (event: unknown) => void>();
   const ui = new NexusUi({
-    backend: { invoke }, events: { on: () => () => {} },
+    backend: { invoke }, events: { on: (kind: string, handler: (event: unknown) => void) => {
+      eventHandlers.set(kind, handler);
+      return () => eventHandlers.delete(kind);
+    } },
     storage: { get: (_: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(), chatPlane: createChatPlaneContract(),
   } as unknown as PluginContext);
@@ -132,7 +136,7 @@ async function workbench(options: { post?: Promise<unknown>; images?: boolean } 
     await act(async () => { await ui.store.refresh(); });
   }
   const rail = within(view.getByRole("navigation", { name: "Nexus fixture" }));
-  return { ui, server, surfaces, rail, goOffline, invoke, retarget };
+  return { ui, server, surfaces, rail, goOffline, invoke, retarget, emitFleet: (event: unknown) => eventHandlers.get("fleet")?.(event) };
 }
 
 it.each(["status", "queue_snapshot"])(
@@ -314,4 +318,26 @@ it("settles only the attachments of the pending send after the composer remounts
   expect(channel.dom.queryByRole("button", { name: "Remove channel.png" })).toBeNull();
   expect(channel.dom.getByRole("button", { name: "Remove new.png" })).toBeTruthy();
   expect(invoke.mock.calls.filter(([verb]) => verb === "post")).toHaveLength(1);
+});
+
+
+it("detects an idle Gateway drop from the topic transport without manual refresh", async () => {
+  const { ui, server, surfaces, rail, emitFleet } = await workbench();
+  const channel = surfaces[0].dom;
+  fireEvent.change(channel.getByRole("textbox"), {target:{value:"Unsent idle draft"}});
+  server.offline = true;
+  await act(async () => {
+    emitFleet({kind:"gateway_connection",gatewayUrl:gateway,state:"disconnected"});
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(true);
+  expect(rail.getByRole("button", {name:/^#\s*ops/i})).toBeTruthy();
+  for (const {dom, label} of surfaces) {
+    expect(dom.getAllByText(`first viewer ${label} original`)).toHaveLength(1);
+    expect(dom.queryByRole("textbox")).toBeNull();
+  }
+  server.offline = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+  expect(ui.store.getSnapshot().gatewayOffline).toBe(false);
+  expect((channel.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Unsent idle draft");
 });

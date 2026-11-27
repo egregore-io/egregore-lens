@@ -2947,3 +2947,84 @@ def test_observe_tail_marks_settled_only_after_end_for_text_and_reasoning() -> N
         if m.get("op") == "upsert" and m.get("row", {}).get("settled") is True
     ]
     assert {r["messageId"] for r in attested_upserts} == {"m-text", "m-reason"}
+
+
+def test_idle_topic_socket_loss_reports_gateway_without_a_bus_message(monkeypatch):
+    reader = object.__new__(observe.TopicEventReader)
+    reader.base_url = "http://127.0.0.1:18882"
+    reader.topics = ("sys.fleet.status",)
+    reader._headers = {}
+    reader._after_seq = {"sys.fleet.status": 0}
+    reader._stop = threading.Event()
+    reader.live = False
+    emitted = []
+
+    async def emit(event):
+        emitted.append(event)
+
+    reader._emit = emit
+    _fake_ws_session(monkeypatch, _ScriptedSocket([]))
+    with pytest.raises(RuntimeError, match="websocket ended"):
+        asyncio.run(reader._run_ws_once())
+    assert emitted == [{"kind": "gateway_connection", "gatewayUrl": reader.base_url,
+                        "state": "disconnected"}]
+    assert reader.live is False
+
+
+@pytest.mark.loopback
+def test_real_idle_topic_socket_disconnect_emits_loss_without_a_message():
+    from aiohttp import web
+
+    async def check():
+        accepted = asyncio.get_running_loop().create_future()
+        received = []
+        emitted = []
+
+        async def websocket(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for message in ws:
+                received.append(message.json())
+                if not accepted.done():
+                    accepted.set_result(request.transport)
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/api/agui/ws", websocket)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        reader = object.__new__(observe.TopicEventReader)
+        reader.base_url = f"http://127.0.0.1:{port}"
+        reader.topics = ("sys.fleet.status",)
+        reader._headers = {}
+        reader._after_seq = {"sys.fleet.status": 0}
+        reader._stop = threading.Event()
+        reader.live = False
+
+        async def emit(event):
+            emitted.append(event)
+
+        reader._emit = emit
+        task = asyncio.create_task(reader._run_ws_once())
+        try:
+            transport = await asyncio.wait_for(accepted, 3)
+            assert reader.live
+            assert emitted == []
+            # No application event has been sent. Simulate the idle peer dying.
+            transport.abort()
+            with pytest.raises(RuntimeError, match="websocket ended|websocket closed"):
+                await asyncio.wait_for(task, 3)
+            assert emitted == [{"kind":"gateway_connection", "gatewayUrl":reader.base_url,
+                                "state":"disconnected"}]
+            assert reader.live is False
+            assert len(received) == 1
+        finally:
+            reader._stop.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await runner.cleanup()
+
+    asyncio.run(check())

@@ -595,6 +595,8 @@ export class NexusUi {
           lifecycle?: string;
           sessionId?: string;
           currentWork?: string | null;
+          gatewayUrl?: string;
+          state?: string;
           data?: { presence?: string };
         },
       ),

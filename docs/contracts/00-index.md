@@ -2314,3 +2314,7 @@ record-free transcript policy.
   for host registration. Navigation-only hosts retain Go to board fallback.
 - 2026-11-27 — T-454 lookup failures retain a visible retryable ticket dialog;
   detached hosts declare no visible rail and omit that unavailable menu action.
+
+- 2026-11-27 — T-457/C32: a shared Nexus topic-stream loss requests an exact
+  Gateway status confirmation even while idle. Reader/auth generations fence
+  stale signals; existing offline retention/retry preserves unsent drafts.

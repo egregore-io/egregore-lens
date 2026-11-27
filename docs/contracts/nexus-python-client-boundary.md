@@ -341,3 +341,24 @@ C32 is enforced by:
 - changing Gateway or daemon behavior;
 - model selection and command-affordance behavior;
 - changing PACTBIN2 or terminal semantics.
+
+### Idle Gateway transport loss (T-457)
+
+The plugin's shared topic WebSocket reports a local `gateway_connection`
+signal with its exact `gatewayUrl` and `state: disconnected` when a connection
+attempt fails or an unstopped stream ends, even without application messages.
+Intentional reader shutdown emits no loss signal. Existing heartbeat and
+reconnect backoff own transport liveness; no additional frontend polling is
+introduced.
+
+The backend fences callbacks by the active reader instance and Gateway/auth
+source generation. Reuse requires the same source generation. The frontend
+ignores foreign or malformed loss signals; a matching signal requests the
+existing singleflight status read. A socket failure alone never marks the
+Gateway offline, authorizes writes, or retires a viewer. Confirmed status
+continues through the existing retained-view outage/recovery path, preserving
+channels, lane messages and unsent drafts without submitting them.
+
+Enforcement: topic socket EOF and real isolated loopback disconnect tests,
+reader replacement/auth-generation gates, store status-confirmation controls,
+and mounted idle-loss/draft/recovery checks.

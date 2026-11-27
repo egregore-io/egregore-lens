@@ -463,3 +463,19 @@ describe("NexusStore.refresh with unchanged data", () => {
     expect(after.status).toBe(before.status);
   });
 });
+
+
+it("confirms topic loss through status and ignores foreign or malformed signals", async () => {
+  const {ctx} = contextWith({status:CONNECTED,threads:{threads:[]},members:{members:[]}});
+  const store = new NexusStore(ctx);
+  await store.refresh();
+  const calls = vi.mocked(ctx.backend.invoke).mock.calls.length;
+  store.applyBusEvent({kind:"gateway_connection",gatewayUrl:"http://other",state:"disconnected"});
+  store.applyBusEvent({kind:"gateway_connection",state:"disconnected"});
+  store.applyBusEvent({kind:"gateway_connection",gatewayUrl:CONNECTED.gatewayUrl,state:"connected"});
+  expect(vi.mocked(ctx.backend.invoke).mock.calls).toHaveLength(calls);
+  store.applyBusEvent({kind:"gateway_connection",gatewayUrl:CONNECTED.gatewayUrl,state:"disconnected"});
+  await store.refresh(); // joins the read initiated by the transport event
+  expect(store.getSnapshot().status?.connected).toBe(true);
+  expect(store.getSnapshot().gatewayOffline).toBe(false);
+});

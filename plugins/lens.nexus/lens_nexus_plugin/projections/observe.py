@@ -3956,6 +3956,8 @@ class TopicEventReader:
     discipline (thread-owned asyncio loop, exponential backoff, heartbeat
     pings) and resubscribes with per-topic ``afterSeq`` so a reconnect
     replays the gap from the gateway's ring instead of dropping events.
+    A locally generated connection-loss signal asks Lens to confirm status;
+    it is transport evidence, not a bus message or availability authority.
     """
 
     def __init__(
@@ -4001,34 +4003,45 @@ class TopicEventReader:
             backoff = min(backoff * 2, _BACKOFF_MAX_S)
 
     async def _run_ws_once(self) -> None:
-        url = self._ws_url()
-        async with aiohttp.ClientSession(headers=self._headers) as session:
-            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
-                # boot-scoped seqs make stored cursors silently drop post-restart events).
-                for frame in fresh_socket_subscribe_frames(self._after_seq):
-                    await ws.send_json(frame)
-                self.live = True
-                async for message in ws:
-                    if self._stop.is_set():
-                        return
-                    if message.type == aiohttp.WSMsgType.TEXT:
-                        await self._consume(message.data)
-                    elif message.type in (
-                        aiohttp.WSMsgType.CLOSED,
-                        aiohttp.WSMsgType.CLOSE,
-                        aiohttp.WSMsgType.ERROR,
-                    ):
+        try:
+            url = self._ws_url()
+            async with aiohttp.ClientSession(headers=self._headers) as session:
+                async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+                    # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
+                    # boot-scoped seqs make stored cursors silently drop post-restart events).
+                    for frame in fresh_socket_subscribe_frames(self._after_seq):
+                        await ws.send_json(frame)
+                    self.live = True
+                    async for message in ws:
+                        if self._stop.is_set():
+                            return
+                        if message.type == aiohttp.WSMsgType.TEXT:
+                            await self._consume(message.data)
+                        elif message.type in (
+                            aiohttp.WSMsgType.CLOSED,
+                            aiohttp.WSMsgType.CLOSE,
+                            aiohttp.WSMsgType.ERROR,
+                        ):
+                            raise RuntimeError(
+                                "topic event websocket closed "
+                                f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                            )
+                    if not self._stop.is_set():
                         raise RuntimeError(
-                            "topic event websocket closed "
+                            "topic event websocket ended "
                             f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
                         )
-                if not self._stop.is_set():
-                    raise RuntimeError(
-                        "topic event websocket ended "
-                        f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
-                    )
-                self.live = False
+        finally:
+            self.live = False
+            if not self._stop.is_set():
+                # Transport evidence only: the UI confirms availability through
+                # status, never inferring Gateway/write authority from a socket.
+                try:
+                    await self._emit({"kind": "gateway_connection",
+                                      "gatewayUrl": self.base_url,
+                                      "state": "disconnected"})
+                except Exception:  # noqa: BLE001 — preserve the connection failure
+                    logger.exception("topic connection-loss emit failed")
 
     async def _consume(self, payload: str) -> None:
         try:

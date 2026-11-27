@@ -1,0 +1,810 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { ingestControlRequest } from "@/stores/controlRequests/controlRequests";
+import { ChatContractProvider } from "./chatContractContext";
+import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
+import { extractControlRequestDetails } from "./controlRequestFormat";
+import type {
+  ControlRequestContract,
+  ControlRequestDiffLine,
+  ControlRequestSettledNotice,
+} from "@/ui/workbench/contracts";
+
+const { nativeResponse, readNativeChat } = vi.hoisted(() => ({
+  nativeResponse: vi.fn(async () => ({ success: true })),
+  readNativeChat: vi.fn(() => ({ sessionId: "native", pendingMessages: [], toolCalls: [], inFlight: false })),
+}));
+vi.mock("@/runtime", () => ({ useLensRuntime: () => ({ chat: { respondControl: nativeResponse } }) }));
+vi.mock("@/stores/session/sessions", () => ({ useChatPort: readNativeChat }));
+vi.mock("@/stores/ai/scaffolds", () => ({ useScaffoldPort: () => ({ getScaffold: () => undefined }) }));
+vi.mock("./composer/ProjectScopeBar", () => ({ ProjectScopeBar: () => null }));
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+function chat(
+  requests: ControlRequestContract[],
+  native = false,
+  settledNotice: ControlRequestSettledNotice | null = null,
+  children?: React.ReactNode,
+) {
+  const contract = createChatPlaneContract().buildConversation({
+    identity: { chatId: "chat", scope: "primary", sessionId: native ? "native" : "plugin" },
+    transcript: { messages: [], rows: [] },
+    composer: { submit: vi.fn() },
+    addOns: {
+      controlRequests: { requests, ...(settledNotice ? { settledNotice } : {}) },
+      ...(native ? { queue: { pendingMessages: [] } } : {}),
+    },
+  });
+  return (
+    <ChatContractProvider contract={contract}>
+      <AuxiliaryChatBar>{children}</AuxiliaryChatBar>
+    </ChatContractProvider>
+  );
+}
+
+function request(sessionId: string, respond = vi.fn(async () => {})): ControlRequestContract {
+  return { id: "request", key: "key", sessionId, targetId: null, audience: "user",
+    purpose: "tool_permission", instructions: "Read repository status", placement: "dock",
+    metadata: {}, presentation: { kicker: "Test agent", title: "Read repository status", detail: "git status", actionLabels: { opaque: "Allow once" } },
+    allowedActions: ["opaque"], respond, resolution: null };
+}
+
+it("renders the bound plugin request and answers the wire option through its responder", () => {
+  const entry = request("plugin");
+  const foreign = request("elsewhere");
+  const view = render(chat([foreign, entry]));
+  expect(screen.getByText("Read repository status")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+  expect(entry.respond).toHaveBeenCalledWith("opaque");
+  expect(foreign.respond).not.toHaveBeenCalled();
+  view.rerender(chat([{ ...entry, answering: true }]));
+  expect((screen.getByRole("button", { name: "Allow once" }) as HTMLButtonElement).disabled).toBe(true);
+  view.rerender(chat([foreign]));
+  expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  expect(readNativeChat).not.toHaveBeenCalled();
+  expect(nativeResponse).not.toHaveBeenCalled();
+});
+
+it("preserves the native row, scoped runtime reply and removal on resolution", async () => {
+  ingestControlRequest({ request_id: "native-request", session_id: "native", purpose: "task_wait",
+    metadata: { command: "native command" }, allowed_actions: ["wait"] });
+  const plugin = request("native");
+  render(chat([plugin], true));
+  expect(screen.getByText("Still running: native command")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Keep waiting" }));
+  expect(nativeResponse).toHaveBeenCalledWith("native-request", "wait", { session_id: "native" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Keep waiting" })).toBeNull());
+  expect(plugin.respond).not.toHaveBeenCalled();
+});
+
+it("does not approve a replacement request when mouse or Space is held across terminal settlement", () => {
+  const r1: ControlRequestContract = {
+    ...request("plugin"),
+    id: "r1",
+    key: "lane:r1",
+    instructions: "First command",
+    presentation: {
+      kicker: "Agent · agy",
+      title: "Bash: First command",
+      detail: "echo first",
+      actionLabels: { once: "Allow once" },
+    },
+    allowedActions: ["once"],
+  };
+  const r2: ControlRequestContract = {
+    ...request("plugin"),
+    id: "r2",
+    key: "lane:r2",
+    instructions: "Second command",
+    presentation: {
+      kicker: "Agent · agy",
+      title: "Bash: Second command",
+      detail: "echo second",
+      actionLabels: { once: "Allow once" },
+    },
+    allowedActions: ["once"],
+  };
+
+  // Mouse press-and-hold race: press r1, r1 settles in terminal, r2 swaps in, mouse releases.
+  const mouseView = render(chat([r1, r2]));
+  const mouseBtn1 = screen.getByRole("button", { name: "Allow once" });
+  mouseBtn1.focus();
+  fireEvent.pointerDown(mouseBtn1);
+  fireEvent.mouseDown(mouseBtn1);
+  mouseView.rerender(chat([r2]));
+  const mouseBtn2 = screen.getByRole("button", { name: "Allow once" });
+  expect(mouseBtn1.isConnected).toBe(false);
+  expect(mouseBtn2).not.toBe(mouseBtn1);
+  expect(document.activeElement).not.toBe(mouseBtn2);
+  fireEvent.pointerUp(mouseBtn2);
+  fireEvent.mouseUp(mouseBtn2);
+  fireEvent.click(mouseBtn2);
+  expect(r1.respond).not.toHaveBeenCalled();
+  expect(r2.respond).not.toHaveBeenCalled();
+  // Fresh activation on r2 must still succeed.
+  fireEvent.pointerDown(mouseBtn2);
+  fireEvent.mouseDown(mouseBtn2);
+  fireEvent.pointerUp(mouseBtn2);
+  fireEvent.mouseUp(mouseBtn2);
+  fireEvent.click(mouseBtn2);
+  expect(r2.respond).toHaveBeenCalledTimes(1);
+  expect(r2.respond).toHaveBeenCalledWith("once");
+  mouseView.unmount();
+
+  // Keyboard Space press-and-hold race: hold Space on focused r1, r1 settles, r2 swaps in, Space releases.
+  const r3: ControlRequestContract = { ...r1, id: "r3", key: "lane:r3", respond: vi.fn(async () => {}) };
+  const r4: ControlRequestContract = { ...r2, id: "r4", key: "lane:r4", respond: vi.fn(async () => {}) };
+  const keyView = render(chat([r3, r4]));
+  const keyBtn1 = screen.getByRole("button", { name: "Allow once" });
+  keyBtn1.focus();
+  fireEvent.keyDown(keyBtn1, { key: " " });
+  keyView.rerender(chat([r4]));
+  const keyBtn2 = screen.getByRole("button", { name: "Allow once" });
+  expect(keyBtn1.isConnected).toBe(false);
+  expect(keyBtn2).not.toBe(keyBtn1);
+  expect(document.activeElement).not.toBe(keyBtn2);
+  fireEvent.keyUp(keyBtn2, { key: " " });
+  fireEvent.click(keyBtn2);
+  expect(r3.respond).not.toHaveBeenCalled();
+  expect(r4.respond).not.toHaveBeenCalled();
+  // Fresh activation on r4 must still succeed.
+  fireEvent.keyDown(keyBtn2, { key: " " });
+  fireEvent.keyUp(keyBtn2, { key: " " });
+  fireEvent.click(keyBtn2);
+  expect(r4.respond).toHaveBeenCalledTimes(1);
+  expect(r4.respond).toHaveBeenCalledWith("once");
+});
+
+it("renders mock-up v2 permission bar: countdown, pager, expandable details, and unfocused 1-4 shortcuts", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-11-26T12:00:00Z"));
+    const now = Date.now();
+    const r1: ControlRequestContract = {
+      ...request("plugin"),
+      id: "r1",
+      key: "lane:r1",
+      allowedActions: ["once", "deny"],
+      presentation: {
+        kicker: "Von · agy",
+        title: "Bash: Run release checks",
+        detail: "cargo test --workspace",
+        actionLabels: { once: "Allow once", deny: "Reject once" },
+        actionTones: { once: "primary", deny: "danger" },
+        actionShortcuts: { once: "1", deny: "2" },
+        deadlineAtMs: now + 21_000,
+        deadlineMs: 60_000,
+        details: {
+          previewLine: "cargo test --workspace",
+          command: "cargo test --workspace \\\n  && cargo clippy",
+        },
+      },
+    };
+    const r2: ControlRequestContract = {
+      ...request("plugin"),
+      id: "r2",
+      key: "lane:r2",
+      allowedActions: ["once", "deny"],
+      presentation: {
+        kicker: "Von · agy",
+        title: "Edit: Update agy delivery",
+        actionLabels: { once: "Allow once", deny: "Reject once" },
+        actionTones: { once: "primary", deny: "danger" },
+        actionShortcuts: { once: "1", deny: "2" },
+        details: {
+          path: "crates/daemon/src/delivery/agy.rs",
+          previewLine: "crates/daemon/src/delivery/agy.rs  + if ready()",
+          diffLines: [
+            { kind: "del", text: "- clear_saved_draft(&pane)?;" },
+            { kind: "add", text: "+ if ready() { clear_saved_draft(&pane)?; }" },
+          ],
+        },
+      },
+    };
+
+    render(chat([r1, r2], false, null, <textarea aria-label="Message Von" />));
+    expect(screen.getByText("Von · agy")).toBeTruthy();
+    expect(screen.getByText("Bash: Run release checks")).toBeTruthy();
+    expect(screen.getByText("1/2")).toBeTruthy();
+
+    // Countdown switches to low warning tone at <= 20s.
+    const countdown = screen.getByLabelText("Time remaining 0:21");
+    expect(countdown.getAttribute("data-low")).toBe("false");
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByLabelText("Time remaining 0:19").getAttribute("data-low")).toBe("true");
+
+    // Expand details via clickable 1-line preview and collapse via chevron.
+    const chevron = screen.getByRole("button", { name: "Expand details" });
+    expect(chevron.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "cargo test --workspace" }));
+    expect(screen.getByRole("button", { name: "Collapse details" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/cargo clippy/)).toBeTruthy();
+
+    // Primary and danger tone classes on buttons.
+    expect(screen.getByRole("button", { name: "Allow once" }).className).toContain("lens-composer-auxbar-control-btn-primary");
+    expect(screen.getByRole("button", { name: "Reject once" }).className).toContain("lens-composer-auxbar-control-btn-danger");
+
+    // Keyboard 1-4 must NOT hijack typing inside the composer textarea.
+    const textarea = screen.getByRole("textbox", { name: "Message Von" });
+    textarea.focus();
+    fireEvent.keyDown(textarea, { key: "1" });
+    expect(r1.respond).not.toHaveBeenCalled();
+
+    // Queue pager inspects second request (with diff lines), then shortcut "2" answers when focus stays in this bar's scope.
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.getByText("2/2")).toBeTruthy();
+    const r2Title = screen.getByText("Edit: Update agy delivery");
+    expect(r2Title).toBeTruthy();
+    expect(screen.getByText("crates/daemon/src/delivery/agy.rs")).toBeTruthy();
+    const permRow = r2Title.closest(".lens-composer-auxbar-perm") as HTMLElement;
+    permRow.focus();
+    fireEvent.keyDown(permRow, { key: "2" });
+    expect(r2.respond).toHaveBeenCalledWith("deny");
+    expect(r1.respond).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("scopes 1-4 shortcuts strictly to the focused pane across both sibling mount orders, native panes, unrelated panes, and body", () => {
+  const makeRequest = (sessionId: string, id: string) => ({
+    ...request(sessionId, vi.fn(async () => {})),
+    id,
+    key: `${sessionId}:${id}`,
+    allowedActions: ["once", "deny"],
+    presentation: {
+      kicker: `${sessionId} · agy`,
+      title: `Bash: ${id}`,
+      detail: `echo ${id}`,
+      actionLabels: { once: "Allow once", deny: "Reject once" },
+      actionTones: { once: "primary" as const, deny: "danger" as const },
+      actionShortcuts: { once: "1", deny: "2" },
+    },
+  });
+
+  const renderPane = (
+    paneId: string,
+    sessionId: string,
+    req: ControlRequestContract | null,
+    opts?: { native?: boolean },
+  ) => {
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: paneId, scope: "primary", sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: { requests: req ? [req] : [] },
+        ...(opts?.native ? { queue: { pendingMessages: [] } } : {}),
+      },
+    });
+    return (
+      <div
+        key={paneId}
+        data-surface-frame="split"
+        data-surface-id={paneId}
+        tabIndex={-1}
+        data-testid={paneId}
+      >
+        <div className="lens-chat-shell-root">
+          <div tabIndex={-1} data-testid={`${paneId}-history`}>
+            Transcript {paneId}
+          </div>
+          <ChatContractProvider contract={contract}>
+            <AuxiliaryChatBar>
+              <textarea aria-label={`Message ${paneId}`} />
+              <select aria-label={`Select ${paneId}`}>
+                <option value="1">One</option>
+              </select>
+              <div role="menu" tabIndex={-1} data-testid={`${paneId}-menu`}>
+                Menu
+              </div>
+              <div className="cm-editor" tabIndex={-1} data-testid={`${paneId}-cm`}>
+                Editor
+              </div>
+            </AuxiliaryChatBar>
+          </ChatContractProvider>
+        </div>
+      </div>
+    );
+  };
+
+  for (const order of [["pane-a", "pane-b"], ["pane-b", "pane-a"]] as const) {
+    const reqA = makeRequest("session-a", `req-a-${order[0]}`);
+    const reqB = makeRequest("session-b", `req-b-${order[0]}`);
+    const panes = {
+      "pane-a": renderPane("pane-a", "session-a", reqA),
+      "pane-b": renderPane("pane-b", "session-b", reqB),
+    };
+    const view = render(
+      <div>
+        {panes[order[0]]}
+        {panes[order[1]]}
+        {renderPane("pane-native", "native", null, { native: true })}
+        <div data-pane-id="pane-unrelated" tabIndex={-1} data-testid="pane-unrelated">
+          Unrelated panel
+        </div>
+      </div>,
+    );
+
+    // Focus in native chat pane -> answers NEITHER sibling plugin session.
+    const nativeHistory = screen.getByTestId("pane-native-history");
+    nativeHistory.focus();
+    fireEvent.keyDown(nativeHistory, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus in unrelated pane -> answers NEITHER.
+    const unrelated = screen.getByTestId("pane-unrelated");
+    unrelated.focus();
+    fireEvent.keyDown(unrelated, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus on document.body (unfocused) -> answers NEITHER.
+    unrelated.blur();
+    fireEvent.keyDown(document.body, { key: "1" });
+    fireEvent.keyDown(window, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Modifiers / composing / repeat / blocked targets inside pane A -> must NOT answer.
+    const historyA = screen.getByTestId("pane-a-history");
+    historyA.focus();
+    fireEvent.keyDown(historyA, { key: "1", shiftKey: true });
+    fireEvent.keyDown(historyA, { key: "1", ctrlKey: true });
+    fireEvent.keyDown(historyA, { key: "1", metaKey: true });
+    fireEvent.keyDown(historyA, { key: "1", altKey: true });
+    fireEvent.keyDown(historyA, { key: "1", repeat: true });
+    fireEvent.keyDown(historyA, { key: "1", isComposing: true });
+    const selectA = screen.getByLabelText("Select pane-a");
+    selectA.focus();
+    fireEvent.keyDown(selectA, { key: "1" });
+    const menuA = screen.getByTestId("pane-a-menu");
+    menuA.focus();
+    fireEvent.keyDown(menuA, { key: "1" });
+    const cmA = screen.getByTestId("pane-a-cm");
+    cmA.focus();
+    fireEvent.keyDown(cmA, { key: "1" });
+    expect(reqA.respond).not.toHaveBeenCalled();
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus in pane A -> digit 1 answers ONLY pane A.
+    historyA.focus();
+    fireEvent.keyDown(historyA, { key: "1" });
+    expect(reqA.respond).toHaveBeenCalledTimes(1);
+    expect(reqA.respond).toHaveBeenCalledWith("once");
+    expect(reqB.respond).not.toHaveBeenCalled();
+
+    // Focus in pane B -> digit 2 answers ONLY pane B.
+    const historyB = screen.getByTestId("pane-b-history");
+    historyB.focus();
+    fireEvent.keyDown(historyB, { key: "2" });
+    expect(reqB.respond).toHaveBeenCalledTimes(1);
+    expect(reqB.respond).toHaveBeenCalledWith("deny");
+    expect(reqA.respond).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  }
+
+  // Focus inside bar's own non-input region answers ONLY that bar, not its sibling.
+  const barReqA = makeRequest("session-a", "bar-a");
+  const barReqB = makeRequest("session-b", "bar-b");
+  const barView = render(
+    <div>
+      {renderPane("pane-bar-a", "session-a", barReqA)}
+      {renderPane("pane-bar-b", "session-b", barReqB)}
+    </div>,
+  );
+  const permRowB = screen.getByTestId("pane-bar-b").querySelector(".lens-composer-auxbar-perm") as HTMLElement;
+  expect(permRowB).toBeTruthy();
+  permRowB.focus();
+  fireEvent.keyDown(permRowB, { key: "1" });
+  expect(barReqB.respond).toHaveBeenCalledTimes(1);
+  expect(barReqB.respond).toHaveBeenCalledWith("once");
+  expect(barReqA.respond).not.toHaveBeenCalled();
+  barView.unmount();
+});
+
+it("renders malformed or mixed control request details without crashing", () => {
+  const malformed: ControlRequestContract = {
+    ...request("plugin"),
+    id: "malformed",
+    key: "lane:malformed",
+    allowedActions: ["once", "deny"],
+    presentation: {
+      kicker: "Von · agy",
+      title: "Edit: Mixed diff payload",
+      actionLabels: { once: "Allow once", deny: "Reject once" },
+      actionTones: { once: "primary", deny: "danger" },
+      details: {
+        path: "src/mixed.ts",
+        previewLine: "src/mixed.ts  + safe",
+        diffLines: [
+          { kind: "del", text: "- old" },
+          "- raw del\n+ raw add",
+          null,
+          42,
+          { path: "src/mixed.ts", oldText: "before", newText: "after" },
+          { kind: "add", text: { nested: true } },
+        ] as unknown as readonly ControlRequestDiffLine[],
+      },
+    },
+  };
+
+  render(chat([malformed]));
+  expect(screen.getByText("Edit: Mixed diff payload")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  expect(screen.getByText(/- old/)).toBeTruthy();
+  expect(screen.getByText(/\+ raw add/)).toBeTruthy();
+  expect(screen.getByText(/\+ after/)).toBeTruthy();
+});
+
+it("renders two-file permission diffs as faithful full arguments without showing only the first filename", () => {
+  const twoFileDetails = extractControlRequestDetails(undefined, [
+    { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+    { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+  ]);
+  const multiFileReq: ControlRequestContract = {
+    ...request("plugin"),
+    id: "two-file",
+    key: "lane:two-file",
+    allowedActions: ["once", "deny"],
+    presentation: {
+      kicker: "Von · agy",
+      title: "Edit: Update two files",
+      actionLabels: { once: "Allow once", deny: "Reject once" },
+      actionTones: { once: "primary", deny: "danger" },
+      details: twoFileDetails,
+    },
+  };
+
+  const view = render(chat([multiFileReq]));
+  // Collapsed preview must not claim only src/a.ts.
+  const previewBtn = screen.getByRole("button", { name: "src/a.ts (+1 file)" });
+  expect(previewBtn).toBeTruthy();
+  fireEvent.click(previewBtn);
+  // Expanded view must NOT render a single-file path banner claiming only src/a.ts.
+  expect(view.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const pre = view.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(pre?.textContent).toContain("src/a.ts");
+  expect(pre?.textContent).toContain("src/b.ts");
+  expect(pre?.textContent).toContain("a2");
+  expect(pre?.textContent).toContain("b2");
+  view.unmount();
+
+  // Direct pre-built multi-file diffLines passed through normalizeControlRequestDetails also falls back safely.
+  const directMulti: ControlRequestContract = {
+    ...multiFileReq,
+    id: "two-file-direct",
+    key: "lane:two-file-direct",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: {
+        path: "src/a.ts",
+        previewLine: "src/a.ts  + a2",
+        diffLines: [
+          { kind: "ctx", text: "diff --git a/src/a.ts b/src/a.ts" },
+          { kind: "del", text: "-a1" },
+          { kind: "add", text: "+a2" },
+          { kind: "ctx", text: "diff --git a/src/b.ts b/src/b.ts" },
+          { kind: "del", text: "-b1" },
+          { kind: "add", text: "+b2" },
+        ],
+      },
+    },
+  };
+  const directView = render(chat([directMulti]));
+  fireEvent.click(screen.getByRole("button", { name: "src/a.ts (+1 file)" }));
+  expect(directView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const directPre = directView.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(directPre?.textContent).toContain("src/a.ts");
+  expect(directPre?.textContent).toContain("src/b.ts");
+  expect(directPre?.textContent).toContain("+a2");
+  expect(directPre?.textContent).toContain("+b2");
+  directView.unmount();
+
+  // Combined single-file sources: { edits: [A] } + separate content [B], and { diff: [A], edits: [B] }.
+  const combinedCases = [
+    {
+      id: "combined-edits-content",
+      details: extractControlRequestDetails(
+        { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+        [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      ),
+    },
+    {
+      id: "combined-diff-edits",
+      details: extractControlRequestDetails({
+        diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      }),
+    },
+  ];
+  for (const item of combinedCases) {
+    const combinedReq: ControlRequestContract = {
+      ...multiFileReq,
+      id: item.id,
+      key: `lane:${item.id}`,
+      presentation: { ...multiFileReq.presentation!, details: item.details },
+    };
+    const combinedView = render(chat([combinedReq]));
+    fireEvent.click(screen.getByRole("button", { name: "src/a.ts (+1 file)" }));
+    expect(combinedView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+    const combinedPre = combinedView.container.querySelector(".lens-composer-auxbar-perm-pre");
+    expect(combinedPre?.textContent).toContain("src/a.ts");
+    expect(combinedPre?.textContent).toContain("a2");
+    expect(combinedPre?.textContent).toContain("src/b.ts");
+    expect(combinedPre?.textContent).toContain("b2");
+    combinedView.unmount();
+  }
+
+  // Same-file two distinct sources never hides the second hunk.
+  const sameFileDistinctReq: ControlRequestContract = {
+    ...multiFileReq,
+    id: "same-file-distinct",
+    key: "lane:same-file-distinct",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: extractControlRequestDetails({
+        diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        edits: [{ path: "src/a.ts", oldText: "a3", newText: "a4" }],
+      }),
+    },
+  };
+  const sameFileView = render(chat([sameFileDistinctReq]));
+  fireEvent.click(screen.getByRole("button", { name: "src/a.ts (+other edits)" }));
+  expect(sameFileView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const sameFilePre = sameFileView.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(sameFilePre?.textContent).toContain("a2");
+  expect(sameFilePre?.textContent).toContain("a4");
+  sameFileView.unmount();
+
+  // Single-file direct edit with identical content mirror keeps concise collapsed preview and faithful raw expanded payload.
+  const mirrorReq: ControlRequestContract = {
+    ...multiFileReq,
+    id: "single-file-mirror",
+    key: "lane:single-file-mirror",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: extractControlRequestDetails(
+        { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+        [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+      ),
+    },
+  };
+  const mirrorView = render(chat([mirrorReq]));
+  expect(screen.getByRole("button", { name: /src\/a\.ts\s+- a1/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  expect(mirrorView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  const mirrorPre = mirrorView.container.querySelector(".lens-composer-auxbar-perm-pre");
+  expect(JSON.parse(mirrorPre!.textContent!)).toEqual({
+    rawInput: { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+    content: [{ type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" }],
+  });
+  mirrorView.unmount();
+
+  // Required invariant: for every complex/tricky payload, EVERY key and EVERY array element is present in the expanded view.
+  const assertEveryKeyAndElementPresent = (text: string, value: unknown): void => {
+    if (value === undefined) return;
+    if (value === null || typeof value !== "object") {
+      expect(text).toContain(JSON.stringify(value));
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) assertEveryKeyAndElementPresent(text, item);
+      return;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined) continue;
+      expect(text).toContain(JSON.stringify(key));
+      assertEveryKeyAndElementPresent(text, entry);
+    }
+  };
+
+  const failClosedCases: ReadonlyArray<{
+    id: string;
+    rawInput: unknown;
+    extraContent?: unknown;
+    mustContain: readonly string[];
+  }> = [
+    {
+      id: "multi-file-content",
+      rawInput: undefined,
+      extraContent: [
+        { type: "diff", path: "src/a.ts", oldText: "a1", newText: "a2" },
+        { type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" },
+      ],
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "combined-edits-and-content",
+      rawInput: { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      extraContent: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "combined-diff-and-edits",
+      rawInput: {
+        diff: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        edits: [{ path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      },
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "cmd-plus-diff-content",
+      rawInput: { command: "npm test" },
+      extraContent: [{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }],
+      mustContain: ["npm test", "src/b.ts", "b2"],
+    },
+    {
+      id: "cmd-plus-text-content",
+      rawInput: { command: "npm test" },
+      extraContent: [{ type: "text", text: "extra B" }],
+      mustContain: ["npm test", "extra B"],
+    },
+    {
+      id: "shallow-plus-deep-input",
+      rawInput: {
+        edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }],
+        nested: { l1: { l2: { l3: { l4: { l5: { path: "src/b.ts", oldText: "b1", newText: "b2" } } } } } },
+      },
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "shallow-plus-deep-content",
+      rawInput: { edits: [{ path: "src/a.ts", oldText: "a1", newText: "a2" }] },
+      extraContent: [[[[[{ type: "diff", path: "src/b.ts", oldText: "b1", newText: "b2" }]]]]],
+      mustContain: ["src/a.ts", "a2", "src/b.ts", "b2"],
+    },
+    {
+      id: "diff-plus-text-content",
+      rawInput: { path: "src/a.ts", old_string: "a1", new_string: "a2" },
+      extraContent: [{ type: "text", text: "extra note B" }],
+      mustContain: ["src/a.ts", "a2", "extra note B"],
+    },
+    {
+      id: "replace-all-plus-content-diff",
+      rawInput: { replace_all: true },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"replace_all": true', "notes.md"],
+    },
+    {
+      id: "inline-edit-replace-all",
+      rawInput: {
+        path: "notes.md",
+        old_string: "a",
+        new_string: "b",
+        replace_all: true,
+      },
+      mustContain: ['"replace_all": true', "notes.md"],
+    },
+    {
+      id: "inline-edit-line-zero",
+      rawInput: {
+        path: "notes.md",
+        old_string: "a",
+        new_string: "b",
+        line: 0,
+      },
+      mustContain: ['"line": 0', "notes.md"],
+    },
+    {
+      id: "cmd-recursive-bool",
+      rawInput: {
+        command: "rm file",
+        recursive: true,
+      },
+      mustContain: ["rm file", '"recursive": true'],
+    },
+    {
+      id: "args-positional-bundle-plus-diff",
+      rawInput: { arguments: [false, 0, 7] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "false", "0", "7", "notes.md"],
+    },
+    {
+      id: "args-false-plus-diff",
+      rawInput: { arguments: [false] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "false", "notes.md"],
+    },
+    {
+      id: "args-zero-plus-diff",
+      rawInput: { arguments: [0] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "0", "notes.md"],
+    },
+    {
+      id: "args-seven-plus-diff",
+      rawInput: { arguments: [7] },
+      extraContent: [{ type: "diff", path: "notes.md", oldText: "a", newText: "b" }],
+      mustContain: ['"arguments"', "7", "notes.md"],
+    },
+    {
+      id: "diff-plus-extra-true",
+      rawInput: { path: "notes.md", old_string: "a", new_string: "b" },
+      extraContent: [true],
+      mustContain: ["notes.md", "true"],
+    },
+    {
+      id: "diff-plus-extra-null",
+      rawInput: { path: "notes.md", old_string: "a", new_string: "b" },
+      extraContent: [null],
+      mustContain: ["notes.md", "null"],
+    },
+  ];
+  for (const item of failClosedCases) {
+    const req: ControlRequestContract = {
+      ...multiFileReq,
+      id: item.id,
+      key: `lane:${item.id}`,
+      presentation: {
+        ...multiFileReq.presentation!,
+        details: extractControlRequestDetails(item.rawInput, item.extraContent),
+      },
+    };
+    const failView = render(chat([req]));
+    fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+    expect(failView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+    const preEl = failView.container.querySelector(".lens-composer-auxbar-perm-pre");
+    const expandedText = preEl?.textContent ?? "";
+    for (const expectedText of item.mustContain) {
+      expect(expandedText).toContain(expectedText);
+    }
+    assertEveryKeyAndElementPresent(expandedText, item.rawInput);
+    assertEveryKeyAndElementPresent(expandedText, item.extraContent);
+    failView.unmount();
+  }
+
+  // Pure command keeps concise 1-line collapsed preview and faithful raw payload when expanded.
+  const pureCmdReq: ControlRequestContract = {
+    ...multiFileReq,
+    id: "pure-cmd",
+    key: "lane:pure-cmd",
+    presentation: {
+      ...multiFileReq.presentation!,
+      details: extractControlRequestDetails({ command: "npm test" }),
+    },
+  };
+  const pureCmdView = render(chat([pureCmdReq]));
+  expect(screen.getByRole("button", { name: "npm test" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  expect(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-path")).toBeNull();
+  expect(
+    JSON.parse(pureCmdView.container.querySelector(".lens-composer-auxbar-perm-pre")!.textContent!),
+  ).toEqual({ command: "npm test" });
+  pureCmdView.unmount();
+});
+
+it("shows quiet settled feedback for lens, terminal, expired, and unknown outcomes and auto-retires", () => {
+  vi.useFakeTimers();
+  try {
+    const cases: ControlRequestSettledNotice[] = [
+      { key: "k1", state: "lens", summary: "Answered in Lens", detail: "Tool approval", settledAtMs: 1 },
+      { key: "k2", state: "tui", summary: "Answered", detail: "Tool approval", settledAtMs: 2 },
+      { key: "k3", state: "expired", summary: "Expired", detail: "Tool approval", settledAtMs: 3 },
+      { key: "k4", state: "unknown", summary: "Outcome unknown", detail: "Check the terminal", settledAtMs: 4 },
+    ];
+    const view = render(chat([], false, cases[0]));
+    expect(screen.getByText("Answered in Lens")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(2800); });
+    expect(screen.queryByText("Answered in Lens")).toBeNull();
+
+    view.rerender(chat([], false, cases[1]));
+    expect(screen.getByText("in the terminal")).toBeTruthy();
+
+    view.rerender(chat([], false, cases[2]));
+    expect(screen.getByText("Expired")).toBeTruthy();
+
+    view.rerender(chat([], false, cases[3]));
+    expect(screen.getByText("Outcome unknown")).toBeTruthy();
+    expect(screen.getByText("Check the terminal")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(2800); });
+    expect(screen.queryByText("Outcome unknown")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from ..config import NexusAuth, normalize_gateway_url
 from ..errors import NexusProtocolError
+from ..models.hook_requests import HOOK_FRAMES
 from ..models.sessions import FrozenSessionModelSelection, PromptOutcome, QueueCommand, QueueReceipt, QueueSnapshot, TerminalCommandReceipt
 
 
@@ -33,6 +34,25 @@ class SessionTarget:
             raise ValueError("session binding requires an expected session_id")
         if self.name is not None and not self.name:
             raise ValueError("session name hint must not be empty")
+
+    @property
+    def ws_url(self) -> str:
+        base = httpx.URL(self.gateway)
+        scheme = "wss" if base.scheme == "https" else "ws"
+        params: dict[str, str] = {}
+        if self.name is not None:
+            params["session"] = self.name
+        params["agentId"] = self.agent_id
+        params["expectedSessionId"] = self.session_id
+        params["historyTurns"] = "0"
+        query = urlencode(params)
+        return str(
+            base.copy_with(
+                scheme=scheme,
+                path="/api/agui/ws",
+                query=query.encode("ascii"),
+            )
+        )
 
 
 class SessionStream:
@@ -77,22 +97,7 @@ class SessionStream:
 
     @property
     def ws_url(self) -> str:
-        base = httpx.URL(self.target.gateway)
-        scheme = "wss" if base.scheme == "https" else "ws"
-        params: dict[str, str] = {}
-        if self.target.name is not None:
-            params["session"] = self.target.name
-        params["agentId"] = self.target.agent_id
-        params["expectedSessionId"] = self.target.session_id
-        params["historyTurns"] = "0"
-        query = urlencode(params)
-        return str(
-            base.copy_with(
-                scheme=scheme,
-                path="/api/agui/ws",
-                query=query.encode("ascii"),
-            )
-        )
+        return self.target.ws_url
 
     @property
     def outbound_size(self) -> int:
@@ -310,6 +315,8 @@ class SessionStream:
         if self._closed:
             return
         frame_type = frame.get("t")
+        if frame_type in HOOK_FRAMES:
+            return  # Sensitive prompts use the dedicated ephemeral hook stream.
         if frame_type == "session.bound":
             self._require_target_session(frame, required=True)
             if frame.get("agentId") != self.target.agent_id:

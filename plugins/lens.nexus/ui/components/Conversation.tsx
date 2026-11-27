@@ -47,6 +47,7 @@ import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { buildComposerTelemetry } from "../telemetryBrief";
+import { usePermissionControls } from "../permissionControls";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
@@ -397,6 +398,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const sessionLaneKey =
       mode === "session" ? ui.sessionLaneKey(target, sessionAuthority) : target;
     const viewAs = typeof params.me === "string" ? params.me : undefined;
+    const approvalAgentId = sessionAuthority?.agentId;
+    const approvalSessionId = sessionAuthority?.sessionId;
+    const approvalLane = useMemo(() => {
+      if (viewAs || !status?.connected || !status.gatewayUrl || !approvalAgentId || !approvalSessionId) return null;
+      return { gatewayUrl: status.gatewayUrl, agentId: approvalAgentId, sessionId: approvalSessionId };
+    }, [approvalAgentId, approvalSessionId, viewAs, status?.connected, status?.gatewayUrl]);
+    const controlRequests = usePermissionControls(ui.hookRequests, approvalLane, displayTarget, writeAuthenticated);
     // A channel, or the operator's own direct chat, is read bound to the
     // visit's Gateway so its rows can be answered item by item.
     const historyBindable = mode === "thread" || (mode === "dm" && !viewAs);
@@ -1320,6 +1328,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
+          controlRequests,
           ...(mode === "session"
             ? {
                 prepareSubmit: (input: ChatInput): ChatInput => ({
@@ -1470,6 +1479,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         displayTarget,
         composerTelemetry,
         composerWorkingDirectory,
+        controlRequests,
         sessionModelSnapshot,
         replyTarget,
         load,

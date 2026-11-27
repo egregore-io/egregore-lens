@@ -1,0 +1,401 @@
+"""Synthetic prompts only. Each connection belongs to the isolated fake Gateway."""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from aiohttp import web
+
+from lens_nexus.config import NexusAuth
+from lens_nexus.models.hook_requests import HookReply, HookScope, HookWatch, HookUnwatch, parse_frame, parse_snapshot
+from lens_nexus.transport.websocket import SessionStream, SessionTarget
+from lens_nexus_plugin.projections.observe import ObserveReader
+from lens_nexus_plugin.backend import NexusBackend, register
+from lens_nexus_plugin.hook_watches import HookWatchRegistry
+
+LANE = {"agentId": "a_test", "sessionId": "s_test"}
+SCOPE = {**LANE, "runtimeId": "r_test"}
+METHOD = "session/request_permission"
+ITEM = {**SCOPE, "requestId": "q1", "harness": "agy", "method": METHOD,
+        "createdAtMs": 10, "deadlineMs": 10000, "deadlineAtMs": 10010,
+        "params": {"sessionId": "s_test", "toolCall": {"toolCallId": "call1", "title": "Review fixture", "rawInput": {"command": "demo"}},
+                   "options": [{"kind": "allow_once", "optionId": "o1", "name": "Allow once"}]}}
+RECEIPT = {"requestId": "q1", "state": "settled", "resolvedBy": "tui", "settledAtMs": 50}
+
+
+def test_registered_commands():
+    names = []
+    register(SimpleNamespace(command=lambda fn: names.append(fn.__name__)))
+    assert {"hook_requests_watch", "hook_requests_unwatch", "hook_request_reply", "hook_requests_snapshot"} <= set(names)
+
+
+@pytest.mark.parametrize("bad_item", [
+    {**ITEM, "runtimeId": "foreign"},
+    {**ITEM, "params": {**ITEM["params"], "sessionId": "foreign"}},
+    {**ITEM, "params": {**ITEM["params"], "options": ITEM["params"]["options"] * 2}},
+    {**ITEM, "params": {**ITEM["params"], "toolCall": {"title": "a", "toolCallId": "x", "rawInput": "s" * 100000}}},
+])
+def test_reject_invalid_or_oversized_snapshot(bad_item):
+    with pytest.raises(ValueError):
+        parse_snapshot({**SCOPE, "items": [bad_item]}, **{"agent_id": "a_test", "session_id": "s_test"})
+
+
+def test_reject_ambiguous_answers_without_echoing_content():
+    base = dict(watchId="w", gatewayUrl="http://localhost:1", **SCOPE, method=METHOD, requestId="q1")
+    with pytest.raises(ValueError) as caught:
+        HookReply(**base, outcome={"outcome": "cancelled"}, content={"secret": "PRIVATE_ANSWER"})
+    assert "PRIVATE_ANSWER" not in str(caught.value)
+
+
+@pytest.mark.loopback
+def test_fake_gateway_bind_gap_reconnect_reply_and_retirement():
+    async def scenario():
+        events = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        sockets, posts = [], []
+        trigger = asyncio.Event()
+        reply_status = [409]
+        async def socket(request):
+            assert request.headers["Authorization"] == "Bearer fixture"
+            assert dict(request.query) == {"agentId": LANE["agentId"], "expectedSessionId": LANE["sessionId"], "historyTurns": "0"}
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            sockets.append(ws)
+            incarnation = str(len(sockets))
+            seq = {**SCOPE, "streamIncarnation": incarnation}
+            await ws.send_json({"t": "session.bound", **LANE})
+            await ws.send_json({"t": "acp.requests.snapshot", **seq, "seq": 0, "items": [ITEM]})
+            if len(sockets) == 1:
+                await trigger.wait()
+                await ws.send_json({"t": "acp.request.settled", **seq, "seq": 2, **RECEIPT})
+            else:
+                await ws.send_json({"t": "acp.request.settled", **seq, "seq": 1, **RECEIPT})
+                await ws.send_json({"t": "acp.request", **seq, "seq": 2, **{**ITEM, "requestId": "q2"}})
+            async for _ in ws:
+                pass
+            return ws
+        async def respond(request):
+            posts.append((request.path, request.headers["Authorization"], await request.json()))
+            status = reply_status[0]
+            if status == 409:
+                return web.json_response({**RECEIPT, "error": "already_settled", "unexpected": "HIDDEN"}, status=status)
+            if status == 200:
+                return web.json_response({**RECEIPT, "resolvedBy": "lens"}, status=status)
+            return web.json_response({"error": "PRIVATE_BODY"}, status=status)
+        async def snapshot(request):
+            assert request.headers["Authorization"] == "Bearer fixture"
+            return web.json_response({**SCOPE, "items": [ITEM]})
+        app = web.Application()
+        app.router.add_get("/api/agui/ws", socket)
+        app.router.add_get("/api/v1/sessions/s_test/acp-requests", snapshot)
+        app.router.add_post("/api/v1/sessions/s_test/acp-requests/q1/respond", respond)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        auth = NexusAuth(bearer="fixture", gateway=url)
+        body = {**LANE, "gatewayUrl": url, "watchId": "w"}
+        answer = dict(**body, runtimeId="r_test", requestId="q1", method=METHOD, outcome={"outcome": "selected", "optionId": "o1"})
+        value = NexusBackend.__new__(NexusBackend)
+        value._host = SimpleNamespace(require_capability=Mock())
+        value._hook_watches = HookWatchRegistry()
+        value._captured_source = AsyncMock(return_value=(None, url, auth))
+        value._check_captured_source = AsyncMock()
+        value._require_portable_session_write_auth = Mock()
+        value._client = AsyncMock(side_effect=lambda: (httpx.AsyncClient(base_url=url, headers=auth.headers_for(url)), url))
+        def emit(name, event):
+            assert name == "nexus:hook-requests"
+            loop.call_soon_threadsafe(events.put_nowait, event)
+        handle = SimpleNamespace(emit=emit)
+        async def next_kind(kind):
+            event = await asyncio.wait_for(events.get(), 5)
+            assert event["kind"] == kind
+            return event.get("frame")
+        try:
+            snap = await value.hook_requests_snapshot(HookScope(**LANE, gatewayUrl=url), handle)
+            assert snap.model_dump(by_alias=True, exclude_none=True)["items"] == [ITEM]
+            await value.hook_requests_watch(HookWatch(**body), handle)
+            assert (await next_kind("frame"))["items"] == [ITEM]
+            for bad in ({"runtimeId": "other"}, {"outcome": {"outcome": "selected", "optionId": "never_offered"}}):
+                with pytest.raises(Exception):
+                    await value.hook_request_reply(HookReply(**{**answer, **bad}), handle)
+            assert posts == []
+            result = await value.hook_request_reply(HookReply(**answer), handle)
+            assert result.model_dump(by_alias=True, exclude_none=True) == RECEIPT
+            assert posts[-1] == ("/api/v1/sessions/s_test/acp-requests/q1/respond", "Bearer fixture",
+                                 {"runtimeId": "r_test", "method": METHOD, "outcome": answer["outcome"]})
+            reply_status[0] = 403
+            with pytest.raises(Exception) as caught:
+                await value.hook_request_reply(HookReply(**answer), handle)
+            assert "PRIVATE_BODY" not in str(caught.value)
+            reply_status[0] = 200
+            assert (await value.hook_request_reply(HookReply(**answer), handle)).resolved_by == "lens"
+            trigger.set()
+            await next_kind("disconnected")
+            assert (await next_kind("frame"))["streamIncarnation"] == "2"
+            assert (await next_kind("frame"))["resolvedBy"] == "tui"
+            assert (await next_kind("frame"))["requestId"] == "q2"
+            settled = await value.hook_request_reply(HookReply(**answer), handle)
+            assert settled.model_dump(by_alias=True, exclude_none=True) == RECEIPT
+            await value.hook_requests_unwatch(HookUnwatch(watchId="w"), handle)
+            with pytest.raises(Exception):
+                await value.hook_request_reply(HookReply(**answer), handle)
+            assert len(posts) == 3
+        finally:
+            trigger.set()
+            value._hook_watches.invalidate_all()
+            for ws in sockets:
+                await ws.close()
+            await runner.cleanup()
+    asyncio.run(scenario())
+
+def test_dedicated_hook_frames_never_enter_observe_provenance_or_session_events():
+    reader = ObserveReader.__new__(ObserveReader)
+    reader._record_provenance = Mock()
+    transport = SessionStream(SessionTarget("http://localhost:1", "a_test", "s_test"))
+    for kind in ("acp.requests.snapshot", "acp.request", "acp.request.settled"):
+        event = {"t": kind, **ITEM}
+        reader._consume_message(json.dumps(event))
+        transport.feed_frame(event)
+    reader._record_provenance.assert_not_called()
+    assert not transport._events
+
+
+@pytest.mark.parametrize("mode", ["form", "url"])
+@pytest.mark.parametrize("action", ["accept", "decline", "cancel"])
+def test_elicitation_projects_and_answers_with_only_the_pinned_fields(mode, action):
+    params = {"mode": mode, "message": "Synthetic question"}
+    params.update({"requestedSchema": {"type": "object"}} if mode == "form" else
+                  {"url": "https://example.test", "elicitationId": "e1"})
+    item = {**ITEM, "method": "elicitation/create", "params": {**params, "unexpected": "private"}}
+    result = parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
+    assert result["items"][0]["params"] == params
+    content = {"content": {"field": "fixture"}} if action == "accept" and mode == "form" else {}
+    reply = HookReply(gatewayUrl="http://localhost:1", watchId="w", requestId="q1", method=item["method"],
+                      action=action, **SCOPE, **content)
+    assert reply.payload() == {"runtimeId": "r_test", "method": item["method"], "action": action, **content}
+
+
+@pytest.mark.parametrize("rule_context", [
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "native_hook"},
+    {"projectId": "proj_1", "toolId": "mcp", "mcpServer": "github", "mcpTool": "create_issue",
+     "actionDigest": "cd" * 32, "provenance": "native_acp"},
+])
+@pytest.mark.parametrize("as_snapshot", [True, False])
+def test_optional_rule_context_accepted_when_present(rule_context, as_snapshot):
+    item = {**ITEM, "ruleContext": rule_context}
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["ruleContext"] == rule_context
+
+
+def test_absent_rule_context_never_fabricated_on_pty_agy_prompt():
+    snap = parse_snapshot({**SCOPE, "items": [ITEM]}, agent_id="a_test", session_id="s_test")
+    assert "ruleContext" not in snap["items"][0]
+    frame = parse_frame({"t": "acp.request", **SCOPE, "streamIncarnation": "inc", "seq": 1, **ITEM}, "a_test", "s_test")
+    assert "ruleContext" not in frame
+
+
+@pytest.mark.parametrize("bad_rule_context", [
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "pty_scrape"},
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "not-a-sha256", "provenance": "native_hook"},
+    {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "native_hook", "extra": "nope"},
+])
+def test_invalid_rule_context_rejected(bad_rule_context):
+    with pytest.raises(ValueError):
+        parse_snapshot({**SCOPE, "items": [{**ITEM, "ruleContext": bad_rule_context}]},
+                       agent_id="a_test", session_id="s_test")
+
+
+def test_rule_context_stripped_on_elicitation():
+    item = {
+        **ITEM,
+        "method": "elicitation/create",
+        "params": {"mode": "url", "message": "Sign in", "url": "https://example.test"},
+        "ruleContext": {"projectId": "proj_1", "toolId": "Bash", "actionDigest": "ab" * 32, "provenance": "native_acp"},
+    }
+    result = parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
+    assert "ruleContext" not in result["items"][0]
+
+
+def test_200_cancelled_outcome_accepts_resolved_by_cancelled():
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
+                      outcome={"outcome": "cancelled"})
+    async def handler(_request):
+        return httpx.Response(200, json={
+            "requestId": "q1", "state": "dismissed", "resolvedBy": "cancelled", "settledAtMs": 55,
+        })
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            evidence = await send_hook_reply(client, reply)
+        assert evidence.first_winner is True
+        assert evidence.receipt.state == "dismissed"
+        assert evidence.receipt.resolved_by == "cancelled"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error_code", ["request_detached", "persistence_failed"])
+def test_503_detached_or_persistence_failed_returns_delivery_unknown_and_retires_offer(error_code):
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    auth = NexusAuth(bearer="fixture", gateway=url)
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
+                      outcome={"outcome": "selected", "optionId": "o1"})
+    posts = []
+    async def handler(request):
+        posts.append(request.url.path)
+        return httpx.Response(503, json={"error": error_code, "message": "PRIVATE_DETAIL"})
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            evidence = await send_hook_reply(client, reply)
+        assert evidence.first_winner is False
+        assert evidence.receipt.request_id == "q1"
+        assert evidence.receipt.state == "delivery_unknown"
+        assert evidence.receipt.resolved_by == "lens"
+        assert evidence.receipt.error == error_code
+        dumped = evidence.receipt.model_dump(by_alias=True, exclude_none=True)
+        assert "PRIVATE_DETAIL" not in json.dumps(dumped)
+
+        # Also verify backend + HookWatchRegistry retire the offer cleanly on 503 without corrupting other offers.
+        watches = HookWatchRegistry()
+        backend = NexusBackend.__new__(NexusBackend)
+        backend._host = SimpleNamespace(require_capability=Mock())
+        backend._hook_watches = watches
+        backend._captured_source = AsyncMock(return_value=(None, url, auth))
+        backend._check_captured_source = AsyncMock()
+        backend._require_portable_session_write_auth = Mock()
+        backend._client = AsyncMock(
+            side_effect=lambda: (httpx.AsyncClient(base_url=url, headers=auth.headers_for(url),
+                                                   transport=httpx.MockTransport(handler)), url)
+        )
+        from lens_nexus.transport.hook_requests import HookStream
+        from lens_nexus_plugin.hook_watches import _Watch
+        watch = _Watch(HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]), auth), lambda _e: None,
+                       {**LANE, "gatewayUrl": url, "watchId": "w"})
+        watch.publish({"kind": "frame", "frame": parse_frame(
+            {"t": "acp.requests.snapshot", **SCOPE, "streamIncarnation": "inc", "seq": 0,
+             "items": [ITEM, {**ITEM, "requestId": "q2"}]},
+            LANE["agentId"], LANE["sessionId"],
+        )})
+        watches._watches["w"] = watch
+        res = await backend.hook_request_reply(reply, None)
+        assert res.state == "delivery_unknown" and res.error == error_code
+        # Second pending offer q2 remains intact; q1 is retired to cached receipt so replay doesn't re-post.
+        assert "q2" in watch.offers
+        assert "q1" not in watch.offers
+        replay = await backend.hook_request_reply(reply, None)
+        assert replay == res
+        assert len(posts) == 2  # 1 direct send_hook_reply + 1 backend call; replay hit cached receipt
+
+    asyncio.run(scenario())
+
+
+def test_503_unrecognized_error_still_raises_without_leaking_body():
+    from lens_nexus.errors import NexusProtocolError
+    from lens_nexus.transport.hook_requests import send_hook_reply
+    url = "http://127.0.0.1:1"
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
+                      outcome={"outcome": "selected", "optionId": "o1"})
+    async def handler(_request):
+        return httpx.Response(503, json={"error": "unexpected_503", "secret": "PRIVATE_503_SECRET"})
+    async def scenario():
+        async with httpx.AsyncClient(base_url=url, transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(NexusProtocolError) as caught:
+                await send_hook_reply(client, reply)
+        assert "PRIVATE_503_SECRET" not in str(caught.value)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("as_snapshot", [True, False])
+@pytest.mark.parametrize("tool_call", [
+    {
+        "toolCallId": "call-combined",
+        "title": "Run and edit",
+        "rawInput": {"command": "npm test", "arguments": [False, 0, 7]},
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}],
+    },
+    {
+        "toolCallId": "call-content-only",
+        "title": "Edit second.md",
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}, None, True],
+    },
+])
+def test_tool_call_content_preserved_on_snapshot_and_live_open(as_snapshot, tool_call):
+    item = {**ITEM, "params": {**ITEM["params"], "toolCall": tool_call}}
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["params"]["toolCall"] == tool_call
+
+
+def test_oversized_tool_call_content_rejected():
+    bad_item = {
+        **ITEM,
+        "params": {
+            **ITEM["params"],
+            "toolCall": {"title": "a", "toolCallId": "x", "content": [{"type": "text", "text": "s" * 100000}]},
+        },
+    }
+    with pytest.raises(ValueError):
+        parse_snapshot({**SCOPE, "items": [bad_item]}, agent_id="a_test", session_id="s_test")
+
+
+@pytest.mark.parametrize("as_snapshot", [True, False])
+@pytest.mark.parametrize("tool_call", [
+    {
+        "toolCallId": "call-null-raw-with-content",
+        "title": "Edit second.md",
+        "rawInput": None,
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}],
+    },
+    {
+        "toolCallId": "call-cmd-empty-content",
+        "title": "Run ls",
+        "rawInput": {"command": "ls"},
+        "content": [],
+    },
+    {
+        "toolCallId": "call-empty-obj-null-content",
+        "title": "Empty object and null content",
+        "rawInput": {},
+        "content": None,
+    },
+    {
+        "toolCallId": "call-raw-only",
+        "title": "Raw input only",
+        "rawInput": {"command": "ls"},
+    },
+    {
+        "toolCallId": "call-content-only",
+        "title": "Content only",
+        "content": [{"type": "diff", "path": "second.md", "oldText": "a", "newText": "b"}],
+    },
+])
+def test_tool_call_preserves_explicit_empty_or_null_without_inventing_absent(as_snapshot, tool_call):
+    from lens_nexus.models.hook_requests import HookSnapshot
+    item = {**ITEM, "params": {**ITEM["params"], "toolCall": tool_call}}
+    cursor = {**SCOPE, "streamIncarnation": "inc"}
+    raw = ({"t": "acp.requests.snapshot", **cursor, "seq": 0, "items": [item]} if as_snapshot
+           else {"t": "acp.request", **cursor, "seq": 1, **item})
+    frame = parse_frame(raw, "a_test", "s_test")
+    projected = frame["items"][0] if as_snapshot else frame
+    assert projected["params"]["toolCall"] == tool_call
+    assert ("rawInput" in projected["params"]["toolCall"]) == ("rawInput" in tool_call)
+    assert ("content" in projected["params"]["toolCall"]) == ("content" in tool_call)
+    if as_snapshot:
+        # Also verify HTTP HookSnapshot round-trip preserves explicit None/[] without inventing absent keys.
+        roundtripped = HookSnapshot.model_validate(
+            parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
+        ).model_dump(by_alias=True, exclude_none=True)
+        assert roundtripped["items"][0]["params"]["toolCall"] == tool_call

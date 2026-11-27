@@ -766,6 +766,9 @@
   }
 
   .lens-composer-auxbar-control-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
     flex-shrink: 0;
     border: var(--lens-border-width) solid var(--lens-border-strong);
     border-radius: var(--lens-radius-sm);
@@ -777,6 +780,12 @@
     letter-spacing: 0.06em;
     color: var(--lens-text-muted);
     background: transparent;
+  }
+
+  .lens-composer-auxbar-kicker-icon {
+    width: calc(var(--lens-space-1) * 2.75);
+    height: calc(var(--lens-space-1) * 2.75);
+    flex-shrink: 0;
   }
 
   .lens-composer-auxbar-control-actions {
@@ -804,11 +813,226 @@
     color: var(--lens-text-primary);
   }
 
+  .lens-composer-auxbar-control-btn-primary {
+    background: var(--lens-bg-active);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-auxbar-control-btn-primary:hover:not(:disabled) {
+    background: var(--lens-surface-hover-strong);
+    color: var(--lens-text-primary);
+  }
+
   /* Destructive action: desaturated danger on hover, never an intense filled
      red (DESIGN.md §7 — prefer desaturated variations over primary reds). */
   .lens-composer-auxbar-control-btn-danger:hover:not(:disabled) {
     background: color-mix(in srgb, var(--lens-danger) 12%, transparent);
     color: color-mix(in srgb, var(--lens-danger) 65%, var(--lens-text-muted));
+  }
+
+  /* ── Permission request bar (mock-up v2) ───────────────────────────── */
+
+  .lens-composer-auxbar-perm {
+    min-width: 0;
+  }
+
+  .lens-composer-auxbar-perm-head {
+    min-height: 40px;
+    padding: var(--lens-space-2) var(--lens-space-2) calc(var(--lens-space-1) * 1.5)
+      var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    min-width: 0;
+  }
+
+  .lens-composer-auxbar-perm-meta {
+    gap: var(--lens-space-1);
+    align-items: center;
+  }
+
+  .lens-composer-auxbar-countdown {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--lens-text-muted);
+    flex-shrink: 0;
+  }
+
+  .lens-composer-auxbar-countdown[data-low="true"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-composer-auxbar-countdown-ring {
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+    transform: rotate(-90deg);
+  }
+
+  .lens-composer-auxbar-countdown-bg,
+  .lens-composer-auxbar-countdown-fg {
+    fill: none;
+    stroke-width: 2.4;
+  }
+
+  .lens-composer-auxbar-countdown-bg {
+    stroke: var(--lens-border-default);
+  }
+
+  .lens-composer-auxbar-countdown-fg {
+    stroke: currentColor;
+    stroke-linecap: round;
+    transition: stroke-dashoffset var(--lens-duration-fast) linear;
+  }
+
+  .lens-composer-auxbar-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) / 2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    flex-shrink: 0;
+  }
+
+  .lens-composer-auxbar-pager-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-composer-auxbar-expand-chevron {
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-composer-auxbar-expand-chevron[data-open="true"] {
+    transform: rotate(180deg);
+  }
+
+  .lens-composer-auxbar-perm-detail-body {
+    max-height: 34dvh;
+    overflow: auto;
+    border-top: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    margin-bottom: var(--lens-space-1);
+  }
+
+  .lens-composer-auxbar-perm-path {
+    gap: calc(var(--lens-space-1) * 1.5);
+    align-items: center;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    margin-bottom: var(--lens-space-1);
+  }
+
+  .lens-composer-auxbar-perm-pre {
+    margin: 0;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    line-height: 1.55;
+    color: var(--lens-text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-composer-auxbar-diff-add {
+    color: var(--lens-good);
+  }
+
+  .lens-composer-auxbar-diff-del {
+    color: var(--lens-danger);
+  }
+
+  .lens-composer-auxbar-perm-actions {
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    padding: 0 var(--lens-space-2) var(--lens-space-2) var(--lens-space-3);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .lens-composer-auxbar-perm-spacer {
+    flex: 1 1 0%;
+  }
+
+  .lens-composer-auxbar-perm-oneline {
+    flex: 1 1 140px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 0;
+    text-align: left;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-secondary);
+    padding: calc(var(--lens-space-1) * 0.75) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    background: color-mix(in srgb, var(--lens-bg-primary) 55%, transparent);
+  }
+
+  button.lens-composer-auxbar-perm-oneline {
+    cursor: pointer;
+  }
+
+  button.lens-composer-auxbar-perm-oneline:hover {
+    color: var(--lens-text-primary);
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-composer-auxbar-settled {
+    min-height: 36px;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    align-items: center;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+    min-width: 0;
+  }
+
+  .lens-composer-auxbar-settled-icon {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .lens-composer-auxbar-settled-icon[data-state="lens"] {
+    color: var(--lens-good);
+  }
+
+  .lens-composer-auxbar-settled-icon[data-state="tui"] {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-auxbar-settled-icon[data-state="expired"] {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-composer-auxbar-settled-icon[data-state="unknown"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-composer-auxbar-settled-what {
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+  }
+
+  .lens-composer-auxbar-settled-meta {
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-composer-auxbar-settled-of {
+    color: var(--lens-text-muted);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-auxbar-countdown-fg,
+    .lens-composer-auxbar-expand-chevron {
+      transition: none;
+    }
   }
 
   .lens-composer-file-pills {

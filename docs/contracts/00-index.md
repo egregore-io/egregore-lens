@@ -2327,3 +2327,11 @@ record-free transcript policy.
 - 2026-11-27 — T-463 replacement gate: cached terminal capability and selection
   retire on a proved exact-runtime replacement; same-source evidence loss
   remains continuous, and A-to-B-to-A cannot restore an older selection.
+
+- 2026-11-26 — [C13 chat pane binding](./chat-pane-binding.md) exposes lane-bound control requests and their responders to the shared composer row.
+
+- 2026-11-26 — [Nexus Python client boundary](./nexus-python-client-boundary.md) covers authenticated ACP request watches, reconnect snapshots, settlements and structured replies.
+
+- 2026-11-26 — [C32 approval rules](./nexus-python-client-boundary.md#lens-owned-approval-rules) specifies the authority for exact matches, operator scope and the Gateway receipt required to record an automatic approval.
+
+- 2026-11-26 — [C13 lane control requests](./chat-pane-binding.md#lane-control-requests) keys rows and action buttons by request identity with held-press isolation, adds optional mock-up v2 permission presentation and `settledNotice`, and [C32 approval rules](./nexus-python-client-boundary.md#lens-owned-approval-rules) accepts optional top-level `ruleContext` on `session/request_permission` frames.

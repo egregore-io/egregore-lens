@@ -12,6 +12,29 @@ export type NexusStreamTool = {
   result: string;
 };
 
+export type NexusCompactionTrigger = "auto" | "manual";
+
+export type NexusCompactionEpisode = Readonly<{
+  operationId: string;
+  phase: "started" | "ended";
+  source?: string | null;
+  trigger?: NexusCompactionTrigger | null;
+  vendorVersion?: string | null;
+  startedAt?: number | null;
+  endedAt?: number | null;
+  durationMs?: number | null;
+}>;
+
+export type NexusLaneCompactionState = Readonly<{
+  active: NexusCompactionEpisode | null;
+  lastCompleted: NexusCompactionEpisode | null;
+}>;
+
+export const EMPTY_COMPACTION_STATE: NexusLaneCompactionState = {
+  active: null,
+  lastCompleted: null,
+};
+
 export type NexusStreamRow = {
   evidence?: RecordingEvidence;
   id?: string | null;
@@ -22,7 +45,8 @@ export type NexusStreamRow = {
   messageId?: string | null;
   streamEventId?: string | number | null;
   role: string;
-  channel?: "reasoning" | null;
+  channel?: "reasoning" | "compaction" | null;
+  compaction?: NexusCompactionEpisode | null;
   from?: string | null;
   when: number;
   text: string;
@@ -180,10 +204,13 @@ export type NexusSessionStreamMutation = {
     | "input_ack"
     | "input_error"
     | "input_uncertain"
-    | "command_receipt";
+    | "command_receipt"
+    | "compaction_state";
   row?: NexusStreamRow;
   rowId?: string;
   delta?: string;
+  compaction?: NexusCompactionEpisode | null;
+  reason?: string | null;
   turnActive?: boolean;
   redirectMode?: NexusRedirectMode;
   commands?: readonly NexusQueueCommand[];
@@ -259,6 +286,7 @@ export type NexusSessionStreamState = {
   pactRootId: string | null;
   pactRevision: number | null;
   turnActive: boolean;
+  compaction: NexusLaneCompactionState;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
   queueRevision: number;
@@ -288,6 +316,7 @@ const EMPTY: NexusSessionStreamState = {
   pactRootId: null,
   pactRevision: null,
   turnActive: false,
+  compaction: EMPTY_COMPACTION_STATE,
   redirectMode: "none",
   queueCommands: new Map(),
   queueRevision: 0,
@@ -529,7 +558,7 @@ export class NexusSessionStreamStore {
     this.canonicalContent.clear();
     this.historyGaps.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId) continue;
+      if (!current.rows.size && !current.pactRootId && !current.compaction.active && !current.compaction.lastCompleted) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
@@ -537,9 +566,28 @@ export class NexusSessionStreamStore {
         seenSourceEvents: EMPTY.seenSourceEvents, beforeCursor: null, afterCursor: null,
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
+        compaction: EMPTY_COMPACTION_STATE,
       });
     }
   }
+
+  /** Fail-closed clear of live compaction state for one lane (no verified completion). */
+  clearCompaction(session: string): void {
+    const current = this.currentState(session);
+    if (!current.compaction.active && !current.compaction.lastCompleted) return;
+    this.commit(session, { ...current, compaction: EMPTY_COMPACTION_STATE });
+  }
+
+  /** Fail-closed clear of live compaction state across all lanes (disconnect / swap). */
+  clearAllCompactions(): void {
+    for (const [key, current] of this.sessions) {
+      if (!current.compaction.active && !current.compaction.lastCompleted) continue;
+      this.commit(key, { ...current, compaction: EMPTY_COMPACTION_STATE });
+    }
+  }
+
+  getCompaction = (session: string): NexusLaneCompactionState =>
+    this.currentState(session).compaction;
 
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
@@ -571,6 +619,7 @@ export class NexusSessionStreamStore {
       beforeCursor: null,
       afterCursor: null,
       turnActive: false,
+      compaction: EMPTY_COMPACTION_STATE,
       redirectMode: "none",
       queueCommands: new Map(),
       queueRevision: 0,
@@ -1254,6 +1303,53 @@ export class NexusSessionStreamStore {
         });
       } finally {
         this.sealBatchSnapshots();
+      }
+      return;
+    }
+    if (mutation.op === "compaction_state") {
+      if (mutation.state === "cleared") {
+        if (!current.compaction.active && !current.compaction.lastCompleted) return;
+        this.commit(mutation.session, {
+          ...current,
+          seenSourceEvents: commitSeen(),
+          compaction: EMPTY_COMPACTION_STATE,
+        });
+        return;
+      }
+      const episode = normalizeCompactionEpisode(mutation.compaction);
+      if (!episode) return;
+      if (mutation.state === "active" && episode.phase === "started") {
+        this.commit(mutation.session, {
+          ...current,
+          seenSourceEvents: commitSeen(),
+          compaction: { active: episode, lastCompleted: null },
+        });
+        return;
+      }
+      if (mutation.state === "completed" && episode.phase === "ended") {
+        const active = current.compaction.active;
+        // Strict correlation by (operationId, source): fail closed on mismatch.
+        if (
+          !active ||
+          active.operationId !== episode.operationId ||
+          (active.source ?? "") !== (episode.source ?? "")
+        ) {
+          return;
+        }
+        const merged: NexusCompactionEpisode = {
+          ...active,
+          ...episode,
+          phase: "ended",
+          trigger: episode.trigger ?? active.trigger ?? null,
+          vendorVersion: episode.vendorVersion ?? active.vendorVersion ?? null,
+          startedAt: episode.startedAt ?? active.startedAt ?? null,
+        };
+        this.commit(mutation.session, {
+          ...current,
+          seenSourceEvents: commitSeen(),
+          compaction: { active: null, lastCompleted: merged },
+        });
+        return;
       }
       return;
     }
@@ -2018,8 +2114,73 @@ function historyBreakIds(
   return breaks;
 }
 
+export function countWaitingMessagesDuringCompaction(
+  state: NexusSessionStreamState,
+  isDismissed?: (commandId: string) => boolean,
+): number {
+  if (!state.compaction.active) return 0;
+  let count = 0;
+  for (const command of state.queueCommands.values()) {
+    if (
+      command.state !== "saving" &&
+      command.state !== "queued" &&
+      command.state !== "claimed"
+    ) {
+      continue;
+    }
+    if (isDismissed?.(command.localProjectionId ?? command.commandId)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const operationId =
+    typeof raw.operationId === "string" ? raw.operationId.trim() : "";
+  if (!operationId) return null;
+  const phase = raw.phase === "started" || raw.phase === "ended" ? raw.phase : null;
+  if (!phase) return null;
+  const source =
+    typeof raw.source === "string" && raw.source.trim() ? raw.source.trim() : null;
+  const trigger =
+    raw.trigger === "auto" || raw.trigger === "manual" ? raw.trigger : null;
+  const vendorVersion =
+    typeof raw.vendorVersion === "string" && raw.vendorVersion.trim()
+      ? raw.vendorVersion.trim()
+      : null;
+  const startedAt =
+    typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt) && raw.startedAt >= 0
+      ? Math.trunc(raw.startedAt)
+      : null;
+  const endedAt =
+    typeof raw.endedAt === "number" && Number.isFinite(raw.endedAt) && raw.endedAt >= 0
+      ? Math.trunc(raw.endedAt)
+      : null;
+  const durationMs =
+    typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
+      ? Math.trunc(raw.durationMs)
+      : null;
+  return {
+    operationId,
+    phase,
+    ...(source ? { source } : {}),
+    ...(trigger ? { trigger } : {}),
+    ...(vendorVersion ? { vendorVersion } : {}),
+    ...(startedAt !== null ? { startedAt } : {}),
+    ...(endedAt !== null ? { endedAt } : {}),
+    ...(durationMs !== null ? { durationMs } : {}),
+  };
+}
+
 function hasStreamContent(row: NexusStreamRow): boolean {
-  return Boolean(row.text || row.tool?.args || row.tool?.result);
+  return Boolean(
+    row.text ||
+      row.tool?.args ||
+      row.tool?.result ||
+      row.channel === "compaction",
+  );
 }
 
 function isOpeningPlaceholder(row: NexusStreamRow): boolean {
@@ -2035,6 +2196,8 @@ function sameCanonicalContent(
   // Equal occurrence + complete displayed content is the confirmation boundary.
   return row.role === saved.role &&
     (row.channel ?? null) === (saved.channel ?? null) &&
+    (row.compaction?.operationId ?? null) === (saved.compaction?.operationId ?? null) &&
+    (row.compaction?.phase ?? null) === (saved.compaction?.phase ?? null) &&
     (row.from ?? null) === (saved.from ?? null) &&
     (row.messageId ?? null) === (saved.messageId ?? null) &&
     row.text === saved.text &&

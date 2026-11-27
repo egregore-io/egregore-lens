@@ -1,0 +1,323 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  NexusSessionStreamStore,
+  countWaitingMessagesDuringCompaction,
+  type NexusStreamRow,
+} from "./sessionStreamStore";
+import { NexusUi } from "./runtime";
+import { buildNexusChatContract } from "./chatContract";
+import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import type { PluginContext } from "./plugin-api";
+import stuckLaneFixture from "../tests/fixtures/stuck-lane.json";
+
+function makeFakeCtx(): PluginContext {
+  const invoke = vi.fn(async () => ({ ok: true }));
+  return {
+    manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+    backend: { invoke },
+    nav: { openSurface: vi.fn() },
+    storage: {
+      has: () => false,
+      get: <T,>(_k: string, fallback?: T) => fallback,
+      set: async () => {},
+      delete: async () => {},
+      keys: () => [],
+      clear: async () => {},
+    },
+    events: { on: () => () => {} },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+}
+
+describe("NexusSessionStreamStore compaction state", () => {
+  it("tracks active -> verified completed strictly correlated by (operationId, source)", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("paul", "s_paul");
+
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "active",
+      compaction: {
+        operationId: "cmp-1",
+        phase: "started",
+        source: "claude-hook",
+        trigger: "auto",
+        startedAt: 1_700_000_000_000,
+      },
+    });
+    expect(store.getSnapshot("paul").compaction.active).toMatchObject({
+      operationId: "cmp-1",
+      phase: "started",
+      source: "claude-hook",
+      trigger: "auto",
+    });
+    expect(store.getSnapshot("paul").compaction.lastCompleted).toBeNull();
+
+    // Unmatched source fails closed
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "completed",
+      compaction: {
+        operationId: "cmp-1",
+        phase: "ended",
+        source: "other-source",
+        endedAt: 1_700_000_010_000,
+        durationMs: 10_000,
+      },
+    });
+    expect(store.getSnapshot("paul").compaction.active?.operationId).toBe("cmp-1");
+    expect(store.getSnapshot("paul").compaction.lastCompleted).toBeNull();
+
+    // Unmatched operationId fails closed
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "completed",
+      compaction: {
+        operationId: "cmp-wrong",
+        phase: "ended",
+        source: "claude-hook",
+        endedAt: 1_700_000_010_000,
+        durationMs: 10_000,
+      },
+    });
+    expect(store.getSnapshot("paul").compaction.active?.operationId).toBe("cmp-1");
+    expect(store.getSnapshot("paul").compaction.lastCompleted).toBeNull();
+
+    // Exact match transitions to lastCompleted
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "completed",
+      compaction: {
+        operationId: "cmp-1",
+        phase: "ended",
+        source: "claude-hook",
+        trigger: "auto",
+        startedAt: 1_700_000_000_000,
+        endedAt: 1_700_000_072_000,
+        durationMs: 72_000,
+      },
+    });
+    expect(store.getSnapshot("paul").compaction.active).toBeNull();
+    expect(store.getSnapshot("paul").compaction.lastCompleted).toMatchObject({
+      operationId: "cmp-1",
+      phase: "ended",
+      durationMs: 72_000,
+    });
+  });
+
+  it("clears fail-closed without verified completion on cleared, runtime swap, and clearAllCompactions", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("paul", "s_paul_1");
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul_1",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-a", phase: "started", source: "claude", trigger: "auto" },
+    });
+
+    // Explicit fail-closed clear
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul_1",
+      op: "compaction_state",
+      state: "cleared",
+      reason: "cancelled",
+    });
+    expect(store.getSnapshot("paul").compaction).toEqual({ active: null, lastCompleted: null });
+
+    // Runtime swap clears fail-closed
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul_1",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-b", phase: "started", source: "claude" },
+    });
+    store.bindRuntimeSession("paul", "s_paul_2");
+    expect(store.getSnapshot("paul").compaction).toEqual({ active: null, lastCompleted: null });
+
+    // Disconnect (clearAllCompactions) clears fail-closed
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul_2",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-c", phase: "started", source: "claude" },
+    });
+    store.clearAllCompactions();
+    expect(store.getSnapshot("paul").compaction).toEqual({ active: null, lastCompleted: null });
+  });
+
+  it("counts waiting queued/held commands only while compaction is active", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("paul", "s_paul");
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "queue_snapshot",
+      queueRevision: 2,
+      queueSequence: 2,
+      commands: [
+        { commandId: "c1", text: "Check retries", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+        { commandId: "c2", text: "Skip Hermes", state: "claimed", createdAt: 2, sequence: 2, revision: 2 },
+        { commandId: "c3", text: "Already running", state: "started", createdAt: 3, sequence: 3, revision: 3 },
+        { commandId: "c4", text: "Done", state: "completed", createdAt: 4, sequence: 4, revision: 4 },
+      ],
+    });
+    // Not compacting -> 0 waiting
+    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("paul"))).toBe(0);
+
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-q", phase: "started", source: "claude", trigger: "auto" },
+    });
+    expect(countWaitingMessagesDuringCompaction(store.getSnapshot("paul"))).toBe(2);
+
+    // Dismissed command is excluded
+    store.dismissQueueCommand("paul", "c1");
+    expect(
+      countWaitingMessagesDuringCompaction(store.getSnapshot("paul"), (id) =>
+        store.isQueueCommandDismissed("paul", id),
+      ),
+    ).toBe(1);
+  });
+});
+
+describe("saved Claude compaction history projection (stuck-lane.json)", () => {
+  it("projects saved Claude thinking compaction doc into channel: compaction and zero empty reasoning rows", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const events = (
+      stuckLaneFixture as unknown as { transcript: { events: NexusStreamRow[] } }
+    ).transcript.events;
+    const laneKey = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(laneKey, events, false);
+    ui.sessionStream.setFollowingHistory(laneKey, true);
+
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    const compactionRows = rows.filter((row) => row.channel === "compaction");
+    expect(compactionRows.length).toBeGreaterThanOrEqual(1);
+    expect(compactionRows[0]?.compaction).toMatchObject({
+      phase: "started",
+      trigger: "auto",
+    });
+
+    // Zero empty reasoning rows or placeholder compaction thinking boxes
+    const badReasoning = rows.filter(
+      (row) =>
+        row.channel === "reasoning" &&
+        (!row.body.trim() || /\[thinking text #\d+: 0 chars\]/.test(row.body)),
+    );
+    expect(badReasoning).toEqual([]);
+
+    // Contract maps compaction rows to NEXUS_COMPACTION_KIND, never provider_reasoning
+    const contract = buildNexusChatContract({
+      chatPlane: ctx.chatPlane!,
+      mode: "session",
+      target: "paul",
+      operatorName: "Earl",
+      rows,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    const renderedCompaction = contract.core.transcript.rows.filter(
+      (r) => r.kind === "message" && r.renderKind === NEXUS_COMPACTION_KIND,
+    );
+    expect(renderedCompaction.length).toBe(compactionRows.length);
+    const providerReasoningCompaction = contract.core.transcript.rows.filter(
+      (r) =>
+        r.kind === "message" &&
+        r.renderKind === "provider_reasoning" &&
+        (!r.content.trim() || /\[thinking text #\d+: 0 chars\]/.test(r.content)),
+    );
+    expect(providerReasoningCompaction).toEqual([]);
+    ui.dispose();
+  });
+
+  it("correlates chronological Claude pre/post saved history pair into a single ended compaction row", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (id: string, rev: number, when: number, data: Record<string, unknown>): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_p", gateway: "http://127.0.0.1:4100", sessionId: "s_p" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          transaction_id: `tx_${rev}`,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: {
+              event: {
+                document: { kind: "thinking", data },
+              },
+            },
+          },
+        },
+        kind: "thinking",
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(
+      laneKey,
+      [
+        makeSavedDoc("ev-pre", 1, 1_700_000_000_000, {
+          status: "compaction",
+          phase: "pre",
+          trigger: "auto",
+          text: "",
+        }),
+        makeSavedDoc("ev-post", 2, 1_700_000_072_000, {
+          status: "compaction",
+          phase: "post",
+          trigger: "auto",
+          text: "",
+        }),
+        // Orphan post must fail closed (not fabricate a second marker)
+        makeSavedDoc("ev-orphan-post", 3, 1_700_000_090_000, {
+          status: "compaction",
+          phase: "post",
+          trigger: "manual",
+          text: "",
+        }),
+      ],
+      false,
+    );
+    ui.sessionStream.setFollowingHistory(laneKey, true);
+
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    const compactionRows = rows.filter((row) => row.channel === "compaction");
+    expect(compactionRows).toHaveLength(1);
+    expect(compactionRows[0]?.compaction).toMatchObject({
+      phase: "ended",
+      trigger: "auto",
+      durationMs: 72_000,
+    });
+    ui.dispose();
+  });
+});

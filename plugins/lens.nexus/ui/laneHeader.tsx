@@ -23,7 +23,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Check, Copy, MessageSquare, Square, SquareTerminal, Unplug } from "lucide-react";
+import { Check, Copy, Gauge, MessageSquare, Square, SquareTerminal, Unplug } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
@@ -81,11 +81,17 @@ export function laneState(member: NexusMember | null, turnActive: boolean, atten
 }
 
 const HARNESS_LABEL: Readonly<Partial<Record<string, string>>> = {
+  agy: "Antigravity",
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
   hermes: "Hermes",
 };
+
+/** Harnesses known not to report live compaction start/end signals. */
+const NO_COMPACTION_SIGNAL_HARNESSES: ReadonlySet<string> = new Set([
+  "opencode",
+]);
 
 function harnessLabel(member: NexusMember | null): string | null {
   const raw = member?.agent?.trim();
@@ -159,6 +165,19 @@ export function buildLaneHeader({
     icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
     ...(state.id === "working" ? { state: minutesSince(workingSince, now) } : {}),
   });
+  if (
+    !gatewayOffline &&
+    member &&
+    NO_COMPACTION_SIGNAL_HARNESSES.has(harnessKind(member.agent))
+  ) {
+    items.push({
+      id: "compaction-unsupported",
+      label: `${harness ?? "Harness"} does not report compaction`,
+      display: "icon",
+      icon: <Gauge aria-hidden="true" />,
+      fold: 3,
+    });
+  }
   if (state.id === "working") {
     items.push({
       id: "interrupt",

@@ -7,16 +7,18 @@
 // global group. Each Agent row opens the agent's SESSION (the operator's direct
 // line; there are no DMs).
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEventHandler,
   type MouseEventHandler,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Funnel, Repeat2 } from "lucide-react";
+import { Funnel, Mail, Repeat2 } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -44,6 +46,13 @@ import {
 } from "../model";
 import { Identicon } from "../identicon";
 import { Presence } from "../shared";
+import {
+  countWaitingMessagesDuringCompaction,
+  type NexusCompactionEpisode,
+} from "../sessionStreamStore";
+import { compactingTooltip, waitingMessagesTooltip } from "./CompactingStrip";
+
+const NOOP_SUBSCRIBE = () => () => {};
 
 const FILTER_KEY = "rail.agentFilter";
 type ChannelMenu = { name: string; x: number; y: number } | null;
@@ -78,6 +87,20 @@ export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
     const offline = Boolean(snapshot.gatewayOffline);
+    const streamSubscribe = ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE;
+    const streamVersionRef = useRef(0);
+    useSyncExternalStore(
+      useCallback(
+        (onStoreChange: () => void) =>
+          streamSubscribe(() => {
+            streamVersionRef.current += 1;
+            onStoreChange();
+          }),
+        [streamSubscribe],
+      ),
+      () => streamVersionRef.current,
+      () => 0,
+    );
     // Rows peek at their agent or channel on the connected Gateway (Earl: every chip peeks).
     const peekGateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
     const peekScope = useMemo<ReferenceScopeValue | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
@@ -402,12 +425,39 @@ export function makeRailSection(ui: NexusUi) {
         />
         <div className="nx-rail-section-body">
           <div className="nx-rail-scroll">
-            {filteredMembers.map((member) => (
+            {filteredMembers.map((member) => {
+              const laneKey =
+                !offline &&
+                ui.sessionStream &&
+                typeof ui.sessionLaneKey === "function"
+                  ? ui.sessionLaneKey(
+                      member.name,
+                      member.agentId && member.sessionId
+                        ? {
+                            agentId: member.agentId,
+                            sessionId: member.sessionId,
+                          }
+                        : undefined,
+                    )
+                  : null;
+              const laneStream = laneKey
+                ? ui.sessionStream.getSnapshot(laneKey)
+                : null;
+              const activeCompaction = laneStream?.compaction.active ?? null;
+              const waitingCount =
+                laneKey && laneStream && activeCompaction
+                  ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
+                      ui.sessionStream.isQueueCommandDismissed(laneKey, id),
+                    )
+                  : 0;
+              return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
                 peekScope={peekScope}
                 readOnly={offline}
+                compaction={activeCompaction}
+                waitingCount={waitingCount}
                 renaming={offline ? null : agentRenaming}
                 onOpen={() =>
                   ui.openAgentSession(member.name, {
@@ -462,7 +512,8 @@ export function makeRailSection(ui: NexusUi) {
                 }}
                 onRenameBlur={() => void commitAgentRename()}
               />
-            ))}
+              );
+            })}
             {filteredMembers.length === 0 ? (
               <div className="nx-rail-empty">No agents match this filter.</div>
             ) : null}
@@ -744,6 +795,8 @@ function AgentRow({
   member,
   readOnly,
   peekScope = null,
+  compaction = null,
+  waitingCount = 0,
   renaming,
   onOpen,
   onRename,
@@ -757,6 +810,8 @@ function AgentRow({
   readOnly: boolean;
   /** The connected Gateway, so the row's peek reads this agent there. */
   peekScope?: ReferenceScopeValue | null;
+  compaction?: NexusCompactionEpisode | null;
+  waitingCount?: number;
   renaming: AgentRenameState;
   onOpen: () => void;
   onRename: () => void;
@@ -807,12 +862,34 @@ function AgentRow({
             title={peekScope ? undefined : `${member.name} · ${member.agent} · ${member.sessionId}`}
             onClick={onOpen}
           >
-            <span className="nx-agent-ident">
-              <Identicon name={member.name} />
+            <span className="nx-agent-ident-wrap">
+              <span className="nx-agent-ident">
+                <Identicon name={member.name} />
+              </span>
+              {!readOnly && compaction ? (
+                <span
+                  className="nx-rail-compact-badge"
+                  data-testid="nexus-rail-compacting-badge"
+                  title={compactingTooltip(compaction.trigger)}
+                >
+                  <span className="nx-compact-spin-xs" aria-hidden="true" />
+                </span>
+              ) : null}
             </span>
             <span className="nx-sess-stack">
               <span className="nx-sess-title">
-                {member.name} {!readOnly && <Presence on={isLivePresence(member.presence)} />}
+                {member.name}
+                {!readOnly && waitingCount > 0 ? (
+                  <span
+                    className="nx-compact-wait nx-rail-compact-wait"
+                    data-testid="nexus-rail-waiting-badge"
+                    title={waitingMessagesTooltip(waitingCount)}
+                  >
+                    <Mail className="nx-compact-wait-icon" aria-hidden="true" />
+                    <span>{waitingCount}</span>
+                  </span>
+                ) : null}
+                {!readOnly && <Presence on={isLivePresence(member.presence)} />}
               </span>
               <span className="nx-sess-sub">
                 {member.agent} / {shortSession(member.sessionId)}

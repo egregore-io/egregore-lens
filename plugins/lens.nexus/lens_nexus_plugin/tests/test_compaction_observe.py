@@ -1,0 +1,492 @@
+"""RED/GREEN contract tests for compaction observation in ObserveReader."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections import deque
+
+import pytest
+
+from lens_nexus_plugin.projections import observe
+from lens_nexus_plugin.projections.observe import ObserveReader
+
+
+def _reader(mutations: list[dict], *, agent_id: str | None = "a_paul", session_id: str | None = "s_paul") -> ObserveReader:
+    reader = object.__new__(ObserveReader)
+    reader.name = "paul"
+    reader._base_url = "http://127.0.0.1:4100"
+    reader.expected_session_id = session_id
+    reader.expected_agent_id = agent_id
+    reader.observed_session_id = session_id
+    reader._events = deque(maxlen=500)
+    reader._open_tools = {}
+    reader._settled_tools = set()
+    reader._settled_messages = set()
+    reader._settled_message_keys = set()
+    reader._seen_event_keys = set()
+    reader._open_messages = {}
+    reader._open_message_chunks = {}
+    reader._open_message_chars = {}
+    reader._open_tool_arg_chunks = {}
+    reader._open_tool_arg_chars = {}
+    reader._pending_record_rows = {}
+    reader._pending_record_turns = deque()
+    reader._recording_stalled = False
+    reader._input_errors = deque(maxlen=32)
+    reader._input_results = {}
+    reader._steer_results = {}
+    reader._interrupt_results = {}
+    reader._pending_inputs = {}
+    reader._queued_input_ids = set()
+    reader._known_command_ids = {}
+    reader._command_receipts = {}
+    reader._input_queue = observe._InputDeque()
+    reader._queue_snapshot = {
+        "target": "paul",
+        "sessionId": session_id,
+        "turnActive": False,
+        "steerCapability": "none",
+        "seq": 0,
+        "revision": 0,
+        "commands": [],
+    }
+    reader._queue_mutation_results = {}
+    reader._pending_mutations = {}
+    reader._queued_mutation_ids = set()
+    reader._lock = threading.Lock()
+    reader._stop = threading.Event()
+    reader._recorder = None
+    reader._separate_recording = False
+    reader._on_mutation = mutations.append
+    reader.turn_active = False
+    reader._queue_hydrated = False
+    reader._queue_authority_ok = True
+    reader._queue_err_typed = False
+    return reader
+
+
+def _feed(reader: ObserveReader, event: dict) -> None:
+    reader._consume_message(json.dumps(event))
+
+
+def test_compaction_started_and_correlated_ended_emit_state_and_transcript_row():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "10",
+            "timestamp": 1_700_000_000_000,
+            "value": {
+                "operationId": "cmp-1",
+                "phase": "started",
+                "source": "claude-hook",
+                "trigger": "auto",
+                "vendorVersion": "2.1.0",
+                "startedAt": 1_700_000_000_000,
+            },
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert len(state_mutations) == 1
+    assert state_mutations[0]["state"] == "active"
+    assert state_mutations[0]["compaction"]["operationId"] == "cmp-1"
+    assert state_mutations[0]["compaction"]["phase"] == "started"
+    assert state_mutations[0]["compaction"]["source"] == "claude-hook"
+    assert state_mutations[0]["compaction"]["trigger"] == "auto"
+
+    upserts = [m for m in mutations if m.get("op") == "upsert"]
+    assert len(upserts) == 1
+    assert upserts[0]["row"]["channel"] == "compaction"
+    assert upserts[0]["row"]["compaction"]["operationId"] == "cmp-1"
+    assert upserts[0]["row"]["compaction"]["phase"] == "started"
+
+    tail_rows = reader.tail()
+    assert any(row.get("channel") == "compaction" for row in tail_rows)
+    assert not any(row.get("channel") == "reasoning" for row in tail_rows)
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "streamEventId": "11",
+            "timestamp": 1_700_000_072_000,
+            "value": {
+                "status": "compaction",
+                "operationId": "cmp-1",
+                "phase": "ended",
+                "source": "claude-hook",
+                "trigger": "auto",
+                "endedAt": 1_700_000_072_000,
+            },
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert len(state_mutations) == 2
+    assert state_mutations[1]["state"] == "completed"
+    assert state_mutations[1]["compaction"]["phase"] == "ended"
+    assert state_mutations[1]["compaction"]["durationMs"] == 72_000
+
+    compaction_rows = [row for row in reader.tail() if row.get("channel") == "compaction"]
+    assert len(compaction_rows) == 1
+    assert compaction_rows[0]["compaction"]["phase"] == "ended"
+    assert compaction_rows[0]["compaction"]["durationMs"] == 72_000
+
+
+def test_claude_pre_and_post_phases_correlate():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "streamEventId": "20",
+            "value": {
+                "status": "compaction",
+                "operation_id": "claude-pre-1",
+                "phase": "pre",
+                "source": "claude",
+                "trigger": "manual",
+                "started_at": 1_700_000_100_000,
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "streamEventId": "21",
+            "value": {
+                "status": "compaction",
+                "operation_id": "claude-pre-1",
+                "phase": "post",
+                "source": "claude",
+                "duration_ms": 12_500,
+                "ended_at": 1_700_000_112_500,
+            },
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "completed"]
+    assert state_mutations[1]["compaction"]["trigger"] == "manual"
+    assert state_mutations[1]["compaction"]["durationMs"] == 12_500
+
+
+def test_unmatched_ended_fails_closed_for_unknown_op_or_mismatched_source():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    # Ended without any active episode -> fail closed
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "30",
+            "value": {
+                "operationId": "orphan-1",
+                "phase": "ended",
+                "source": "codex",
+            },
+        },
+    )
+    assert [m for m in mutations if m.get("op") == "compaction_state"] == []
+    assert reader.tail() == []
+
+    # Active episode on source A
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "31",
+            "value": {
+                "operationId": "cmp-2",
+                "phase": "started",
+                "source": "codex-app",
+                "trigger": "auto",
+            },
+        },
+    )
+    # Ended with wrong source -> fail closed
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "32",
+            "value": {
+                "operationId": "cmp-2",
+                "phase": "ended",
+                "source": "other-source",
+            },
+        },
+    )
+    # Ended with wrong operationId -> fail closed
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "33",
+            "value": {
+                "operationId": "cmp-999",
+                "phase": "ended",
+                "source": "codex-app",
+            },
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active"]
+    compaction_rows = [row for row in reader.tail() if row.get("channel") == "compaction"]
+    assert len(compaction_rows) == 1
+    assert compaction_rows[0]["compaction"]["phase"] == "started"
+
+
+@pytest.mark.parametrize("clear_phase", ["unknown", "cancelled", "expired", "retired"])
+def test_abort_or_unknown_phase_clears_without_verified_completion(clear_phase: str):
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "40",
+            "value": {
+                "operationId": "cmp-abort",
+                "phase": "started",
+                "source": "agy-screen",
+                "trigger": "manual",
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "41",
+            "value": {
+                "operationId": "cmp-abort",
+                "phase": clear_phase,
+                "source": "agy-screen",
+            },
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "cleared"]
+    assert state_mutations[1]["reason"] == clear_phase
+    assert not any(m.get("state") == "completed" for m in state_mutations)
+    assert any(m.get("op") == "remove" for m in mutations)
+    assert reader.tail() == []
+
+
+def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "50",
+            "value": {
+                "operationId": "cmp-resync",
+                "phase": "started",
+                "source": "claude",
+                "trigger": "auto",
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.session.resync",
+            "value": {"reason": "stale_cursor"},
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "cleared"]
+    assert state_mutations[1]["reason"] == "resync"
+    assert not any(m.get("state") == "completed" for m in state_mutations)
+
+    # Resync WITH active compaction restores active state
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.session.resync",
+            "value": {
+                "reason": "stale_cursor",
+                "compaction": {
+                    "operationId": "cmp-resync-2",
+                    "phase": "started",
+                    "source": "claude",
+                    "trigger": "auto",
+                },
+            },
+        },
+    )
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert state_mutations[-1]["state"] == "active"
+    assert state_mutations[-1]["compaction"]["operationId"] == "cmp-resync-2"
+
+    # Disconnect clears fail-closed without completion
+    reader._clear_live_compaction("disconnect")
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert state_mutations[-1]["state"] == "cleared"
+    assert state_mutations[-1]["reason"] == "disconnect"
+    assert not any(m.get("state") == "completed" for m in state_mutations)
+
+
+def test_suppresses_blank_compaction_reasoning_frames_and_whitespace_during_compaction():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    # Explicit status="compaction" reasoning frame is always suppressed
+    _feed(
+        reader,
+        {
+            "type": "REASONING_MESSAGE_START",
+            "messageId": "r-comp-1",
+            "status": "compaction",
+            "streamEventId": "60",
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "REASONING_MESSAGE_CONTENT",
+            "messageId": "r-comp-1",
+            "status": "compaction",
+            "delta": "",
+            "streamEventId": "61",
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "REASONING_MESSAGE_END",
+            "messageId": "r-comp-1",
+            "status": "compaction",
+            "streamEventId": "62",
+        },
+    )
+    assert not any(
+        m.get("row", {}).get("channel") == "reasoning" for m in mutations
+    )
+    assert reader.tail() == []
+
+    # Start compaction, then emit empty/whitespace-only REASONING_MESSAGE frames
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "63",
+            "value": {
+                "operationId": "cmp-r",
+                "phase": "started",
+                "source": "claude",
+                "trigger": "auto",
+            },
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "REASONING_MESSAGE_START",
+            "messageId": "r-empty-1",
+            "streamEventId": "64",
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "REASONING_MESSAGE_CONTENT",
+            "messageId": "r-empty-1",
+            "delta": "   \n\t  ",
+            "streamEventId": "65",
+        },
+    )
+    _feed(
+        reader,
+        {
+            "type": "REASONING_MESSAGE_END",
+            "messageId": "r-empty-1",
+            "streamEventId": "66",
+        },
+    )
+
+    assert not any(
+        m.get("row", {}).get("channel") == "reasoning" for m in mutations
+    )
+    assert all(row.get("channel") != "reasoning" for row in reader.tail())
+
+
+def test_rejects_malformed_or_foreign_compaction_frames():
+    mutations: list[dict] = []
+    reader = _reader(mutations, agent_id="a_paul", session_id="s_paul")
+
+    # Missing operationId
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "70",
+            "value": {"phase": "started", "source": "claude"},
+        },
+    )
+    # Invalid phase
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "71",
+            "value": {"operationId": "cmp-bad", "phase": "progress", "source": "claude"},
+        },
+    )
+    # nexus.activity without status="compaction"
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "streamEventId": "72",
+            "value": {"status": "working", "operationId": "cmp-w", "phase": "started"},
+        },
+    )
+    # Foreign sessionId
+    _feed(
+        reader,
+        {
+            "type": "CUSTOM",
+            "name": "nexus.compaction",
+            "streamEventId": "73",
+            "sessionId": "s_other",
+            "value": {"operationId": "cmp-f", "phase": "started", "source": "claude"},
+        },
+    )
+
+    assert [m for m in mutations if m.get("op") == "compaction_state"] == []
+    assert reader.tail() == []

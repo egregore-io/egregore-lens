@@ -34,6 +34,8 @@ import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contract
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
+import { NEXUS_COMPACTION_KIND } from "./components/CompactionTranscriptMarker";
+import type { NexusCompactionEpisode } from "./sessionStreamStore";
 import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
@@ -53,7 +55,8 @@ export type NexusConversationRow = {
   gapBefore?: boolean;
   projection?: "live-aggregate";
   key: string;
-  channel?: "reasoning" | null;
+  channel?: "reasoning" | "compaction" | null;
+  compaction?: NexusCompactionEpisode | null;
   /** Presentation identity for a marked source occurrence, never native provenance. */
   occurrenceId?: string | null;
   /** Stable upstream message identity, separate from the render key's stream
@@ -253,6 +256,14 @@ export function toChatMessage(
     renderKind: NEXUS_RECORDING_EVIDENCE_KIND,
     timestamp: row.when,
     metadata: { source: "nexus-recording-evidence", recordingEvidence: row.evidence },
+  };
+  if (row.channel === "compaction") return {
+    id: row.key,
+    role: "system",
+    content: row.body,
+    renderKind: NEXUS_COMPACTION_KIND,
+    timestamp: row.when,
+    metadata: { source: "nexus-compaction", compaction: row.compaction ?? null },
   };
   const summary = row.summary ?? summarizeBody(row.body);
   const authorKind = row.authorKind === "human" ? "human" : "agent";
@@ -464,7 +475,10 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
-    const discussion = !row.evidence && row.channel !== "reasoning" ? parseTaskDiscussion(row.body) : null;
+    const discussion =
+      !row.evidence && row.channel !== "reasoning" && row.channel !== "compaction"
+        ? parseTaskDiscussion(row.body)
+        : null;
     const message = toChatMessage(
       discussion ? { ...row, body: discussion.content, summary: summarizeBody(discussion.content) } : row,
       options.mode,
@@ -493,13 +507,17 @@ export function buildNexusChatContract(options: {
     // supported harness notice get the notice tile (presentation only, never
     // authority).
     const renderKind =
-      row.evidence ? NEXUS_RECORDING_EVIDENCE_KIND : row.channel === "reasoning" && !row.mine
-        ? "provider_reasoning"
-        : options.mode === "thread" || options.mode === "dm"
-        ? NEXUS_CHANNEL_MESSAGE_KIND
-        : row.mine && parseHarnessNotice(row.body)
-            ? NEXUS_HARNESS_NOTICE_KIND
-            : null;
+      row.evidence
+        ? NEXUS_RECORDING_EVIDENCE_KIND
+        : row.channel === "compaction"
+          ? NEXUS_COMPACTION_KIND
+          : row.channel === "reasoning" && !row.mine
+            ? "provider_reasoning"
+            : options.mode === "thread" || options.mode === "dm"
+              ? NEXUS_CHANNEL_MESSAGE_KIND
+              : row.mine && parseHarnessNotice(row.body)
+                ? NEXUS_HARNESS_NOTICE_KIND
+                : null;
     rows.push({
       ...message,
       kind: "message" as const,

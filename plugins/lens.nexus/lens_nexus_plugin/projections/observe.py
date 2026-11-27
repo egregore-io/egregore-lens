@@ -56,6 +56,103 @@ _QUEUE_RESULT_LIMIT = 128
 _RECEIPT_ID_BYTES = 256
 _CHECKPOINT_UNREAD = object()
 
+_COMPACTION_ACTIVE_PHASES = frozenset({"started", "pre"})
+_COMPACTION_ENDED_PHASES = frozenset({"ended", "post"})
+_COMPACTION_CLEAR_PHASES = frozenset({"unknown", "cancelled", "expired", "retired"})
+_COMPACTION_TRIGGERS = frozenset({"auto", "manual"})
+
+
+def _compaction_non_neg_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float) and value >= 0 and value == value and value != float("inf"):
+        return int(value)
+    return None
+
+
+def _parse_compaction_value(
+    value: Any,
+    *,
+    event_ts: Any = None,
+) -> tuple[str, str, dict[str, Any]] | None:
+    """Strictly parse a compaction payload; return (canonical_phase, raw_phase, episode) or None."""
+    if not isinstance(value, dict):
+        return None
+    raw_op = value.get("operationId") if "operationId" in value else value.get("operation_id")
+    if not isinstance(raw_op, str):
+        return None
+    op_id = raw_op.strip()
+    if not op_id or len(op_id) > 4096:
+        return None
+    raw_phase = value.get("phase")
+    if not isinstance(raw_phase, str):
+        return None
+    phase_lower = raw_phase.strip().lower()
+    if phase_lower in _COMPACTION_ACTIVE_PHASES:
+        canonical = "started"
+    elif phase_lower in _COMPACTION_ENDED_PHASES:
+        canonical = "ended"
+    elif phase_lower in _COMPACTION_CLEAR_PHASES:
+        canonical = "cleared"
+    else:
+        return None
+    raw_source = value.get("source")
+    if raw_source is None:
+        source = ""
+    elif isinstance(raw_source, str):
+        source = raw_source.strip()
+        if len(source) > 256:
+            return None
+    else:
+        return None
+    raw_trigger = value.get("trigger")
+    trigger = (
+        raw_trigger.strip().lower()
+        if isinstance(raw_trigger, str) and raw_trigger.strip().lower() in _COMPACTION_TRIGGERS
+        else None
+    )
+    raw_vendor = (
+        value.get("vendorVersion")
+        if "vendorVersion" in value
+        else value.get("vendor_version")
+    )
+    vendor_version = (
+        raw_vendor.strip()
+        if isinstance(raw_vendor, str) and raw_vendor.strip() and len(raw_vendor.strip()) <= 256
+        else None
+    )
+    started_at = _compaction_non_neg_int(
+        value.get("startedAt") if "startedAt" in value else value.get("started_at")
+    )
+    ended_at = _compaction_non_neg_int(
+        value.get("endedAt") if "endedAt" in value else value.get("ended_at")
+    )
+    duration_ms = _compaction_non_neg_int(
+        value.get("durationMs") if "durationMs" in value else value.get("duration_ms")
+    )
+    fallback_ts = _compaction_non_neg_int(event_ts)
+    if canonical == "started" and started_at is None and fallback_ts is not None:
+        started_at = fallback_ts
+    if canonical == "ended" and ended_at is None and fallback_ts is not None:
+        ended_at = fallback_ts
+    episode: dict[str, Any] = {
+        "operationId": op_id,
+        "phase": "started" if canonical == "started" else "ended",
+        **({"source": source} if source else {}),
+        **({"trigger": trigger} if trigger else {}),
+        **({"vendorVersion": vendor_version} if vendor_version else {}),
+        **({"startedAt": started_at} if started_at is not None else {}),
+        **({"endedAt": ended_at} if ended_at is not None else {}),
+        **({"durationMs": duration_ms} if duration_ms is not None else {}),
+    }
+    return canonical, phase_lower, episode
+
+
+def _compaction_row_id(operation_id: str, source: str) -> str:
+    return f"compaction:{source}:{operation_id}" if source else f"compaction:{operation_id}"
+
 
 def _recording_cursor_identity(value: Any) -> tuple[str, int] | None:
     """Validate the current Gateway cursor envelope without rewriting it."""
@@ -428,6 +525,12 @@ class ObserveReader:
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
         self.turn_active = False
+        self._active_compaction: dict[str, Any] | None = None
+        self._compaction_rows: dict[str, dict[str, Any]] = {}
+        self._suppressed_reasoning_ids: set[str] = set()
+        self._deferred_reasoning: dict[
+            tuple[str, str | None], list[tuple[dict[str, Any], str | None]]
+        ] = {}
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
@@ -497,7 +600,11 @@ class ObserveReader:
                     and proof[4] == _markdown_text_digest(snapshot.get("text", ""))
                 ):
                     snapshot["settled"] = True
-                if snapshot.get("tool") or snapshot.get("text"):
+                if (
+                    snapshot.get("tool")
+                    or snapshot.get("text")
+                    or snapshot.get("channel") == "compaction"
+                ):
                     rows.append(snapshot)
             return rows[-limit:]
 
@@ -845,6 +952,7 @@ class ObserveReader:
                             raise error
                 finally:
                     self.live = False
+                    self._clear_live_compaction("disconnect")
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
@@ -1710,7 +1818,55 @@ class ObserveReader:
                 reason = "unverified_resync"
             if not getattr(self, "_separate_recording", False):
                 self._stall_recording(f"Nexus recording continuity unavailable: {reason}")
+            snapshot_compaction = (
+                value.get("compaction") or value.get("activeCompaction")
+                if isinstance(value, dict)
+                else None
+            )
+            if (
+                isinstance(snapshot_compaction, dict)
+                and not self._compaction_has_foreign_binding(event, value)
+                and not self._compaction_has_foreign_binding(event, snapshot_compaction)
+            ):
+                parsed_resync = _parse_compaction_value(
+                    snapshot_compaction, event_ts=event.get("timestamp")
+                )
+                if parsed_resync is not None and parsed_resync[0] == "started":
+                    self._apply_compaction_parsed(
+                        parsed_resync, event, event_key=None
+                    )
+                else:
+                    self._clear_live_compaction("resync")
+            else:
+                self._clear_live_compaction("resync")
             return  # A suggested resync cursor is never a durable checkpoint.
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "CUSTOM"
+            and event.get("name") in ("nexus.compaction", "nexus.activity")
+        ):
+            value = event.get("value")
+            if event.get("name") == "nexus.activity" and not (
+                isinstance(value, dict) and value.get("status") == "compaction"
+            ):
+                return
+            if self._compaction_has_foreign_binding(event, value):
+                return
+            stream_id = event.get("streamEventId")
+            event_key = _event_dedupe_key(event)
+            if event_key is not None:
+                with self._lock:
+                    if event_key in self._seen_event_keys:
+                        return
+                    _bounded_add(
+                        self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
+                    )
+                if stream_id is not None:
+                    self._last_stream_id = str(stream_id)
+            parsed = _parse_compaction_value(value, event_ts=event.get("timestamp"))
+            if parsed is not None:
+                self._apply_compaction_parsed(parsed, event, event_key=event_key)
+            return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
             self._capture_recording_cursor(event)
         if isinstance(event, dict) and isinstance(event.get("t"), str):
@@ -1741,6 +1897,17 @@ class ObserveReader:
                     (self._base_url, agent_id, session_id)
                     if self.expected_agent_id and self.expected_session_id else None
                 )
+                bound_compaction = event.get("compaction") or event.get("activeCompaction")
+                if isinstance(bound_compaction, dict):
+                    parsed_bound = _parse_compaction_value(
+                        bound_compaction, event_ts=event.get("timestamp")
+                    )
+                    if parsed_bound is not None and parsed_bound[0] == "started":
+                        self._apply_compaction_parsed(parsed_bound, event, event_key=None)
+                    else:
+                        self._clear_live_compaction("reset")
+                elif getattr(self, "_active_compaction", None) is not None:
+                    self._clear_live_compaction("reset")
                 return
             if frame_t in (
                 "input.ack", "input.err", "steer.ack", "steer.err",
@@ -2477,7 +2644,297 @@ class ObserveReader:
         if payload:
             self._consume_message(payload)
 
+    def _compaction_has_foreign_binding(
+        self, event: dict[str, Any], value: Any
+    ) -> bool:
+        expected_pairs = (
+            ("agentId", getattr(self, "expected_agent_id", None)),
+            ("sessionId", getattr(self, "expected_session_id", None)),
+        )
+        containers = [event]
+        if isinstance(value, dict):
+            containers.append(value)
+        for container in containers:
+            for key, expected in expected_pairs:
+                if expected is not None and key in container and container[key] != expected:
+                    return True
+        return False
+
+    def _clear_live_compaction(self, reason: str) -> None:
+        """Fail-closed clear of live compaction state without verified completion."""
+        mutations: list[dict[str, Any]] = []
+        with self._lock:
+            active = getattr(self, "_active_compaction", None)
+            if active is None:
+                return
+            self._active_compaction = None
+            op_id = str(active.get("operationId") or "")
+            source = str(active.get("source") or "")
+            row_id = _compaction_row_id(op_id, source)
+            compaction_rows = getattr(self, "_compaction_rows", None)
+            existing = compaction_rows.pop(row_id, None) if compaction_rows is not None else None
+            if existing is not None:
+                try:
+                    self._events.remove(existing)
+                except ValueError:
+                    pass
+                mutations.append({"op": "remove", "rowId": row_id})
+            mutations.append(
+                {
+                    "op": "compaction_state",
+                    "state": "cleared",
+                    "reason": reason,
+                }
+            )
+        for mutation in mutations:
+            self._emit_mutation(mutation)
+
+    def _apply_compaction_parsed(
+        self,
+        parsed: tuple[str, str, dict[str, Any]],
+        event: dict[str, Any],
+        *,
+        event_key: str | None,
+    ) -> None:
+        canonical, raw_phase, episode = parsed
+        op_id = episode["operationId"]
+        source = str(episode.get("source") or "")
+        row_id = _compaction_row_id(op_id, source)
+        when = event.get("timestamp") or event.get("when")
+        when_ms = int(when) if isinstance(when, (int, float)) else int(time.time() * 1000)
+        stream_event_id = getattr(self, "_last_stream_id", None)
+        mutations: list[dict[str, Any]] = []
+        with self._lock:
+            compaction_rows = getattr(self, "_compaction_rows", None)
+            if compaction_rows is None:
+                compaction_rows = self._compaction_rows = {}
+            active = getattr(self, "_active_compaction", None)
+            if canonical == "started":
+                # Replace any stale unended active compaction without faking completion.
+                if active is not None and (
+                    active.get("operationId"),
+                    str(active.get("source") or ""),
+                ) != (op_id, source):
+                    old_row_id = _compaction_row_id(
+                        str(active.get("operationId") or ""),
+                        str(active.get("source") or ""),
+                    )
+                    old_row = compaction_rows.pop(old_row_id, None)
+                    if old_row is not None:
+                        try:
+                            self._events.remove(old_row)
+                        except ValueError:
+                            pass
+                        mutations.append({"op": "remove", "rowId": old_row_id})
+                self._active_compaction = dict(episode)
+                existing_row = compaction_rows.get(row_id)
+                if existing_row is not None:
+                    existing_row["compaction"] = dict(episode)
+                    existing_row["sourceSeq"] = stream_event_id
+                    row = existing_row
+                else:
+                    row = {
+                        "id": row_id,
+                        "occurrenceId": row_id,
+                        "messageId": None,
+                        "streamEventId": stream_event_id,
+                        "role": "system",
+                        "channel": "compaction",
+                        "from": None,
+                        "when": episode.get("startedAt") or when_ms,
+                        "text": "",
+                        "compaction": dict(episode),
+                        "sourceSeq": stream_event_id,
+                    }
+                    if len(compaction_rows) >= 64:
+                        compaction_rows.pop(next(iter(compaction_rows)), None)
+                    compaction_rows[row_id] = row
+                    self._append_event_locked(row)
+                mutations.append(
+                    {
+                        "op": "compaction_state",
+                        "state": "active",
+                        "compaction": dict(episode),
+                        "sourceEventId": event_key,
+                        "sourceSeq": stream_event_id,
+                    }
+                )
+                mutations.append(
+                    {
+                        "op": "upsert",
+                        "row": _snapshot_row(row),
+                        "sourceEventId": event_key,
+                        "sourceSeq": stream_event_id,
+                    }
+                )
+            elif canonical == "ended":
+                # Strict correlation by (operationId, source): fail closed on mismatch.
+                if active is None or (
+                    active.get("operationId"),
+                    str(active.get("source") or ""),
+                ) != (op_id, source):
+                    return
+                started_at = episode.get("startedAt")
+                if started_at is None:
+                    started_at = active.get("startedAt")
+                ended_at = episode.get("endedAt")
+                duration_ms = episode.get("durationMs")
+                if (
+                    duration_ms is None
+                    and isinstance(started_at, int)
+                    and isinstance(ended_at, int)
+                    and ended_at >= started_at
+                ):
+                    duration_ms = ended_at - started_at
+                trigger = episode.get("trigger") or active.get("trigger")
+                vendor_version = episode.get("vendorVersion") or active.get("vendorVersion")
+                completed: dict[str, Any] = {
+                    "operationId": op_id,
+                    "phase": "ended",
+                    **({"source": source} if source else {}),
+                    **({"trigger": trigger} if trigger else {}),
+                    **({"vendorVersion": vendor_version} if vendor_version else {}),
+                    **({"startedAt": started_at} if started_at is not None else {}),
+                    **({"endedAt": ended_at} if ended_at is not None else {}),
+                    **({"durationMs": duration_ms} if duration_ms is not None else {}),
+                }
+                self._active_compaction = None
+                existing_row = compaction_rows.get(row_id)
+                if existing_row is not None:
+                    existing_row["compaction"] = dict(completed)
+                    existing_row["sourceSeq"] = stream_event_id
+                    row = existing_row
+                else:
+                    row = {
+                        "id": row_id,
+                        "occurrenceId": row_id,
+                        "messageId": None,
+                        "streamEventId": stream_event_id,
+                        "role": "system",
+                        "channel": "compaction",
+                        "from": None,
+                        "when": ended_at or started_at or when_ms,
+                        "text": "",
+                        "compaction": dict(completed),
+                        "sourceSeq": stream_event_id,
+                    }
+                    compaction_rows[row_id] = row
+                    self._append_event_locked(row)
+                mutations.append(
+                    {
+                        "op": "compaction_state",
+                        "state": "completed",
+                        "compaction": dict(completed),
+                        "sourceEventId": event_key,
+                        "sourceSeq": stream_event_id,
+                    }
+                )
+                mutations.append(
+                    {
+                        "op": "upsert",
+                        "row": _snapshot_row(row),
+                        "sourceEventId": event_key,
+                        "sourceSeq": stream_event_id,
+                    }
+                )
+            elif canonical == "cleared":
+                if active is None or (
+                    active.get("operationId"),
+                    str(active.get("source") or ""),
+                ) != (op_id, source):
+                    return
+                self._active_compaction = None
+                existing_row = compaction_rows.pop(row_id, None)
+                if existing_row is not None:
+                    try:
+                        self._events.remove(existing_row)
+                    except ValueError:
+                        pass
+                    mutations.append(
+                        {
+                            "op": "remove",
+                            "rowId": row_id,
+                            "sourceEventId": event_key,
+                            "sourceSeq": stream_event_id,
+                        }
+                    )
+                mutations.append(
+                    {
+                        "op": "compaction_state",
+                        "state": "cleared",
+                        "reason": raw_phase,
+                        "sourceEventId": event_key,
+                        "sourceSeq": stream_event_id,
+                    }
+                )
+        for mutation in mutations:
+            self._emit_mutation(mutation)
+
     def _consume_text(
+        self,
+        event: dict[str, Any],
+        *,
+        source_event_id: str | None = None,
+    ) -> None:
+        raw_kind = str(event.get("type", ""))
+        if raw_kind.startswith("REASONING_MESSAGE"):
+            native_id = event.get("messageId") or event.get("message_id")
+            if not isinstance(native_id, str) or not native_id:
+                return
+            status = event.get("status")
+            if status is None and isinstance(event.get("data"), dict):
+                status = event["data"].get("status")
+            buffered: list[tuple[dict[str, Any], str | None]] | None = None
+            with self._lock:
+                suppressed = getattr(self, "_suppressed_reasoning_ids", None)
+                if suppressed is None:
+                    suppressed = self._suppressed_reasoning_ids = set()
+                if status == "compaction":
+                    if raw_kind == "REASONING_MESSAGE_END":
+                        suppressed.discard(native_id)
+                    else:
+                        _bounded_add(suppressed, native_id, _SETTLED_ID_LIMIT)
+                    return
+                if native_id in suppressed:
+                    if raw_kind == "REASONING_MESSAGE_END":
+                        suppressed.discard(native_id)
+                    return
+                active_compaction = getattr(self, "_active_compaction", None)
+                deferred = getattr(self, "_deferred_reasoning", None)
+                if deferred is None:
+                    deferred = self._deferred_reasoning = {}
+                bracket_key = (native_id, "reasoning")
+                if active_compaction is not None or bracket_key in deferred:
+                    open_ids = getattr(self, "_open_text_ids", {})
+                    if raw_kind == "REASONING_MESSAGE_START":
+                        if bracket_key not in open_ids:
+                            if len(deferred) >= 64:
+                                deferred.pop(next(iter(deferred)), None)
+                            deferred[bracket_key] = [(event, source_event_id)]
+                            return
+                    elif raw_kind == "REASONING_MESSAGE_CONTENT":
+                        delta = event.get("delta") or event.get("text") or ""
+                        if bracket_key in deferred:
+                            deferred[bracket_key].append((event, source_event_id))
+                            if isinstance(delta, str) and delta.strip():
+                                buffered = deferred.pop(bracket_key)
+                            else:
+                                return
+                        elif not (isinstance(delta, str) and delta.strip()) and bracket_key not in open_ids:
+                            return
+                    elif raw_kind == "REASONING_MESSAGE_END":
+                        if bracket_key in deferred:
+                            deferred.pop(bracket_key, None)
+                            return
+                        if bracket_key not in open_ids:
+                            return
+            if buffered:
+                for buf_event, buf_event_id in buffered:
+                    self._consume_text_inner(buf_event, source_event_id=buf_event_id)
+                return
+        self._consume_text_inner(event, source_event_id=source_event_id)
+
+    def _consume_text_inner(
         self,
         event: dict[str, Any],
         *,
@@ -3980,6 +4437,12 @@ class TopicEventReader:
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
         self.turn_active = False
+        self._active_compaction: dict[str, Any] | None = None
+        self._compaction_rows: dict[str, dict[str, Any]] = {}
+        self._suppressed_reasoning_ids: set[str] = set()
+        self._deferred_reasoning: dict[
+            tuple[str, str | None], list[tuple[dict[str, Any], str | None]]
+        ] = {}
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="nexus-topic-events",
         )

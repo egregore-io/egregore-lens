@@ -401,6 +401,12 @@ The operator can authorize an exact match for one Gateway, operator identity, ag
 
 Only a confirmed first-winner response can create a rule or mark an automatic answer as successful. A terminal-first conflict belongs to the winning responder. An uncertain delivery stays uncertain. Lens persists the authorized selectors and bounded usage receipts in the plugin's private store. It excludes prompt bodies and form answers. Switching off or deleting a rule prevents subsequent matches.
 
+### Untimed requests (no-timer fix)
+
+A request carries both `deadlineMs` and `deadlineAtMs`, or neither (absent or `null`). One with neither is untimed: it waits until it is answered, with no countdown and no automatic expiry in Lens. A one-sided pair, or a value that is not a non-negative safe integer, is refused at the wire by both the TypeScript reader (`readHookRequest` returns `null`) and the Python model (`_Open` raises a `ValueError`). The plugin never guesses a missing half.
+
+Untimed requests stay eligible for approval rules. A rule use still needs a bounded claim window, because the one-shot usage receipt and the in-memory attempt both expire by it. For an untimed request only, that window is `createdAtMs + 10 minutes`. It applies to automatic rule answers alone: it never limits a manual answer and is never shown as a countdown. It is anchored to the request's own creation time, so every re-offer of the same request gets the same window and the receipt-pruning floor keeps holding. An untimed request older than the window is answered by hand. Timed requests keep their own `deadlineAtMs` as the window.
+
 ### Idle Gateway transport loss (T-457)
 
 The plugin's shared topic WebSocket reports a local `gateway_connection`

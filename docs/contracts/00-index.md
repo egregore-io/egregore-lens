@@ -192,6 +192,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-28 — No-timer fix (Lens half) and T-479: C32 hook-request rows may be untimed. They carry `deadlineMs` and `deadlineAtMs` together or not at all, and a one-sided pair is refused by both readers. Untimed rows show no countdown, and automatic approval-rule use gets a bounded `createdAtMs + 10 min` window (rule answers only, never manual ones). Question write-ins (`question_<n>_other`) start empty, read "Type your own answer...", and post only typed text.
 - 2026-11-27 — T-473: C32 background hook-request watches include headed Codex. A live `codex` lane is eligible only when its exact runtime row (same `agentId`, `runtimeId` equal to the member's `sessionId`, active, live) has `transport: "codex-appserver"`; headless `acp` Codex lanes, whose approvals AcpEngine brokers, and missing or mismatched rows get none, so headless peers cannot take the 64 background slots ahead of a headed lane. `agy` and `claude` eligibility and mounted-lane priority are unchanged.
 
 - 2026-11-27 — T-462 C18: pinned WTerm/Ghostty patch release clears default-cell style residue and preserves wide-cell metadata; adapter cursor visibility invalidates only affected rows. Real WASM/rendered-cell controls join CI; provider/endpoint/input/resize authority is unchanged.

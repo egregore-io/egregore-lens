@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { BookOpen, Code2, Eye, FileText, History, Lock, Pencil, Plus, Search, X } from "lucide-react";
+import { BookOpen, Code2, Eye, FileText, History, Lock, MessageSquareDashed, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -42,6 +42,11 @@ import {
   FileCommentMarks,
   type FileReaderComments,
 } from "@/ui/features/comments/fileReader";
+import {
+  ReviewFileDraftContext,
+  type ReviewFileDraftStore,
+  type ReviewTextDraft,
+} from "./review/reviewDraftContext";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 
@@ -111,7 +116,9 @@ export function FileViewer({
   onSaveFile,
   leaveGuardRef,
   fileComments,
+  renderReview,
 }: {
+  renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
   file: WorkspaceFileReadResult | null;
   projectRoot?: string | null;
   openPaths: readonly string[];
@@ -176,6 +183,10 @@ export function FileViewer({
     [displayedFile?.path],
   );
   const fileType = isFilesRoute(contentType) ? contentType.fileType : "code";
+  const [reviewOpenByPath, setReviewOpenByPath] = useState<Record<string, boolean>>({});
+  const reviewDraftsRef = useRef(new Map<string, ReviewTextDraft>());
+  const reviewDraftListenersRef = useRef(new Map<string, Set<() => void>>());
+  const reviewKind = fileType === "pdf" || fileType === "image" || fileType === "html" ? fileType : null;
   const hasPreviewMode = fileType === "markdown" || fileType === "html";
   const activeMode: FileViewMode =
     displayedFile && hasPreviewMode
@@ -195,17 +206,62 @@ export function FileViewer({
   const showingPreview = Boolean(
     displayedFile && hasPreviewMode && !fileEditing.editing && activeMode === "preview",
   );
+  const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !fileEditing.editing);
+  const reviewing = Boolean(
+    displayedFile && reviewOpenByPath[displayedFile.path] && reviewAvailable,
+  );
+  const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
+    const targetPath = displayedFile?.path;
+    if (!targetPath) return null;
+    const notify = () => {
+      const listeners = reviewDraftListenersRef.current.get(targetPath);
+      if (!listeners) return;
+      for (const listener of listeners) listener();
+    };
+    return {
+      get: () => reviewDraftsRef.current.get(targetPath) ?? null,
+      set: (draft) => {
+        if (draft && draft.edits.length > 0) {
+          reviewDraftsRef.current.set(targetPath, draft);
+        } else {
+          reviewDraftsRef.current.delete(targetPath);
+        }
+        notify();
+      },
+      settle: (token) => {
+        const current = reviewDraftsRef.current.get(targetPath);
+        if (current && current.token === token) {
+          reviewDraftsRef.current.delete(targetPath);
+          notify();
+        }
+      },
+      subscribe: (listener) => {
+        let listeners = reviewDraftListenersRef.current.get(targetPath);
+        if (!listeners) {
+          listeners = new Set();
+          reviewDraftListenersRef.current.set(targetPath, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) {
+            reviewDraftListenersRef.current.delete(targetPath);
+          }
+        };
+      },
+    };
+  }, [displayedFile?.path]);
   const htmlAllowRemote = Boolean(
     displayedFile && fileType === "html" && allowedRemoteHtmlByPath[displayedFile.path],
   );
   const htmlPreviewPlan = useMemo(
     () =>
-      !loading && !error && showingPreview && fileType === "html" && displayedFile
+      !loading && !error && !reviewing && showingPreview && fileType === "html" && displayedFile
         ? planHtmlPreviewImages(displayedFile.contents, displayedFile.path, projectRoot, {
             allowRemote: htmlAllowRemote,
           })
         : null,
-    [loading, error, showingPreview, fileType, displayedFile, projectRoot, htmlAllowRemote],
+    [loading, error, reviewing, showingPreview, fileType, displayedFile, projectRoot, htmlAllowRemote],
   );
   const mountedRef = useRef(true);
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -424,7 +480,15 @@ export function FileViewer({
     });
   };
 
+  const closeReviewForCurrentFile = () => {
+    if (!displayedFile) return;
+    setReviewOpenByPath((current) =>
+      current[displayedFile.path] ? { ...current, [displayedFile.path]: false } : current,
+    );
+  };
+
   const requestPreviewView = () => {
+    closeReviewForCurrentFile();
     if (!displayedFile || !hasPreviewMode) return;
     if (!fileEditing.editing) {
       setActiveViewMode("preview");
@@ -442,6 +506,7 @@ export function FileViewer({
   };
 
   const requestSourceView = () => {
+    closeReviewForCurrentFile();
     if (!displayedFile || !hasPreviewMode) return;
     if (fileEditing.editing) return;
     setActiveViewMode("source");
@@ -719,7 +784,11 @@ export function FileViewer({
     status = <FilePreviewStatus file={versionPreview.file} />;
   } else if (displayedFile) {
     mainContent =
-      fileType === "pdf" ? (
+      reviewing && renderReview && reviewKind ? (
+        <ReviewFileDraftContext.Provider value={reviewDraftStore}>
+          {renderReview(displayedFile, reviewKind)}
+        </ReviewFileDraftContext.Provider>
+      ) : fileType === "pdf" ? (
         <PdfFileViewer file={displayedFile} />
       ) : fileType === "image" ? (
         <ImageFileViewer file={displayedFile} />
@@ -866,12 +935,24 @@ export function FileViewer({
                 <span>{fileEditing.opening && !fileEditing.editing ? "Opening…" : "Edit"}</span>
               </button>
             </div>
+            {reviewAvailable && (
+              <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
+                aria-pressed={reviewing} title="Review file"
+                onClick={() =>
+                  setReviewOpenByPath((current) => ({
+                    ...current,
+                    [displayedFile.path]: !reviewing,
+                  }))
+                }>
+                <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
+              </button>
+            )}
             {hasPreviewMode ? (
               <div className="file-mode-switch" role="group" aria-label="View format">
                 <button
                   type="button"
                   className="file-mode-option file-preview-mode-toggle"
-                  aria-pressed={showingPreview}
+                  aria-pressed={showingPreview && !reviewing}
                   aria-label={showingPreview ? "Preview" : "Switch to preview"}
                   disabled={fileEditing.editing && (fileEditing.savePending || fileEditing.opening)}
                   onClick={requestPreviewView}
@@ -895,7 +976,7 @@ export function FileViewer({
             ) : null}
           </div>
           <div className="file-mode-meta">
-            {staticReadOnlyReason ? (
+            {staticReadOnlyReason && !reviewing ? (
               <span className="file-readonly-reason" title={staticReadOnlyReason}>
                 <Lock className="file-mode-glyph" aria-hidden="true" />
                 <span>Read-only · {staticReadOnlyReason}</span>

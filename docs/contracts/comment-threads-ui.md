@@ -1185,3 +1185,17 @@ T-454 lookup-failure correction: host rail availability is explicit. Detached
 panes do not offer a right-rail reference action for their structural layout.
 A failed ticket lookup stays in a visible shared dialog with Retry; it does
 not close the overlay into an invisible rail. Retry refreshes the alias cache.
+
+## Files review layer
+
+The Files toolbar opens review for PDFs, images and HTML. A numbered region
+or text selection owns a discussion. The page and notes rail share selection,
+filter, resolved state and shown version. PDF and HTML text edits can be
+discarded or saved as a new version. The frozen local HTML rendition and text
+hit map are captured inside an isolated desktop renderer.
+
+Saving a note writes locally. Send uses the chosen linked agent in the file’s
+project and freezes the admitted audience for retries. A bus receipt shows
+the note awaiting a return. A version-bearing reply to that discussion makes
+the return available to inspect, accept, or follow up. An edited anchor
+can be kept against the newer rendition.

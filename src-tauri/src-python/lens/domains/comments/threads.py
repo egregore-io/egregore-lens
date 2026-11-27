@@ -539,6 +539,13 @@ def _optional_evidence(value: str | None, label: str) -> str | None:
     return single_line_text(value, label, max_len=_EVIDENCE_MAX, required=True)
 
 
+def _export_review_thread(thread: CommentThread) -> None:
+    if thread.subject_kind == "file_mark":
+        from lens.stores.file_reviews import export_sidecar
+        with _comment_write() as conn:
+            export_sidecar(conn, thread.subject_key)
+
+
 def _event(thread: CommentThread, change: str, **extra: Any) -> dict[str, Any]:
     return {
         "threadId": thread.id,
@@ -962,6 +969,7 @@ async def comment_entry_append_impl(
         )
         entry = _read_entry(conn, thread, number)
     assert entry is not None
+    _export_review_thread(thread)
     emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, "appended", entryId=entry.id))
     return entry
 
@@ -984,12 +992,17 @@ async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, s
             "UPDATE comment_threads SET state = ?, closed_at = ? WHERE id = ?",
             (state, time.time() if state == "closed" else None, thread_id),
         )
+        if state == "open" and thread.subject_kind == "file_mark":
+            from lens.stores import file_reviews
+            latest = file_reviews.version(conn,thread.subject_key)[0]
+            file_reviews.reset_request(conn,thread.id,latest)
         revoked: list[str] = []
         if state == "open":
             conn.execute("DELETE FROM comment_thread_closures WHERE thread_id = ?", (thread_id,))
         if state == "closed":
             revoked = capabilities().revoke_issued(conn, "thread_id = ?", (thread_id,), "thread_closed")
         thread = _require_thread(conn, thread_id)
+    _export_review_thread(thread)
     emit_change(app_handle, _CHANGE_CHANNEL, _event(thread, change))
     capabilities().tidy_credentials(revoked)
     return thread
@@ -1017,7 +1030,7 @@ def _adopt_recipient_project(conn: Any, thread: CommentThread, project_id: str) 
     transaction: a first recipient of any other project is refused before
     anything is written.
     """
-    if thread.subject_kind != "file" or thread.project_id is not None:
+    if thread.subject_kind not in ("file", "file_mark") or thread.project_id is not None:
         return
     owner = project_for_path(conn, thread.subject_key)
     if owner is not None and owner != project_id:

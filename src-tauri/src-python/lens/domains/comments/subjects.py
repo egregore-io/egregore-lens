@@ -338,7 +338,7 @@ def subject_filter(raw: Any) -> tuple[str, str]:
                 raise RuntimeError("invalid project id")
             project_id = _validate_project_id(raw["projectId"])
         return "file_range", f"{project_id}:{_path(raw['path'])}"
-    if kind == "file":
+    if kind in ("file", "file_mark"):
         _fields(raw, {"kind", "path"}, {"v"}, "file filter")
-        return "file", absolute_path(raw["path"])
+        return kind, absolute_path(raw["path"])
     raise RuntimeError("unsupported comment subject kind")

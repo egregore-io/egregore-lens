@@ -409,7 +409,7 @@ export function sameRecipient(a: CommentRecipientInput, b: CommentRecipientInput
 }
 
 /** The host's send, contained: a throw or a malformed answer may have sent. */
-async function sendThrough(
+export async function sendThrough(
   delivery: CommentDelivery,
   target: CommentDeliveryTarget,
   message: { text: string; key: string },
@@ -442,7 +442,7 @@ async function sendThrough(
 }
 
 /** The receipt a provider's answer, or a send Lens did not make, is recorded as. */
-function receiptFor(outcome: CommentDeliveryOutcome): CommentReceiptInputView {
+export function receiptFor(outcome: CommentDeliveryOutcome): CommentReceiptInputView {
   if (outcome.status === "accepted") {
     return { state: "accepted_by_bus", providerId: outcome.providerId, messageId: outcome.messageId };
   }

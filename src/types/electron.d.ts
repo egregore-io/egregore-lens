@@ -39,6 +39,10 @@ declare global {
       }): Promise<string | null>;
       convertFileSrc(filePath: string): string;
       readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
+      captureReviewHtml?(input: {filePath: string; dataUrl: string}): Promise<{
+        width: number; height: number; image: string;
+        targets: {page: number; x: number; y: number; width: number; height: number; key: string; quote?: string; color?: string; background?: string; fontFamily?:string; fontSize?:number; fontWeight?:string}[];
+      }>;
       readWorkspaceImageDataUrl?(filePath: string): Promise<string>;
       readToolImageThumbnail?(filePath: string, expectedPath?: string, projectId?: string): Promise<string>;
       registerArtifactRoot?(

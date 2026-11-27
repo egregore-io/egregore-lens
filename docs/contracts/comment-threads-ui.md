@@ -1152,3 +1152,10 @@ Action Board surface. The chip first uses the registered ticket opener, then
 its actual layout's canonical task door. Explicit alternate gestures and the
 context menu retain popup activation. A host without a layout falls back to
 its overlay/navigation path rather than silently dropping a rail click.
+
+A detached NativePaneWindow advertises popup ticket presentation because its
+ephemeral layout does not draw a rail. It mounts the shared reference overlay
+host; a chat chip opens a visible ticket there instead of mutating invisible
+layout state. An overlay ticket waits until its popup host has mounted and
+registered. A navigation-only host uses the same Go to board destination when
+both overlay and layout decline the click.

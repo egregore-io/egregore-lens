@@ -1,3 +1,5 @@
+import { ChatTicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
+import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
 import { Minus, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLensRuntime } from "@/runtime";
@@ -144,7 +146,10 @@ export function NativePaneWindow() {
         <SettingsProvider>
           <NavigationProvider>
             <PluginNavBridge />
-            {shell}
+            <ChatTicketReferenceTarget.Provider value="popup">
+              {shell}
+              <ReferenceOverlayRoot />
+            </ChatTicketReferenceTarget.Provider>
           </NavigationProvider>
         </SettingsProvider>
       </LayoutMaxProvider>

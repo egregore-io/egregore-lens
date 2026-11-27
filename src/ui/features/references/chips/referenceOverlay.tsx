@@ -11,7 +11,7 @@
 // Decisions and messages share one shell (the pop-up's shape). One overlay
 // at a time; Esc or a click outside closes it.
 import { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Copy, X } from "lucide-react";
 import { IconButton, Identicon } from "@/ui/design/primitives";
@@ -77,8 +77,16 @@ const TicketPopupHost = lazy(() =>
   import("@/ui/extensions/action-board/ActionBoardTicketPopup").then((module) => ({ default: module.ActionBoardTicketPopupHost })),
 );
 
+/** Passive readiness runs after the suspended popup host has mounted and registered. */
+function ReadyTicketPopupHost({ onReady }: { onReady: () => void }) {
+  useEffect(onReady, [onReady]);
+  return <TicketPopupHost />;
+}
+
 /** Mounted once in the workbench: draws the overlay (and hosts the ticket pop-up anywhere in the app). */
 export function ReferenceOverlayRoot() {
+  const [ticketHostReady, setTicketHostReady] = useState(false);
+  const onTicketHostReady = useCallback(() => setTicketHostReady(true), []);
   useEffect(() => {
     roots += 1;
     return () => {
@@ -88,8 +96,8 @@ export function ReferenceOverlayRoot() {
   const target = useSyncExternalStore(subscribe, readReferenceOverlay, readReferenceOverlay);
   return (
     <>
-      <Suspense fallback={null}><TicketPopupHost /></Suspense>
-      {target?.kind === "ticket" ? <TicketOpener key={target.alias} alias={target.alias} /> : null}
+      <Suspense fallback={null}><ReadyTicketPopupHost onReady={onTicketHostReady} /></Suspense>
+      {target?.kind === "ticket" && ticketHostReady ? <TicketOpener key={target.alias} alias={target.alias} /> : null}
       {target && target.kind !== "ticket" && typeof document !== "undefined"
         ? createPortal(<OverlayShellFor target={target} />, document.body)
         : null}

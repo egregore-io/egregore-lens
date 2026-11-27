@@ -11,6 +11,9 @@
  * and both the titlebar and the probe sentinel disappear.
  */
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { StrictMode } from "react";
 import {
   cleanup,
@@ -43,6 +46,17 @@ vi.mock("@/lib/interactionLog", () => ({
   logInteraction: logInteractionMock,
 }));
 
+const railSpy = vi.hoisted(()=>vi.fn());
+vi.mock("@/plugin/taskDiscussionSideOpen",async original=>({...await original<object>(),openTaskTab:railSpy}));
+vi.mock("@/ui/extensions/action-board/ActionBoardSurface",()=>({ActionBoardTicketDetail:({taskId}:{taskId:string})=><div data-testid="native-ticket-details">Ticket {taskId}</div>}));
+vi.mock("@/ui/extensions/action-board/actionBoardTicketCue",()=>({useTicketOpenCue:()=>{}}));
+
+function TicketProbe() {
+  const contract=createChatPlaneContract().buildConversation({identity:{chatId:"native-test",scope:"primary"},transcript:{rows:[],messages:[]},composer:{inFlight:false,submit(){}}});
+  return <ChatPanel contract={contract} transcriptReady={false} transcriptFallback={<ReferenceText text="Read T-242"/>}/>;
+}
+registerPaneContribution({id:"test-detached-ticket",kind:"native",title:"Ticket probe",Render:TicketProbe});
+
 function ProviderProbe(props: PaneContributionRenderProps) {
   // All three live ONLY in the WorkbenchShell stack that NativePaneWindow now
   // mounts; any missing provider throws here.
@@ -74,10 +88,10 @@ registerPaneContribution({
 // not the runtime, so the bare test runtime needs no scaffold stub here.
 const runtime = createTestRuntime();
 
-function PaneAppProviders({ children }: { children: React.ReactNode }) {
+function PaneAppProviders({ children, runtimeOverride=runtime }: { children: React.ReactNode; runtimeOverride?: typeof runtime }) {
   // Mirrors App.tsx's `?window=pane` branch: runtime + engine + window + session.
   return (
-    <LensRuntimeProvider runtime={runtime}>
+    <LensRuntimeProvider runtime={runtimeOverride}>
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
           <SessionStoreProvider>{children}</SessionStoreProvider>
@@ -86,6 +100,23 @@ function PaneAppProviders({ children }: { children: React.ReactNode }) {
     </LensRuntimeProvider>
   );
 }
+
+it("shows a ticket popup in a detached pane instead of opening an invisible ephemeral rail",async()=>{
+  vi.stubGlobal("ResizeObserver",class{observe(){}disconnect(){}});
+  railSpy.mockClear();
+  const rt=createTestRuntime({projects:{lookupRef:async()=>({ref:"T-242",kind:"task",task:{id:"task-242",ref:"T-242",title:"Fixture",status:"todo",egregoreProjectId:"p1",createdAt:1,updatedAt:1}})}}as never);
+  window.history.replaceState({},"","/?window=pane&pane=test-detached-ticket&title=Ticket");
+  try {
+    render(<PaneAppProviders runtimeOverride={rt}><NativePaneWindow/></PaneAppProviders>);
+    fireEvent.click(await screen.findByRole("button",{name:"T-242"}));
+    expect(await screen.findByRole("dialog",{name:"T-242"})).toBeTruthy();
+    expect(screen.getByTestId("native-ticket-details").textContent).toContain("task-242");
+    expect(railSpy).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("NativePaneWindow isolated provider stack", () => {
   beforeEach(() => {

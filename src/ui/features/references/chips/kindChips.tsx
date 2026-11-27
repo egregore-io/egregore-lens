@@ -112,7 +112,8 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   // A click opens the ticket over the window (Earl: "Modal overlay"); where no
   // overlay is mounted, the right rail. Never a split.
   const open = () => {
-    if (!openReferenceOverlay({ kind: "ticket", alias })) openReference(reference, context);
+    if (openReferenceOverlay({ kind: "ticket", alias })) return;
+    if (!openReference(reference, context)) void goToSource({ kind: "ticket", alias }, context);
   };
   const ticketTarget = useContext(TicketReferenceTarget);
   const source: SourceTarget = { kind: "ticket", alias };

@@ -16,13 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import fcntl
 import json
 import os
-import pty as pty_module
 import signal
 import struct
-import termios
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -273,7 +270,11 @@ class SubprocessTerminalAttach:
         cls, command: list[str], emit: EmitFn, attach_id: str
     ) -> "SubprocessTerminalAttach":
         self = cls(attach_id, emit)
-        pid, fd = pty_module.fork()
+        if os.name != "posix":
+            raise RuntimeError("This Nexus terminal requires a POSIX pseudo-terminal.")
+        import pty
+
+        pid, fd = pty.fork()
         if pid == 0:  # child
             try:
                 os.execvpe(command[0], command, subprocess_env())
@@ -319,6 +320,9 @@ class SubprocessTerminalAttach:
         os.write(self._fd, data)
 
     async def write_resize(self, cols: int, rows: int) -> None:
+        import fcntl
+        import termios
+
         fcntl.ioctl(
             self._fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0)
         )

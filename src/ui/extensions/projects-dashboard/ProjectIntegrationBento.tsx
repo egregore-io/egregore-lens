@@ -6,6 +6,7 @@ import type {
   ProjectIntegrationRuntimeLink,
   ProjectRuntimeLinkActions,
 } from "@/ports";
+import { PanelSurface, SectionHeader, SectionHeaderCount } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { ProjectWidgetHeaderContext, useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import type { ProjectDependencyState } from "./projectDependencyState";
@@ -15,6 +16,7 @@ export type ProjectIntegrationBentoProps = {
   state: ProjectDependencyState;
   expanded: boolean;
   projectId: string;
+  projectName?: string;
   runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   /**
@@ -65,6 +67,7 @@ export function ProjectIntegrationBento({
   state,
   expanded,
   projectId,
+  projectName,
   runtimeLinks,
   selectedId,
   selection = "item",
@@ -119,7 +122,7 @@ export function ProjectIntegrationBento({
   };
 
   return (
-    <section
+    <PanelSurface variant="flush" role={onToggle ? undefined : "region"}
       className="lens-project-integration-bento"
       data-expanded={expanded || undefined}
       data-slotted={onToggle ? undefined : "true"}
@@ -135,9 +138,9 @@ export function ProjectIntegrationBento({
         }
       }}
     >
-      <header className={onToggle ? "lens-project-integration-header" : "lens-projects-widget-head"}>
+      <SectionHeader as="header" className={onToggle ? "lens-project-integration-header" : "lens-projects-widget-head"}>
         {onToggle ? (
-          <button
+          <Button variant="quiet" size="sm"
             ref={expandRef}
             type="button"
             className="lens-project-integration-expand"
@@ -148,25 +151,25 @@ export function ProjectIntegrationBento({
           >
             <span>{title}</span>
             <ChevronDown aria-hidden="true" />
-          </button>
+          </Button>
         ) : (
-          <h2 id={titleId} className="lens-projects-widget-title" title={title}>
-            {title}
-          </h2>
+          <SectionHeaderCount variant="widget" className="lens-project-integration-label" count={null}
+            titleAs="h2" titleClassName="lens-projects-widget-title" title={<span id={titleId} title={title}>{title}</span>} />
         )}
         {state.status === "ready" && state.contract.HeaderControls ? (
           <RegionErrorBoundary label={`${title} controls`} resetKey={projectId}>
             <state.contract.HeaderControls
               projectId={projectId}
+              projectName={projectName}
               mode={expanded ? "expanded" : "summary"}
               {...(onGoTo ? { openProjectView: () => onGoTo(null) } : {})}
             />
           </RegionErrorBoundary>
         ) : null}
-        {selection === "runtime-link" && state.status === "ready" && <span className="lens-project-integration-header-slot" ref={setHeaderSlot} />}
+        {selection === "runtime-link" && state.status === "ready" && <div className="lens-project-integration-controls-slot" ref={setHeaderSlot} />}
         {state.status === "ready" && (railOpen ? (
           <Button
-            variant="ghost"
+            variant="quiet"
             size="icon-xs"
             aria-label={openLabel}
             title={openLabel}
@@ -176,7 +179,7 @@ export function ProjectIntegrationBento({
             <ArrowUpRight aria-hidden="true" className="lens-projects-button-icon" />
           </Button>
         ) : (
-          <button
+          <Button variant="quiet" size="xs"
             type="button"
             className="lens-project-integration-goto"
             aria-label={state.contract.goToLabel}
@@ -188,10 +191,10 @@ export function ProjectIntegrationBento({
               {state.contract.goToShortLabel ?? state.contract.goToLabel}
             </span>
             <ArrowUpRight aria-hidden="true" />
-          </button>
+          </Button>
         ))}
         {headerEnd}
-      </header>
+      </SectionHeader>
       <div className="lens-project-integration-body">
         {state.status === "ready" ? bodyTop ?? null : null}
         {state.status === "ready" ? (
@@ -217,7 +220,7 @@ export function ProjectIntegrationBento({
           </>
         )}
       </div>
-    </section>
+    </PanelSurface>
   );
 }
 
@@ -271,9 +274,9 @@ function ReducedState({
     <div className="lens-project-integration-reduced" role={alert ? "alert" : undefined}>
       <span>{copy}</span>
       {action && (
-        <button type="button" onClick={action.run}>
+        <Button variant="quiet" size="sm" type="button" onClick={action.run}>
           {action.label}
-        </button>
+        </Button>
       )}
     </div>
   );

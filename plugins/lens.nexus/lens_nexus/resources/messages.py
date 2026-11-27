@@ -73,6 +73,19 @@ class MessagesResource(Resource):
             raise NexusProtocolError("the Gateway acknowledged the DM without a message id")
         return MessageSent.model_validate(answer)
 
+    async def notify_agent(
+        self, agent_id: str, body: str, *, source: str, idempotency_key: str,
+    ) -> MessageSent:
+        transport = await self._transport()
+        result = await transport.post("/api/v1/notifications", {
+            "target": {"kind": "agent", "agentId": agent_id}, "body": body,
+            "source": source, "idempotencyKey": idempotency_key,
+        })
+        message_id = result.get("messageId") if isinstance(result, dict) else None
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise NexusProtocolError("the Gateway acknowledged the notification without a message id")
+        return MessageSent.model_validate(result)
+
     async def scope_history(
         self, me: str, *, limit: int | None = None, before: int | None = None,
     ) -> HistoryPage:

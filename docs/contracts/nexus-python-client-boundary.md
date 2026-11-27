@@ -291,6 +291,18 @@ for remote Gateways.
 8. PACTBIN2 and terminal failures remain independent from ordinary Gateway
    client operations.
 
+### Weekly allowance notifications
+
+`nexus.notify_quota` receives a provider, a threshold message and a stable event
+ID from the Lens usage store. The plugin uses its captured local Gateway and
+write credentials to read the current member roster. It addresses each online
+or busy agent on the subscription’s harness by stable agent ID. OpenCode Go
+and GLM use the OpenCode harness. The portable messages client posts to
+`/api/v1/notifications` with source `lens.usage` and an idempotency key derived
+from the event, provider and recipient. Lens marks delivery complete after
+the Gateway acknowledges every target with a message ID. A missing target,
+changed Gateway authority or partial delivery leaves the event pending.
+
 ## Enforcement
 
 ### Agent-launch options (2026-09-15)

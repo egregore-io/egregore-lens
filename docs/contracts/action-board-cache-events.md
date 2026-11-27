@@ -269,6 +269,10 @@ explicit and never inferred from equal values.
   getSnapshot, refresh, readStatus, cleanup): a throwing source is reported
   in the Tasks pane as "Action Board tickets are unavailable" and never
   reaches the rest of the panel.
+- Project Overview and Projects Center send ticket review gestures through the bundled official
+  contribution's host-only `ticketReview.save` (C35). This goes through
+  `updateActionBoardItem` with the displayed visit, project, version and
+  optional Updates note, so an accepted reply updates this same cache.
 - Two writers in `lens.projects` still call the host runtime functions: the
   wiki's plan-comment sync (`listActionItems`, `createActionItem`,
   `updateActionItem` with its expected project, in `planCommentStore.ts`)

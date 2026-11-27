@@ -6,6 +6,7 @@
 // never widens it, a draft and a recipient choice belong to that placement,
 // and lines that cannot be stored whole, or no longer hold their text, refuse
 // a new thread and keep the draft.
+import { createHash } from "node:crypto";
 import { useMemo, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,10 +86,11 @@ function Reader({ contents, cutShort = false, delivery = null, initial = null, o
     setFocus(next);
   };
   // The saved file as shown, and as a fresh read returns it.
-  const saved = { contents, truncated: cutShort };
+  const contentHash = cutShort ? null : "sha256:" + createHash("sha256").update(contents).digest("hex");
+  const saved = { contents, truncated: cutShort, contentHash };
   return (
     <>
-      {marginKey !== "source" && <FileCommentMarks key={marginKey} path={PATH} contents={contents} marks={comments.marks} focus={focus} onFocus={focusOn}>
+      {marginKey !== "source" && <FileCommentMarks key={marginKey} path={PATH} contents={contents} contentHash={contentHash} marks={comments.marks} focus={focus} onFocus={focusOn}>
         <SourceMappedMarkdown markdown={contents} />
       </FileCommentMarks>}
       {focus?.kind === "place" ? (
@@ -161,6 +163,77 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   delete window.lensElectron;
   vi.restoreAllMocks();
+});
+
+describe("persisted list placements", () => {
+  const original = "- First";
+  const extended = original + "\n- Second";
+  const itemBadge = /^1 comment on this item \(L1\)/;
+  const listBadge = /^1 comment on this list \(L1–2\)/;
+
+  it("keeps a legacy whole-list thread on its list when another item is appended", async () => {
+    const thread = await domain.openCommentThread({
+      kind: "file", v: 1, path: PATH, block: "list", startLine: 1, endLine: 1, anchor: original,
+    });
+    await domain.appendComment(thread.id, { kind: "note", body: "Discuss the whole list" });
+    const firstRead = render(<Reader contents={original} />);
+    expect(await screen.findByRole("button", { name: /^1 comment on this list \(L1\)/ })).toBeTruthy();
+    firstRead.unmount();
+
+    render(<Reader contents={extended} />);
+    expect(await screen.findByRole("button", { name: listBadge })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: itemBadge })).toBeNull();
+  });
+
+  it.each([
+    { name: "item", block: "list_item", badge: itemBadge },
+    { name: "list", block: "list", badge: listBadge },
+  ])("restores the explicit $name choice from the same one-line anchor", async ({ name, block, badge }) => {
+    const firstRead = render(<Reader contents={original} />);
+    fireEvent.click(await screen.findByRole("button", { name: `Comment on this ${name} (L1)` }));
+    fireEvent.change(await composer(), { target: { value: `Discuss this ${name}` } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect.soft(opened()[0]!.args.subject).toMatchObject({ block, startLine: 1, endLine: 1, anchor: original });
+    await waitFor(() => expect(backend.state.calls.some(call => call.command === "comments.entry_append")).toBe(true));
+    firstRead.unmount();
+
+    const sameContents = render(<Reader contents={original} />);
+    expect(await screen.findByRole("button", { name: new RegExp(`^1 comment on this ${name} \\(L1\\)`) })).toBeTruthy();
+    sameContents.unmount();
+    render(<Reader contents={extended} />);
+    await screen.findByRole("button", { name: "Comment on this item (L2)" });
+    if (block === "list") expect(await screen.findByRole("button", { name: badge })).toBeTruthy();
+    else expect(screen.queryByRole("button", { name: badge })).toBeNull();
+    expect(screen.queryByRole("button", { name: name === "list" ? itemBadge : listBadge })).toBeNull();
+  });
+
+  it.each([
+    { contents: original, listLines: "L1", endLine: 1 },
+    { contents: extended, listLines: "L1–2", endLine: 2 },
+  ])("keeps both the item and the list threads after picking their margin controls on $listLines", async ({ contents, listLines, endLine }) => {
+    const firstRead = render(<Reader contents={contents} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Comment on this item (L1)" }));
+    fireEvent.change(await composer(), { target: { value: "Only the first item" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    expect.soft(opened()[0]!.args.subject).toMatchObject({ block: "list_item", startLine: 1, endLine: 1, anchor: original });
+    await waitFor(() => expect(backend.state.calls.some(call => call.command === "comments.entry_append")).toBe(true));
+    firstRead.unmount();
+
+    const secondRead = render(<Reader contents={contents} />);
+    fireEvent.click(await screen.findByRole("button", { name: `Comment on this list (${listLines})` }));
+    fireEvent.change(await composer(), { target: { value: "Both items" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(opened()).toHaveLength(2));
+    expect(opened()[1]!.args.subject).toMatchObject({ block: "list", startLine: 1, endLine, anchor: contents });
+    await waitFor(() => expect(backend.state.calls.filter(call => call.command === "comments.entry_append")).toHaveLength(2));
+    secondRead.unmount();
+
+    render(<Reader contents={contents} />);
+    expect(await screen.findByRole("button", { name: new RegExp(`^1 comment on this list \\(${listLines}\\)`) })).toBeTruthy();
+    expect(screen.getByRole("button", { name: itemBadge })).toBeTruthy();
+  });
 });
 
 describe("the placement a person chose", () => {

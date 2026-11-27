@@ -2,6 +2,7 @@
 // CommentThreads through the REAL comments port, runtime bindings, AG-UI
 // decoder and global bridge; the only fake is the backend behind
 // `window.lensElectron` (fakeCommentsStore mirrors threads.py).
+import { expectDiscussionMarkdown, markdownFollowup, neonVerification } from "@/runtime/agui/__tests__/discussionMarkdown";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -122,6 +123,16 @@ afterEach(async () => {
 });
 
 describe("CommentThreads: subject and threads", () => {
+  it("renders the Neon verification table and referenced follow-up in ticket Discussion", async () => {
+    await openThreadWith("a1", [neonVerification, markdownFollowup]);
+    render(<CommentThreads subject={subjectA} label="Ticket Discussion" presentation="discussion" />);
+    const panel = screen.getByRole("region", { name: "Ticket Discussion" });
+    const thread = await within(panel).findByRole("article", { name: "Comment thread TH-1" });
+    fireEvent.click(thread.querySelector("summary")!);
+    expect(thread.querySelector("details")?.open).toBe(true);
+    await expectDiscussionMarkdown(thread);
+  });
+
   it("shows a task subject's alias and title, and a file range's path, lines and quote", async () => {
     render(
       <>

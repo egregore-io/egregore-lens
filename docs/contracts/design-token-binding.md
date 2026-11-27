@@ -130,6 +130,17 @@ Rules:
    /home/user/Projects/egregore-lens/.github/workflows/test.yaml:39
    runs only `npm run test:ci`.
 
+### Shared presentation
+
+The adoption API is exported from `@/ui/design/patterns`.
+
+| Surface element | Shared owner | Feature-owned behavior |
+|---|---|---|
+| Interactive row | `StyledRow` with `selected` and normal or compact `density`. Use `as="button"` for a native button. | Select and activate through handlers. Nested controls own their own input. |
+| Ticket | `TicketPresenter` with `variant="row"` or `"card"`, `selected`, children, a forwarded div ref and div attributes. | Table columns, drag, selection, modifier gestures and routing. |
+| Activity and ticket status | `activityTone(kind)` for `data-activity-tone`. The resulting `--activity-ink` and `--activity-wash` follow semantic theme tokens. Unknown kinds have a neutral tone. | Status text, glyph shape, counts and domain state. |
+| Modal content | `DialogFrame` accepts the `ModalDialog` inputs and center or sheet `placement`. Frame elevation follows `--lens-shadow-popover`. | Content, dismiss action, return-focus target and placement requirements. |
+
 ## 3. Invariants (testable statements - each becomes a conformance test)
 
 I1. The token registry is exhaustive over CSS variables defined in
@@ -185,3 +196,14 @@ design system or runtime appearance model.
 - This contract does not replace
   /home/user/Projects/egregore-lens/docs/contracts/door-symmetry.md or
   other plugin-host contracts.
+
+### Shared project widget presentation (T-348 / T-360)
+
+Project pages use the portable T-360 presentation API: `SectionHeaderCount`
+`variant="widget"`, `PanelSurface` `variant="flush"`, and `Button`
+`variant="quiet"`. The `lens-metrics-row` and `lens-metadata-signal` pattern
+classes own type and semantic metadata paint. Feature CSS keeps layout.
+`SectionHeader as="header"` retains native header attributes and semantics;
+its default remains `div`. Dense Activity, worker and ticket-owner marks opt
+into `Identicon tone="neutral"`; the default identity palette is unchanged.
+Waiting activity uses warning ink and blocked activity uses danger ink.

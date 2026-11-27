@@ -14,7 +14,13 @@
 // included), so a table is told from the quote or list holding it, and a
 // table with no body rows still spans its delimiter. An HTML table is not
 // marked.
-import { createContext, useContext, useMemo, type ComponentProps } from "react";
+//
+// Each list item (`li`, its continuation lines and nested lists included) and
+// each paragraph carries its own source lines the same way
+// (`data-source-part-start`/`-end`), so one item of a list, or one paragraph
+// of a quote or an item, can be commented on by itself. The margin decides
+// which of them are sections of their own. Raw HTML is not marked.
+import { createContext, isValidElement, useContext, useMemo, type ComponentProps, type ReactNode } from "react";
 import { Block, type BlockProps, type ExtraProps } from "streamdown";
 import StreamdownMarkdown, {
   type AssistantMarkdownComponents,
@@ -25,6 +31,8 @@ import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import {
   BLOCK_KIND_ATTRIBUTE,
   SOURCE_END_ATTRIBUTE,
+  SOURCE_PART_END_ATTRIBUTE,
+  SOURCE_PART_START_ATTRIBUTE,
   SOURCE_ROW_ATTRIBUTE,
   SOURCE_START_ATTRIBUTE,
   SOURCE_TABLE_END_ATTRIBUTE,
@@ -40,6 +48,8 @@ const Section = createContext<NonNullable<MarkdownSourceSpan> | null>(null);
 
 const HTML_ROW = /^<tr[\s>/]/i;
 const HTML_TABLE = /^<table[\s>/]/i;
+const HTML_ITEM = /^<li[\s>/]/i;
+const HTML_PARAGRAPH = /^<p[\s>/]/i;
 
 /** The document lines of a rendered Markdown element, or null for raw HTML and positionless nodes. */
 function sourceLines(
@@ -85,7 +95,40 @@ function SourceRow({ node, children, ...props }: ComponentProps<"tr"> & ExtraPro
   );
 }
 
-const ROW_COMPONENTS: AssistantMarkdownComponents = { table: SourceTable, tr: SourceRow };
+function partAttributes(lines: { start: number; end: number } | null) {
+  return lines ? { [SOURCE_PART_START_ATTRIBUTE]: lines.start, [SOURCE_PART_END_ATTRIBUTE]: lines.end } : {};
+}
+
+/** A list item with its own source lines (Streamdown's item, which styles nothing here). */
+function SourceItem({ node, children, ...props }: ComponentProps<"li"> & ExtraProps) {
+  const lines = sourceLines(useContext(Section), node, HTML_ITEM);
+  return (
+    <li data-streamdown="list-item" {...props} {...partAttributes(lines)}>
+      {children}
+    </li>
+  );
+}
+
+/**
+ * A paragraph with its own source lines. As Streamdown's own: a paragraph
+ * that is only an image or a code block is drawn without the `p` around it.
+ */
+function SourceParagraph({ node, children, ...props }: ComponentProps<"p"> & ExtraProps) {
+  const lines = sourceLines(useContext(Section), node, HTML_PARAGRAPH);
+  const shown = (Array.isArray(children) ? children : [children]).filter((child: ReactNode) => child != null && child !== "");
+  if (shown.length === 1 && isValidElement(shown[0])) {
+    const only = shown[0].props as { node?: { tagName?: string } } & Record<string, unknown>;
+    const tag = only.node?.tagName;
+    if (tag === "img" || (tag === "code" && "data-block" in only)) return <>{children}</>;
+  }
+  return (
+    <p {...props} {...partAttributes(lines)}>
+      {children}
+    </p>
+  );
+}
+
+const ROW_COMPONENTS: AssistantMarkdownComponents = { table: SourceTable, tr: SourceRow, li: SourceItem, p: SourceParagraph };
 
 function SourceSection(props: BlockProps) {
   const span = useContext(Spans)[props.index];

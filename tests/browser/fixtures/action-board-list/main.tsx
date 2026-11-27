@@ -24,7 +24,8 @@ import { OverviewActionablesBlock, useOverviewActionables } from "@/ui/extension
 import type { ProjectOpenDecisions } from "@/ui/extensions/projects-dashboard/useProjectOpenDecisions";
 import "@/ui/extensions/projects-dashboard/projects-dashboard.css";
 import type { ProjectIntegrationRenderProps } from "@/ui/extensions/host";
-import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { ActionBoardProjectView, ActionBoardTicketDetail } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { useEffect, useState } from "react";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { projectTabBoardScope } from "@/ui/extensions/action-board/actionBoardStore";
 
@@ -69,7 +70,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
     description: rand() < 0.5 ? `**Now:** Round ${1 + Math.floor(rand() * 3)} by ${pick(OWNERS) || "peeta"} with paul; waits for !T-12 and @neon, then the daemon build\n\n**Left:**\n- review` : "",
     status,
     priority: pick(PRIORITIES),
-    labels: label ? [label] : [],
+    labels: label ? [label, "gateway"] : ["board"],
     assignee: { type: "user", id: status === "backlog" || status === "todo" ? pick(OWNERS.filter((owner) => owner !== "earl")) : pick(OWNERS.filter((owner) => owner !== "earl")) },
     project: "Nexus",
     egregoreProjectId: PROJECT,
@@ -83,7 +84,7 @@ function ticket(status: string, patch: Partial<ActionItem> = {}): ActionItem {
 
 const items: ActionItem[] = [];
 const add = (list: ActionItem[]) => { items.push(...list); return list; };
-// The person's own: in review, todo and in progress (Needs you), and one in the backlog (not).
+// The person's own: in review, todo, and one in the backlog (all Needs you: assigned and not terminal).
 add([
   ticket("in_review", { assignee: { type: "user", id: "earl" }, title: "Gateway r9: fixes found after installing r8", statusChangedAt: now - 33 * MIN,
     description: "**Now:** Install Gateway package r9d: passed paul, restarts the Gateway only" }),
@@ -91,7 +92,8 @@ add([
   ticket("backlog", { assignee: { type: "user", id: "earl" }, title: "Someday: a backlog ticket of the person" }),
 ]);
 // A stale one: in progress for three days.
-const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR })])[0]!;
+const stale = add([ticket("in_progress", { title: "Daemon revives all sessions that were online before a restart", statusChangedAt: now - 3 * DAY - HOUR,
+  blocked: true, blockedByCount: 1, blockedByRefs: [items[1]!.ref!] })])[0]!;
 // Stories: 12, 7 and 3 subtasks.
 function story(status: string, kids: string[], title: string) {
   const parent = add([ticket(status, { title })])[0]!;
@@ -107,17 +109,19 @@ const SPREAD: [string, number][] = [["in_review", 6], ["in_progress", 4], ["bloc
 for (const [status, count] of SPREAD) add(Array.from({ length: count }, () => ticket(status)));
 const COUNT = Number(query.get("count")) || 270;
 while (items.length < COUNT) add([ticket("done")]);
+// A build for the screenshots beside the hand check swaps in a copy of a real board (read-only export).
+declare const __FIXTURE_ITEMS__: ActionItem[] | undefined;
+if (typeof __FIXTURE_ITEMS__ !== "undefined" && __FIXTURE_ITEMS__) {
+  items.length = 0;
+  items.push(...__FIXTURE_ITEMS__.map((item) => ({ ...EMPTY_DRAFT, ...item, egregoreProjectId: PROJECT }) as ActionItem));
+}
 
-// What the check expects, by simple rules: Needs you is an open (not backlog)
-// top-level ticket of "earl"; the other top-level tickets by status, by attention.
-const top = items.filter((item) => !item.parent_id);
-const mine = (item: ActionItem) => item.assignee.id === "earl" && !["backlog", "done", "cancelled"].includes(item.status);
-const needsYou = top.filter(mine);
-const order: [string, string][] = [["in_review", "In Review"], ["in_progress", "In Progress"], ["blocked", "Blocked"], ["todo", "Todo"], ["backlog", "Backlog"], ["done", "Done"], ["cancelled", "Cancelled"]];
+// Each ticket stays in its own column. No seeded thread explicitly addresses the person.
+const needsYou = items.filter(item => !["done", "cancelled"].includes(item.status) && item.assignee.id === "earl");
+const order = [["backlog", "Backlog"], ["todo", "Todo"], ["in_progress", "In Progress"], ["in_review", "In Review"], ["blocked", "Blocked"], ["done", "Done"], ["cancelled", "Cancelled"]];
 window.__expected = {
-  groups: [["Needs you", needsYou.length] as [string, number], ...order.map(([status, label]) => [label, top.filter((item) => item.status === status && !mine(item)).length] as [string, number])]
-    .filter(([, count]) => count > 0),
-  needsYou: needsYou.map((item) => item.ref!),
+  groups: order.map(([status, label]) => [label!, items.filter(item => item.status === status).length]),
+  needsYou: needsYou.map(item => item.ref!),
   stale: stale.ref!,
   staleAge: "3d",
   story12: story12.ref!,
@@ -127,6 +131,11 @@ window.__expected = {
 const backend = createFakeActionItemsBackend();
 backend.install();
 for (const item of items) backend.table.set(item.id, item);
+// The screenshot build's real tracks (read-only export), on this fixture's project.
+declare const __FIXTURE_TRACKS__: Record<string, unknown>[] | undefined;
+if (typeof __FIXTURE_TRACKS__ !== "undefined" && __FIXTURE_TRACKS__) {
+  for (const track of __FIXTURE_TRACKS__) backend.tracks.set(String(track.id), { ...track, project_id: PROJECT } as never);
+}
 const comments = domainCommentsRuntime();
 installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments }));
 // Discussions on the open tickets (the talk column, and a crowded card foot).
@@ -139,6 +148,7 @@ async function seedThreads() {
 if (query.get("view") === "board") projectTabBoardScope(PROJECT).writeParams({ view: "kanban" });
 
 function Page() {
+  if (surface === "tab" && query.get("rail") === "1") return <WithRail />;
   if (surface === "tab") {
     return (
       <main className="lens-projects-dashboard" style={{ padding: 0 }}>
@@ -147,6 +157,31 @@ function Page() {
     );
   }
   return <Widget />;
+}
+
+// `?rail=1`: the board beside a right region that draws the opened ticket with the real detail
+// component (the workbench's rail tab does the same), for the click measurements
+// (tests/browser/action-board-click.mjs).
+function WithRail() {
+  const [ref, setRef] = useState<string | null>(null);
+  useEffect(() => {
+    const on = (event: Event) => setRef((event as CustomEvent<string>).detail);
+    window.addEventListener("fixture-rail", on);
+    return () => window.removeEventListener("fixture-rail", on);
+  }, []);
+  const task = ref ? items.find((item) => item.ref === ref) ?? null : null;
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: ref ? "minmax(0, 1fr) 420px" : "minmax(0, 1fr)", height: "100vh" }}>
+      <main className="lens-projects-dashboard" style={{ padding: 0, overflow: "auto", minWidth: 0 }}>
+        <ActionBoardProjectView projectId={PROJECT} projectName="Lane review" />
+      </main>
+      {ref ? (
+        <aside data-region="right" style={{ overflow: "auto", borderInlineStart: "1px solid var(--lens-border-default)" }}>
+          {task ? <ActionBoardTicketDetail taskId={task.id} onClose={() => setRef(null)} /> : null}
+        </aside>
+      ) : null}
+    </div>
+  );
 }
 
 // The Overview's open decisions, as the dashboard's owner gives them (`?empty=1`: none, and no
@@ -162,7 +197,7 @@ const DECISIONS = {
 } as unknown as ProjectOpenDecisions;
 const THREADS = EMPTY ? [] : items.filter((item) => item.status === "in_progress").slice(0, 2).map((item, index) => ({
   taskId: item.id, threadId: `th${index}`, state: "open", count: 2, createdAt: now - 6 * HOUR,
-  latest: { id: `e${index}`, preview: "Is the 4 GB window per agent, or for the whole daemon? It changes the eviction order.", author: { kind: "agent", label: "helper-agent" }, createdAt: now - (3 + index) * HOUR },
+  latest: { id: `e${index}`, preview: "Is the 4 GB window per agent, or for the whole daemon? It changes the eviction order.", author: { kind: "agent", label: "helper-agent" }, createdAt: now - (3 + index) * HOUR, addressedToPerson: true },
 })) as never;
 
 function Widget() {

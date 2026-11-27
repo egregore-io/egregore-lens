@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   LENS_ACTION_ITEMS_REFRESH_EVENT,
   LENS_COMMENT_THREADS_REFRESH_EVENT,
@@ -19,6 +19,8 @@ export type UseProjectActivityOptions = {
   kind?: string | null;
   limit?: number;
   fetcher?: ProjectActivityFetcher;
+  overview?: ProjectActivityListInput["overview"];
+  batchId?: string;
 };
 
 export type UseProjectActivityResult = {
@@ -28,6 +30,7 @@ export type UseProjectActivityResult = {
   hasMore: boolean;
   loading: boolean;
   loadingMore: boolean;
+  olderError: string | null;
   error: string | null;
   loadOlder: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -50,6 +53,15 @@ function mergeUniqueById(
   return out;
 }
 
+type ActivityView = Omit<UseProjectActivityResult, "refresh" | "loadOlder">;
+
+function initialView(projectId: string): ActivityView {
+  return {
+    items: [], actors: [], kinds: [], hasMore: false, loading: Boolean(projectId),
+    loadingMore: false, olderError: null, error: null,
+  };
+}
+
 export function useProjectActivity(
   projectId: string,
   options: UseProjectActivityOptions = {},
@@ -57,126 +69,130 @@ export function useProjectActivity(
   const actor = options.actor?.trim() || null;
   const kind = options.kind?.trim() || null;
   const limit = options.limit ?? DEFAULT_PAGE_SIZE;
-  const fetcher: ProjectActivityFetcher = options.fetcher ?? listProjectActivity;
+  const { overview, batchId } = options;
+  const fetcher = options.fetcher ?? listProjectActivity;
 
-  const [items, setItems] = useState<ProjectActivityEntry[]>([]);
-  const [actors, setActors] = useState<string[]>([]);
-  const [kinds, setKinds] = useState<string[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(Boolean(projectId));
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState(() => initialView(projectId));
+  const facets = useRef<{ projectId: string; actors: readonly string[]; kinds: readonly string[] } | null>(null);
+  const reads = useRef<Pick<UseProjectActivityResult, "refresh" | "loadOlder"> | null>(null);
 
-  const generationRef = useRef(0);
+  useLayoutEffect(() => {
+    let current = initialView(projectId);
+    // The feed's filter choices describe the entire project, including while
+    // a different actor or kind is loading.
+    if (facets.current?.projectId === projectId) {
+      current = { ...current, actors: facets.current.actors, kinds: facets.current.kinds };
+    } else {
+      facets.current = null;
+    }
+    setView(current);
+    if (!projectId) return;
+    const input: ProjectActivityListInput = {
+      project_id: projectId, limit,
+      ...(overview ? { overview } : {}),
+      ...(batchId ? { batch_id: batchId } : {}),
+      ...(actor ? { actor } : {}),
+      ...(kind ? { kind } : {}),
+    };
+    let active = true;
+    let nextCursor: string | null = null;
+    let paged = false;
+    let queue = Promise.resolve();
+    let queuedRefresh: Promise<void> | null = null;
+    let olderRead: Promise<void> | null = null;
 
-  const loadFirstPage = useCallback(
-    async (quiet = false) => {
-      if (!projectId) {
-        setItems([]);
-        setActors([]);
-        setKinds([]);
-        setHasMore(false);
-        setNextCursor(null);
-        setLoading(false);
-        setError(null);
-        return;
-      }
-      const gen = ++generationRef.current;
-      if (!quiet) {
-        setLoading(true);
-        setError(null);
-      }
+    function publish(patch: Partial<ActivityView>) {
+      if (!active) return;
+      current = { ...current, ...patch };
+      facets.current = { projectId, actors: current.actors, kinds: current.kinds };
+      setView(current);
+    }
+
+    async function readVisible() {
+      if (!active) return;
+      // Preserve the oldest expanded evidence when inserts shift the page boundaries.
+      const boundary = paged ? current.items[current.items.length - 1] : undefined;
       try {
-        const result = await fetcher({
-          project_id: projectId,
-          limit,
-          ...(actor ? { actor } : {}),
-          ...(kind ? { kind } : {}),
+        const first = await fetcher(input);
+        if (!active) return;
+        let last = first;
+        const pages = [first.items];
+        const seenCursors = new Set<string>();
+        while (boundary && last.has_more && last.next_cursor && last.items.length &&
+          !last.items.some(row => row.id === boundary.id || row.created_at < boundary.created_at)) {
+          if (seenCursors.has(last.next_cursor)) throw new Error("Project activity cursor repeated.");
+          seenCursors.add(last.next_cursor);
+          last = await fetcher({ ...input, before_cursor: last.next_cursor });
+          if (!active) return;
+          pages.push(last.items);
+        }
+        nextCursor = last.next_cursor;
+        publish({
+          items: pages.length === 1 ? first.items : mergeUniqueById([], pages.flat()),
+          actors: first.actors, kinds: first.kinds, hasMore: last.has_more && !!nextCursor,
+          loading: false, error: null, olderError: null,
         });
-        if (generationRef.current !== gen) return;
-        setItems(Array.isArray(result.items) ? result.items : []);
-        setActors(Array.isArray(result.actors) ? result.actors : []);
-        setKinds(Array.isArray(result.kinds) ? result.kinds : []);
-        setHasMore(Boolean(result.has_more));
-        setNextCursor(result.next_cursor ?? null);
-        setError(null);
       } catch (err) {
-        if (generationRef.current !== gen) return;
-        if (!quiet) {
-          setError(err instanceof Error ? err.message : "Could not load project activity.");
+        if (current.loading || current.error) {
+          publish({ loading: false, error: err instanceof Error ? err.message : "Could not load project activity." });
         }
-      } finally {
-        if (generationRef.current === gen) {
-          setLoading(false);
-        }
-      }
-    },
-    [actor, fetcher, kind, limit, projectId],
-  );
-
-  const loadOlder = useCallback(async () => {
-    if (!projectId || !hasMore || !nextCursor || loadingMore) return;
-    const gen = generationRef.current;
-    setLoadingMore(true);
-    try {
-      const result = await fetcher({
-        project_id: projectId,
-        limit,
-        before_cursor: nextCursor,
-        ...(actor ? { actor } : {}),
-        ...(kind ? { kind } : {}),
-      });
-      if (generationRef.current !== gen) return;
-      const incoming = Array.isArray(result.items) ? result.items : [];
-      setItems((prev) => mergeUniqueById(prev, incoming));
-      if (Array.isArray(result.actors) && result.actors.length > 0) {
-        setActors(result.actors);
-      }
-      if (Array.isArray(result.kinds) && result.kinds.length > 0) {
-        setKinds(result.kinds);
-      }
-      setHasMore(Boolean(result.has_more));
-      setNextCursor(result.next_cursor ?? null);
-    } catch {
-      // Quiet failure on load-older; keep existing stream intact.
-    } finally {
-      if (generationRef.current === gen) {
-        setLoadingMore(false);
       }
     }
-  }, [actor, fetcher, hasMore, kind, limit, loadingMore, nextCursor, projectId]);
 
-  useEffect(() => {
-    void loadFirstPage(false);
-    return () => {
-      generationRef.current += 1;
-    };
-  }, [loadFirstPage]);
+    async function readOlder() {
+      if (!active || !current.hasMore || !nextCursor) return;
+      publish({ loadingMore: true, olderError: null });
+      try {
+        const result = await fetcher({ ...input, before_cursor: nextCursor });
+        if (!active) return;
+        nextCursor = result.next_cursor;
+        paged = true;
+        publish({
+          items: mergeUniqueById(current.items, result.items),
+          actors: result.actors.length ? result.actors : current.actors,
+          kinds: result.kinds.length ? result.kinds : current.kinds,
+          hasMore: result.has_more && !!nextCursor, loadingMore: false,
+        });
+      } catch (err) {
+        publish({ loadingMore: false, olderError: err instanceof Error ? err.message : "Could not load older activity." });
+      }
+    }
 
-  // Quiet live refresh on action_items_changed and comment_threads_changed — never raises notifications.
-  useEffect(() => {
-    if (!projectId) return;
-    const onQuietRefresh = () => {
-      void loadFirstPage(true);
-    };
+    // Serialize cursor reads within this scope. Events during an active refresh
+    // schedule one trailing read, and duplicate Load older clicks share one page.
+    function refresh() {
+      if (queuedRefresh) return queuedRefresh;
+      queuedRefresh = queue = queue.then(() => {
+        queuedRefresh = null;
+        return readVisible();
+      });
+      return queuedRefresh;
+    }
+    function loadOlder() {
+      if (olderRead) return olderRead;
+      olderRead = queue = queue.then(readOlder).finally(() => { olderRead = null; });
+      return olderRead;
+    }
+    function onQuietRefresh(event: Event) {
+      const detail = (event as CustomEvent).detail;
+      const scope = detail?.projectId ?? detail?.projectScope;
+      if (typeof scope === "string" && scope !== projectId) return;
+      void refresh();
+    }
+
+    reads.current = { refresh, loadOlder };
+    void refresh();
     window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onQuietRefresh);
     window.addEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, onQuietRefresh);
     return () => {
+      active = false;
+      reads.current = null;
       window.removeEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, onQuietRefresh);
       window.removeEventListener(LENS_COMMENT_THREADS_REFRESH_EVENT, onQuietRefresh);
     };
-  }, [loadFirstPage, projectId]);
+  }, [actor, batchId, overview, fetcher, kind, limit, projectId]);
 
-  return {
-    items,
-    actors,
-    kinds,
-    hasMore,
-    loading,
-    loadingMore,
-    error,
-    loadOlder,
-    refresh: () => loadFirstPage(true),
-  };
+  const refresh = useCallback(() => reads.current?.refresh() ?? Promise.resolve(), []);
+  const loadOlder = useCallback(() => reads.current?.loadOlder() ?? Promise.resolve(), []);
+  return { ...view, loadOlder, refresh };
 }

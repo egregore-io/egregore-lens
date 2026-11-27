@@ -280,7 +280,7 @@ function admit(raw: unknown, owner: ProjectDecisionsOwner): NeedsYouView {
   const error = state === "stale" ? text(snapshot.error, "returned a stale snapshot without words") : undefined;
   if (!Array.isArray(rows)) refuse("returned a malformed page");
   const count = rows.length;
-  if (count > owner.limit) refuse("returned more rows than its page");
+  if (!owner.readNextPage && count > owner.limit) refuse("returned more rows than its page");
   const decisions: AdmittedDecision[] = [];
   for (let index = 0; index < count; index += 1) decisions.push(admitDecision(rows[index], owner));
   if (typeof openTotal !== "number" || !Number.isInteger(openTotal) || openTotal < count) {

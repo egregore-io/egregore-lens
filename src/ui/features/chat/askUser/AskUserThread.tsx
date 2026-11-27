@@ -1,8 +1,7 @@
 import { SendHorizontal, UserRound } from "lucide-react";
 import { IconButton, Identicon, Input } from "@/ui/design/primitives";
-import { MAX_REPLY_CHARS, formatQuestionThreadMessage, questionValue, type AskUserQuestion, type AskUserSet } from "./askUserModel";
-import { setAskUserThreadDraft, useAskUserDraft } from "./askUserDrafts";
-import { useAskUserPost } from "./useAskUserPost";
+import { MAX_REPLY_CHARS, type AskUserQuestion, type AskUserSet } from "./askUserModel";
+import { useAskUserThreadReply } from "./useAskUserThreadReply";
 
 export type AskUserThreadEntry = {
   rowKey: string;
@@ -20,16 +19,7 @@ type Props = {
 };
 
 export function AskUserThread({ set, question, agentName, draftKey, entries, sendPrompt }: Props) {
-  const { threads } = useAskUserDraft(draftKey);
-  const reply = questionValue(threads, question.id) ?? "";
-  const { sending, failed, post } = useAskUserPost(JSON.stringify([draftKey, question.id]));
-  function submit() {
-    if (!sendPrompt || !reply.trim()) return;
-    void post(async () => {
-      await sendPrompt(formatQuestionThreadMessage(set, question, reply));
-      setAskUserThreadDraft(draftKey, question.id, "");
-    });
-  }
+  const { text, setText, sending, failed, submit } = useAskUserThreadReply(draftKey, set, question, sendPrompt);
 
   return (
     <div className="lens-ask-thread" role="region" aria-label={`Discussion about ${question.header}`}>
@@ -50,9 +40,8 @@ export function AskUserThread({ set, question, agentName, draftKey, entries, sen
             aria-label={`Reply about ${question.header}`}
             placeholder={`Reply about ${question.header}…`}
             maxLength={MAX_REPLY_CHARS}
-            value={reply}
-            disabled={sending}
-            onChange={(event) => setAskUserThreadDraft(draftKey, question.id, event.target.value)}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
               event.preventDefault();
@@ -63,7 +52,7 @@ export function AskUserThread({ set, question, agentName, draftKey, entries, sen
             type="submit"
             variant="ghost"
             size="icon-xs"
-            disabled={sending || !reply.trim()}
+            disabled={sending || !text.trim()}
             aria-label={`Send reply about ${question.header}`}
             title="Send reply"
           >

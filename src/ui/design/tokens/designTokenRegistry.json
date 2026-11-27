@@ -1,9 +1,7 @@
 {
   "auditRoots": [
-    "src/app",
-    "src/ui/design",
-    "src/ui/extensions/action-board",
-    "src/ui/features/projects"
+    "src",
+    "plugins/lens.nexus/ui"
   ],
   "foundationRoots": [
     "src/ui/design/foundations"
@@ -41,7 +39,9 @@
       "name": "--app-code-font",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "app.code.font"
       ],
@@ -55,7 +55,9 @@
       "name": "--app-code-font-size",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "app.code.font.size"
       ],
@@ -69,7 +71,9 @@
       "name": "--app-ui-font",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "app.ui.font"
       ],
@@ -83,7 +87,9 @@
       "name": "--app-ui-font-size",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "app.ui.font.size"
       ],
@@ -97,7 +103,9 @@
       "name": "--default-font-family",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "default.font.family"
       ],
@@ -111,7 +119,9 @@
       "name": "--default-mono-font-family",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "default.mono.font.family"
       ],
@@ -125,7 +135,9 @@
       "name": "--font-mono",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "font.mono"
       ],
@@ -139,7 +151,9 @@
       "name": "--font-sans",
       "kind": "alias",
       "source": "alias",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [
         "font.sans"
       ],
@@ -678,7 +692,7 @@
     {
       "name": "--lens-font-chat",
       "kind": "font",
-      "source": "foundation",
+      "source": "alias",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
@@ -686,19 +700,23 @@
         "lens.font.chat"
       ],
       "runtimeWriter": false,
-      "aliases": [],
+      "aliases": [
+        "--lens-font-ui"
+      ],
       "consumerScope": "app-wide"
     },
     {
       "name": "--lens-font-chat-size",
       "kind": "font-size",
-      "source": "foundation",
+      "source": "alias",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
       "appearanceKeys": [],
       "runtimeWriter": false,
-      "aliases": [],
+      "aliases": [
+        "--lens-font-ui-size"
+      ],
       "consumerScope": "app-wide"
     },
     {
@@ -1140,11 +1158,15 @@
     {
       "name": "--lens-radius-pill",
       "kind": "radius",
-      "source": "foundation",
-      "foundationFiles": [],
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/radius.css"
+      ],
       "appearanceKeys": [],
       "runtimeWriter": false,
-      "aliases": [],
+      "aliases": [
+        "--lens-radius-full"
+      ],
       "consumerScope": "app-wide"
     },
     {
@@ -2333,7 +2355,9 @@
       "name": "--lens-text-normal",
       "kind": "font-size",
       "source": "foundation",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [],
@@ -2377,7 +2401,9 @@
       "name": "--lens-text-readable",
       "kind": "font-size",
       "source": "foundation",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [],
@@ -2795,18 +2821,17 @@
     {
       "name": "--lens-font-display",
       "kind": "font",
-      "source": "foundation-and-runtime",
+      "source": "alias",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
       "appearanceKeys": [
         "lens.font.ui"
       ],
-      "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-project/egregore-lens/src/lib/appearance.ts",
-        "function": "applyAppearanceSettings"
-      },
-      "aliases": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-font-ui"
+      ],
       "consumerScope": "app-wide"
     },
     {

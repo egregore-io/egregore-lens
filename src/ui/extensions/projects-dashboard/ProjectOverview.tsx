@@ -1,3 +1,5 @@
+import { projectTrackers } from "./overviewTrackers";
+export { projectTrackers, type ProjectTracker } from "./overviewTrackers";
 import {
   Fragment,
   useEffect,
@@ -24,7 +26,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { ResizeHandle } from "@/ui/design/patterns";
+import { Chip, EmptyState, PanelSurface, ResizeHandle, SectionHeaderCount, StyledRow } from "@/ui/design/patterns";
 import { Button, TooltipProvider } from "@/ui/design/primitives";
 import { actionItemKind, countedActionItems, createExtensionStorage, isActionItemDone, useActionColumns } from "@/ui/extensions/host";
 import type {
@@ -52,6 +54,7 @@ import { useProjectLinkedFleet } from "./useProjectLinkedFleet";
 import { officialProjectIntegration, type OwnedProjectIntegration } from "./projectDependencyState";
 import {
   isHiddenByDefault,
+  isInProjectsBar,
   isProjectOverviewWidgetId,
   PROJECT_OVERVIEW_WIDGETS,
   projectOverviewSlotWidgets,
@@ -73,6 +76,7 @@ type DashboardSessionCapability = ExtensionSurfaceRenderProps["contract"]["capab
 
 export type ProjectOverviewProps = {
   projectId: string;
+  projectName?: string;
   detail: ProjectDetail | null;
   sessions: ProjectDetail["sessions"] | null;
   statusDigest: ProjectStatusDigestResult | null;
@@ -364,7 +368,7 @@ export function ProjectOverview(props: ProjectOverviewProps) {
     // shows when the page is narrow, where that bar is squeezed (CSS decides).
     const narrowOnly = props.editing
       ? []
-      : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isHiddenByDefault(widget.id));
+      : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isInProjectsBar(widget.id));
     if (shown.length === 0 && narrowOnly.length === 0) return null;
     return (
       <div className={`lens-projects-overview-${name}`} data-slot={name} id={name === "rail" ? railId : undefined}>
@@ -417,12 +421,11 @@ function AddWidgetTray({
   const headingId = useId();
   const removed = PROJECT_OVERVIEW_WIDGETS.filter((widget) => hidden.includes(widget.id));
   return (
-    <section className="lens-projects-widget-tray" aria-labelledby={headingId}>
-      <h2 id={headingId} className="lens-projects-widget-title">
-        Add widget
-      </h2>
+    <PanelSurface role="region" className="lens-projects-widget-tray" aria-labelledby={headingId}>
+      <SectionHeaderCount titleAs="h2" titleClassName="lens-projects-widget-title"
+        title={<span id={headingId}>Add widget</span>} count={null} />
       {removed.length === 0 ? (
-        <p className="lens-projects-widget-empty">All shown</p>
+        <EmptyState className="lens-projects-widget-empty" body="All shown" />
       ) : (
         <div className="lens-projects-widget-tray-items">
           {removed.map((widget) => {
@@ -445,7 +448,7 @@ function AddWidgetTray({
           })}
         </div>
       )}
-    </section>
+    </PanelSurface>
   );
 }
 
@@ -475,8 +478,8 @@ function StatsWidget({
     { label: "need you", value: needYou.unknown && needYou.items.length === 0 ? null : needYou.items.length },
   ];
   return (
-    <section className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
-      <ul className="lens-projects-stats">
+    <PanelSurface variant="flush" role="region" className="lens-projects-widget-frame lens-projects-stats-widget" data-widget="stats" aria-label="Stats">
+      <ul className="lens-projects-stats lens-metrics-row">
         {cells.map((cell) => (
           <li key={cell.label} data-zero={cell.value === 0 || undefined} data-unknown={cell.value === null || undefined}>
             <strong title={cell.value === null ? "Not available" : undefined}>{cell.value ?? "—"}</strong>{" "}
@@ -485,7 +488,7 @@ function StatsWidget({
         ))}
       </ul>
       {control ? <div className="lens-projects-widget-controls">{control}</div> : null}
-    </section>
+    </PanelSurface>
   );
 }
 
@@ -508,6 +511,7 @@ function ActionBoardWidget(props: ProjectOverviewProps & { control: ReactNode; a
       state={state}
       expanded
       projectId={projectId}
+      projectName={props.projectName}
       runtimeLinks={props.detail?.runtime_links ?? []}
       selectedId={props.selectedActionId}
       runtimeLinkActions={writer}
@@ -567,7 +571,8 @@ function NeedsYouWidget({ decisions, control }: { decisions: ProjectOpenDecision
     <TooltipProvider>
       <OverviewWidgetFrame
         widgetId="needs-you"
-        title="Needs you"
+        // Decisions only: "Needs you" is the Actionables' count of everything waiting on the person.
+        title="Open decisions"
         adornment={<NeedsYouAdornment decisions={decisions} baseId={baseId} />}
         controls={control}
       >
@@ -595,43 +600,6 @@ function MetricsWidget({ control }: { control: ReactNode }) {
   );
 }
 
-export type ProjectTracker = Readonly<{
-  slug: string;
-  title: string;
-  status: string;
-  openComments: number;
-  /** Ticked of total task boxes, when the plan has any. */
-  progress: { done: number; total: number } | null;
-}>;
-
-/**
- * The project's trackers: its plans, as the status digest already reads
- * them (kind `plans`: slug, title, status, open comment count; at most
- * eight). Rows that are not well formed are dropped.
- */
-export function projectTrackers(digest: ProjectStatusDigestResult | null): ProjectTracker[] {
-  const docs = Array.isArray(digest?.docs) ? digest.docs : [];
-  const trackers: ProjectTracker[] = [];
-  for (const doc of docs) {
-    if (!doc || typeof doc !== "object") continue;
-    const {
-      kind, slug, title, status, open_comments: openComments,
-      checklist_done: done, checklist_total: total,
-    } = doc as Record<string, unknown>;
-    if (kind !== "plans" || typeof slug !== "string" || !slug.trim()) continue;
-    trackers.push({
-      slug,
-      title: typeof title === "string" && title.trim() ? title : slug,
-      status: typeof status === "string" ? status : "",
-      openComments: typeof openComments === "number" && openComments > 0 ? Math.floor(openComments) : 0,
-      progress: typeof total === "number" && total > 0
-        ? { done: typeof done === "number" ? Math.min(Math.max(0, done), total) : 0, total }
-        : null,
-    });
-  }
-  return trackers;
-}
-
 function TrackersWidget({
   statusDigest,
   onOpenPlan,
@@ -654,8 +622,7 @@ function TrackersWidget({
       <ul className="lens-projects-widget-rows" aria-label="Project trackers">
         {trackers.map((tracker) => (
           <li key={tracker.slug}>
-            <button
-              type="button"
+            <StyledRow as="button" density="compact"
               className="lens-projects-tracker-row"
               title={`Open ${tracker.title}`}
               onClick={() => onOpenPlan(tracker.slug)}
@@ -672,9 +639,9 @@ function TrackersWidget({
                   {tracker.openComments}
                 </span>
               ) : null}
-              {tracker.status ? <span className="lens-projects-stage-chip">{tracker.status}</span> : null}
+              {tracker.status ? <Chip className="lens-projects-stage-chip">{tracker.status}</Chip> : null}
               <ProgressTracker progress={tracker.progress} />
-            </button>
+            </StyledRow>
           </li>
         ))}
       </ul>
@@ -717,7 +684,7 @@ function ActivityWidget({
       title="Activity"
       controls={control}
     >
-      <ProjectActivityPanel
+      <ProjectActivityPanel collapsedRows={6}
         projectId={projectId}
         members={members}
         actions={actions}

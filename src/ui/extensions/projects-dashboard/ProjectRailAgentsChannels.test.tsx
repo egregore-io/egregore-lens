@@ -77,7 +77,7 @@ function FakeProviderView(props: ProjectIntegrationRenderProps) {
 }
 
 function Bar() {
-  const block = useProjectRailAgentsChannels({ projectId: "p1", links, refreshLinks: () => undefined });
+  const block = useProjectRailAgentsChannels({ projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => true });
   return (
     <div>
       <header data-testid="fleet-header">{block.header}</header>
@@ -127,4 +127,39 @@ it("opens a row's conversation through the integration, as the widget did, and O
   fireEvent.click(screen.getByRole("button", { name: "Open Agents and channels" }));
   expect(contract.open).toHaveBeenLastCalledWith({ projectId: "p1", selectedId: null, runtimeLinks: links.slice(0, 2) });
   expect(navigation.to).toHaveBeenCalledWith({ ref: home });
+});
+
+it("renders a read-only home Fleet with visible links only, opening against the full project identity", () => {
+  function HomeFleet() {
+    const fleet = useProjectRailAgentsChannels({
+      projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => true,
+      home: { visibleLinkIds: ["l-agent", "l-other"], managerLinkId: "l-agent" },
+    });
+    return fleet.body;
+  }
+  contract.open.mockReturnValueOnce({ status: "opened" });
+  render(<HomeFleet />);
+  expect(seenProps.at(-1)!.runtimeLinks.map(link => link.id)).toEqual(["l-agent"]);
+  expect(seenProps.at(-1)!.runtimeLinkActions).toBeUndefined();
+  expect(screen.getByText("PM")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Remove as PM" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "row a1" }));
+  expect(contract.open).toHaveBeenCalledWith({ projectId: "p1", selectedId: "l-agent", runtimeLinks: links.slice(0, 2) });
+  expect(navigation.to).not.toHaveBeenCalled();
+});
+
+it("withdraws a published home channel action synchronously when its project links change", () => {
+  let current = true;
+  function HomeFleet() {
+    const fleet = useProjectRailAgentsChannels({
+      projectId: "p1", links, refreshLinks: () => undefined, isCurrent: () => current,
+      home: { visibleLinkIds: ["l-chan"], managerLinkId: null },
+    });
+    return fleet.body;
+  }
+  render(<HomeFleet />);
+  const row = screen.getByRole("button", { name: "row general" });
+  current = false;
+  fireEvent.click(row);
+  expect(contract.open).not.toHaveBeenCalled();
 });

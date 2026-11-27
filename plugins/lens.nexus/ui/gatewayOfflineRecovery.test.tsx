@@ -148,7 +148,8 @@ it.each(["status", "queue_snapshot"])(
         await vi.advanceTimersByTimeAsync(5_000);
       });
     }
-    expect(rail.getByRole("button", { name: /ops/i })).toBeTruthy();
+    expect(rail.getByRole("button", { name: /^#\s*ops/i })).toBeTruthy();
+    expect(rail.getByRole("button", { name: "All loops" })).toBeTruthy();
     expect(rail.getByRole("button", { name: /Ada/i })).toBeTruthy();
     for (const { dom, label } of surfaces) {
       expect(dom.getAllByText(`first viewer ${label} original`)).toHaveLength(1);

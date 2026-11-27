@@ -32,11 +32,12 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
-from lens_nexus.errors import NexusAuthError, NexusProtocolError
+from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
 )
+from lens_nexus_plugin.loop_commands import LoopCommands
 from lens_nexus_plugin import lane_history
 from lens_nexus_plugin import read_marks as rail_marks
 from lens_nexus_plugin.recording_auth import LocalOperatorUnavailable, RecordingAuth, RecordingAuthError, RecordingAuthScope
@@ -92,6 +93,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusReadMessageResult,
     NexusOkResult,
     NexusDmAgentArgs,
+    NexusQuotaNotificationArgs,
+    NexusQuotaNotificationResult,
     NexusDmAgentResult,
     NexusDmArgs,
     NexusDmHistoryArgs,
@@ -1818,6 +1821,36 @@ class NexusBackend:
             )
         await client.messages.dm(body.name, body.message)
         return NexusOkResult()
+
+    async def notify_quota(
+        self, body: NexusQuotaNotificationArgs, app_handle: "AppHandle",
+    ) -> NexusQuotaNotificationResult:
+        """Publish a weekly crossing once per active agent on the same local Gateway."""
+        harness = "opencode" if body.provider in ("glm", "opencode-go") else body.provider
+        try:
+            gateway, _ = await self._resolve_gateway()
+            client, _, _ = await self._captured_source(gateway)
+            self._require_csrf_for_cookie_writes(gateway)
+            roster = await client.members.list()
+        except (PluginCommandError, NexusError, ValueError):
+            return NexusQuotaNotificationResult(delivered=False)
+        targets = sorted({
+            member.agent_id for member in roster.members
+            if member.agent_id and member.kind and member.kind.rsplit(".", 1)[-1] == "agent"
+            and member.agent == harness
+            and member.presence in ("online", "busy")
+        })
+        delivered = bool(targets)
+        for target in targets:
+            # The daemon owns deduplication even if our acknowledgement was lost.
+            key = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([body.provider, body.event_id, target]))
+            try:
+                await client.messages.notify_agent(
+                    target, body.message, source="lens.usage", idempotency_key=f"lens-usage:{key}",
+                )
+            except (PluginCommandError, NexusError, ValueError):
+                delivered = False
+        return NexusQuotaNotificationResult(delivered=delivered)
 
     async def dm_agent(
         self, body: NexusDmAgentArgs, app_handle: "AppHandle"
@@ -3896,6 +3929,13 @@ def _gateway_error_words(text: str) -> str:
 
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
+    loops = LoopCommands(lambda: _gateway_discovery().get("url"))
+    host.command(loops.loops_list)
+    host.command(loops.loops_save)
+    host.command(loops.loops_run)
+    host.command(loops.loops_set_enabled)
+    host.command(loops.loops_history)
+    host.command(loops.loops_delete)
     host.command(backend.status)
     host.command(backend.set_gateway_url)
     host.command(backend.threads)
@@ -3948,6 +3988,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm_history)
     host.command(backend.dm)
     host.command(backend.dm_agent)
+    host.command(backend.notify_quota)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_input)

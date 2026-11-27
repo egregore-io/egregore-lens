@@ -11,6 +11,8 @@ import {
   visibleMembers,
 } from "../model";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
+import { LoopsPage } from "../LoopsPage";
+import { loopTime, useLoopsList } from "../loopsApi";
 import { AgentsGrid } from "./AgentsGrid";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 import { openAgentTerminal } from "../agentBrief";
@@ -48,6 +50,12 @@ export function makeDashboard(ui: NexusUi) {
       await ui.ctx.backend.invoke("set_gateway_url", { url });
       if (!url || url !== snapshot.status?.gatewayUrl) ui.store.noteAuthorityChange();
       await ui.store.refresh();
+    }
+
+    if (view === "loops") {
+      return <LoopsPage backend={ui.ctx.backend}
+        targets={[...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)]}
+        onDashboard={() => updateParams({ view: "dashboard" })} />;
     }
 
     if (view === "agents") {
@@ -130,52 +138,10 @@ export function makeDashboard(ui: NexusUi) {
         {snapshot.loading && !snapshot.status && (
           <div className="nx-skeleton" />
         )}
-        <div className="nx-dash-cards">
-          <button
-            type="button"
-            className="nx-card"
-            onClick={() => ui.openConversation("thread", snapshot.threads[0]?.name)}
-          >
-            <span className="nx-card-label">Channels</span>
-            <span className="nx-card-sub">{snapshot.threads.length}</span>
-          </button>
-          <button
-            type="button"
-            className="nx-card"
-            onClick={() => updateParams({ view: "agents" })}
-          >
-            <span className="nx-card-label">Agents</span>
-            <span className="nx-card-sub">
-              {members.length} on the bus{!snapshot.gatewayOffline && ` · ${online} online`}
-            </span>
-          </button>
-          <button
-            type="button"
-            className="nx-card"
-            onClick={() => updateParams({ view: "agents" })}
-          >
-            <span className="nx-card-label">Agent sessions</span>
-            <span className="nx-card-sub">{sessions}</span>
-          </button>
-          <button
-            type="button"
-            className="nx-card"
-            onClick={() => updateParams({ view: "harnesses" })}
-          >
-            <span className="nx-card-label">Harnesses</span>
-            <span className="nx-card-sub">
-              Hermes · Claude · Codex · opencode
-            </span>
-          </button>
-        </div>
-        <div className="nx-dash-sect">
-          <h3>Notification sources</h3>
-          {/* Sources land with P5 (routing/admin parity); honest empty state. */}
-          <div className="nx-admin-row">
-            No notification sources registered yet
-            <span className="nx-soon">P5</span>
-          </div>
-        </div>
+        <DashboardNavigation gatewayOffline={Boolean(snapshot.gatewayOffline)} ui={ui} members={members.length} online={online} sessions={sessions}
+          channels={snapshot.threads.length} firstChannel={snapshot.threads[0]?.name}
+          open={view => updateParams({ view })} />
+
         <div className="nx-dash-sect">
           <h3>Admin</h3>
           <div className="nx-admin-row">
@@ -184,13 +150,94 @@ export function makeDashboard(ui: NexusUi) {
           <div className="nx-admin-row">
             Routing rules <span className="nx-soon">later</span>
           </div>
-          <div className="nx-admin-row">
-            Sources <span className="nx-soon">later</span>
-          </div>
         </div>
       </div>
     );
   };
+}
+
+function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, channels, firstChannel, open }: {
+  ui: NexusUi;
+  gatewayOffline: boolean;
+  members: number;
+  online: number;
+  sessions: number;
+  channels: number;
+  firstChannel?: string;
+  open(view: string): void;
+}) {
+  const { data, error } = useLoopsList(ui.ctx.backend);
+  const loops = data?.loops ?? [];
+  const attention = loops.filter(loop => loop.attention).length;
+  const next = loops.flatMap(loop => loop.enabled && loop.next_run ? [loop.next_run] : [])
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  const summary = [String(loops.length)];
+  if (next) summary.push(`next ${loopTime(next)}`);
+  if (attention) summary.push(`${attention} ${attention === 1 ? "needs" : "need"} attention`);
+  return (
+    <>
+      <div className="nx-dash-cards">
+        <button
+          type="button"
+          className="nx-card"
+          onClick={() =>
+            ui.openConversation("thread", firstChannel)
+          }
+        >
+          <span className="nx-card-label">Channels</span>
+          <span className="nx-card-sub">{channels}</span>
+        </button>
+        <button
+          type="button"
+          className="nx-card"
+          onClick={() => open("agents")}
+        >
+          <span className="nx-card-label">Agents</span>
+          <span className="nx-card-sub">
+            {members} on the bus{!gatewayOffline && ` · ${online} online`}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="nx-card"
+          onClick={() => open("agents")}
+        >
+          <span className="nx-card-label">Agent sessions</span>
+          <span className="nx-card-sub">{sessions}</span>
+        </button>
+        <button
+          type="button"
+          className="nx-card"
+          onClick={() => open("harnesses")}
+        >
+          <span className="nx-card-label">Harnesses</span>
+          <span className="nx-card-sub">
+            Hermes · Claude · Codex · opencode
+          </span>
+        </button>
+        <button type="button" className="nx-card" onClick={() => open("loops")}>
+          <span className="nx-card-label">Loops</span>
+          <span className="nx-card-sub">{data ? summary.join(" · ") : error ? "Unavailable" : "Loading…"}</span>
+        </button>
+      </div>
+      <section className="nx-dash-sect" aria-label="Notification sources">
+        <h3>Notification sources</h3>
+        {error && <p role="status">{error}</p>}
+        {loops.slice(0, 3).map(loop => (
+          <div className="nx-admin-row" key={loop.id}>
+            <b>{loop.name}</b><span>{loop.target ?? loop.kind}</span>
+            <span className="nx-admin-spacer" />
+            <span>{loop.attention || (loop.enabled === false ? "Off" : loop.next_run ? loopTime(loop.next_run) : loop.result)}</span>
+          </div>
+        ))}
+        {data && !loops.length && <div className="nx-admin-row">No loops created yet</div>}
+        <button type="button" className="nx-admin-row nx-admin-agent" onClick={() => open("loops")}>
+          Open all loops <span className="nx-admin-spacer" />
+          {data && <span>{data.candidates.length} found on this machine</span>} →
+        </button>
+      </section>
+    </>
+  );
 }
 
 function HarnessesView({

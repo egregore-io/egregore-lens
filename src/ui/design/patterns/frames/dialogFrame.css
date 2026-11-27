@@ -1,0 +1,49 @@
+@layer components {
+  :where(.lens-dialog-frame-overlay) {
+    position: fixed;
+    inset: 0;
+    z-index: var(--lens-z-modal);
+    display: grid;
+    place-items: center;
+    padding: var(--lens-space-4);
+    background: color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+  }
+
+  :where(.lens-dialog-frame) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    max-block-size: 100%;
+    overflow: auto;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-secondary);
+    box-shadow: var(--lens-shadow-popover);
+  }
+
+  .lens-dialog-frame-overlay[data-placement="sheet"] {
+    align-items: stretch;
+    padding-block-end: 0;
+  }
+
+  .lens-dialog-frame[data-placement="sheet"] {
+    inline-size: 100%;
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  @media (max-width: 759px) {
+    .lens-dialog-frame-overlay[data-narrow-placement="sheet"] {
+      align-items: stretch;
+      padding: 2.5rem var(--lens-space-2) 0;
+    }
+
+    .lens-dialog-frame-overlay[data-narrow-placement="sheet"]
+      > .lens-dialog-frame {
+      inline-size: 100%;
+      max-block-size: none;
+      border-end-start-radius: 0;
+      border-end-end-radius: 0;
+    }
+  }
+}

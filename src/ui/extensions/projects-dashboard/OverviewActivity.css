@@ -1,0 +1,54 @@
+@layer lens-features {
+  .overview-activity {
+    min-width: 0;
+    height: auto;
+    container-type: inline-size;
+    overflow: hidden;
+  }
+
+  .oa-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    min-height: var(--lens-size-header);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+  .oa-head > svg, .oa-glyph svg { width: 1rem; height: 1rem; }
+  .oa-mode { margin-inline-start: auto; }
+
+  .oa-list { margin: 0; padding: 0; list-style: none; }
+  .oa-row {
+    display: grid;
+    grid-template-columns: 1.25rem 1rem minmax(0,1fr) auto 3ch;
+    align-items: center;
+    gap: var(--lens-space-2);
+    width: 100%;
+    min-height: 2.5rem;
+    padding: var(--lens-space-1) var(--lens-space-3);
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+  .oa-avatar, .oa-avatar svg { display: block; width: 1.25rem; height: 1.25rem; border-radius: var(--lens-radius-sm); }
+  .oa-glyph { display: grid; padding: 0; min-height: 0; place-items: center; }
+  .oa-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-xs);
+  }
+  .oa-row[data-kind="minor"] .oa-text { color: var(--lens-text-muted); }
+  .oa-age, .oa-ref { font: var(--lens-text-micro) var(--lens-font-mono); }
+  .oa-age { color: var(--lens-text-muted); text-align: end; }
+  .oa-ref svg, .oa-more svg { width: .75rem; height: .75rem; }
+  .oa-members { display: flex; flex-wrap: wrap; gap: var(--lens-space-1); padding: 0 var(--lens-space-3) var(--lens-space-3) 3.5rem; }
+  .oa-more { width: 100%; border-top: 1px solid var(--lens-border-default); border-radius: 0; }
+  .oa-empty { display: flex; align-items: center; gap: var(--lens-space-2); min-height: 0; padding: var(--lens-space-3); text-align: start; }
+
+  @container (max-width: 370px) {
+    .oa-row { gap: var(--lens-space-1); grid-template-columns: 1rem 1rem minmax(0,1fr) auto 3ch; }
+    .oa-row, .oa-head { padding-inline: var(--lens-space-2); }
+    .oa-avatar, .oa-avatar svg { width: 1rem; height: 1rem; }
+    .oa-members { padding-inline-start: 2.5rem; }
+  }
+}

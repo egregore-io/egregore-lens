@@ -25,6 +25,7 @@ import type { CommentFilePlacement, CommentSubjectInput, CommentThreadView, Comm
 import { CommentThreads } from "./CommentThreads";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
+  detachedListItem,
   blockKey,
   blockName,
   lineLabel,
@@ -37,6 +38,7 @@ import type { FileCommentMark } from "./useFileComments";
 const BLOCK_ICONS: Partial<Record<SourceBlock["kind"], LucideIcon>> = {
   heading: Heading,
   list: List,
+  list_item: List,
   table: Table2,
   code: Code2,
   image: ImageIcon,
@@ -56,6 +58,7 @@ export type FileCommentPanelProps = {
   projectId?: string | null;
   /** The saved file's text: an exact placement is checked against it before a new thread. */
   contents?: string | null;
+  contentHash?: string | null;
   /** The saved file was read cut short (its last line is incomplete). */
   truncated?: boolean;
   /**
@@ -76,7 +79,7 @@ export type FileCommentPanelProps = {
 
 function samePlacement(a: CommentFilePlacement, b: CommentFilePlacement): boolean {
   return a.startLine === b.startLine && a.endLine === b.endLine && a.block === b.block
-    && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
+    && a.contentHash === b.contentHash && a.anchor === b.anchor && (a.quote ?? "") === (b.quote ?? "");
 }
 
 /**
@@ -105,7 +108,7 @@ function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePl
 }
 
 export function FileCommentPanel({
-  focus, marks, port, delivery, projectId, contents, truncated, sourceBlocked, readSaved, onClose, onFocus,
+  focus, marks, port, delivery, projectId, contents, contentHash, truncated, sourceBlocked, readSaved, onClose, onFocus,
 }: FileCommentPanelProps) {
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
@@ -119,14 +122,14 @@ export function FileCommentPanel({
   const inBlock = useCallback(
     (thread: CommentThreadView) => {
       // Opened on a set of threads: exactly that set, by identity.
-      if (opened?.length) return opened.includes(thread.alias);
+      if (opened?.length) return opened.includes(thread.alias) && (thread.alias === threadAlias || !detachedListItem(thread.location, contentHash));
       if (thread.alias === threadAlias) return true;
       // The rendered document groups by section, also for exact table rows.
-      if (!focus.exact || focus.rendered) return threadInBlock(thread, block, blocks);
+      if (!focus.exact || focus.rendered) return threadInBlock(thread, block, blocks, contentHash);
       const location = thread.location;
-      return Boolean(location && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
+      return Boolean(location && !detachedListItem(location, contentHash) && location.path === path && location.startLine >= block.start && location.startLine <= block.end);
     },
-    [block, blocks, focus.exact, focus.rendered, opened, path, threadAlias],
+    [block, blocks, contentHash, focus.exact, focus.rendered, opened, path, threadAlias],
   );
   // A placement whose identity a refresh could not prove (rendered view), or
   // was proved on another document than the one shown now (a change while the
@@ -150,7 +153,12 @@ export function FileCommentPanel({
     }
   }, [focus.choices, port]);
   const notRows = focus.rendered && !rowsOfOneTable(blocks, placement) ? CODE_LINE_REFUSALS.changed : null;
-  const newThreadBlocked = unproved || (focus.exact
+  const originalOnly = focus.originalOnly;
+  const itemUnavailable = placement.block === "list_item" && (!placement.contentHash || placement.contentHash !== contentHash);
+  const itemRefusal = originalOnly || itemUnavailable
+    ? "Choose an item in the complete, current saved file to start a new discussion."
+    : null;
+  const newThreadBlocked = itemRefusal || unproved || (focus.exact
     ? sourceBlocked || notRows || (typeof contents === "string" ? codeLineRefusal(contents, placement, { truncated }) : null)
     : null);
   // Each action (a new focus object) decides the composer: Comment opens it, Open closes it.
@@ -196,14 +204,14 @@ export function FileCommentPanel({
   // A draft, a recipient choice and an open composer belong to the placement
   // itself: its identity when it has one (rendered view), else its section,
   // its own lines and words.
-  const section = block.row ? "row:" : block.inner ? "table:" : "";
+  const section = block.row ? "row:" : block.inner ? "table:" : block.part ? "part:" : "";
   const ownLines = placement.startLine !== block.start || placement.endLine !== block.end
     ? `@${placement.startLine}-${placement.endLine}`
     : "";
-  const scope = focus.choice
+  const scope = originalOnly ? `original:${threadAlias}` : focus.choice
     ? `choice:${focus.choice.id}`
     : `${section}${blockKey(block)}${ownLines}${placement.quote ? `#${placement.quote}` : ""}`;
-  const moved = marks.filter((mark) => inBlock(mark.thread) && mark.thread.location?.state !== "placed");
+  const moved = marks.filter((mark) => inBlock(mark.thread) && (originalOnly || mark.thread.location?.state !== "placed"));
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
   const kind = blockName(block.kind);
@@ -214,7 +222,7 @@ export function FileCommentPanel({
         <span className="lens-file-comment-panel-icon" role="img" aria-label={kind} title={kind}>
           <Icon aria-hidden="true" />
         </span>
-        <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>{lines}</span>
+        <span className="lens-file-comment-panel-lines" title={`${path}, ${lines}`}>{originalOnly ? `Originally ${lines}` : lines}</span>
         {placement.quote ? (
           <q className="lens-file-comment-panel-quote" title={placement.quote}>{placement.quote}</q>
         ) : null}
@@ -239,13 +247,13 @@ export function FileCommentPanel({
       </header>
       {moved.map(({ thread }) => {
         const location = thread.location!;
-        const drifted = location.state === "drifted";
-        const tip = drifted
+        const drifted = originalOnly || location.state === "drifted";
+        const tip = originalOnly ? "This discussion belongs to an earlier file revision." : drifted
           ? "The text this comment was placed on changed or is gone. This is the original text."
           : "The text this comment was placed on was edited. This is the original text.";
         const StateIcon = drifted ? TriangleAlert : PencilLine;
         return (
-          <div key={thread.id} className="lens-file-comment-drift" data-state={location.state} title={tip}>
+          <div key={thread.id} className="lens-file-comment-drift" data-state={drifted ? "drifted" : location.state} title={tip}>
             <span className="lens-file-comment-drift-head">
               <StateIcon aria-hidden="true" />
               <span>{thread.alias}</span>
@@ -277,7 +285,7 @@ export function FileCommentPanel({
         newThreadBlocked={newThreadBlocked}
         checkBeforeNew={checkBeforeNew}
         composeRequest={composeRequest}
-        label={`Comments on ${lines}`}
+        label={originalOnly ? `Discussion originally on ${lines}` : `Comments on ${lines}`}
       />
     </aside>
   );

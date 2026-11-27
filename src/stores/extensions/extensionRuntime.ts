@@ -41,6 +41,7 @@ export function useProjectsListReader(): ProjectsListReader | null {
 export type OpenDecisionsReader = (
   scope: Readonly<{ projectId: string | null }>,
   limit: number,
+  cursor?: string,
 ) => Promise<ActionDecisionsListResult>;
 
 /**
@@ -48,19 +49,17 @@ export type OpenDecisionsReader = (
  * runtime this hook resolved, like useProjectsListReader, and never
  * re-resolved, so another runtime cannot answer it. Null with no runtime or
  * no decisions binding. Its identity is stable per binding. It sends
- * `{project_id?, state: "open", limit}` only: never a cursor, never another
- * state.
+ * `{project_id?, state: "open", limit}` plus a cursor when paging that same scope.
  */
 export function useOpenDecisionsReader(): OpenDecisionsReader | null {
   const actionItems = useLensRuntimeOptional()?.actionItems ?? null;
   return useMemo(() => {
     if (!actionItems || typeof actionItems.listDecisions !== "function") return null;
-    return (scope, limit) =>
-      actionItems.listDecisions(
-        scope.projectId === null
-          ? { state: "open", limit }
-          : { project_id: scope.projectId, state: "open", limit },
-      );
+    return (scope, limit, cursor) => actionItems.listDecisions({
+      state: "open", limit,
+      ...(scope.projectId === null ? {} : { project_id: scope.projectId }),
+      ...(cursor ? { cursor } : {}),
+    });
   }, [actionItems]);
 }
 /**

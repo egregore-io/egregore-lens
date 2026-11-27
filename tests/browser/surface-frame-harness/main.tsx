@@ -11,6 +11,11 @@ import { useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import { Hash } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { createDefaultLayout } from "@/ui/workbench/protocol";
+import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import {
   useSurfaceHeader,
@@ -94,11 +99,30 @@ function Declare({ make }: { make: () => SurfaceHeaderDeclaration }) {
   return <div className="harness-body">body</div>;
 }
 
+const runtime = createTestRuntime();
+
+function MainHeaderSeat() {
+  const port = useLayoutPort();
+  const surface = port.state.surfaces[port.state.activeSurfaceId];
+  return (
+    <div style={{ height: 36 }}>
+      <SurfaceFrameHeaderSeat surface={surface} port={port} />
+    </div>
+  );
+}
+
 function Case({ surface, placement }: { surface: string; placement: SurfacePlacement }) {
   const key = `${surface}-${placement}`;
-  return (
-    <div className="harness-case" data-case={key} style={{ width, height: 120, marginBottom: 12, display: "flex", border: "1px solid var(--lens-border-subtle)" }}>
+  const layout = useMemo(() => {
+    const state = createDefaultLayout(kind => kind === "surface" ? key : `${key}-${kind}`);
+    state.surfaces[key].closePolicy = "close-leaf";
+    return state;
+  }, [key]);
+  const content = (
+    <div className="harness-case" data-case={key} style={{ width, height: 120, marginBottom: 12, display: "flex", flexDirection: "column", border: "1px solid var(--lens-border-subtle)" }}>
+      {placement === "main" && <MainHeaderSeat />}
       <SurfaceFrame
+        seat={placement === "main" ? "header" : "tile"}
         frameKey={key}
         placement={placement}
         title={surface}
@@ -110,6 +134,13 @@ function Case({ surface, placement }: { surface: string; placement: SurfacePlace
       </SurfaceFrame>
     </div>
   );
+  return placement === "main" ? (
+    <LensRuntimeProvider runtime={runtime}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={layout}>{content}</LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>
+  ) : content;
 }
 
 function App() {

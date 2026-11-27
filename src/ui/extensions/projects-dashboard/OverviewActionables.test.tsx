@@ -2,13 +2,16 @@
 // The Overview's Actionables, wired: a ticket opens in the right rail, a
 // decision as its answer card in a pop-up, a question at its comment (the
 // ticket opened at that thread). Sources unread: the count says so.
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const openTaskTab = vi.fn();
+// The board's one action (registered by the Action Board): "rail" when a board door took it.
+const openTicketAnywhere = vi.fn((..._args: unknown[]) => "rail");
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabOptional: () => openTaskTab,
+  openTicketAnywhere: (...args: unknown[]) => openTicketAnywhere(...args),
 }));
 vi.mock("./DecisionDiscussSlot", () => ({ useDecisionCardSender: () => null }));
 
@@ -35,11 +38,13 @@ const actions = [
     assignee: { type: "user", id: "neon" }, createdAt: now - 9 * HOUR, updatedAt: now - HOUR },
 ] as never;
 const threads = [{ taskId: "t2", threadId: "th1", state: "open", count: 1, createdAt: now - 4 * HOUR,
-  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: now - 3 * HOUR } }] as never;
+  latest: { id: "e1", preview: "Is 4 GB per agent?", author: { kind: "agent", label: "neon" }, createdAt: now - 3 * HOUR, addressedToPerson: true } }] as never;
 
 afterEach(() => {
   cleanup();
   openTaskTab.mockClear();
+  openTicketAnywhere.mockClear();
+  openTicketAnywhere.mockImplementation(() => "rail");
 });
 
 describe("the Overview's Actionables", () => {
@@ -60,14 +65,34 @@ describe("the Overview's Actionables", () => {
       return <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={onOpenActionBoardTab} />;
     }
     render(<Block />);
-    fireEvent.click(screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ }));
+    // Hand check 2026-11-25 (rail closed: it opened in the Action Board tab's detail): a ticket
+    // goes through the board's openTicket(id, "rail"), like the list, the board and the widget.
+    const row = screen.getByRole("button", { name: /^Open T-1 Gateway r9 fixes/ });
+    fireEvent.click(row);
+    expect(openTicketAnywhere).toHaveBeenCalledWith("t1", "rail", row);
+    fireEvent.click(row, { ctrlKey: true });
+    expect(openTicketAnywhere).toHaveBeenLastCalledWith("t1", "popup", row);
+    fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(openTicketAnywhere).toHaveBeenCalledTimes(3);
+    expect(openTicketAnywhere).toHaveBeenLastCalledWith("t1", "popup", row);
+    expect(openTaskTab).not.toHaveBeenCalled();
+    expect(onOpenActionBoardTab).not.toHaveBeenCalled();
+    // No board mounted to take it: the rail through the layout, never the tab's detail while a layout exists.
+    openTicketAnywhere.mockImplementation(() => "fallback");
+    fireEvent.click(row);
     expect(openTaskTab).toHaveBeenCalledWith("T-1");
+    expect(onOpenActionBoardTab).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /^Open T-2 Recorder window: answer/ }));
     expect(onOpenActionBoardTab).toHaveBeenCalledWith("t2", "th1");
-    fireEvent.click(screen.getByRole("button", { name: /^Open D-45/ }));
+    const trigger = screen.getByRole("button", { name: /^Open D-45/ });
+    trigger.focus();
+    fireEvent.click(trigger);
     const popup = await screen.findByRole("dialog", { name: "D-45 Which recorder owns the window?" });
+    expect(popup.closest(".lens-dialog-frame-overlay")).toBeTruthy();
+    expect(popup.contains(document.activeElement)).toBe(true);
     expect(within(popup).getByText("The daemon")).toBeTruthy();
     act(() => void fireEvent.keyDown(window, { key: "Escape" }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });

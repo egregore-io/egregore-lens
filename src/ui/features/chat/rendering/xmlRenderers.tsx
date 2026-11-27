@@ -520,6 +520,7 @@ export function AssistantMarkdown({
   components,
   content,
   htmlAsText,
+  relativeLinksAsText,
   layoutWidth: _layoutWidth,
   mode,
   parseIncompleteMarkdown,
@@ -531,6 +532,7 @@ export function AssistantMarkdown({
   content: string;
   /** Raw HTML in the source is shown as its text (task descriptions). */
   htmlAsText?: boolean;
+  relativeLinksAsText?: boolean;
   layoutWidth?: number;
   mode?: "static" | "streaming";
   parseIncompleteMarkdown?: boolean;
@@ -541,6 +543,7 @@ export function AssistantMarkdown({
     <Suspense fallback={content}>
       <StreamdownMarkdown
         {...(BlockComponent ? { BlockComponent } : {})}
+        {...(relativeLinksAsText ? { relativeLinksAsText } : {})}
         {...(htmlAsText ? { htmlAsText } : {})}
         components={components}
         content={content}

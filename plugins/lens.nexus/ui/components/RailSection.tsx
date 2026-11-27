@@ -16,7 +16,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Funnel } from "lucide-react";
+import { Funnel, Repeat2 } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -260,6 +260,10 @@ export function makeRailSection(ui: NexusUi) {
             +
           </span>{" "}
           New agent
+        </button>
+        <button type="button" className="nx-rail-loops"
+          onClick={() => ui.ctx.nav.openSurface("nexus", { view: "loops" }, { title: "Nexus" })}>
+          <Repeat2 size={15} aria-hidden="true" /> All loops
         </button>
         <SectionHead
           label="Channels"

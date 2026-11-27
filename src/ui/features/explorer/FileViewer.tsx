@@ -253,8 +253,8 @@ export function FileViewer({
     ? null
     : fileEditing.dirty ? CODE_LINE_REFUSALS.unsaved : CODE_LINE_REFUSALS.changedOnDisk;
   const lineComments = useMemo(
-    () => (hostMarks ? { threads: codeLineThreads(hostMarks), blocked: sourceBlock } : undefined),
-    [hostMarks, sourceBlock],
+    () => (hostMarks ? { threads: codeLineThreads(hostMarks, displayedFile?.content_hash), blocked: sourceBlock } : undefined),
+    [displayedFile?.content_hash, hostMarks, sourceBlock],
   );
   const lineCommentKind = fileType === "code" ? "code" : "block";
   const savedTruncated = displayedFile?.truncated === true;
@@ -270,6 +270,7 @@ export function FileViewer({
           lineCommentHost.onFocus(codeLineFocus({
             path: lineCommentHost.path,
             contents: displayedFile.contents,
+            contentHash: displayedFile.content_hash,
             range,
             marks: lineCommentHost.marks,
             kind: lineCommentKind,
@@ -296,11 +297,11 @@ export function FileViewer({
   useEffect(() => {
     if (!sourceShown || !hostPath || !hostOnFocus || !hostMarks || savedContents === undefined) return;
     const next = syncedCodeLineFocus({
-      focus: hostFocus, path: hostPath, contents: savedContents, marks: hostMarks, kind: lineCommentKind,
+      focus: hostFocus, path: hostPath, contents: savedContents, contentHash: displayedFile?.content_hash, marks: hostMarks, kind: lineCommentKind,
       truncated: savedTruncated,
     });
     if (next) hostOnFocus(next);
-  }, [hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, savedTruncated, sourceShown]);
+  }, [displayedFile?.content_hash, hostFocus, hostMarks, hostOnFocus, hostPath, lineCommentKind, savedContents, savedTruncated, sourceShown]);
 
   const setActiveViewMode = (mode: FileViewMode) => {
     if (!displayedFile) return;
@@ -734,6 +735,7 @@ export function FileViewer({
         ) : (
           <MarkdownFilePreview
             contents={displayedFile.contents}
+            contentHash={displayedFile.content_hash}
             comments={
               !versionPreview && fileComments?.path === displayedFile.path ? fileComments : null
             }
@@ -1276,9 +1278,11 @@ function FileVersionCompare({
 
 function MarkdownFilePreview({
   contents,
+  contentHash,
   comments,
 }: {
   contents: string;
+  contentHash?: string | null;
   comments?: FileReaderComments | null;
 }) {
   if (comments) {
@@ -1286,6 +1290,7 @@ function MarkdownFilePreview({
       <FileCommentMarks
         path={comments.path}
         contents={contents}
+        contentHash={contentHash}
         marks={comments.marks}
         focus={comments.focus}
         onFocus={comments.onFocus}

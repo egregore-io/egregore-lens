@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -391,6 +392,8 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
   return {
     path: resolved,
     automatic_preview: automatic,
+    content_hash: limit > 0 && !truncated && !binary && slice.length === stat.size && projectId === null && expectedPath === null
+      ? "sha256:" + createHash("sha256").update(slice).digest("hex") : null,
     contents,
     lines: contents.length === 0 ? 0 : contents.split(/\r\n|\r|\n/).length,
     tokens: contents.trim() ? contents.trim().split(/\s+/).length : 0,

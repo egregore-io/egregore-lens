@@ -136,16 +136,26 @@ export const REFERENCE_SCHEME = "#lens-ref:";
 
 const KIND_ID = /^[a-z][a-z0-9._/-]{0,63}$/i;
 
+function aliasSpans(text: string, pattern: RegExp, limit: number, reference: (value: string) => Reference): ReferenceSpan[] {
+  const spans: ReferenceSpan[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (spans.length >= limit) break;
+    const start = match.index ?? 0;
+    spans.push({ start, end: start + match[0].length, ref: reference(match[0]) });
+  }
+  return spans;
+}
+
 /**
  * A store-wide alias (`T-24`, `D-8`): the alias is the identity the store
  * looks up on click. Written with or without the `!` prefix (Earl
  * 2026-11-25: "for now we parse all"): `!T-24` names T-24; the text keeps
  * the prefix (copying a chip gives what was written), the value never has it.
  */
-function aliasKind(id: string, letter: string): ReferenceKind {
-  const exact = new RegExp(`^!?${letter}-[1-9]\\d*$`);
+function aliasKind(id: string, pattern: string): ReferenceKind {
+  const exact = new RegExp(`^!?(?:${pattern})$`);
   // The `!` only when it starts a word (`wow!T-2` is the bare `T-2`).
-  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])${letter}-[1-9]\\d*(?![\\w-])`, "g");
+  const inText = new RegExp(`(?:(?<![\\w!])!)?(?<![\\w-])(?:${pattern})(?![\\w/-])`, "g");
   const ref = (text: string): Reference => {
     const alias = text.startsWith("!") ? text.slice(1) : text;
     return { kind: id, text, value: alias, alias };
@@ -156,21 +166,33 @@ function aliasKind(id: string, letter: string): ReferenceKind {
       const text = token.trim();
       return exact.test(text) ? ref(text) : null;
     },
-    scan(text, limit) {
-      const spans: ReferenceSpan[] = [];
-      for (const match of text.matchAll(inText)) {
-        if (spans.length >= limit) break;
-        const start = match.index ?? 0;
-        spans.push({ start, end: start + match[0].length, ref: ref(match[0]) });
-      }
-      return spans;
-    },
+    scan: (text, limit) => aliasSpans(text, inText, limit, ref),
   };
 }
 
-const ticketKind = aliasKind("ticket", "T");
+const ticketKind = aliasKind("ticket", "T-[1-9]\\d*");
+/** Candidate transcript IDs resolve in the owning chat before they become chips. */
+const questionKind = aliasKind("question", "Q-[1-9]\\d*|ask_[A-Za-z0-9_-]{1,60}");
 /** A decision (`D-24`): opens that decision in its project's Decisions tab. */
-const decisionKind = aliasKind("decision", "D");
+const decisionKind = aliasKind("decision", "D-[1-9]\\d*");
+
+// projects.ref_lookup accepts positive aliases of up to 16 digits. A thread
+// entry (TH-3#2) is a different address and cannot be shortened to its thread.
+const DISCUSSION_NUMBER = "[1-9]\\d{0,15}";
+const DISCUSSION = `(?:[TD]-${DISCUSSION_NUMBER}/)?TH-${DISCUSSION_NUMBER}`;
+const DISCUSSION_EXACT = new RegExp(`^${DISCUSSION}$`);
+const DISCUSSION_IN_TEXT = new RegExp(`(?<![\\w@#!/-])${DISCUSSION}(?![\\w#/-])`, "g");
+const PRECEDING_DISCUSSIONS = new RegExp(`(?<![\\w@#!/-]|\\w\\.)(?:${DISCUSSION}[—–,;])+$`);
+const FOLLOWING_DISCUSSIONS = new RegExp(`^(?:[—–,;]${DISCUSSION})+(?![\\w#/-]|\\.\\w)`);
+const discussionRef = (text: string): Reference => ({ kind: "discussion", text, value: text });
+const discussionKind: ReferenceKind = {
+  id: "discussion",
+  exact(token) {
+    const text = token.trim();
+    return DISCUSSION_EXACT.test(text) ? discussionRef(text) : null;
+  },
+  scan: (text, limit) => aliasSpans(text, DISCUSSION_IN_TEXT, limit, discussionRef),
+};
 
 // A `~/` path, with an optional `:line[:column]` or `#L<line>` (as absolute paths are read).
 const HOME_PATH = /^~\/[^\s`<>"'[\]{}()]+$/;
@@ -254,7 +276,9 @@ const addressKind: ReferenceKind = {
 
 const kinds = new Map<string, ReferenceKind>([
   [ticketKind.id, ticketKind],
+  [questionKind.id, questionKind],
   [decisionKind.id, decisionKind],
+  [discussionKind.id, discussionKind],
   [pathKind.id, pathKind],
   [addressKind.id, addressKind],
 ]);
@@ -285,6 +309,7 @@ export function registerReferenceKind(kind: ReferenceKind): () => void {
 // ---- Plugin kinds: a declared grammar, resolved per surface scope ---------
 
 type ScopedBehaviour = {
+  activation: number;
   grammar: ReferenceGrammar;
   provider: ScopedReferenceProvider;
   open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry): boolean | void;
@@ -292,6 +317,7 @@ type ScopedBehaviour = {
 
 const scoped = new Map<string, ScopedBehaviour>();
 let scopedRevision = 0;
+let nextScopedActivation = 0;
 const scopedListeners = new Set<() => void>();
 
 function scopedChanged() {
@@ -384,7 +410,7 @@ export function registerScopedReferenceKind(input: {
     },
   };
   const unregister = registerReferenceKind(kind);
-  const behaviour: ScopedBehaviour = { grammar, provider, open };
+  const behaviour: ScopedBehaviour = { activation: ++nextScopedActivation, grammar, provider, open };
   scoped.set(id, behaviour);
   let bound = true;
   // The owner's notifications count only while bound.
@@ -412,6 +438,12 @@ export function registerScopedReferenceKind(input: {
       scopedChanged();
     }
   };
+}
+
+/** Entry IDs belong to the activation that supplied them, including after a plugin restart. */
+export function scopedPeekKey(kind: string, entry: ScopedReferenceEntry): string | null {
+  const owner = scoped.get(kind);
+  return owner ? `peek:${owner.activation}:${kind}:${entry.id}` : null;
 }
 
 /** Whether a kind is a plugin kind (resolved per scope). */
@@ -558,7 +590,7 @@ export async function peekScopedReference(
   if (!now || now.id !== entry.id) return null;
   try {
     const raw = await behaviour.provider.peek(ref.value, now, scope, signal);
-    return signal.aborted ? null : cleanReferencePeek(raw);
+    return signal.aborted || scoped.get(ref.kind) !== behaviour ? null : cleanReferencePeek(raw);
   } catch {
     return null;
   }
@@ -692,7 +724,7 @@ const WORD_REACH = 2048;
 const WORD_EDGE = /[\s()[\]{}<>"'`]/;
 
 /** True when the span sits inside a URL, a file path, an e-mail or a file name. */
-function insideWord(text: string, start: number, end: number): boolean {
+function insideWord(text: string, { start, end, ref }: ReferenceSpan): boolean {
   // Link-shaped source the renderer did not resolve here (`[T-1][spec]`, `[T-1](`): left as written.
   if (text[start - 1] === "[" && /^\]\s?[[(]/.test(text.slice(end, end + 3))) return true;
   let from = start;
@@ -700,8 +732,17 @@ function insideWord(text: string, start: number, end: number): boolean {
   let to = end;
   while (to < text.length && to - end < WORD_REACH && !WORD_EDGE.test(text[to])) to += 1;
   const word = text.slice(from, to);
-  // A slash (URL, path), an address's `x@`; a leading `@` (a mention) is fine.
-  if (/[/\\]|\w@/.test(word) || /^www\./i.test(word)) return true;
+  // The last component of a relative path can contain several addresses and
+  // an extension, e.g. T-7/TH-42—D-2/TH-43—summary.md. Check it before
+  // discounting any slash as a discussion's subject separator.
+  const slash = word.lastIndexOf("/");
+  if (ref.kind === "discussion" && slash >= 0 && /\.[\p{L}\p{N}_]/u.test(word.slice(slash + 1))) return true;
+  // Adjacent discussion addresses can share one punctuation-delimited word.
+  // Their subject separators are allowed; any surrounding path still owns the word.
+  const pathText = ref.kind === "discussion"
+    ? text.slice(from, start).replace(PRECEDING_DISCUSSIONS, "") + text.slice(end, to).replace(FOLLOWING_DISCUSSIONS, "")
+    : word;
+  if (/[/\\]/.test(pathText) || /\w@/.test(word) || /^www\./i.test(word)) return true;
   // A file name or a host (`T-1.md`, `T-1.example.test`), not a sentence's full stop.
   return /^\.\w/.test(text.slice(end, end + 2)) || /\w\.$/.test(text.slice(Math.max(0, start - 2), start));
 }
@@ -729,7 +770,7 @@ export function scanReferences(text: string, limit = REFERENCE_LINK_LIMIT): Refe
   for (const span of spans) {
     if (kept.length >= limit || span.end > horizon) break;
     if (span.start < at) continue;
-    if (!kinds.get(span.ref.kind)?.ownsWord && insideWord(text, span.start, span.end)) continue;
+    if (!kinds.get(span.ref.kind)?.ownsWord && insideWord(text, span)) continue;
     kept.push(span);
     at = span.end;
   }

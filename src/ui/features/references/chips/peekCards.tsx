@@ -8,34 +8,41 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, Columns3, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { Check } from "lucide-react";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import { TaskDescription } from "@/ui/extensions/action-board/ActionBoardTaskOpen";
 import type { ActionDecision, PersistedActionItem } from "@/runtime/implementations/tauriDomains";
+import { useReferenceProjectName } from "../useProjectReferenceScope";
 import { ProjectReferenceScope, ReferenceText } from "../ReferenceLink";
 import {
+  scopedPeekKey,
+  subscribeScopedReferences,
   type ReferencePeekData,
   type ReferencePeekMessage,
 } from "../references";
 import { useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
-  aliasKey,
-  aliasLoader,
+  useAliasData,
   filePeekLoader,
-  scopedPeekKey,
   scopedPeekLoader,
-  type AliasTarget,
   type FilePeek,
 } from "./referenceLoaders";
 import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
 import { PersonChip } from "./kindChips";
+import { loadDiscussionLatest, type DiscussionLatest, type DiscussionReference } from "./discussionReference";
+import { DecisionPeekOptions, DecisionReopen } from "./DecisionPeekOptions";
+import { QuestionPeek } from "./QuestionPeek";
+import { PeekDiscussion } from "./PeekDiscussion";
+import { PeekFoot as Foot } from "./PeekFoot";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
   target: PeekTarget;
+  channelFrame?: (body: ReactElement) => ReactElement;
   actions: PeekActions;
   expanded: boolean;
   onExpand: () => void;
@@ -43,6 +50,8 @@ type CardProps = {
 
 export default function PeekCard(props: CardProps) {
   const { target } = props;
+  if (target.kind === "discussion") return <DiscussionPeek {...props} discussion={target.discussion} />;
+  if (target.kind === "question") return <QuestionPeek {...props} target={target} />;
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
   if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
@@ -52,40 +61,63 @@ export default function PeekCard(props: CardProps) {
 
 // ---- foot ------------------------------------------------------------------
 
-const actionIcons = {
-  "Go to board": Columns3,
-  "Open chat": MessageSquare,
-  "Open channel": Hash,
-  "Go to conversation": ArrowUpRight,
-  Open: SquareArrowOutUpRight,
-};
-
-function Foot({ actions, expanded, onExpand }: Omit<CardProps, "target">) {
-  const label = actions.label ?? "Open";
-  const ActionIcon = actionIcons[label];
-  const ExpandIcon = expanded ? Minimize2 : Maximize2;
-  const expandLabel = expanded ? "Collapse" : "Expand";
-  return (
-    <div className="lens-peek-foot">
-      {actions.open && <button type="button" className="lens-peek-action" aria-label={label} title={label} onClick={actions.open}>
-        <ActionIcon aria-hidden="true" />
-      </button>}
-      {actions.conversation && <button type="button" className="lens-peek-action" aria-label="Go to conversation" title="Go to conversation" onClick={actions.conversation}>
-        <ArrowUpRight aria-hidden="true" />
-      </button>}
-      <button type="button" className="lens-peek-action" aria-label={expandLabel} title={expandLabel} aria-expanded={expanded} onClick={onExpand}>
-        <ExpandIcon aria-hidden="true" />
-      </button>
-    </div>
-  );
-}
-
 /** A thing that cannot be opened: the foot says so and offers nothing (no open, no pin). */
 function UnavailableFoot({ text }: { text: string }) {
   return (
     <div className="lens-peek-foot" data-unavailable="true">
       <span className="lens-peek-go"><span>{text}</span></span>
     </div>
+  );
+}
+
+function DiscussionPeek({ discussion, ...props }: CardProps & { discussion: DiscussionReference }) {
+  const [read, setRead] = useState<{ target: DiscussionReference; result: DiscussionLatest }>();
+  const comments = useRuntimeCommentsPort();
+  useEffect(() => {
+    let pending: AbortController;
+    function refresh() {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      const settle = (result: DiscussionLatest) => {
+        if (!controller.signal.aborted) setRead({ target: discussion, result });
+      };
+      void loadDiscussionLatest(discussion, controller.signal).then(settle, () => settle({ status: "unavailable" }));
+    }
+    const unsubscribe = comments?.subscribe(change => {
+      if (change.threadId && change.threadId !== discussion.threadId) return;
+      if (change.subjectKind && change.subjectKind !== discussion.ownerKind) return;
+      if (change.subjectKey && change.subjectKey !== discussion.ownerId) return;
+      refresh();
+    });
+    refresh();
+    return () => {
+      unsubscribe?.();
+      pending.abort();
+    };
+  }, [comments, discussion]);
+  const current = read?.target === discussion ? read.result : null;
+  const comment = current?.status === "entry" ? current.entry : null;
+  return (
+    <>
+      <div className="lens-peek-row">
+        <span className="lens-peek-lead"><MessageMark /></span>
+        <div className="lens-peek-main">
+          <div className="lens-peek-l1">
+            <span className="lens-peek-scope">{discussion.ownerRef}/{discussion.threadRef}</span>
+            {comment && <span className="lens-peek-when">{formatRelativeTime(comment.created_at)}</span>}
+          </div>
+          <div className="lens-peek-who">{discussion.threadTitle || discussion.ownerTitle}</div>
+          {comment ? (
+            <>
+              {comment.author?.label && <div className="lens-peek-meta">{comment.author.label}</div>}
+              <div className="lens-peek-text">{props.expanded ? comment.body : firstLines(comment.body)}</div>
+            </>
+          ) : current && <div className="lens-peek-note">{current.status === "empty" ? "No comments yet." : "Latest comment unavailable."}</div>}
+        </div>
+      </div>
+      <Foot {...props} />
+    </>
   );
 }
 
@@ -139,7 +171,7 @@ const STAGE_CLASS: Record<string, string> = {
 };
 
 function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "task"));
+  const state = useAliasData(alias, "task");
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <Missing {...props} lead={<TicketMark status={null} />} title={alias} note={`No ticket ${alias} on this board now.`} />;
@@ -176,7 +208,8 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
           </ProjectReferenceScope>
         ) : <p>No description.</p>}
       </div>
-      <Foot {...props} />
+      <PeekDiscussion key={task.id} subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
+        alias={task.ref || alias} renderFooter={toggle => <Foot {...props} controls={toggle} />} />
     </>
   );
 }
@@ -184,7 +217,7 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
 // ---- decision --------------------------------------------------------------
 
 function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
-  const state = useReferenceData<AliasTarget>(aliasKey(alias), aliasLoader(alias, "decision"));
+  const state = useAliasData(alias, "decision");
   if (!state || state.status === "loading") return <Loading />;
   if (state.status === "missing") {
     return <Missing {...props} lead={<DecisionMark state={null} />} title={alias} note={`No decision ${alias} on this board now.`} />;
@@ -196,8 +229,10 @@ function DecisionPeek({ alias, ...props }: CardProps & { alias: string }) {
 function DecisionBody({ decision, ...props }: CardProps & { decision: ActionDecision }) {
   return (
     <>
-      <DecisionRows decision={decision} />
-      <Foot {...props} />
+      <DecisionRows decision={decision} interactive />
+      <PeekDiscussion key={decision.id} subject={{ kind: "decision", decisionId: decision.id, alias: decision.ref,
+        projectId: decision.project_id, title: decision.title }}
+        alias={decision.ref} renderFooter={toggle => <Foot {...props} controls={<><DecisionReopen decision={decision} />{toggle}</>} />} />
     </>
   );
 }
@@ -207,14 +242,17 @@ export function DecisionSummary({ decision }: { decision: ActionDecision }) {
   return <div className="lens-refoverlay-summary"><DecisionRows decision={decision} /></div>;
 }
 
-function DecisionRows({ decision }: { decision: ActionDecision }) {
+function DecisionRows({ decision, interactive = false }: { decision: ActionDecision; interactive?: boolean }) {
+  const projectName = useReferenceProjectName(interactive ? decision.project_id : null);
   const { state, answer } = decision;
   const stateLabel =
     state === "decided" ? <span className="lens-peek-state lens-peek-st-done">Decided</span>
       : state === "withdrawn" ? <span className="lens-peek-state lens-peek-st-cancel">Withdrawn</span>
         : <span className="lens-peek-state lens-peek-st-wait">Waiting for you</span>;
   let body: JSX.Element;
-  if (state === "decided" && answer) {
+  if (interactive) {
+    body = <DecisionPeekOptions key={decision.id} decision={decision} />;
+  } else if (state === "decided" && answer) {
     // The local user answered: "you" (as the mock-up draws it); an agent: its name.
     const who = answer.by?.type === "user" ? "you" : answer.by?.label?.trim() ?? "";
     body = (
@@ -263,6 +301,10 @@ function DecisionRows({ decision }: { decision: ActionDecision }) {
             <span className="lens-peek-when">{formatRelativeTime(decision.decided_at ?? decision.created_at)}</span>
           </div>
           <div className="lens-peek-title">{decision.title}</div>
+          {interactive && (decision.asked_by?.label || projectName) && <div className="lens-peek-meta">
+            {decision.asked_by?.label && <PersonChip name={decision.asked_by.label} projectId={decision.project_id} agent={decision.asked_by.type === "agent"} />}
+            {projectName && <span>{projectName}</span>}
+          </div>}
           {decision.context.trim() ? (
             <div className="lens-peek-text" data-lines="3"><ReferenceText text={decision.context.trim()} /></div>
           ) : null}
@@ -423,13 +465,17 @@ const PRESENCE: Record<string, { label: string; tone: string }> = {
 
 function ScopedPeek(props: CardProps) {
   const target = props.target as Extract<PeekTarget, { kind: "scoped" }>;
+  const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
+  const key = useSyncExternalStore(subscribeScopedReferences, currentKey, currentKey);
   const state = useReferenceData<ReferencePeekData>(
-    scopedPeekKey(target.reference.kind, target.entry),
+    key,
     scopedPeekLoader(target.reference, target.entry, target.scope),
     { abortOnRelease: true, ttlMs: 15_000 },
   );
   const name = target.reference.value;
   const lead = target.style === "agent" ? <AgentMark name={name} /> : target.style === "channel" ? <ChannelMark /> : <MessageMark />;
+  if (target.style === "channel" && (state?.status !== "ready" || state.data.type !== "channel"
+    || state.data.name !== name || state.data.members == null)) return null;
   if (!state || state.status === "loading") return <Loading />;
   if (state.status !== "ready") return <Plain {...props} open={target.style === "agent" ? props.actions.open : undefined} lead={lead} title={target.style === "link" ? target.entry.label : name} />;
   const data = state.data;
@@ -457,7 +503,7 @@ function ScopedPeek(props: CardProps) {
   if (data.type === "channel") {
     const last = data.messages[data.messages.length - 1];
     const senders = [...new Set(data.messages.map((message) => message.from))];
-    return (
+    const card = (
       <>
         <div className="lens-peek-row">
           <span className="lens-peek-lead"><ChannelMark /></span>
@@ -483,6 +529,7 @@ function ScopedPeek(props: CardProps) {
         <Foot {...props} />
       </>
     );
+    return props.channelFrame ? props.channelFrame(card) : card;
   }
   return (
     <>

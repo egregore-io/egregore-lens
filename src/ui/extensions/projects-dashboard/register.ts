@@ -1,3 +1,4 @@
+import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import { FolderKanban } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
 import { ProjectDocumentSurface } from "../project-wiki/ProjectDocumentSurface";
@@ -6,6 +7,8 @@ import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
 import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
 import { ProjectCodingHeaderControls, ProjectCodingSurface } from "./ProjectCodingSurface";
 import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
+import { ProjectsHomeItemSurface } from "./ProjectsHomeItem";
+import { CliProxySurface } from "./usage/CliProxyPage";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 export const PROJECTS_EXTENSION_META: ExtensionMeta = {
@@ -21,7 +24,7 @@ export function registerProjectsExtension(host: ExtensionHost): void {
   registerProjectDashboardWidgets(host);
   host.surfaces.register({
     id: "projects-dashboard",
-    label: "Projects",
+    label: PROJECTS_CENTER_TITLE,
     description:
       "The Projects list and each project's Control Center over Lens project metadata and runtime links.",
     preferredChrome: "main",
@@ -32,6 +35,26 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     // editor) and must NOT be restorable.
     restorableParams: ["projectId"],
     Render: ProjectsDashboardSurface,
+  });
+  host.surfaces.register({
+    id: "projects-home-item",
+    label: "Needs you",
+    description: "The selected Projects Center item and its actions.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    restorableParams: ["homePaneId", "itemKey"],
+    Render: ProjectsHomeItemSurface,
+  });
+  host.surfaces.register({
+    id: "cli-proxy",
+    label: "CLI Proxy",
+    description: "Manage local CLI accounts, usage, quotas and agent alerts.",
+    preferredChrome: "main",
+    preferredSlot: "main",
+    headerInset: "offset",
+    restorableParams: ["section"],
+    Render: CliProxySurface,
   });
   host.surfaces.register({
     id: "project-wiki",

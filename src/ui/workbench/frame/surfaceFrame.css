@@ -2,7 +2,7 @@
  * The surface frame (docs/contracts/surface-frame.md): one 36 px row for every
  * surface except the left rail. Identity left; the surface's own items muted,
  * always shown; the general controls (expand, more, close) at the right end,
- * shown on hover or keyboard focus only. Opacity only, so nothing jumps.
+ * shown on header hover, keyboard focus, or while More is open.
  * Colors come from Lens design tokens.
  */
 
@@ -257,7 +257,7 @@
   color: var(--color-foreground, var(--lens-text-primary));
 }
 
-/* The general controls: hidden at rest, shown on hover or keyboard focus. */
+/* Reserve space for the general controls while they are hidden. */
 .lens-surface-frame-general {
   display: inline-flex;
   align-items: center;
@@ -269,9 +269,7 @@
   transition: opacity 120ms ease;
 }
 
-.lens-surface-frame:hover > .lens-surface-frame-row > .lens-surface-frame-general,
 .lens-surface-frame-row:hover > .lens-surface-frame-general,
-.lens-surface-frame-row[data-pane-hover="true"] > .lens-surface-frame-general,
 .lens-surface-frame-row:has(:focus-visible) > .lens-surface-frame-general,
 .lens-surface-frame-row[data-general-visible="true"] > .lens-surface-frame-general,
 .lens-surface-frame-general[data-menu-open="true"] {

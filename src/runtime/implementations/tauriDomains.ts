@@ -113,6 +113,7 @@ export interface ProjectMeta {
   session_count: number;
   description?: string;
   status?: string;
+  status_revision?: number;
   color?: string | null;
   icon?: string | null;
 }
@@ -134,6 +135,7 @@ export interface Project {
   name: string;
   description: string;
   status: string;
+  status_revision?: number;
   color?: string | null;
   icon?: string | null;
   created_at: number;
@@ -970,6 +972,7 @@ export type CommentFileBlock =
   | "paragraph"
   | "heading"
   | "list"
+  | "list_item"
   | "table"
   | "code"
   | "image"
@@ -994,6 +997,7 @@ export interface CommentFileSubject {
   endLine: number;
   block: CommentFileBlock;
   anchor: string;
+  contentHash?: string;
   quote?: string;
   projectId?: string;
 }
@@ -1672,12 +1676,14 @@ export async function createActionItem(
 export async function updateActionItem(
   id: string,
   patch: Partial<PersistedActionItem>,
-  options: { expectedProjectId?: string } = {},
+  options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string } = {},
 ): Promise<PersistedActionItem> {
   return invokeBackend<PersistedActionItem>("projects.action_item_update", {
     id,
     patch,
     ...(options.expectedProjectId !== undefined ? { expected_project_id: options.expectedProjectId } : {}),
+    ...(options.expectedUpdatedAt !== undefined ? { expected_updated_at: options.expectedUpdatedAt } : {}),
+    ...(options.updateNote !== undefined ? { update_note: options.updateNote } : {}),
   });
 }
 
@@ -1794,6 +1800,8 @@ export async function lookupRef(ref: string): Promise<RefLookupResult> {
 }
 
 export interface ProjectActivityEntry {
+  batch_id?: string | null;
+  batch_size?: number | null;
   id: string;
   source_kind: string;
   kind: string;
@@ -1801,7 +1809,7 @@ export interface ProjectActivityEntry {
   actor: string;
   summary: string;
   created_at: number;
-  target_kind: "ticket" | "decision" | "thread";
+  target_kind: "ticket" | "decision" | "thread" | "batch";
   target_id: string;
   target_ref: string | null;
   ticket_id: string | null;
@@ -1809,6 +1817,8 @@ export interface ProjectActivityEntry {
 }
 
 export interface ProjectActivityListInput {
+  overview?: "key" | "everything";
+  batch_id?: string | null;
   project_id: string;
   limit?: number;
   before_cursor?: string | null;
@@ -1833,6 +1843,8 @@ export async function listProjectActivity(
     ...(input.before_cursor ? { before_cursor: input.before_cursor } : {}),
     ...(input.actor ? { actor: input.actor } : {}),
     ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.overview ? { overview: input.overview } : {}),
+    ...(input.batch_id ? { batch_id: input.batch_id } : {}),
   });
 }
 
@@ -2470,7 +2482,7 @@ export async function updateProject(
       | "trust_policy"
       | "metadata"
     >
-  >,
+  > & { expected_status_revision?: number },
 ): Promise<Project> {
   return invokeBackend<Project>("projects.update_project", { project_id, ...patch });
 }

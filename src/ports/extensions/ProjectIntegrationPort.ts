@@ -1,6 +1,7 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type {
   ActionDecision,
+  ActionTrack,
   ActionDecisionsListResult,
   PersistedActionItem,
   ProjectRuntimeLink,
@@ -58,6 +59,8 @@ export type ProjectDecisionsOwner = Readonly<{
   /** Host constant; C43 allows 1..100. */
   limit: number;
   readFirstPage(): Promise<ActionDecisionsListResult>;
+  /** Projects Center follows the store-issued cursors in this same scope. */
+  readNextPage?(cursor: string): Promise<ActionDecisionsListResult>;
 }>;
 
 export type ProjectDecisionsSnapshot =
@@ -206,6 +209,8 @@ export type ProjectFleetLinkRow = Readonly<{
   state: ProjectFleetLinkState;
   /** Optional live work state ("working", "waiting", or "idle"). */
   activity?: ProjectFleetLinkActivity;
+  /** Provider-reported work description of this exact online member. */
+  currentWork?: string;
   detail?: string;
   /** Replaces `detail` with a host-drawn mark; `detail` stays the fallback text. */
   detailMark?: PresentationMark;
@@ -312,7 +317,11 @@ export type ProjectIntegrationRenderProps = {
 export type ProjectIntegrationProjectViewProps = {
   projectId: string;
   projectName: string;
+  projectIcon?: string | null;
+  projectColor?: string | null;
   openItemId?: string | null;
+  /** A comment thread on the requested ticket to reveal in its rail tab. */
+  openThreadId?: string;
 };
 
 /**
@@ -322,6 +331,7 @@ export type ProjectIntegrationProjectViewProps = {
  */
 export type ProjectIntegrationHeaderControlsProps = {
   projectId: string;
+  projectName?: string;
   mode: "summary" | "expanded";
   /**
    * Host-only hint, present when the project page has the provider's own
@@ -400,6 +410,19 @@ export type ProjectIntegrationContribution = {
   goToShortLabel?: string;
   activation?: ProjectIntegrationActivation;
   actionItems?: ProjectActionItemsSource;
+  /** Bundled read-only projection of the Action Board track cache for Projects. */
+  TrackData?: ComponentType<{
+    children(data: { tracks: readonly ActionTrack[]; status: ProjectActionItemsReadStatus | { state: "unavailable" } }): ReactNode;
+  }>;
+  /** Bundled host-only review of an already displayed project ticket. */
+  ticketReview?: {
+    Description: ComponentType<{ text: string }>;
+    save(
+      id: string, patch: Partial<Pick<PersistedActionItem, "status" | "assignee" | "scheduledStart" | "scheduledEnd" | "metadata">>,
+      options: { expectedProjectId: string; expectedUpdatedAt: number; updateNote?: string },
+      visit: number,
+    ): Promise<PersistedActionItem>;
+  };
   /** Host-only. A shared right-panel surface for one local task discussion. */
   taskDiscussionSurfaceId?: string;
   /** Host-only; only the bundled Action Board supplies it. */
@@ -462,11 +485,13 @@ export type ProjectIntegrationBinding = Omit<
   | "title"
   | "goToLabel"
   | "goToShortLabel"
+  | "TrackData"
   | "runtimeLinkWrite"
   | "fleetDeclaration"
   | "projectManagerDeclaration"
   | "decisions"
   | "taskDiscussionSurfaceId"
+  | "ticketReview"
   | "ProjectView"
   | "HeaderControls"
   | "projectTab"

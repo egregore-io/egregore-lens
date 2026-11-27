@@ -243,7 +243,8 @@ describe("ProjectIntegrationBento in an Overview slot (no onToggle)", () => {
   it("is a section named by its title heading, in the form the host gives, with no expand control", () => {
     const { rerender } = renderFixed();
     const region = screen.getByRole("region", { name: "Action Board" });
-    expect(within(region).getByRole("heading", { level: 2, name: "Action Board" })).toBeTruthy();
+    expect(region.classList.contains("lens-panel-surface")).toBe(true);
+    expect(within(region).getByRole("heading", { level: 2, name: "Action Board" }).closest(".lens-section-header-count")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
     expect(screen.getByText("expanded content")).toBeTruthy();
     rerender(
@@ -548,8 +549,8 @@ describe("ProjectIntegrationBento: the Action Board panel is a list that opens t
   const header = () => within(screen.getByTestId("project-integration-bento").querySelector("header")!);
 
   it.each(["summary", "expanded"] as const)("has no List, Board or Calendar switch (%s)", (mode) => {
-    expect(createActionBoardProjectIntegration().HeaderControls).toBeUndefined();
     renderPanel(mode);
+    expect(header().getByRole("button", { name: "New ticket" })).toBeTruthy();
     expect(header().queryByRole("button", { name: /^(List|Board) view$/ })).toBeNull();
     expect(header().queryByRole("button", { name: /Calendar/ })).toBeNull();
     // The one link to the tab stays.

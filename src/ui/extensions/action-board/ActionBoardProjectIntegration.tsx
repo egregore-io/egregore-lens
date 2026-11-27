@@ -1,3 +1,5 @@
+import { Button } from "@/ui/design/primitives";
+import { Plus } from "lucide-react";
 import {
   BoardGestureRefused,
   boardIntentCurrent,
@@ -17,12 +19,15 @@ import {
 } from "react";
 import {
   TaskDiscussionSummaries,
+  useOpenTiledExtensionSurface,
   surfaceUserActionError,
   type ProjectIntegrationContribution,
   type ProjectIntegrationRenderProps,
 } from "@/ui/extensions/host";
 import type { ActionItem, ActionStatus } from "./actionBoardModel";
 import {
+  gestureVisit,
+  useActionBoardTracks,
   readActionBoardItems,
   readActionBoardReadStatus,
   readDashboardDecisions,
@@ -32,10 +37,11 @@ import {
   subscribeDashboardDecisions,
   updateActionBoardItem,
 } from "./actionBoardStore";
+import { TaskDescription } from "./ActionBoardTaskOpen";
 import { ActionBoardProjectView } from "./ActionBoardSurface";
 import { ActionBoardList } from "./ActionBoardList";
 import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { openTicketPopup, useOpenTicket } from "./actionBoardTicketOpen";
+import { useOpenTicket } from "./actionBoardTicketOpen";
 
 export function projectActionRows(
   actions: readonly ActionItem[],
@@ -58,11 +64,19 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     // The mock-ups' words for the link (screen 17); the long label stays its name and hover.
     goToShortLabel: "Open board",
     taskDiscussionSurfaceId: "action-board-task",
+    TrackData: function ProjectTrackData({ children }) {
+      const { tracks, status } = useActionBoardTracks();
+      return <>{children({ tracks, status })}</>;
+    },
     actionItems: {
       getSnapshot: readActionBoardItems,
       subscribe: subscribeActionBoardItems,
       refresh: refreshActionBoardItems,
       readStatus: readActionBoardReadStatus,
+    },
+    ticketReview: {
+      Description: TaskDescription,
+      save: (id, patch, options, visit) => updateActionBoardItem(id, patch, gestureVisit({visit}), options),
     },
     // Host-only (C35): open decisions for the Projects dashboard, read
     // through each host-made owner under the store's one listener (C38).
@@ -74,7 +88,7 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     // Host-only (C35): the full board of one project for the project page's
     // tab, with its own per-instance state (C37/C38).
     ProjectView: ActionBoardProjectView,
-    // The panel is a list only (Earl 2026-11-25): no view switch in its header.
+    HeaderControls: ActionBoardPanelHeaderControls,
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({
       extensionId: "lens.action-board",
@@ -85,6 +99,18 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
       },
     }),
   };
+}
+
+function ActionBoardPanelHeaderControls({ projectId, projectName }: { projectId: string; projectName?: string }) {
+  const openSurface = useOpenTiledExtensionSurface();
+  return (
+    <Button variant="quiet" size="xs" type="button" title="New ticket" aria-label="New ticket"
+      disabled={!openSurface}
+      onClick={() => openSurface?.("lens.action-board", "action-board-new", { projectId, project: projectName ?? "" })}>
+      <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
+      <span>New</span>
+    </Button>
+  );
 }
 
 function ActionBoardProjectIntegration(props: ProjectIntegrationRenderProps) {
@@ -184,10 +210,6 @@ export function ActionBoardProjectIntegrationView({
     onOpened: (id) => {
       setOpenId(id);
       reportRef.current(id);
-    },
-    fallback: (id) => {
-      const ticket = projectItems.find((item) => item.id === id);
-      if (ticket) openTicketPopup(ticket);
     },
   });
 

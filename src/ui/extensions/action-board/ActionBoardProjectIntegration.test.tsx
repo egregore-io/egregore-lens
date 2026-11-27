@@ -2,6 +2,10 @@
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime, lensRuntimeVisit } from "@/runtime";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { installWindowReviewMetadata, ticketWaitsOnPerson } from "@/ui/extensions/host";
+import { readActionBoardItems } from "./actionBoardStore";
 import {
   ActionBoardProjectIntegrationView,
   createActionBoardProjectIntegration,
@@ -32,6 +36,37 @@ describe("Action Board project integration", () => {
     });
   });
 
+  it("sends a project review through the store and refuses a retired runtime visit", async () => {
+    const item = action({id:"review", egregoreProjectId:"p", title:"Refine layout", status:"in_progress"});
+    const update = vi.fn().mockResolvedValue(item);
+    const runtime = createTestRuntime({actionItems:{update} as never});
+    installLensRuntime(runtime);
+    const visit = lensRuntimeVisit();
+    const review = createActionBoardProjectIntegration().ticketReview!;
+    const options = {expectedProjectId:"p", expectedUpdatedAt:22000, updateNote:"Adjust the gap"};
+    await review.save(item.id, {status:"in_progress"}, options, visit);
+    expect(update).toHaveBeenCalledExactlyOnceWith(item.id, {status:"in_progress"}, options);
+    expect(readActionBoardItems().find(ticket => ticket.id === item.id)?.status).toBe("in_progress");
+    installLensRuntime(runtime);
+    await expect(review.save(item.id, {status:"done"}, options, visit)).rejects.toThrow(/runtime/);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the reviewed install window back from the persisted board cache", async () => {
+    const start = "2099-01-02T18:00";
+    const item = action({ id: "install", title: "Install recorder", egregoreProjectId: "p", status: "todo",
+      description: "**Now:** Install the recorder.", scheduledStart: start, assignee: { type: "user", id: "earl" } });
+    const metadata = installWindowReviewMetadata(item, "deferred");
+    const update = vi.fn().mockResolvedValue({ ...item, metadata, updatedAt: 22001 });
+    installLensRuntime(createTestRuntime({ actionItems: { update } as never }));
+    const review = createActionBoardProjectIntegration().ticketReview!;
+    await review.save(item.id, { metadata }, { expectedProjectId: "p", expectedUpdatedAt: 22000 }, lensRuntimeVisit());
+    const cached = readActionBoardItems().find(ticket => ticket.id === item.id)!;
+    expect(cached.metadata).toEqual(metadata);
+    expect(ticketWaitsOnPerson(cached, new Date(start).getTime() - 1)).toBe(false);
+    expect(ticketWaitsOnPerson(cached, new Date(start).getTime())).toBe(true);
+  });
+
   it("projects only non-cancelled actions from the selected project", () => {
     expect(
       projectActionRows([
@@ -60,7 +95,6 @@ describe("Action Board project integration", () => {
       <ActionBoardProjectIntegrationView items={items} mode="expanded" projectId="project-7"
         runtimeLinks={[]} selectedId={null} onSelect={() => undefined} />,
     );
-    expect(createActionBoardProjectIntegration().HeaderControls).toBeUndefined();
     expect(screen.queryByRole("button", { name: /^(List|Board|Calendar) view$/ })).toBeNull();
     const strip = screen.getByRole("toolbar", { name: "Summary and filters" });
     expect(strip.textContent).toContain("1need you");
@@ -68,7 +102,7 @@ describe("Action Board project integration", () => {
     // No filter chips in the widget (the tab has them).
     expect(within(strip).queryByRole("button", { name: /Type|Assignee|Priority/ })).toBeNull();
     const groups = Array.from(document.querySelectorAll<HTMLElement>(".lens-abl-group"), (group) => group.querySelector(".lens-abl-gn")!.textContent);
-    expect(groups).toEqual(["Needs you", "In Progress", "Blocked", "Todo", "Done"]);
+    expect(groups).toEqual(["In Review", "In Progress", "Blocked", "Todo", "Done"]);
     // Done is folded: its row is not drawn.
     expect(screen.queryByText("Ship docs")).toBeNull();
   });

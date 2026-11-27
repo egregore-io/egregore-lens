@@ -107,6 +107,15 @@ async def test_r8a_headed_catalog_preserves_native_report_and_catalog() -> None:
     assert catalog.model_catalog.options[0].model_id == "opus"
 
 
+def test_r8a_catalog_bridge_roundtrip_preserves_claude_global_default_caveat() -> None:
+    from lens_nexus_plugin.bridge_models import NexusSessionModelCatalogResult
+
+    wire = NexusSessionModelCatalogResult.model_validate(R8A_CATALOG).model_dump(by_alias=True)
+    assert wire["modelCatalog"] == R8A_CATALOG["modelCatalog"]
+    assert wire["modelCatalog"]["globalDefaultRisk"] is True
+    assert "/model may also update the user's global default" in wire["modelCatalog"]["note"]
+
+
 @pytest.mark.asyncio
 async def test_r8a_unavailable_catalog_retains_configured_observation() -> None:
     payload = {

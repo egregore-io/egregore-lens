@@ -276,6 +276,8 @@ class HeadedSessionModelOption(WireModel):
 class HeadedSessionModelCatalog(WireModel):
     source: StrictStr = Field(min_length=1)
     options: list[HeadedSessionModelOption]
+    global_default_risk: StrictBool | None = Field(default=None, alias="globalDefaultRisk")
+    note: StrictStr | None = None
 
 
 class SessionModelCatalogV1(WireModel):

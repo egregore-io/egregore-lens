@@ -179,13 +179,11 @@ describe("the divider in a conversation", () => {
   const contract = (rows: NexusConversationRow[]) => buildNexusChatContract({ chatPlane: createChatPlaneContract(),
     mode: "session", target: "trisha", operatorName: "Earl", inFlight: false, onSubmit: async () => {}, rows }).core.transcript;
 
-  it("splits a run of saved records at the gap, and keeps every message", () => {
+  it("draws neither raw saved-record windows nor a separator without visible conversation rows", () => {
     const rows = [evidenceRow(1), evidenceRow(2), evidenceRow(9, true), evidenceRow(10)];
     const transcript = contract(rows);
-    expect(transcript.rows.map((row) => ("renderKind" in row && row.renderKind) || row.kind)).toEqual([
-      "nexus_recording_evidence_run", NEXUS_HISTORY_GAP_KIND, "nexus_recording_evidence_run",
-    ]);
-    expect(transcript.messages.map((message) => message.id)).toEqual(rows.map((row) => row.key));
+    expect(transcript.rows).toEqual([]);
+    expect(transcript.messages).toEqual([]);
   });
 
   it("never opens a conversation with a divider", () => {

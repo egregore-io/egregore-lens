@@ -2286,6 +2286,9 @@ T-456 supersedes the earlier saved-evidence conversation renderer: raw
 records are absent from both transcript collections, including count/run UI;
 legacy kinds render empty. Recording/log data and actual history gaps stay
 with their owners. Ordinary hydrated text/tools and quoted record labels stay.
+T-456 review correction defers real gaps until a visible turn and excludes
+dividers as inbox landing anchors; source-only window specs follow the new
+record-free transcript policy.
 
 - 2026-11-27 — T-388/T-389/T-392: C40 exposes the approved compact subject
   discussion through the bundled host door for Projects Center/Overview.

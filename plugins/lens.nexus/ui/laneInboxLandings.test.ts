@@ -12,6 +12,7 @@ const row = (key: string, body: string, extra: Partial<NexusConversationRow> = {
   ({ key, author: "Earl Tan", authorKind: "human", sessionId: ME, mine: true, when: 1, body, ...extra });
 const said = (key: string) => row(key, "I am on it.", { mine: false, author: "trisha", authorKind: "claude" });
 const tool = (key: string) => row(key, "", { mine: false, author: "trisha", authorKind: "claude", tool: { id: key, name: "Bash", status: "done", args: "{}", result: "" } });
+const hiddenGap = () => row("raw-gap", "Saved evidence", { authorKind: "evidence", gapBefore: true });
 
 function landings(rows: NexusConversationRow[]) {
   const found = new Map<string, string>();
@@ -23,6 +24,24 @@ function landings(rows: NexusConversationRow[]) {
 }
 
 describe("where a delivery arrived", () => {
+  it("does not leave a trailing separator or land an inbox-only delivery on a hidden record gap", () => {
+    const { found, drawn } = landings([said("m1"), hiddenGap(), row("d1", dm("m_1"))]);
+    expect(drawn).toEqual(["m1"]);
+    expect(found.get("d1")).toBe("m1");
+  });
+
+  it("defers a hidden record gap to the next visible turn and skips the divider as a landing", () => {
+    const { found, drawn } = landings([said("m1"), hiddenGap(), row("d1", dm("m_1")), said("m2")]);
+    expect(drawn).toEqual(["m1", "nexus-history-gap:m2", "m2"]);
+    expect(found.get("d1")).toBe("m2");
+  });
+
+  it("places the deferred gap before the person's visible text after a delivery", () => {
+    const { found, drawn } = landings([said("m1"), hiddenGap(), row("d1", `${dm("m_1")}\nPlease check.`)]);
+    expect(drawn).toEqual(["m1", "nexus-history-gap:d1", "d1:typed"]);
+    expect(found.get("d1")).toBe("d1:typed");
+  });
+
   it("draws nothing for the delivery and lands it on the next message row (past a tool group)", () => {
     const { found, drawn } = landings([said("a"), row("d1", dm("m_1")), row("d2", dm("m_2")), tool("t1"), said("b")]);
     expect(drawn).not.toContain("d1");

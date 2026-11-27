@@ -378,7 +378,17 @@ export function buildNexusChatContract(options: {
   }
   // T-456: raw recording DTOs stay with the recording/log owners. Neither
   // transcript collection carries them, and no count/placeholder is drawn.
-  let evidenceGapBefore = false;
+  let historyGapPending = false;
+  const beforeVisibleRow = (row: NexusConversationRow) => {
+    if (!historyGapPending) return;
+    historyGapPending = false;
+    if (rows.length === 0) return;
+    openGroup = null;
+    rows.push({
+      id: `nexus-history-gap:${row.key}`, role: "system", content: "", timestamp: row.when,
+      kind: "message", renderKind: NEXUS_HISTORY_GAP_KIND, metadata: { source: "nexus-history-gap" },
+    });
+  };
   // An agent's session lane: what Nexus delivered to the agent lives in the
   // lane inbox (T-248) and leaves nothing in the conversation (Earl,
   // 2026-11-25: no pill, icon or line). Where it arrived is kept as a
@@ -388,24 +398,11 @@ export function buildNexusChatContract(options: {
   // drawn before it (worked into landings after the loop).
   const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
   for (const sourceRow of options.rows) {
+    historyGapPending ||= sourceRow.gapBefore === true;
     if (isRecordingRow(sourceRow)) {
-      evidenceGapBefore ||= sourceRow.gapBefore === true;
       continue;
     }
     const row = unwrapSessionInput(sourceRow, options.mode);
-    if ((row.gapBefore || evidenceGapBefore) && rows.length > 0) {
-      openGroup = null;
-      rows.push({
-        id: `nexus-history-gap:${row.key}`,
-        role: "system",
-        content: "",
-        timestamp: row.when,
-        kind: "message" as const,
-        renderKind: NEXUS_HISTORY_GAP_KIND,
-        metadata: { source: "nexus-history-gap" },
-      });
-    }
-    evidenceGapBefore = false;
     // The one classification shared with the inbox, made on the row as it
     // came (it removes the paste envelope itself).
     const delivery = sessionDelivery(sourceRow, options.mode);
@@ -417,6 +414,7 @@ export function buildNexusChatContract(options: {
       // What the person typed after a paste stays theirs, in the conversation.
       const typed = delivery.typed;
       if (typed) {
+        beforeVisibleRow(row);
         openGroup = null;
         rows.push({
           ...message,
@@ -428,6 +426,7 @@ export function buildNexusChatContract(options: {
       }
       continue;
     }
+    beforeVisibleRow(row);
     // Any conversation: the projection decides per mode what it draws.
     const interactive = options.interactive?.rowRoles.get(row.key);
     if (interactive) {
@@ -514,10 +513,12 @@ export function buildNexusChatContract(options: {
       if (!mark.delivery) continue;
       let landing: string | undefined;
       for (let index = mark.before; landing === undefined && index < rows.length; index += 1) {
-        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+        const candidate = rows[index]!;
+        if (candidate.kind === "message" && candidate.renderKind !== NEXUS_HISTORY_GAP_KIND) landing = candidate.id;
       }
       for (let index = mark.before - 1; landing === undefined && index >= 0; index -= 1) {
-        if (rows[index]!.kind === "message") landing = rows[index]!.id;
+        const candidate = rows[index]!;
+        if (candidate.kind === "message" && candidate.renderKind !== NEXUS_HISTORY_GAP_KIND) landing = candidate.id;
       }
       if (landing) options.landings.set(mark.key, landing);
     }

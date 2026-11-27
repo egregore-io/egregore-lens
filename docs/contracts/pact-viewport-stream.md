@@ -167,7 +167,10 @@ Recording/log storage, payloads, native identities and paging remain unchanged.
 Legacy renderer kinds stay registered with empty renderers so cached rows
 cannot fall back to raw text. Real history gaps and ordinary hydrated chat
 text/tool rows remain; raw records do not split their tool groups or set the
-channel intro's timestamp. Live aggregates carry no session-level label (the
+channel intro's timestamp. A gap waits for an actually drawn turn (including
+the person's text after a delivery); raw records and inbox-only deliveries
+cannot leave a trailing separator. Separators never serve as inbox landing
+anchors. Live aggregates carry no session-level label (the
 former Live view indicator was removed 2026-11-21). Projection metadata remains on
 messages/tools, but provenance text is not inserted into message bodies or
 tool names. The shared chat-plane `system`

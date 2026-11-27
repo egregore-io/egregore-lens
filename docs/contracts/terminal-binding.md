@@ -252,9 +252,9 @@ same identity and selected terminal connection.
 ## 9. Initial screen readiness (T-472)
 
 A terminal provider may return `TerminalConnection.start(): Promise<void>` when its output
-reader must be armed explicitly. Core waits for the mounted engines (including views joining during connection setup),
-installs size and output listeners, then awaits
-`start`. Providers without this optional method retain their existing behavior. A start failure
+reader must be armed explicitly. Core waits for the first mounted engine, then subscribes to size and output immediately
+after connecting. It waits for any joining engines before invoking `start`; eager providers
+without `start` retain immediate output subscription. Providers without this optional method retain their existing behavior. A start failure
 closes that exact connection and reports the error through the existing terminal error seat;
 closing/replacing a connection while start is pending cannot revive it later.
 

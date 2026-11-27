@@ -55,6 +55,39 @@ vi.mock("./engine/wtermGhosttyAdapter", () => ({
 }));
 
 describe("TerminalPane", () => {
+  it("review: an eager Electron source cannot lose first-pane bytes behind a joining engine", async () => {
+    const {createElectronTerminalProvider} = await import("./provider/electronTerminalProvider");
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const original = factory.getMockImplementation()!;
+    let releaseAttach!: () => void, releaseEngine!: () => void;
+    const attachGate = new Promise<void>(r => {releaseAttach=r;});
+    const engineGate = new Promise<void>(r => {releaseEngine=r;});
+    let frame!: (f: {attachId:string;kind:string;data:string})=>void;
+    const bridge = {
+      terminalAttach: vi.fn(async () => {await attachGate; return {attachId:"local"};}),
+      terminalInput:vi.fn(),terminalResize:vi.fn(),terminalDetach:vi.fn(),
+      on:vi.fn((_e:string, cb:typeof frame) => {frame=cb; return () => {};}),
+    };
+    const old = Object.getOwnPropertyDescriptor(window,"lensElectron");
+    Object.defineProperty(window,"lensElectron",{configurable:true,value:bridge});
+    try {
+      registerTerminalProvider(pane.terminalBinding.endpoint.providerId, createElectronTerminalProvider());
+      render(<TerminalPane pane={pane} />);
+      await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledOnce());
+      factory.mockImplementationOnce(async (...args) => {await engineGate; return original(...args);});
+      render(<TerminalPane pane={{...pane,id:"second"}} />);
+      await act(async () => {releaseAttach();});
+      expect(bridge.on).toHaveBeenCalledOnce();
+      act(() => frame({attachId:"local",kind:"output",data:"LOCAL READY"}));
+      await act(async () => {releaseEngine();});
+      expect(terminalMockState.engines).toHaveLength(2);
+      expect(terminalMockState.engines.map(e => e.snapshotText())).toEqual(["LOCAL READY","LOCAL READY"]);
+    } finally {
+      releaseEngine();
+      if (old) Object.defineProperty(window,"lensElectron",old);
+      else Reflect.deleteProperty(window,"lensElectron");
+    }
+  });
   it("review: fresh screen survives output while the first engine is still loading", async () => {
     const factory = vi.mocked(createWtermGhosttyAdapter);
     const original = factory.getMockImplementation()!;

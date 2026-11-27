@@ -234,15 +234,18 @@ class TerminalConnectionSession {
         return;
       }
       this.connection = connection;
-      // A second view can have joined while connect awaited. It also needs a ready engine.
-      await this.waitForMountedViews();
-      if (this.disposed) return;
       // Subscribe size BEFORE output: the daemon declares the pty size ahead of the screen
       // snapshot, and the snapshot must paint onto a grid of that size.
       this.unsubscribeSize =
         connection.onSize?.((size) => this.adoptPtySize(size.cols, size.rows)) ?? null;
       this.unsubscribeOutput = connection.onOutput((data) => this.broadcast(data));
-      await connection.start?.();
+      if (connection.start) {
+        // Only deferred sources can wait for joining engines. Eager providers must already
+        // have their listeners installed while those engines finish loading.
+        await this.waitForMountedViews();
+        if (this.disposed) return;
+        await connection.start();
+      }
       if (this.disposed) return;
       this.flushPendingPtyResize();
     } catch (error) {

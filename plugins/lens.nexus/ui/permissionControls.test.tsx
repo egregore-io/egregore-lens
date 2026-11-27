@@ -1094,3 +1094,792 @@ it("preserves toolCall.content end-to-end through snapshot and live ingress into
     store.dispose();
   }
 });
+
+it("projects Slice 2C Claude form questions (single oneOf + _other, multi items.anyOf + _other, text, MCP types, exotic fallback) and quiet settled notices", async () => {
+  const lane = { gatewayUrl: "http://test", agentId: "a_claude", sessionId: "s_claude" };
+  const slice2cSchema = {
+    type: "object",
+    title: "Architecture choices",
+    properties: {
+      question_0: {
+        type: "string",
+        title: "Database",
+        description: "Which database should store session state?",
+        oneOf: [
+          { const: "PostgreSQL", title: "PostgreSQL", _meta: { description: "ACID relational store" } },
+          { const: "SQLite", title: "SQLite", description: "Embedded single-file store" },
+        ],
+      },
+      question_0_other: {
+        type: "string",
+        title: "Database (Other)",
+        description: "Custom answer for: Which database should store session state?",
+      },
+      question_1: {
+        type: "array",
+        title: "Middleware",
+        description: "Which middleware layers should be enabled?",
+        items: {
+          anyOf: [
+            { const: "Auth", title: "Auth", _meta: { description: "JWT & bearer verification" } },
+            { const: "Logging", title: "Logging", description: "Structured JSON logs" },
+          ],
+        },
+      },
+      question_1_other: {
+        type: "string",
+        title: "Middleware (Other)",
+        description: "Custom answer for: Which middleware layers should be enabled?",
+      },
+      question_2: {
+        type: "string",
+        title: "Rollout notes",
+        description: "Any extra constraints for rollout?",
+      },
+    },
+  };
+  const mcpSchema = {
+    type: "object",
+    required: ["env", "retries", "confirm"],
+    properties: {
+      env: { type: "string", title: "Environment", enum: ["staging", "prod"], enumNames: ["Staging", "Production"], default: "staging" },
+      tags: { type: "array", title: "Tags", items: { enum: ["fast", "safe"] } },
+      retries: { type: "integer", title: "Retries", default: 2 },
+      confirm: { type: "boolean", title: "Confirm deploy" },
+      exotic: { type: "object", title: "Extra config", description: "Raw JSON object" },
+    },
+  };
+  const q1: LaneHookRequest = {
+    ...lane,
+    offerSeq: 0,
+    streamIncarnation: "inc",
+    runtimeId: "rt_claude",
+    requestId: "q_slice2c",
+    harness: "claude",
+    createdAtMs: 1000,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_000,
+    submitting: false,
+    method: "elicitation/create",
+    mode: "form",
+    message: "Architecture choices",
+    requestedSchema: slice2cSchema,
+    state: "pending",
+  };
+  const q2: LaneHookRequest = {
+    ...q1,
+    requestId: "q_mcp",
+    message: "Deploy settings",
+    requestedSchema: mcpSchema,
+  };
+  const urlReq: LaneHookRequest = {
+    ...lane,
+    offerSeq: 1,
+    streamIncarnation: "inc",
+    runtimeId: "rt_claude",
+    requestId: "u_oauth",
+    harness: "claude",
+    createdAtMs: 1001,
+    deadlineMs: 60_000,
+    deadlineAtMs: 61_001,
+    submitting: false,
+    method: "elicitation/create",
+    mode: "url",
+    message: "Authorize OAuth",
+    url: "https://example.test/auth",
+    state: "pending",
+  };
+
+  let rows: LaneHookRequest[] = [q1, q2, urlReq];
+  const store = {
+    watchLane: () => () => {},
+    subscribe: () => () => {},
+    forLane: () => rows,
+    reply: vi.fn().mockResolvedValue(undefined),
+    alwaysAllow: vi.fn(),
+  };
+
+  const mounted = renderHook(({ canAnswer }) => usePermissionControls(store, lane, "Neon", canAnswer), {
+    initialProps: { canAnswer: true },
+  });
+  const controls = mounted.result.current!.requests;
+  // Form questions are projected; url elicitations remain out of scope for T-466.
+  expect(controls).toHaveLength(2);
+
+  const [c1, c2] = controls;
+  expect(c1.purpose).toBe("elicitation_form");
+  expect(c1.presentation?.kind).toBe("form");
+  expect(c1.presentation?.kicker).toBe("Neon · claude");
+  expect(c1.presentation?.title).toBe("Architecture choices");
+  expect(c1.presentation?.actionShortcuts).toBeUndefined();
+  expect(c1.allowedActions).toEqual(["accept", "decline"]);
+  const f1 = c1.presentation?.formPrompt?.fields ?? [];
+  expect(f1).toHaveLength(3);
+  expect(f1[0]).toMatchObject({
+    id: "question_0",
+    label: "Database",
+    description: "Which database should store session state?",
+    type: "single",
+    options: [
+      { value: "PostgreSQL", label: "PostgreSQL", description: "ACID relational store" },
+      { value: "SQLite", label: "SQLite", description: "Embedded single-file store" },
+    ],
+    otherField: {
+      id: "question_0_other",
+      label: "Database (Other)",
+      description: "Custom answer for: Which database should store session state?",
+    },
+  });
+  expect(f1[1]).toMatchObject({
+    id: "question_1",
+    label: "Middleware",
+    description: "Which middleware layers should be enabled?",
+    type: "multi",
+    options: [
+      { value: "Auth", label: "Auth", description: "JWT & bearer verification" },
+      { value: "Logging", label: "Logging", description: "Structured JSON logs" },
+    ],
+    otherField: {
+      id: "question_1_other",
+      label: "Middleware (Other)",
+      description: "Custom answer for: Which middleware layers should be enabled?",
+    },
+  });
+  expect(f1[2]).toMatchObject({
+    id: "question_2",
+    label: "Rollout notes",
+    description: "Any extra constraints for rollout?",
+    type: "text",
+  });
+
+  // MCP form types + exotic property fallback preserves every property + raw schema detail.
+  const f2 = c2.presentation?.formPrompt?.fields ?? [];
+  expect(f2.map((f) => [f.id, f.type, Boolean(f.required)])).toEqual([
+    ["env", "single", true],
+    ["tags", "multi", false],
+    ["retries", "number", true],
+    ["confirm", "bool", true],
+    ["exotic", "text", false],
+  ]);
+  expect(c2.presentation?.formPrompt?.initialValues).toEqual({ env: "staging", retries: 2 });
+  expect(c2.presentation?.details?.formattedArgs).toContain('"exotic"');
+
+  // Respond wiring for accept, decline, cancel.
+  await c1.respond("accept", { question_0: "PostgreSQL", question_1: ["Auth"], question_1_other: "Rate limiting" });
+  expect(store.reply).toHaveBeenLastCalledWith(q1, {
+    action: "accept",
+    content: { question_0: "PostgreSQL", question_1: ["Auth"], question_1_other: "Rate limiting" },
+  });
+  await c1.respond("decline");
+  expect(store.reply).toHaveBeenLastCalledWith(q1, { action: "decline" });
+  await c1.respond("cancel");
+  expect(store.reply).toHaveBeenLastCalledWith(q1, { action: "cancel" });
+
+  // Read-only / lane switch revokes captured respond handler.
+  mounted.rerender({ canAnswer: false });
+  await expect(c1.respond("accept", { question_0: "SQLite" })).rejects.toThrow();
+
+  // Settled form question yields quiet settled notice with scrubbed detail.
+  rows = [
+    {
+      ...q1,
+      state: "settled",
+      resolvedBy: "lens",
+      settledAtMs: 3000,
+      message: "Request",
+      requestedSchema: undefined,
+    },
+  ];
+  mounted.rerender({ canAnswer: true });
+  expect(mounted.result.current!.requests).toHaveLength(0);
+  expect(mounted.result.current!.settledNotice).toMatchObject({
+    state: "lens",
+    summary: "Answered in Lens",
+    detail: "Request",
+  });
+  mounted.unmount();
+});
+
+it("Bob: a replacement offer cannot receive the old draft or held accept", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl", sessionId: "s_cl" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl" };
+  const invoke = vi.fn().mockResolvedValue({ ok: true });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+
+    const snap = (inc: string, msg: string) => ({ t:"acp.requests.snapshot", ...binding, streamIncarnation:inc, seq:0,
+      items:[{...binding,requestId:"same",harness:"claude",method:"elicitation/create",
+      createdAtMs:Date.now(),deadlineMs:60000,deadlineAtMs:Date.now()+60000,
+      params:{mode:"form",message:msg,requestedSchema:{type:"object",properties:{q:{type:"string",title:"Answer"}},required:["q"]}}}]});
+    act(()=>onHookEvent({...watch, kind:"frame",frame:snap("A","First question")}));
+    fireEvent.change(screen.getByRole("textbox",{name:"Answer"}),{target:{value:"First answer only"}});
+    fireEvent.pointerDown(screen.getByRole("button",{name:"Accept"}));
+    act(()=>{
+      onHookEvent({...watch,kind:"disconnected"});
+      onHookEvent({...watch,kind:"frame",frame:snap("B","Different question")});
+    });
+    expect(screen.getByText("Different question")).toBeTruthy();
+    const box=screen.getByRole("textbox",{name:"Answer"}) as HTMLInputElement;
+    expect.soft(box.value).toBe("");
+    fireEvent.click(screen.getByRole("button",{name:"Accept"}));
+    expect(invoke.mock.calls.filter(([verb])=>verb==="hook_request_reply")).toEqual([]);
+  } finally {view.unmount();cleanup();store.dispose();}
+});
+
+it("fences a prefilled replacement offer that reuses requestId across reconnect against held Space/mouse Accept", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl2", sessionId: "s_cl2" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl2" };
+  const invoke = vi.fn().mockResolvedValue({ ok: true });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude-2", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+    const snap = (inc: string, msg: string, def: string) => ({
+      t: "acp.requests.snapshot",
+      ...binding,
+      streamIncarnation: inc,
+      seq: 0,
+      items: [
+        {
+          ...binding,
+          requestId: "same",
+          harness: "claude",
+          method: "elicitation/create",
+          createdAtMs: Date.now(),
+          deadlineMs: 60_000,
+          deadlineAtMs: Date.now() + 60_000,
+          params: {
+            mode: "form",
+            message: msg,
+            requestedSchema: {
+              type: "object",
+              properties: { q: { type: "string", title: "Answer", default: def } },
+              required: ["q"],
+            },
+          },
+        },
+      ],
+    });
+
+    act(() => onHookEvent({ ...watch, kind: "frame", frame: snap("inc-1", "Q1", "d1") }));
+    const accept1 = screen.getByRole("button", { name: "Accept" });
+    accept1.focus();
+    fireEvent.keyDown(accept1, { key: " " });
+    act(() => {
+      onHookEvent({ ...watch, kind: "disconnected" });
+      onHookEvent({ ...watch, kind: "frame", frame: snap("inc-2", "Q2", "d2") });
+    });
+    expect((screen.getByRole("textbox", { name: "Answer" }) as HTMLInputElement).value).toBe("d2");
+    const accept2 = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+    expect(accept2.disabled).toBe(false);
+    fireEvent.keyUp(accept2, { key: " " });
+    fireEvent.click(accept2);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "hook_request_reply")).toEqual([]);
+  } finally {
+    view.unmount();
+    cleanup();
+    store.dispose();
+  }
+});
+
+it("keeps a replacement same-ID question mounted and answerable when an in-flight older reply settles late as delivery_unknown", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl3", sessionId: "s_cl3" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl3" };
+  let resolveA!: (value: unknown) => void;
+  const invoke = vi.fn((verb: string, _args?: Record<string, unknown>) => {
+    if (verb === "hook_request_reply") {
+      if (!resolveA) {
+        return new Promise((res) => {
+          resolveA = res;
+        });
+      }
+      return Promise.resolve({
+        requestId: "same",
+        state: "settled",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+      });
+    }
+    return Promise.resolve({ ok: true });
+  });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude-3", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+    const snap = (inc: string, msg: string) => ({
+      t: "acp.requests.snapshot",
+      ...binding,
+      streamIncarnation: inc,
+      seq: 0,
+      items: [
+        {
+          ...binding,
+          requestId: "same",
+          harness: "claude",
+          method: "elicitation/create",
+          createdAtMs: Date.now(),
+          deadlineMs: 60_000,
+          deadlineAtMs: Date.now() + 60_000,
+          params: {
+            mode: "form",
+            message: msg,
+            requestedSchema: {
+              type: "object",
+              properties: { q: { type: "string", title: "Answer" } },
+              required: ["q"],
+            },
+          },
+        },
+      ],
+    });
+
+    act(() => onHookEvent({ ...watch, kind: "frame", frame: snap("inc-A", "Question A") }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Answer" }), { target: { value: "Answer A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-A",
+          offerSeq: 0,
+          content: { q: "Answer A" },
+        }),
+      ),
+    );
+
+    // Resnapshot B replaces A while A's reply is still in flight; then A returns late 503 delivery_unknown.
+    act(() => {
+      onHookEvent({ ...watch, kind: "disconnected" });
+      onHookEvent({ ...watch, kind: "frame", frame: snap("inc-B", "Question B") });
+    });
+    await act(async () => {
+      resolveA({
+        requestId: "same",
+        state: "delivery_unknown",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+        error: "request_detached",
+      });
+      await Promise.resolve();
+    });
+
+    // Fresh Question B must remain live, clean, and answerable.
+    expect(screen.getByText("Question B")).toBeTruthy();
+    expect(screen.queryByText("Request detached")).toBeNull();
+    const boxB = screen.getByRole("textbox", { name: "Answer" }) as HTMLInputElement;
+    expect(boxB.value).toBe("");
+    fireEvent.change(boxB, { target: { value: "Answer B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-B",
+          offerSeq: 0,
+          content: { q: "Answer B" },
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByText("Answered in Lens")).toBeTruthy());
+  } finally {
+    view.unmount();
+    cleanup();
+    store.dispose();
+  }
+});
+
+it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Slice 2C question, and scrubs on settlement", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl", sessionId: "s_cl" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl" };
+  const invoke = vi.fn().mockResolvedValue({ ok: true });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+    const emit = (frame: unknown) => act(() => onHookEvent({ ...watch, kind: "frame", frame }));
+
+    emit({
+      t: "acp.requests.snapshot",
+      ...binding,
+      streamIncarnation: "inc-cl",
+      seq: 0,
+      items: [
+        {
+          ...binding,
+          requestId: "cl-q1",
+          harness: "claude",
+          method: "elicitation/create",
+          createdAtMs: Date.now(),
+          deadlineMs: 60_000,
+          deadlineAtMs: Date.now() + 60_000,
+          params: {
+            mode: "form",
+            message: "Pick database and middleware",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                question_0: {
+                  type: "string",
+                  title: "Database",
+                  description: "Which database should we use?",
+                  oneOf: [
+                    { const: "PostgreSQL", title: "PostgreSQL", _meta: { description: "ACID relational store" } },
+                    { const: "SQLite", title: "SQLite", description: "Embedded file store" },
+                  ],
+                },
+                question_0_other: {
+                  type: "string",
+                  title: "Database (Other)",
+                  description: "Custom answer for: Which database should we use?",
+                },
+                question_1: {
+                  type: "array",
+                  title: "Features",
+                  description: "Which features should be enabled?",
+                  items: {
+                    anyOf: [
+                      { const: "Auth", title: "Auth", _meta: { description: "Bearer auth" } },
+                      { const: "Logging", title: "Logging", description: "Structured logs" },
+                    ],
+                  },
+                },
+                question_1_other: {
+                  type: "string",
+                  title: "Features (Other)",
+                  description: "Custom answer for: Which features should be enabled?",
+                },
+                question_2: {
+                  type: "string",
+                  title: "Notes",
+                  description: "Any rollout notes?",
+                },
+              },
+            },
+          },
+        },
+      ],
+    });
+
+    expect(screen.getByText("Neon · claude")).toBeTruthy();
+    expect(screen.getByText("Which database should we use?")).toBeTruthy();
+    expect(screen.getByText("ACID relational store")).toBeTruthy();
+    expect(screen.getByText("Embedded file store")).toBeTruthy();
+    const acceptBtn = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+    expect(acceptBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("radio", { name: "PostgreSQL" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
+    fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Ship today" } });
+    expect(acceptBtn.disabled).toBe(false);
+
+    invoke.mockResolvedValue({
+      requestId: "cl-q1",
+      state: "settled",
+      resolvedBy: "lens",
+      settledAtMs: Date.now(),
+    });
+    fireEvent.click(acceptBtn);
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "cl-q1",
+          method: "elicitation/create",
+          action: "accept",
+          content: {
+            question_0: "PostgreSQL",
+            question_1: ["Auth", "Logging"],
+            question_1_other: "Rate limiting",
+            question_2: "Ship today",
+          },
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByText("Answered in Lens")).toBeTruthy());
+    expect(JSON.stringify(store.forLane(lane))).not.toMatch(/PostgreSQL|Rate limiting|Ship today|Which database/);
+  } finally {
+    view.unmount();
+    cleanup();
+    store.dispose();
+  }
+});

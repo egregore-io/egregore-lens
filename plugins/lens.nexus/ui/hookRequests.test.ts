@@ -166,6 +166,8 @@ describe("hook request ownership", () => {
           ...w,
           runtimeId: binding.runtimeId,
           requestId: "r",
+          streamIncarnation: "inc",
+          offerSeq: 0,
           method: "session/request_permission",
           ...selected,
         },
@@ -322,6 +324,377 @@ describe("hook request ownership", () => {
     expect(f.store.forLane(lane)).toHaveLength(0);
     await expect(f.store.reply(row, selected)).rejects.toThrow();
     f.store.dispose();
+  });
+
+  it("auto-watches live claude lanes alongside agy, raises waiting attention for form questions, and scrubs on settlement", async () => {
+    const f = fixture();
+    const claudeLane = { gatewayUrl: lane.gatewayUrl, agentId: "a_claude", sessionId: "s_claude" };
+    const claudeBinding = { agentId: claudeLane.agentId, sessionId: claudeLane.sessionId, runtimeId: "rt_claude" };
+    const roster: NexusSnapshot = {
+      ...source(),
+      members: [
+        ...source().members,
+        {
+          agentId: claudeLane.agentId,
+          sessionId: claudeLane.sessionId,
+          agent: "claude",
+          name: "neon",
+          role: null,
+          currentWork: null,
+          presence: "online",
+        },
+        {
+          agentId: "a_codex",
+          sessionId: "s_codex",
+          agent: "codex",
+          name: "codex-peer",
+          role: null,
+          currentWork: null,
+          presence: "online",
+        },
+      ],
+    };
+    const attention = renderHook(() => useLaneAttention(agentTerminalEndpoint("neon", claudeLane).endpointId));
+    try {
+      await f.start();
+      f.store.reconcile(roster);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
+      const claudeWatch = f.watches().find((w) => w.agentId === claudeLane.agentId);
+      expect(claudeWatch).toMatchObject(claudeLane);
+
+      const questionItem = {
+        ...claudeBinding,
+        requestId: "claude_q1",
+        harness: "claude",
+        method: "elicitation/create",
+        createdAtMs: Date.now(),
+        deadlineMs: 60_000,
+        deadlineAtMs: Date.now() + 60_000,
+        params: {
+          mode: "form",
+          message: "Pick architecture options",
+          requestedSchema: {
+            type: "object",
+            properties: {
+              question_0: {
+                type: "string",
+                title: "Database",
+                description: "Which database should store session state?",
+                oneOf: [
+                  { const: "PostgreSQL", title: "PostgreSQL", _meta: { description: "ACID relational store" } },
+                  { const: "SQLite", title: "SQLite", description: "Embedded single-file store" },
+                ],
+              },
+              question_0_other: {
+                type: "string",
+                title: "Database (Other)",
+                description: "Custom answer for: Which database should store session state?",
+              },
+              question_1: {
+                type: "array",
+                title: "Features",
+                description: "Which middleware features should be enabled?",
+                items: {
+                  anyOf: [
+                    { const: "Auth", title: "Auth", _meta: { description: "Token verification" } },
+                    { const: "Logging", title: "Logging", description: "Structured JSON logs" },
+                  ],
+                },
+              },
+              question_1_other: {
+                type: "string",
+                title: "Features (Other)",
+                description: "Custom answer for: Which middleware features should be enabled?",
+              },
+              question_2: {
+                type: "string",
+                title: "Notes",
+                description: "Any rollout constraints?",
+              },
+            },
+          },
+        },
+      };
+
+      act(() =>
+        f.emit(claudeWatch!, {
+          t: "acp.requests.snapshot",
+          ...claudeBinding,
+          streamIncarnation: "claude-inc",
+          seq: 0,
+          items: [questionItem],
+        }),
+      );
+      expect(attention.result.current).toBe("waiting");
+      const [row] = f.store.forLane(claudeLane);
+      expect(row).toMatchObject({ method: "elicitation/create", mode: "form", harness: "claude", state: "pending" });
+
+      f.invoke.mockResolvedValue({
+        requestId: "claude_q1",
+        state: "settled",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+      });
+      await act(async () => {
+        await f.store.reply(row, {
+          action: "accept",
+          content: {
+            question_0: "PostgreSQL",
+            question_1: ["Auth", "Logging"],
+            question_1_other: "Rate limiting",
+            question_2: "Ship today",
+          },
+        });
+      });
+      expect(attention.result.current).toBeNull();
+      const [settled] = f.store.forLane(claudeLane);
+      expect(settled).toMatchObject({ state: "settled", resolvedBy: "lens" });
+      expect(JSON.stringify(settled)).not.toMatch(/Pick architecture|PostgreSQL|Rate limiting|Ship today|question_0/);
+    } finally {
+      attention.unmount();
+      f.store.dispose();
+    }
+  });
+
+  it("prioritizes mounted lanes over background auto-watches at the 64-watch cap and evicts an unmounted background watch when a 65th lane mounts", async () => {
+    const f = fixture();
+    const activeWatchIds = new Set<string>();
+    const activeSessions = new Map<string, string>();
+    let maxConcurrent = 0;
+    f.invoke.mockImplementation(async (verb: string, args: Record<string, unknown>) => {
+      if (verb === "hook_requests_watch") {
+        if (activeWatchIds.size >= 64) {
+          throw new Error("duplicate hook watch or capacity reached");
+        }
+        activeWatchIds.add(String(args.watchId));
+        activeSessions.set(String(args.watchId), String(args.sessionId));
+        maxConcurrent = Math.max(maxConcurrent, activeWatchIds.size);
+      } else if (verb === "hook_requests_unwatch") {
+        activeWatchIds.delete(String(args.watchId));
+        activeSessions.delete(String(args.watchId));
+      }
+      return { ok: true };
+    });
+
+    const makeMember = (index: number, agent: "claude" | "agy" | "codex") => ({
+      agentId: `a_bg_${index}`,
+      sessionId: `s_bg_${index}`,
+      agent,
+      name: `agent-${index}`,
+      role: null,
+      currentWork: null,
+      presence: "online",
+    });
+    const bgMembers = Array.from({ length: 65 }, (_, i) => makeMember(i, i % 2 === 0 ? "claude" : "agy"));
+    const roster65: NexusSnapshot = { ...source(), members: bgMembers };
+
+    try {
+      await f.start();
+      f.store.reconcile(roster65);
+      await vi.waitFor(() => expect(activeWatchIds.size).toBe(64));
+      expect(maxConcurrent).toBeLessThanOrEqual(64);
+
+      // Mount a 65th lane (a codex lane or the 65th claude lane not in the initial 64).
+      const mounted65 = { gatewayUrl: lane.gatewayUrl, agentId: "a_mounted_65", sessionId: "s_mounted_65" };
+      const unwatchMounted = f.store.watchLane(mounted65);
+      await vi.waitFor(() =>
+        expect([...activeSessions.values()]).toContain(mounted65.sessionId),
+      );
+      expect(activeWatchIds.size).toBe(64);
+      expect(maxConcurrent).toBeLessThanOrEqual(64);
+
+      // Deliver a live question to the mounted 65th lane to prove it is actively watched.
+      const mountedWatch = f.watches().find((w) => w.sessionId === mounted65.sessionId);
+      expect(mountedWatch).toBeTruthy();
+      f.emit(mountedWatch!, {
+        t: "acp.requests.snapshot",
+        agentId: mounted65.agentId,
+        sessionId: mounted65.sessionId,
+        runtimeId: "rt_m65",
+        streamIncarnation: "inc-m65",
+        seq: 0,
+        items: [
+          {
+            agentId: mounted65.agentId,
+            sessionId: mounted65.sessionId,
+            runtimeId: "rt_m65",
+            requestId: "q_m65",
+            harness: "claude",
+            method: "elicitation/create",
+            createdAtMs: Date.now(),
+            deadlineMs: 60_000,
+            deadlineAtMs: Date.now() + 60_000,
+            params: {
+              mode: "form",
+              message: "Mounted lane question",
+              requestedSchema: { type: "object", properties: { q: { type: "string" } } },
+            },
+          },
+        ],
+      });
+      expect(f.store.forLane(mounted65)).toHaveLength(1);
+
+      unwatchMounted();
+      await vi.waitFor(() =>
+        expect([...activeSessions.values()]).not.toContain(mounted65.sessionId),
+      );
+      expect(activeWatchIds.size).toBeLessThanOrEqual(64);
+    } finally {
+      f.store.dispose();
+    }
+  });
+
+  it("rejects elicitation/create with an explicit conflicting inner params.sessionId while accepting omitted or matching sessionId", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [w1] = f.watches();
+      const makeFormItem = (requestId: string, extraParams: Record<string, unknown> = {}) => ({
+        ...binding,
+        requestId,
+        harness: "claude",
+        method: "elicitation/create",
+        createdAtMs: Date.now(),
+        deadlineMs: 60_000,
+        deadlineAtMs: Date.now() + 60_000,
+        params: {
+          mode: "form",
+          message: "Question",
+          requestedSchema: { type: "object", properties: { q: { type: "string" } } },
+          ...extraParams,
+        },
+      });
+
+      // Explicit matching sessionId AND omitted sessionId are both accepted.
+      f.emit(w1, snap([makeFormItem("q_match", { sessionId: lane.sessionId }), makeFormItem("q_omit")]));
+      expect(f.store.forLane(lane).map((r) => r.requestId)).toEqual(["q_match", "q_omit"]);
+
+      // Explicit conflicting inner params.sessionId on live acp.request fails closed and resets the watch.
+      f.emit(w1, {
+        t: "acp.request",
+        ...makeFormItem("q_conflict_live", { sessionId: "s_foreign" }),
+        streamIncarnation: "inc",
+        seq: 1,
+      });
+      expect(f.store.forLane(lane)).toHaveLength(0);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(2));
+
+      // Explicit conflicting inner params.sessionId inside snapshot also fails closed.
+      const w2 = f.watches()[1]!;
+      f.emit(w2, snap([makeFormItem("q_conflict_snap", { sessionId: "s_foreign" })], "inc-2"));
+      expect(f.store.forLane(lane)).toHaveLength(0);
+      await vi.waitFor(() => expect(f.watches()).toHaveLength(3));
+
+      // Explicit empty/null params.sessionId also fails closed.
+      const w3 = f.watches()[2]!;
+      f.emit(w3, snap([makeFormItem("q_null_snap", { sessionId: null })], "inc-3"));
+      expect(f.store.forLane(lane)).toHaveLength(0);
+    } finally {
+      f.store.dispose();
+    }
+  });
+
+  it("fences hook_request_reply IPC with streamIncarnation and offerSeq and ignores stale post-await settlement after same-ID resnapshot", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [w] = f.watches();
+      const makeForm = (msg: string) => ({
+        ...binding,
+        requestId: "same",
+        harness: "claude",
+        method: "elicitation/create",
+        createdAtMs: Date.now(),
+        deadlineMs: 60_000,
+        deadlineAtMs: Date.now() + 60_000,
+        params: {
+          mode: "form",
+          message: msg,
+          requestedSchema: { type: "object", properties: { q: { type: "string" } } },
+        },
+      });
+
+      // 1. Stale-before-dispatch rejection while resnapshot B is already open leaves B intact and answerable.
+      f.emit(w, snap([makeForm("Question A")], "inc-1"));
+      const rowA = f.store.forLane(lane)[0]!;
+      let rejectA!: (err: Error) => void;
+      f.invoke.mockImplementationOnce(
+        () =>
+          new Promise((_, rej) => {
+            rejectA = rej;
+          }),
+      );
+      const replyA = f.store.reply(rowA, { action: "accept", content: { q: "answer-A" } });
+      expect(f.invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-1",
+          offerSeq: 0,
+          runtimeId: binding.runtimeId,
+        }),
+      );
+      f.signal(w, "disconnected");
+      f.emit(w, snap([makeForm("Question B")], "inc-2"));
+      rejectA(new Error("hook watch binding is no longer current"));
+      await replyA;
+      // Must NOT reset watch or disturb B.
+      expect(f.watches()).toHaveLength(1);
+      const rowB = f.store.forLane(lane)[0]!;
+      expect(rowB).toMatchObject({ state: "pending", streamIncarnation: "inc-2", message: "Question B" });
+
+      // 2. Stale-after-dispatch delivery_unknown from B after resnapshot C arrives leaves C pending and answerable.
+      let resolveB!: (value: unknown) => void;
+      f.invoke.mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveB = res;
+          }),
+      );
+      const replyB = f.store.reply(rowB, { action: "accept", content: { q: "answer-B" } });
+      expect(f.invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-2",
+          offerSeq: 0,
+        }),
+      );
+      f.signal(w, "disconnected");
+      f.emit(w, snap([makeForm("Question C")], "inc-3"));
+      resolveB({
+        requestId: "same",
+        state: "delivery_unknown",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+        error: "request_detached",
+      });
+      await replyB;
+
+      const rowC = f.store.forLane(lane)[0]!;
+      expect(rowC).toMatchObject({ state: "pending", streamIncarnation: "inc-3", message: "Question C" });
+
+      // Answering fresh C succeeds with C's exact offer identity.
+      f.invoke.mockResolvedValueOnce({
+        requestId: "same",
+        state: "settled",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+      });
+      await f.store.reply(rowC, { action: "accept", content: { q: "answer-C" } });
+      expect(f.invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-3",
+          offerSeq: 0,
+          content: { q: "answer-C" },
+        }),
+      );
+      expect(f.store.forLane(lane)[0]).toMatchObject({ state: "settled", resolvedBy: "lens" });
+    } finally {
+      f.store.dispose();
+    }
   });
 });
 

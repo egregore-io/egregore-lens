@@ -2074,21 +2074,25 @@ class NexusBackend:
     async def _hook_http(self, body: HookScope, *, reply: HookReply | None = None):
         gateway, auth = await self._hook_source(body)
         client, url = await self._client()
-        async with client:
-            self._check_captured_http_auth(client, url, (gateway, auth))
-            if reply is not None:
-                self._require_portable_session_write_auth(gateway)
-                settled = self._hook_watches.require_offer(reply, gateway, auth)
-                if settled is not None:
-                    return settled
-            try:
-                result = await read_hook_response(client, body, reply)
-            except NexusProtocolError as error:
-                raise PluginCommandError(str(error), kind="upstream") from None
-        await self._check_captured_source(gateway, auth)
-        if reply is not None and isinstance(result, HookReceipt) and result.state == "delivery_unknown":
-            self._hook_watches.record_receipt(reply, gateway, auth, result)
-        return result
+        claim = None
+        try:
+            async with client:
+                self._check_captured_http_auth(client, url, (gateway, auth))
+                if reply is not None:
+                    self._require_portable_session_write_auth(gateway)
+                    settled, claim = self._hook_watches.claim_reply(reply, gateway, auth)
+                    if settled is not None:
+                        return settled
+                try:
+                    result = await read_hook_response(client, body, reply)
+                except NexusProtocolError as error:
+                    raise PluginCommandError(str(error), kind="upstream") from None
+            await self._check_captured_source(gateway, auth)
+            if reply is not None and isinstance(result, HookReceipt) and result.state == "delivery_unknown":
+                self._hook_watches.record_receipt(reply, gateway, auth, result)
+            return result
+        finally:
+            self._hook_watches.release_reply(claim)
 
     async def hook_requests_snapshot(self, body: HookScope, app_handle: "AppHandle") -> HookSnapshot:
         return await self._hook_http(body)

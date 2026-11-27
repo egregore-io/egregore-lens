@@ -939,6 +939,35 @@ export type ControlRequestDetails = {
   formattedArgs?: string;
 };
 
+export type ControlRequestKind = "permission" | "form";
+
+export type ControlRequestFormFieldOption = {
+  value: string;
+  label: string;
+  description?: string;
+};
+
+export type ControlRequestFormOtherField = {
+  id: string;
+  label: string;
+  description?: string;
+};
+
+export type ControlRequestFormField = {
+  id: string;
+  label: string;
+  type: "single" | "multi" | "bool" | "text" | "number";
+  required?: boolean;
+  description?: string;
+  options?: readonly ControlRequestFormFieldOption[];
+  otherField?: ControlRequestFormOtherField;
+};
+
+export type ControlRequestFormPrompt = {
+  fields: readonly ControlRequestFormField[];
+  initialValues?: Readonly<Record<string, unknown>>;
+};
+
 export type ControlRequestSettledNotice = {
   key: string;
   state: "lens" | "tui" | "expired" | "unknown";
@@ -961,6 +990,7 @@ export type ControlRequestContract = {
   resolution: ControlRequestResolution | null;
   answering?: boolean;
   presentation?: {
+    kind?: ControlRequestKind;
     kicker: string;
     title: string;
     detail?: string;
@@ -970,8 +1000,9 @@ export type ControlRequestContract = {
     deadlineAtMs?: number;
     deadlineMs?: number;
     details?: ControlRequestDetails;
+    formPrompt?: ControlRequestFormPrompt;
   };
-  respond(action: string): Promise<unknown>;
+  respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
 };
 
 export type DockEntryContract = {

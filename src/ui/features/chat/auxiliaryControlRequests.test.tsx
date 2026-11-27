@@ -808,3 +808,209 @@ it("shows quiet settled feedback for lens, terminal, expired, and unknown outcom
     vi.useRealTimers();
   }
 });
+
+it("renders form question cards with single/multi/_other, bool/text/number, required gating, and Decline", () => {
+  const respond = vi.fn(async () => {});
+  const formReq: ControlRequestContract = {
+    ...request("plugin", respond),
+    id: "form-1",
+    key: "lane:form-1",
+    purpose: "elicitation_form",
+    allowedActions: ["accept", "decline"],
+    presentation: {
+      kind: "form",
+      kicker: "Neon · claude",
+      title: "Configure service",
+      actionLabels: { accept: "Accept", decline: "Decline" },
+      actionTones: { accept: "primary", decline: "danger" },
+      formPrompt: {
+        fields: [
+          {
+            id: "question_0",
+            label: "Database",
+            description: "Which database should store state?",
+            type: "single",
+            options: [
+              { value: "PostgreSQL", label: "PostgreSQL", description: "ACID relational store" },
+              { value: "SQLite", label: "SQLite", description: "Embedded file store" },
+            ],
+            otherField: {
+              id: "question_0_other",
+              label: "Database (Other)",
+              description: "Custom answer for: Which database should store state?",
+            },
+          },
+          {
+            id: "question_1",
+            label: "Features",
+            description: "Which features should be enabled?",
+            type: "multi",
+            options: [
+              { value: "Auth", label: "Auth", description: "Token auth" },
+              { value: "Logging", label: "Logging", description: "JSON logs" },
+            ],
+            otherField: {
+              id: "question_1_other",
+              label: "Features (Other)",
+              description: "Custom answer for: Which features should be enabled?",
+            },
+          },
+          { id: "confirm", label: "Confirm", type: "bool", required: true },
+          { id: "retries", label: "Retries", type: "number", required: true },
+          { id: "notes", label: "Notes", description: "Optional rollout notes", type: "text" },
+        ],
+      },
+    },
+  };
+
+  const view = render(chat([formReq]));
+  expect(screen.getByText("Neon · claude")).toBeTruthy();
+  expect(screen.getByText("Configure service")).toBeTruthy();
+  expect(screen.getByText("Which database should store state?")).toBeTruthy();
+  expect(screen.getByText("ACID relational store")).toBeTruthy();
+  expect(screen.getByText("Embedded file store")).toBeTruthy();
+
+  const accept = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+  expect(accept.disabled).toBe(true);
+
+  // Single-select chip and _other are mutually exclusive: typing _other clears chip, clicking chip clears _other.
+  const pgRadio = screen.getByRole("radio", { name: "PostgreSQL" });
+  const dbOther = screen.getByLabelText("Database (Other)") as HTMLInputElement;
+  fireEvent.click(pgRadio);
+  expect(pgRadio.getAttribute("aria-checked")).toBe("true");
+  fireEvent.change(dbOther, { target: { value: "DuckDB" } });
+  expect(pgRadio.getAttribute("aria-checked")).toBe("false");
+  expect(dbOther.value).toBe("DuckDB");
+  fireEvent.click(pgRadio);
+  expect(pgRadio.getAttribute("aria-checked")).toBe("true");
+  expect(dbOther.value).toBe("");
+
+  // Multi-select allows chips AND _other simultaneously.
+  fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
+  fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
+
+  // Required bool and number keep Accept disabled until filled.
+  expect(accept.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
+  expect(accept.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Retries"), { target: { value: "3" } });
+  expect(accept.disabled).toBe(false);
+
+  // Blank optional text field omitted from payload.
+  fireEvent.click(accept);
+  expect(respond).toHaveBeenCalledWith("accept", {
+    question_0: "PostgreSQL",
+    question_1: ["Auth", "Logging"],
+    question_1_other: "Rate limiting",
+    confirm: true,
+    retries: 3,
+  });
+
+  // Decline sends action without content.
+  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+  expect(respond).toHaveBeenLastCalledWith("decline");
+  view.unmount();
+});
+
+it("isolates form drafts, guards held presses across q1 -> q2 replacement, and blocks 1-4 shortcuts while typing in form inputs", () => {
+  const makeForm = (id: string, title: string, initialText?: string): ControlRequestContract => ({
+    ...request("plugin", vi.fn(async () => {})),
+    id,
+    key: `lane:${id}`,
+    purpose: "elicitation_form",
+    allowedActions: ["accept", "decline"],
+    presentation: {
+      kind: "form",
+      kicker: "Neon · claude",
+      title,
+      actionLabels: { accept: "Accept", decline: "Decline" },
+      actionTones: { accept: "primary", decline: "danger" },
+      formPrompt: {
+        fields: [{ id: "answer", label: "Answer", type: "text", required: true }],
+        ...(initialText ? { initialValues: { answer: initialText } } : {}),
+      },
+    },
+  });
+
+  const q1 = makeForm("q1", "Question one", "prefilled-q1");
+  const q2 = makeForm("q2", "Question two", "prefilled-q2");
+
+  const view = render(chat([q1, q2]));
+  const input1 = screen.getByLabelText("Answer") as HTMLInputElement;
+  fireEvent.change(input1, { target: { value: "typed-for-q1" } });
+  expect(input1.value).toBe("typed-for-q1");
+
+  // Hold mouse on q1 Accept while q1 settles in terminal and q2 swaps in.
+  const accept1 = screen.getByRole("button", { name: "Accept" });
+  fireEvent.pointerDown(accept1);
+  fireEvent.mouseDown(accept1);
+  view.rerender(chat([q2]));
+
+  // Draft from q1 MUST NOT leak into q2.
+  const input2 = screen.getByLabelText("Answer") as HTMLInputElement;
+  expect(input2.value).toBe("prefilled-q2");
+
+  // Release held mouse on q2 Accept MUST NOT submit q2.
+  const accept2 = screen.getByRole("button", { name: "Accept" });
+  fireEvent.pointerUp(accept2);
+  fireEvent.mouseUp(accept2);
+  fireEvent.click(accept2);
+  expect(q1.respond).not.toHaveBeenCalled();
+  expect(q2.respond).not.toHaveBeenCalled();
+
+  // Keyboard Space press-and-hold race across q1 -> q2 settlement also must not submit q2.
+  const q3 = makeForm("q3", "Question three", "prefilled-q3");
+  const q4 = makeForm("q4", "Question four", "prefilled-q4");
+  const keyView = render(chat([q3, q4]));
+  const keyAccept1 = keyView.getAllByRole("button", { name: "Accept" }).at(-1)!;
+  keyAccept1.focus();
+  fireEvent.keyDown(keyAccept1, { key: " " });
+  keyView.rerender(chat([q4]));
+  const keyAccept2 = keyView.getAllByRole("button", { name: "Accept" }).at(-1)!;
+  fireEvent.keyUp(keyAccept2, { key: " " });
+  fireEvent.click(keyAccept2);
+  expect(q3.respond).not.toHaveBeenCalled();
+  expect(q4.respond).not.toHaveBeenCalled();
+  keyView.unmount();
+
+  // Typing digits 1-4 inside a form input must never trigger shortcuts on a sibling pane.
+  const siblingPerm: ControlRequestContract = {
+    ...request("other-session", vi.fn(async () => {})),
+    id: "perm-sib",
+    key: "other:perm-sib",
+    allowedActions: ["once"],
+    presentation: {
+      kicker: "Von · agy",
+      title: "Bash: echo hi",
+      actionLabels: { once: "Allow once" },
+      actionTones: { once: "primary" },
+      actionShortcuts: { once: "1" },
+    },
+  };
+  const sibContract = createChatPlaneContract().buildConversation({
+    identity: { chatId: "sib", scope: "primary", sessionId: "other-session" },
+    transcript: { messages: [], rows: [] },
+    composer: { submit: vi.fn() },
+    addOns: { controlRequests: { requests: [siblingPerm] } },
+  });
+  const dualView = render(
+    <div>
+      <div data-surface-id="pane-form">{chat([q2])}</div>
+      <div data-surface-id="pane-perm">
+        <ChatContractProvider contract={sibContract}>
+          <AuxiliaryChatBar />
+        </ChatContractProvider>
+      </div>
+    </div>,
+  );
+  const formInputs = dualView.getAllByLabelText("Answer");
+  const activeFormInput = formInputs[formInputs.length - 1]!;
+  activeFormInput.focus();
+  fireEvent.keyDown(activeFormInput, { key: "1" });
+  expect(siblingPerm.respond).not.toHaveBeenCalled();
+  expect(q2.respond).not.toHaveBeenCalled();
+
+  dualView.unmount();
+  view.unmount();
+});

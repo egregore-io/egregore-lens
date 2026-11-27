@@ -25,6 +25,8 @@ export type {
 } from "./hookRequestTypes";
 type Lane = ExactAgentIdentity;
 const EMPTY: readonly LaneHookRequest[] = [];
+const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
+const MAX_WATCHES = 64;
 const keyOf = (lane: Lane) => agentTerminalEndpoint("", lane).endpointId;
 type Watch = {
   lane: Lane;
@@ -37,13 +39,16 @@ type Watch = {
   releaseAttention?: () => void;
   started: boolean;
   ready: boolean;
+  startPromise?: Promise<void>;
 };
 
 export class HookRequestStore {
   private readonly listeners = new Set<() => void>();
   private readonly mounted = new Map<string, { lane: Lane; refs: number }>();
   private readonly watches = new Map<string, Watch>();
+  private readonly pendingUnwatches = new Set<Promise<void>>();
   private background = new Map<string, Lane>();
+  private nextOfferInstance = 0;
   private source: string | null = null;
   private epoch: number | undefined;
   private disposed = false;
@@ -99,7 +104,7 @@ export class HookRequestStore {
     if (source) {
       for (const member of snapshot.members) {
         if (
-          member.agent !== "agy" ||
+          !AUTO_WATCH_HARNESSES.has(member.agent) ||
           !isLivePresence(member.presence) ||
           !member.agentId ||
           !member.sessionId
@@ -129,13 +134,32 @@ export class HookRequestStore {
   }
 
   private sync() {
+    const allowed = new Map<string, Lane>();
+    if (!this.disposed && this.source) {
+      // Mounted lanes always take priority at the 64-watch capacity ceiling.
+      for (const [key, { lane }] of this.mounted) {
+        if (lane.gatewayUrl !== this.source) continue;
+        if (allowed.size >= MAX_WATCHES) break;
+        allowed.set(key, lane);
+      }
+      // Retain already-active background watches before starting newly eligible ones.
+      for (const key of this.watches.keys()) {
+        if (allowed.size >= MAX_WATCHES) break;
+        if (allowed.has(key)) continue;
+        const lane = this.background.get(key);
+        if (lane && lane.gatewayUrl === this.source) allowed.set(key, lane);
+      }
+      for (const [key, lane] of this.background) {
+        if (allowed.size >= MAX_WATCHES) break;
+        if (allowed.has(key) || lane.gatewayUrl !== this.source) continue;
+        allowed.set(key, lane);
+      }
+    }
     for (const [key, watch] of this.watches) {
-      if (watch.lane.gatewayUrl !== this.source || (!this.background.has(key) && !this.mounted.has(key)))
-        this.stop(watch);
+      if (watch.lane.gatewayUrl !== this.source || !allowed.has(key)) this.stop(watch);
     }
     if (!this.disposed && this.registration) {
-      for (const lane of this.background.values()) this.ensure(lane);
-      for (const { lane } of this.mounted.values()) if (lane.gatewayUrl === this.source) this.ensure(lane);
+      for (const lane of allowed.values()) this.ensure(lane);
     }
   }
 
@@ -154,8 +178,11 @@ export class HookRequestStore {
       ready: false,
     };
     this.watches.set(key, watch);
-    void this.registration!.then(
+    watch.startPromise = this.registration!.then(
       async () => {
+        if (this.pendingUnwatches.size > 0) {
+          await Promise.allSettled([...this.pendingUnwatches]);
+        }
         if (this.watches.get(key) !== watch) return;
         watch.started = true;
         try {
@@ -164,7 +191,9 @@ export class HookRequestStore {
           if (this.watches.get(key) === watch) this.stop(watch);
         } finally {
           watch.ready = true;
-          if (this.watches.get(key) !== watch) this.unwatch(watch.id);
+          if (this.watches.get(key) !== watch) {
+            await this.unwatch(watch.id);
+          }
         }
       },
       () => {
@@ -173,13 +202,29 @@ export class HookRequestStore {
     );
   }
 
-  private unwatch(watchId: string) {
-    void this.ctx.backend.invoke("hook_requests_unwatch", { watchId }).catch(() => {});
+  private unwatch(watchId: string): Promise<void> {
+    const done = Promise.resolve(this.ctx.backend.invoke("hook_requests_unwatch", { watchId }))
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingUnwatches.delete(done);
+      });
+    this.pendingUnwatches.add(done);
+    return done;
   }
   private stop(watch: Watch) {
     this.watches.delete(keyOf(watch.lane));
     this.clear(watch);
-    if (watch.started && watch.ready) this.unwatch(watch.id);
+    if (watch.started && watch.ready) {
+      void this.unwatch(watch.id);
+    } else if (watch.started && watch.startPromise) {
+      const inflight = watch.startPromise
+        .catch(() => undefined)
+        .finally(() => {
+          this.pendingUnwatches.delete(inflight);
+        });
+      this.pendingUnwatches.add(inflight);
+    }
   }
   private clear(watch: Watch) {
     watch.generation++;
@@ -208,10 +253,23 @@ export class HookRequestStore {
   private settle(
     watch: Watch,
     receipt: HookSettlement,
-    proof?: { offerSeq: number; optionId?: string; approvalRuleId?: string },
+    proof?: {
+      offerSeq: number;
+      streamIncarnation?: string;
+      offerInstance?: number;
+      optionId?: string;
+      approvalRuleId?: string;
+    },
   ): boolean {
     const row = watch.rows.find((candidate) => candidate.requestId === receipt.requestId);
-    if (!row || (proof && row.offerSeq !== proof.offerSeq)) return false;
+    if (
+      !row ||
+      (proof &&
+        (row.offerSeq !== proof.offerSeq ||
+          (proof.streamIncarnation !== undefined && row.streamIncarnation !== proof.streamIncarnation) ||
+          (proof.offerInstance !== undefined && row.offerInstance !== proof.offerInstance)))
+    )
+      return false;
     const approvalRuleId = proof?.approvalRuleId;
     // The stream may have published this same winning receipt before HTTP confirmed the applied rule.
     if (row.state !== "pending") {
@@ -279,6 +337,7 @@ export class HookRequestStore {
         const row = readHookRequest(value, watch.lane, f.runtimeId, {
           streamIncarnation: f.streamIncarnation,
           offerSeq: 0,
+          offerInstance: ++this.nextOfferInstance,
         });
         if (!row || seen.has(row.requestId)) {
           this.reset(watch);
@@ -321,6 +380,7 @@ export class HookRequestStore {
       const row = readHookRequest(f, watch.lane, f.runtimeId, {
         streamIncarnation: f.streamIncarnation,
         offerSeq: f.seq,
+        offerInstance: ++this.nextOfferInstance,
       });
       if (!row) {
         this.reset(watch);
@@ -430,7 +490,14 @@ export class HookRequestStore {
   async reply(row: LaneHookRequest, answer: HookRequestAnswer): Promise<void> {
     const watch = this.watches.get(keyOf(row));
     // Gateway receipts and stream events determine expiry even when the Lens clock differs.
-    if (!watch || row.state !== "pending" || row.submitting || !watch.rows.includes(row)) {
+    if (
+      !watch ||
+      row.state !== "pending" ||
+      row.submitting ||
+      !watch.rows.includes(row) ||
+      watch.incarnation !== row.streamIncarnation ||
+      watch.runtime !== row.runtimeId
+    ) {
       throw new Error("This request is no longer answerable.");
     }
     let body: HookRequestAnswer;
@@ -462,7 +529,14 @@ export class HookRequestStore {
           ? { action: answer.action }
           : { action: answer.action, content: answer.content };
     }
+    const generation = watch.generation;
     const sending = { ...row, submitting: true };
+    const isSameLiveOffer = () =>
+      this.watches.get(keyOf(row)) === watch &&
+      watch.generation === generation &&
+      watch.incarnation === row.streamIncarnation &&
+      watch.runtime === row.runtimeId &&
+      watch.rows.includes(sending);
     this.publish(
       watch,
       watch.rows.map((r) => (r === row ? sending : r)),
@@ -473,15 +547,21 @@ export class HookRequestStore {
         ...watch.lane,
         runtimeId: row.runtimeId,
         requestId: row.requestId,
+        streamIncarnation: row.streamIncarnation,
+        offerSeq: row.offerSeq,
         method: row.method,
         ...body,
       });
-      if (!watch.rows.includes(sending)) return;
+      if (!isSameLiveOffer()) return;
       const receipt = readSettlement(response);
       if (!receipt || receipt.requestId !== row.requestId) throw new Error("Unconfirmed reply.");
-      this.settle(watch, receipt);
+      this.settle(watch, receipt, {
+        offerSeq: row.offerSeq,
+        streamIncarnation: row.streamIncarnation,
+        offerInstance: row.offerInstance,
+      });
     } catch {
-      if (!watch.rows.includes(sending)) return;
+      if (!isSameLiveOffer()) return;
       this.reset(watch);
       throw new Error("Could not confirm this response. Check the terminal or refreshed request.");
     }

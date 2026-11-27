@@ -189,3 +189,79 @@ def test_upgrade_uses_exact_original_history_after_a_newer_boundary_poll(store, 
         db.execute("DELETE FROM notice_windows")
         db.execute("PRAGMA user_version=2")
     assert UsageMonitor(store.path).claim_alerts(3700) == ([] if acknowledged else [event])
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_legacy_recovery_retry_cannot_replace_original_boundary_evidence(store, acknowledged):
+    event, = poll(store, 3400, 25)
+    assert poll(store, 7600, 25.4) == [event]
+    if acknowledged:
+        store.acknowledge(event["event_id"])
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    assert poll(upgraded, 7900, 25) == ([] if acknowledged else [event])
+
+
+def test_frozen_countdown_excludes_a_previously_replaced_unnotified_boundary(store):
+    assert store.poll("claude", 1, lambda *_: observation(1000, 25), 1000)
+    assert store.poll("claude", 1, lambda *_: observation(2000, 25.4), 2000)
+    old, = store.claim_alerts(3400)
+    assert "51 hours" in old["message"]
+    store.acknowledge(old["event_id"])
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    crossing, = poll(UsageMonitor(store.path), 3700, 25)
+    assert crossing["event_id"] != old["event_id"]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_one_time_ambiguous_origin_prefers_existing_notice_over_a_duplicate(store, acknowledged):
+    assert store.poll("claude", 1, lambda *_: observation(1000, 25), 1000)
+    assert store.poll("claude", 1, lambda *_: observation(3400, 25.4), 3400)
+    old, = store.claim_alerts(3400)
+    if acknowledged:
+        store.acknowledge(old["event_id"])
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    assert upgraded.claim_alerts(3700) == ([] if acknowledged else [old])
+    assert poll(upgraded, 4000, 25) == ([] if acknowledged else [old])
+    upgraded.acknowledge(old["event_id"])
+    lower, = poll(upgraded, 4300, 10)
+    assert lower["event_id"] != old["event_id"]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_exact_above_boundary_history_still_allows_a_demonstrably_new_lower_step(store, acknowledged):
+    event, = poll(store, 3400, 25.4)
+    if acknowledged:
+        store.acknowledge(event["event_id"])
+    assert store.poll("claude", 1, lambda *_: observation(3700, 25.4), 3700)
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    assert upgraded.claim_alerts(3700) == ([] if acknowledged else [event])
+    new, = poll(upgraded, 4000, 25)
+    assert new["event_id"] != event["event_id"]
+
+
+
+def test_upgrade_retires_an_old_custom_warning_above_every_fixed_step(store):
+    assert store.poll("claude", 1, lambda *_: observation(1000, 51), 1000)
+    with store.transaction() as db:
+        db.execute("INSERT INTO marks VALUES ('claude',1,188200,1,'old-custom','Claude: 51% weekly left, 52 hours to reset',1300)")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    assert not upgraded.claim_alerts(1300)
+    crossing, = poll(upgraded, 1600, 50)
+    assert crossing["event_id"] != "old-custom"

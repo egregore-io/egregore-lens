@@ -43,7 +43,8 @@ def test_reject_invalid_or_oversized_snapshot(bad_item):
 
 
 def test_reject_ambiguous_answers_without_echoing_content():
-    base = dict(watchId="w", gatewayUrl="http://localhost:1", **SCOPE, method=METHOD, requestId="q1")
+    base = dict(watchId="w", gatewayUrl="http://localhost:1", **SCOPE, method=METHOD, requestId="q1",
+                streamIncarnation="inc", offerSeq=0)
     with pytest.raises(ValueError) as caught:
         HookReply(**base, outcome={"outcome": "cancelled"}, content={"secret": "PRIVATE_ANSWER"})
     assert "PRIVATE_ANSWER" not in str(caught.value)
@@ -98,7 +99,8 @@ def test_fake_gateway_bind_gap_reconnect_reply_and_retirement():
         url = f"http://127.0.0.1:{runner.addresses[0][1]}"
         auth = NexusAuth(bearer="fixture", gateway=url)
         body = {**LANE, "gatewayUrl": url, "watchId": "w"}
-        answer = dict(**body, runtimeId="r_test", requestId="q1", method=METHOD, outcome={"outcome": "selected", "optionId": "o1"})
+        answer = dict(**body, runtimeId="r_test", requestId="q1", streamIncarnation="1", offerSeq=0,
+                      method=METHOD, outcome={"outcome": "selected", "optionId": "o1"})
         value = NexusBackend.__new__(NexusBackend)
         value._host = SimpleNamespace(require_capability=Mock())
         value._hook_watches = HookWatchRegistry()
@@ -138,11 +140,13 @@ def test_fake_gateway_bind_gap_reconnect_reply_and_retirement():
             assert (await next_kind("frame"))["streamIncarnation"] == "2"
             assert (await next_kind("frame"))["resolvedBy"] == "tui"
             assert (await next_kind("frame"))["requestId"] == "q2"
-            settled = await value.hook_request_reply(HookReply(**answer), handle)
+            with pytest.raises(Exception):
+                await value.hook_request_reply(HookReply(**answer), handle)
+            settled = await value.hook_request_reply(HookReply(**{**answer, "streamIncarnation": "2"}), handle)
             assert settled.model_dump(by_alias=True, exclude_none=True) == RECEIPT
             await value.hook_requests_unwatch(HookUnwatch(watchId="w"), handle)
             with pytest.raises(Exception):
-                await value.hook_request_reply(HookReply(**answer), handle)
+                await value.hook_request_reply(HookReply(**{**answer, "streamIncarnation": "2"}), handle)
             assert len(posts) == 3
         finally:
             trigger.set()
@@ -174,8 +178,8 @@ def test_elicitation_projects_and_answers_with_only_the_pinned_fields(mode, acti
     result = parse_snapshot({**SCOPE, "items": [item]}, agent_id="a_test", session_id="s_test")
     assert result["items"][0]["params"] == params
     content = {"content": {"field": "fixture"}} if action == "accept" and mode == "form" else {}
-    reply = HookReply(gatewayUrl="http://localhost:1", watchId="w", requestId="q1", method=item["method"],
-                      action=action, **SCOPE, **content)
+    reply = HookReply(gatewayUrl="http://localhost:1", watchId="w", requestId="q1", streamIncarnation="inc", offerSeq=0,
+                      method=item["method"], action=action, **SCOPE, **content)
     assert reply.payload() == {"runtimeId": "r_test", "method": item["method"], "action": action, **content}
 
 
@@ -227,8 +231,8 @@ def test_rule_context_stripped_on_elicitation():
 def test_200_cancelled_outcome_accepts_resolved_by_cancelled():
     from lens_nexus.transport.hook_requests import send_hook_reply
     url = "http://127.0.0.1:1"
-    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
-                      outcome={"outcome": "cancelled"})
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", streamIncarnation="inc", offerSeq=0,
+                      method=METHOD, outcome={"outcome": "cancelled"})
     async def handler(_request):
         return httpx.Response(200, json={
             "requestId": "q1", "state": "dismissed", "resolvedBy": "cancelled", "settledAtMs": 55,
@@ -247,8 +251,8 @@ def test_503_detached_or_persistence_failed_returns_delivery_unknown_and_retires
     from lens_nexus.transport.hook_requests import send_hook_reply
     url = "http://127.0.0.1:1"
     auth = NexusAuth(bearer="fixture", gateway=url)
-    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
-                      outcome={"outcome": "selected", "optionId": "o1"})
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", streamIncarnation="inc", offerSeq=0,
+                      method=METHOD, outcome={"outcome": "selected", "optionId": "o1"})
     posts = []
     async def handler(request):
         posts.append(request.url.path)
@@ -303,8 +307,8 @@ def test_503_unrecognized_error_still_raises_without_leaking_body():
     from lens_nexus.errors import NexusProtocolError
     from lens_nexus.transport.hook_requests import send_hook_reply
     url = "http://127.0.0.1:1"
-    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", method=METHOD,
-                      outcome={"outcome": "selected", "optionId": "o1"})
+    reply = HookReply(watchId="w", gatewayUrl=url, **SCOPE, requestId="q1", streamIncarnation="inc", offerSeq=0,
+                      method=METHOD, outcome={"outcome": "selected", "optionId": "o1"})
     async def handler(_request):
         return httpx.Response(503, json={"error": "unexpected_503", "secret": "PRIVATE_503_SECRET"})
     async def scenario():
@@ -508,6 +512,8 @@ def test_slice2c_form_elicitation_reply_and_scrubbed_watch_state(action, content
         gatewayUrl=url,
         **SCOPE,
         requestId="claude_q1",
+        streamIncarnation="inc",
+        offerSeq=0,
         method="elicitation/create",
         action=action,
         **reply_kwargs,
@@ -573,6 +579,8 @@ def test_form_elicitation_503_returns_delivery_unknown_without_corrupting_other_
         gatewayUrl=url,
         **SCOPE,
         requestId="claude_q1",
+        streamIncarnation="inc",
+        offerSeq=0,
         method="elicitation/create",
         action="accept",
         content={"question_0": "PostgreSQL"},
@@ -658,3 +666,162 @@ def test_elicitation_rejects_explicit_conflicting_or_invalid_inner_session_id(
     if as_snapshot:
         with pytest.raises(ValueError):
             parse_snapshot({**SCOPE, "items": [bad_item]}, agent_id="a_test", session_id="s_test")
+
+
+def test_stale_before_dispatch_and_stale_after_dispatch_fenced_to_backend_offer():
+    """Bob HOLD bd27650: same-ID resnapshot must reject stale A before dispatch and protect B from A's late 503."""
+    from lens_nexus.transport.hook_requests import HookStream
+    from lens_nexus_plugin.hook_watches import _Watch
+
+    url = "http://127.0.0.1:1"
+    auth = NexusAuth(bearer="fixture", gateway=url)
+
+    def make_offer_item(msg: str):
+        return {
+            **SCOPE,
+            "requestId": "r1",
+            "harness": "claude",
+            "method": "elicitation/create",
+            "createdAtMs": 100,
+            "deadlineMs": 60000,
+            "deadlineAtMs": 60100,
+            "params": {
+                "mode": "form",
+                "message": msg,
+                "requestedSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
+            },
+        }
+
+    def publish_snap(watch, incarnation: str, msg: str):
+        watch.publish({"kind": "frame", "frame": parse_frame(
+            {
+                "t": "acp.requests.snapshot",
+                **SCOPE,
+                "streamIncarnation": incarnation,
+                "seq": 0,
+                "items": [make_offer_item(msg)],
+            },
+            LANE["agentId"],
+            LANE["sessionId"],
+        )})
+
+    async def scenario():
+        posts = []
+        a_started = asyncio.Event()
+        release_a = asyncio.Event()
+
+        async def handler(request):
+            body = json.loads(request.content)
+            posts.append(body)
+            answer_text = (body.get("content") or {}).get("q")
+            if answer_text == "from-A-inflight":
+                a_started.set()
+                await release_a.wait()
+                return httpx.Response(503, json={"error": "request_detached", "settledAtMs": 700})
+            return httpx.Response(200, json={
+                "requestId": "r1",
+                "state": "settled",
+                "resolvedBy": "lens",
+                "settledAtMs": 800,
+            })
+
+        watches = HookWatchRegistry()
+        backend = NexusBackend.__new__(NexusBackend)
+        backend._host = SimpleNamespace(require_capability=Mock())
+        backend._hook_watches = watches
+        backend._captured_source = AsyncMock(return_value=(None, url, auth))
+        backend._check_captured_source = AsyncMock()
+        backend._require_portable_session_write_auth = Mock()
+        backend._client = AsyncMock(
+            side_effect=lambda: (
+                httpx.AsyncClient(
+                    base_url=url,
+                    headers=auth.headers_for(url),
+                    transport=httpx.MockTransport(handler),
+                ),
+                url,
+            )
+        )
+        watch = _Watch(
+            HookStream(SessionTarget(url, LANE["agentId"], LANE["sessionId"]), auth),
+            lambda _e: None,
+            {**LANE, "gatewayUrl": url, "watchId": "w"},
+        )
+        watches._watches["w"] = watch
+
+        # 1. Stale-before-dispatch: A ("inc-1", seq 0) replaced by resnapshot B ("inc-2", seq 0).
+        publish_snap(watch, "inc-1", "Question A")
+        publish_snap(watch, "inc-2", "Question B")
+
+        stale_a = HookReply(
+            watchId="w",
+            gatewayUrl=url,
+            **SCOPE,
+            requestId="r1",
+            streamIncarnation="inc-1",
+            offerSeq=0,
+            method="elicitation/create",
+            action="accept",
+            content={"q": "stale-A"},
+        )
+        with pytest.raises(ValueError):
+            await backend.hook_request_reply(stale_a, None)
+        assert posts == []
+
+        fresh_b = HookReply(
+            watchId="w",
+            gatewayUrl=url,
+            **SCOPE,
+            requestId="r1",
+            streamIncarnation="inc-2",
+            offerSeq=0,
+            method="elicitation/create",
+            action="accept",
+            content={"q": "fresh-B"},
+        )
+        res_b = await backend.hook_request_reply(fresh_b, None)
+        assert res_b.state == "settled" and res_b.resolved_by == "lens"
+        assert len(posts) == 1 and posts[-1]["content"] == {"q": "fresh-B"}
+
+        # 2. Stale-after-dispatch: A ("inc-3", seq 0) is in flight -> resnapshot B ("inc-4", seq 0) arrives ->
+        # A finishes with 503 delivery_unknown -> B must stay intact and answerable!
+        publish_snap(watch, "inc-3", "Question A2")
+        inflight_a = HookReply(
+            watchId="w",
+            gatewayUrl=url,
+            **SCOPE,
+            requestId="r1",
+            streamIncarnation="inc-3",
+            offerSeq=0,
+            method="elicitation/create",
+            action="accept",
+            content={"q": "from-A-inflight"},
+        )
+        task_a = asyncio.create_task(backend.hook_request_reply(inflight_a, None))
+        await asyncio.wait_for(a_started.wait(), timeout=2)
+
+        # Resnapshot replaces offer r1 with B ("inc-4", seq 0) while A is in flight.
+        publish_snap(watch, "inc-4", "Question B2")
+        release_a.set()
+        res_a = await task_a
+        assert res_a.state == "delivery_unknown"
+
+        # B must remain live in watch.offers and must NOT have A's delivery_unknown cached for it.
+        assert "r1" in watch.offers
+        assert "r1" not in watch.receipts
+        fresh_b2 = HookReply(
+            watchId="w",
+            gatewayUrl=url,
+            **SCOPE,
+            requestId="r1",
+            streamIncarnation="inc-4",
+            offerSeq=0,
+            method="elicitation/create",
+            action="accept",
+            content={"q": "fresh-B2"},
+        )
+        res_b2 = await backend.hook_request_reply(fresh_b2, None)
+        assert res_b2.state == "settled" and res_b2.resolved_by == "lens"
+        assert posts[-1]["content"] == {"q": "fresh-B2"}
+
+    asyncio.run(scenario())

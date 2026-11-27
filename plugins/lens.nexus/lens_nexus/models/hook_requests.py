@@ -69,6 +69,8 @@ class _Cancelled(HookArgs):
 class HookReply(HookWatch):
     runtime_id: Identity
     request_id: Segment
+    stream_incarnation: Identity
+    offer_seq: Counter
     method: Method
     outcome: _Selected | _Cancelled | None = None
     action: Literal["accept", "decline", "cancel"] | None = None

@@ -1520,6 +1520,183 @@ it("fences a prefilled replacement offer that reuses requestId across reconnect 
   }
 });
 
+it("keeps a replacement same-ID question mounted and answerable when an in-flight older reply settles late as delivery_unknown", async () => {
+  const lane = { gatewayUrl: "http://gateway", agentId: "a_cl3", sessionId: "s_cl3" };
+  const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl3" };
+  let resolveA!: (value: unknown) => void;
+  const invoke = vi.fn((verb: string, _args?: Record<string, unknown>) => {
+    if (verb === "hook_request_reply") {
+      if (!resolveA) {
+        return new Promise((res) => {
+          resolveA = res;
+        });
+      }
+      return Promise.resolve({
+        requestId: "same",
+        state: "settled",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+      });
+    }
+    return Promise.resolve({ ok: true });
+  });
+  let onHookEvent: (e: unknown) => void = () => {
+    throw new Error("listener missing");
+  };
+  let markReady!: () => void;
+  const off = Object.assign(vi.fn(), {
+    ready: new Promise<void>((resolve) => {
+      markReady = resolve;
+    }),
+  });
+  const ctx = {
+    events: {
+      on: vi.fn((_stream, handler) => {
+        onHookEvent = handler;
+        return off;
+      }),
+    },
+    backend: { invoke },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  const store = new HookRequestStore(ctx);
+
+  function MountedClaudeBar() {
+    const perms = usePermissionControls(store, lane, "Neon", true);
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "mounted-claude-3", scope: "primary", sessionId: lane.sessionId },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: vi.fn() },
+      addOns: {
+        controlRequests: {
+          requests: perms?.requests ?? [],
+          ...(perms?.settledNotice ? { settledNotice: perms.settledNotice } : {}),
+        },
+      },
+    });
+    return (
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar />
+      </ChatContractProvider>
+    );
+  }
+
+  const snapshot: NexusSnapshot = {
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+    status: { configured: true, connected: true, gatewayUrl: lane.gatewayUrl, writeAuthenticated: true },
+    members: [
+      {
+        agentId: lane.agentId,
+        sessionId: lane.sessionId,
+        agent: "claude",
+        name: "neon",
+        role: null,
+        currentWork: null,
+        presence: "online",
+      },
+    ],
+    threads: [],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+  };
+
+  const view = render(<MountedClaudeBar />);
+  try {
+    store.reconcile(snapshot);
+    markReady();
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "hook_requests_watch")).toHaveLength(1),
+    );
+    const watch = invoke.mock.calls.find(([verb]) => verb === "hook_requests_watch")![1];
+    const snap = (inc: string, msg: string) => ({
+      t: "acp.requests.snapshot",
+      ...binding,
+      streamIncarnation: inc,
+      seq: 0,
+      items: [
+        {
+          ...binding,
+          requestId: "same",
+          harness: "claude",
+          method: "elicitation/create",
+          createdAtMs: Date.now(),
+          deadlineMs: 60_000,
+          deadlineAtMs: Date.now() + 60_000,
+          params: {
+            mode: "form",
+            message: msg,
+            requestedSchema: {
+              type: "object",
+              properties: { q: { type: "string", title: "Answer" } },
+              required: ["q"],
+            },
+          },
+        },
+      ],
+    });
+
+    act(() => onHookEvent({ ...watch, kind: "frame", frame: snap("inc-A", "Question A") }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Answer" }), { target: { value: "Answer A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-A",
+          offerSeq: 0,
+          content: { q: "Answer A" },
+        }),
+      ),
+    );
+
+    // Resnapshot B replaces A while A's reply is still in flight; then A returns late 503 delivery_unknown.
+    act(() => {
+      onHookEvent({ ...watch, kind: "disconnected" });
+      onHookEvent({ ...watch, kind: "frame", frame: snap("inc-B", "Question B") });
+    });
+    await act(async () => {
+      resolveA({
+        requestId: "same",
+        state: "delivery_unknown",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+        error: "request_detached",
+      });
+      await Promise.resolve();
+    });
+
+    // Fresh Question B must remain live, clean, and answerable.
+    expect(screen.getByText("Question B")).toBeTruthy();
+    expect(screen.queryByText("Request detached")).toBeNull();
+    const boxB = screen.getByRole("textbox", { name: "Answer" }) as HTMLInputElement;
+    expect(boxB.value).toBe("");
+    fireEvent.change(boxB, { target: { value: "Answer B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-B",
+          offerSeq: 0,
+          content: { q: "Answer B" },
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByText("Answered in Lens")).toBeTruthy());
+  } finally {
+    view.unmount();
+    cleanup();
+    store.dispose();
+  }
+});
+
 it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Slice 2C question, and scrubs on settlement", async () => {
   const lane = { gatewayUrl: "http://gateway", agentId: "a_cl", sessionId: "s_cl" };
   const binding = { agentId: lane.agentId, sessionId: lane.sessionId, runtimeId: "rt_cl" };

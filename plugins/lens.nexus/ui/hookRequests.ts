@@ -253,10 +253,23 @@ export class HookRequestStore {
   private settle(
     watch: Watch,
     receipt: HookSettlement,
-    proof?: { offerSeq: number; optionId?: string; approvalRuleId?: string },
+    proof?: {
+      offerSeq: number;
+      streamIncarnation?: string;
+      offerInstance?: number;
+      optionId?: string;
+      approvalRuleId?: string;
+    },
   ): boolean {
     const row = watch.rows.find((candidate) => candidate.requestId === receipt.requestId);
-    if (!row || (proof && row.offerSeq !== proof.offerSeq)) return false;
+    if (
+      !row ||
+      (proof &&
+        (row.offerSeq !== proof.offerSeq ||
+          (proof.streamIncarnation !== undefined && row.streamIncarnation !== proof.streamIncarnation) ||
+          (proof.offerInstance !== undefined && row.offerInstance !== proof.offerInstance)))
+    )
+      return false;
     const approvalRuleId = proof?.approvalRuleId;
     // The stream may have published this same winning receipt before HTTP confirmed the applied rule.
     if (row.state !== "pending") {
@@ -516,7 +529,14 @@ export class HookRequestStore {
           ? { action: answer.action }
           : { action: answer.action, content: answer.content };
     }
+    const generation = watch.generation;
     const sending = { ...row, submitting: true };
+    const isSameLiveOffer = () =>
+      this.watches.get(keyOf(row)) === watch &&
+      watch.generation === generation &&
+      watch.incarnation === row.streamIncarnation &&
+      watch.runtime === row.runtimeId &&
+      watch.rows.includes(sending);
     this.publish(
       watch,
       watch.rows.map((r) => (r === row ? sending : r)),
@@ -527,15 +547,21 @@ export class HookRequestStore {
         ...watch.lane,
         runtimeId: row.runtimeId,
         requestId: row.requestId,
+        streamIncarnation: row.streamIncarnation,
+        offerSeq: row.offerSeq,
         method: row.method,
         ...body,
       });
-      if (!watch.rows.includes(sending)) return;
+      if (!isSameLiveOffer()) return;
       const receipt = readSettlement(response);
       if (!receipt || receipt.requestId !== row.requestId) throw new Error("Unconfirmed reply.");
-      this.settle(watch, receipt);
+      this.settle(watch, receipt, {
+        offerSeq: row.offerSeq,
+        streamIncarnation: row.streamIncarnation,
+        offerInstance: row.offerInstance,
+      });
     } catch {
-      if (!watch.rows.includes(sending)) return;
+      if (!isSameLiveOffer()) return;
       this.reset(watch);
       throw new Error("Could not confirm this response. Check the terminal or refreshed request.");
     }

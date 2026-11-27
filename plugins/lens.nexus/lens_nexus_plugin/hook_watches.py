@@ -34,7 +34,18 @@ class _Offer:
     method: str
     options: dict[str, str]
     rule: RuleOffer | None
+    runtime_id: str
+    stream_incarnation: str
+    offer_seq: int
 
+
+def _matches_offer(offer: _Offer | None, body) -> bool:
+    return (
+        offer is not None
+        and offer.runtime_id == body.runtime_id
+        and offer.stream_incarnation == body.stream_incarnation
+        and offer.offer_seq == body.offer_seq
+    )
 
 
 @dataclass
@@ -43,6 +54,7 @@ class _Watch:
     emit: Callable
     binding: dict
     runtime: str | None = None
+    incarnation: str | None = None
     # Retain only minimal routing/option IDs; never retain tool input or form content.
     offers: dict = field(default_factory=dict)
 
@@ -56,6 +68,7 @@ class _Watch:
                 self.offers.clear()
                 self.receipts.clear()
                 self.runtime = frame["runtimeId"]
+                self.incarnation = frame["streamIncarnation"]
                 for item in frame["items"]:
                     self.add_offer(item, frame)
             elif frame["t"] == OPEN:
@@ -71,6 +84,7 @@ class _Watch:
             self.offers.clear()
             self.receipts.clear()
             self.runtime = None
+            self.incarnation = None
         self.emit({**self.binding, **event})
 
     def add_offer(self, item, frame):
@@ -90,7 +104,14 @@ class _Watch:
                 once[0], frame["streamIncarnation"], frame["seq"],
             )
         self.receipts.pop(item["requestId"], None)
-        self.offers[item["requestId"]] = _Offer(item["method"], {o["optionId"]: o["kind"] for o in options}, rule)
+        self.offers[item["requestId"]] = _Offer(
+            item["method"],
+            {o["optionId"]: o["kind"] for o in options},
+            rule,
+            item["runtimeId"],
+            frame["streamIncarnation"],
+            frame["seq"],
+        )
 
 
 class HookWatchRegistry:
@@ -98,6 +119,7 @@ class HookWatchRegistry:
         self._lock = threading.RLock()
         self._watches = {}
         self._rule_attempts = {}
+        self._in_flight_replies: set[tuple[str, str, str, str, int]] = set()
 
     def start(self, body, gateway, auth, emit):
         target = SessionTarget(gateway, body.agent_id, body.session_id)
@@ -132,9 +154,14 @@ class HookWatchRegistry:
     def _offer(self, body, gateway, auth):
         watch = self._watches.get(body.watch_id)
         if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
+                or watch.incarnation != body.stream_incarnation
                 or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
             raise ValueError("hook watch binding is no longer current")
-        return watch.receipts.get(body.request_id, (watch.offers.get(body.request_id), None))
+        entry = watch.receipts.get(body.request_id)
+        if entry is not None:
+            return entry if _matches_offer(entry[0], body) else (None, None)
+        offer = watch.offers.get(body.request_id)
+        return (offer, None) if _matches_offer(offer, body) else (None, None)
 
     def require_offer(self, body, gateway, auth):
         with self._lock:
@@ -149,18 +176,38 @@ class HookWatchRegistry:
                     raise ValueError("Always allow requires a scoped Lens approval rule")
             return receipt
 
+    def claim_reply(self, body, gateway, auth):
+        with self._lock:
+            receipt = self.require_offer(body, gateway, auth)
+            if receipt is not None:
+                return receipt, None
+            key = (body.watch_id, body.runtime_id, body.stream_incarnation, body.request_id, body.offer_seq)
+            if key in self._in_flight_replies:
+                raise ValueError("hook reply already in flight")
+            self._in_flight_replies.add(key)
+            return None, key
+
+    def release_reply(self, claim):
+        if claim is None:
+            return
+        with self._lock:
+            self._in_flight_replies.discard(claim)
+
     def record_receipt(self, body, gateway, auth, receipt):
         """Retire a single offer locally on a terminal/detached HTTP receipt without touching other offers."""
         with self._lock:
             watch = self._watches.get(body.watch_id)
             if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
+                    or watch.incarnation != body.stream_incarnation
                     or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
                 return
-            offer = watch.offers.pop(body.request_id, None)
-            if offer is not None:
-                watch.receipts[body.request_id] = (offer, receipt)
-                if len(watch.receipts) > 128:
-                    watch.receipts.popitem(last=False)
+            offer = watch.offers.get(body.request_id)
+            if not _matches_offer(offer, body):
+                return
+            del watch.offers[body.request_id]
+            watch.receipts[body.request_id] = (offer, receipt)
+            if len(watch.receipts) > 128:
+                watch.receipts.popitem(last=False)
 
     def rule_offer(self, body, gateway, auth):
         with self._lock:

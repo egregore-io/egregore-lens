@@ -57,6 +57,7 @@ async def apply_offer(backend, body: HookRuleRequest, *, always: bool):
         reply = HookReply(
             watch_id=body.watch_id, gateway_url=gateway, agent_id=offer.selector.agent_id,
             session_id=offer.use.session_id, runtime_id=offer.use.runtime_id, request_id=offer.use.request_id,
+            stream_incarnation=offer.incarnation, offer_seq=offer.sequence,
             method=PERMISSION, outcome={"outcome": "selected", "optionId": offer.option_id},
         )
         store = ApprovalRuleStore(backend._host.storage_dir)

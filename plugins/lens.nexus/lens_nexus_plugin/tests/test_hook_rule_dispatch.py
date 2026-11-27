@@ -237,8 +237,8 @@ def test_native_allow_always_requires_a_lens_rule_but_offered_reject_still_works
         {"optionId": "deny", "kind": "reject_always", "name": "Deny always"},
     ])
     def choose(option):
-        return HookReply(**WATCH, runtimeId="r_test", requestId="manual", method=ITEM["method"],
-                         outcome={"outcome": "selected", "optionId": option})
+        return HookReply(**WATCH, runtimeId="r_test", requestId="manual", streamIncarnation="test", offerSeq=0,
+                         method=ITEM["method"], outcome={"outcome": "selected", "optionId": option})
     with pytest.raises(ValueError, match="scoped"):
         asyncio.run(b.hook_request_reply(choose("persistent"), None))
     assert not dispatch.posts

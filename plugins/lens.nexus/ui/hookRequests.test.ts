@@ -166,6 +166,8 @@ describe("hook request ownership", () => {
           ...w,
           runtimeId: binding.runtimeId,
           requestId: "r",
+          streamIncarnation: "inc",
+          offerSeq: 0,
           method: "session/request_permission",
           ...selected,
         },
@@ -587,6 +589,109 @@ describe("hook request ownership", () => {
       const w3 = f.watches()[2]!;
       f.emit(w3, snap([makeFormItem("q_null_snap", { sessionId: null })], "inc-3"));
       expect(f.store.forLane(lane)).toHaveLength(0);
+    } finally {
+      f.store.dispose();
+    }
+  });
+
+  it("fences hook_request_reply IPC with streamIncarnation and offerSeq and ignores stale post-await settlement after same-ID resnapshot", async () => {
+    const f = fixture();
+    try {
+      await f.start();
+      const [w] = f.watches();
+      const makeForm = (msg: string) => ({
+        ...binding,
+        requestId: "same",
+        harness: "claude",
+        method: "elicitation/create",
+        createdAtMs: Date.now(),
+        deadlineMs: 60_000,
+        deadlineAtMs: Date.now() + 60_000,
+        params: {
+          mode: "form",
+          message: msg,
+          requestedSchema: { type: "object", properties: { q: { type: "string" } } },
+        },
+      });
+
+      // 1. Stale-before-dispatch rejection while resnapshot B is already open leaves B intact and answerable.
+      f.emit(w, snap([makeForm("Question A")], "inc-1"));
+      const rowA = f.store.forLane(lane)[0]!;
+      let rejectA!: (err: Error) => void;
+      f.invoke.mockImplementationOnce(
+        () =>
+          new Promise((_, rej) => {
+            rejectA = rej;
+          }),
+      );
+      const replyA = f.store.reply(rowA, { action: "accept", content: { q: "answer-A" } });
+      expect(f.invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-1",
+          offerSeq: 0,
+          runtimeId: binding.runtimeId,
+        }),
+      );
+      f.signal(w, "disconnected");
+      f.emit(w, snap([makeForm("Question B")], "inc-2"));
+      rejectA(new Error("hook watch binding is no longer current"));
+      await replyA;
+      // Must NOT reset watch or disturb B.
+      expect(f.watches()).toHaveLength(1);
+      const rowB = f.store.forLane(lane)[0]!;
+      expect(rowB).toMatchObject({ state: "pending", streamIncarnation: "inc-2", message: "Question B" });
+
+      // 2. Stale-after-dispatch delivery_unknown from B after resnapshot C arrives leaves C pending and answerable.
+      let resolveB!: (value: unknown) => void;
+      f.invoke.mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveB = res;
+          }),
+      );
+      const replyB = f.store.reply(rowB, { action: "accept", content: { q: "answer-B" } });
+      expect(f.invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-2",
+          offerSeq: 0,
+        }),
+      );
+      f.signal(w, "disconnected");
+      f.emit(w, snap([makeForm("Question C")], "inc-3"));
+      resolveB({
+        requestId: "same",
+        state: "delivery_unknown",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+        error: "request_detached",
+      });
+      await replyB;
+
+      const rowC = f.store.forLane(lane)[0]!;
+      expect(rowC).toMatchObject({ state: "pending", streamIncarnation: "inc-3", message: "Question C" });
+
+      // Answering fresh C succeeds with C's exact offer identity.
+      f.invoke.mockResolvedValueOnce({
+        requestId: "same",
+        state: "settled",
+        resolvedBy: "lens",
+        settledAtMs: Date.now(),
+      });
+      await f.store.reply(rowC, { action: "accept", content: { q: "answer-C" } });
+      expect(f.invoke).toHaveBeenLastCalledWith(
+        "hook_request_reply",
+        expect.objectContaining({
+          requestId: "same",
+          streamIncarnation: "inc-3",
+          offerSeq: 0,
+          content: { q: "answer-C" },
+        }),
+      );
+      expect(f.store.forLane(lane)[0]).toMatchObject({ state: "settled", resolvedBy: "lens" });
     } finally {
       f.store.dispose();
     }

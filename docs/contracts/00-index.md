@@ -2288,3 +2288,5 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 - 2026-11-27 — T-454 visible-host correction: detached panes mount the reference
   popup host and declare popup chat-ticket presentation; overlay opening waits
   for host registration. Navigation-only hosts retain Go to board fallback.
+- 2026-11-27 — T-454 lookup failures retain a visible retryable ticket dialog;
+  detached hosts declare no visible rail and omit that unavailable menu action.

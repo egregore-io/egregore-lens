@@ -1159,3 +1159,8 @@ host; a chat chip opens a visible ticket there instead of mutating invisible
 layout state. An overlay ticket waits until its popup host has mounted and
 registered. A navigation-only host uses the same Go to board destination when
 both overlay and layout decline the click.
+
+T-454 lookup-failure correction: host rail availability is explicit. Detached
+panes do not offer a right-rail reference action for their structural layout.
+A failed ticket lookup stays in a visible shared dialog with Retry; it does
+not close the overlay into an invisible rail. Retry refreshes the alias cache.

@@ -12,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { Clock } from "lucide-react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { useChatRowReveal } from "@/ui/features/chat/lens-copilot/revealChatRow";
@@ -53,6 +54,8 @@ import { ThreadBrief } from "../threadBrief";
 import { GatewayOfflineMark } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { RecordingGapNotice } from "./RecordingGapNotice";
+import { CompactingStrip } from "./CompactingStrip";
+import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
 
@@ -1175,7 +1178,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       if (!sourceKey) return transcriptRows;
       if (mode === "session") {
         return transcriptRows.map((row) =>
-          !row.mine && row.markdownSettled === true && !row.tool && !row.evidence && row.channel !== "reasoning" && row.messageId
+          !row.mine &&
+          row.markdownSettled === true &&
+          !row.tool &&
+          !row.evidence &&
+          row.channel !== "reasoning" &&
+          row.channel !== "compaction" &&
+          row.messageId
             ? { ...row, boundAgent: true }
             : row,
         );
@@ -1525,6 +1534,16 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       ? agentTerminalEndpoint(displayTarget, { ...sessionAuthority, gatewayUrl: status.gatewayUrl }).endpointId
       : null;
 
+    const waitingMessagesCount = useMemo(
+      () =>
+        mode === "session" && !linkedSourceBlocked
+          ? countWaitingMessagesDuringCompaction(streamSnapshot, (id) =>
+              ui.sessionStream.isQueueCommandDismissed(sessionLaneKey, id),
+            )
+          : 0,
+      [linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
+    );
+
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
         operator={operator} surfaceRole={surfaceRole} />;
@@ -1581,6 +1600,12 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // overlay, so it scrolls away with history exactly like the wire.
     return (
       <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
+        {mode === "session" && !linkedSourceBlocked ? (
+          <CompactingStrip
+            compaction={streamSnapshot.compaction}
+            waitingCount={waitingMessagesCount}
+          />
+        ) : null}
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
         ) : null}
@@ -1714,6 +1739,19 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
+                  {mode === "session" &&
+                  streamSnapshot.compaction.active !== null &&
+                  waitingMessagesCount > 0 ? (
+                    <div
+                      className="nx-compact-held-cue"
+                      data-testid="nexus-compacting-held-cue"
+                      role="status"
+                      title="Waiting · sent when compaction ends"
+                    >
+                      <Clock className="nx-compact-held-cue-icon" aria-hidden="true" />
+                      <span>Waiting · sent when compaction ends</span>
+                    </div>
+                  ) : null}
                   <Composer
                     key={draft.key}
                     draftStore={draft.store}

@@ -17,6 +17,7 @@ import {
   isSourceNewer,
   normalizeTurnObservation,
   rowIdentity,
+  type NexusCompactionEpisode,
   type NexusQueueCommand,
   type NexusQueueDismissal,
   type NexusQueueState,
@@ -155,7 +156,8 @@ type HistoryRow = {
   evidence?: RecordingEvidence;
   projection?: "live-aggregate";
   key: string;
-  channel?: "reasoning" | null;
+  channel?: "reasoning" | "compaction" | null;
+  compaction?: NexusCompactionEpisode | null;
   occurrenceId?: string | null;
   messageId?: string | null;
   author: string;
@@ -560,6 +562,7 @@ export class NexusUi {
       if (previewRetired || epochChanged) {
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
+        this.sessionStream.clearAllCompactions();
         const outageTransition = wasOffline || gatewayOffline;
         if (outageTransition && !this.sessionLoginPending) this.sessionSourceEpoch = {};
         if (!previewRetired && outageTransition && viewer && viewer === previousViewer) {
@@ -571,6 +574,8 @@ export class NexusUi {
           this.clearKeptSessions();
           this.channelLanes.clear();
         }
+      } else if (gatewayOffline && !wasOffline) {
+        this.sessionStream.clearAllCompactions();
       }
       if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
       previousViewer = viewer ?? null;
@@ -1984,6 +1989,9 @@ export class NexusUi {
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
+    const openCompactionsByKey = new Map<string, HistoryRow>();
+    const terminatedCompactionKeys = new Set<string>();
+    const openLegacyCompactionsBySource = new Map<string, HistoryRow>();
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -1994,7 +2002,11 @@ export class NexusUi {
     };
     for (const event of events) {
       if (!event.evidence) continue;
-      if (rows.length > 0 && breaks.has(rowIdentity(event))) gapPending = true;
+      if (rows.length > 0 && breaks.has(rowIdentity(event))) {
+        gapPending = true;
+        // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
+        openLegacyCompactionsBySource.clear();
+      }
       const document = savedHookDocument(event);
       if (!document) {
         if (unresolved) push(unresolved(event));
@@ -2016,6 +2028,178 @@ export class NexusUi {
         presence: member?.presence ?? null,
         currentWork: member?.currentWork ?? null,
       };
+      if (
+        (kind === "thinking" && data.status === "compaction") ||
+        kind === "compaction"
+      ) {
+        const rawPhase =
+          typeof data.phase === "string" ? data.phase.trim().toLowerCase() : "";
+        const rawOpId =
+          typeof data.operationId === "string" && data.operationId.trim()
+            ? data.operationId.trim()
+            : typeof data.operation_id === "string" && data.operation_id.trim()
+              ? data.operation_id.trim()
+              : null;
+        const source =
+          typeof data.source === "string" && data.source.trim()
+            ? data.source.trim()
+            : null;
+        const trigger =
+          data.trigger === "auto" || data.trigger === "manual"
+            ? data.trigger
+            : null;
+        const startedAt =
+          typeof data.startedAt === "number" && Number.isFinite(data.startedAt)
+            ? Math.trunc(data.startedAt)
+            : typeof data.started_at === "number" && Number.isFinite(data.started_at)
+              ? Math.trunc(data.started_at)
+              : event.when > 0
+                ? event.when
+                : null;
+        const endedAt =
+          typeof data.endedAt === "number" && Number.isFinite(data.endedAt)
+            ? Math.trunc(data.endedAt)
+            : typeof data.ended_at === "number" && Number.isFinite(data.ended_at)
+              ? Math.trunc(data.ended_at)
+              : event.when > 0
+                ? event.when
+                : null;
+        const explicitDurationMs =
+          typeof data.durationMs === "number" && Number.isFinite(data.durationMs) && data.durationMs >= 0
+            ? Math.trunc(data.durationMs)
+            : typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0
+              ? Math.trunc(data.duration_ms)
+              : null;
+        const correlationKey = rawOpId ? `${source ?? ""}\x1f${rawOpId}` : null;
+        const legacySourceKey = source ?? "";
+        if (rawPhase === "pre" || rawPhase === "started") {
+          if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
+            continue;
+          }
+          const existingOpen = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          const sameLegacyEpisode =
+            correlationKey !== null ||
+            !existingOpen?.compaction?.trigger ||
+            !trigger ||
+            existingOpen.compaction.trigger === trigger;
+          if (existingOpen?.compaction && sameLegacyEpisode) {
+            existingOpen.compaction = {
+              ...existingOpen.compaction,
+              trigger: trigger ?? existingOpen.compaction.trigger ?? null,
+              ...(existingOpen.compaction.startedAt != null
+                ? { startedAt: existingOpen.compaction.startedAt }
+                : startedAt !== null
+                  ? { startedAt }
+                  : {}),
+            };
+            continue;
+          }
+          const episode: NexusCompactionEpisode = {
+            operationId: rawOpId ?? base.key,
+            phase: "started",
+            ...(source ? { source } : {}),
+            ...(trigger ? { trigger } : {}),
+            ...(startedAt !== null ? { startedAt } : {}),
+          };
+          const row: HistoryRow = {
+            ...base,
+            ...agentFields,
+            body: "",
+            tool: null,
+            channel: "compaction",
+            compaction: episode,
+          };
+          if (correlationKey) {
+            openCompactionsByKey.set(correlationKey, row);
+          } else {
+            openLegacyCompactionsBySource.set(legacySourceKey, row);
+          }
+          push(row);
+        } else if (
+          rawPhase === "cancelled" ||
+          rawPhase === "unknown" ||
+          rawPhase === "expired" ||
+          rawPhase === "retired"
+        ) {
+          if (correlationKey) {
+            terminatedCompactionKeys.add(correlationKey);
+          }
+          const existing = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          if (
+            existing &&
+            (correlationKey !== null ||
+              !existing.compaction?.trigger ||
+              !trigger ||
+              existing.compaction.trigger === trigger)
+          ) {
+            if (correlationKey) {
+              openCompactionsByKey.delete(correlationKey);
+            } else {
+              openLegacyCompactionsBySource.delete(legacySourceKey);
+            }
+            const index = rows.indexOf(existing);
+            if (index >= 0) {
+              rows.splice(index, 1);
+              if (existing.gapBefore) {
+                // Keep the unread-history divider at the exact boundary where the
+                // removed marker stood: attach it to the already-drawn row now at
+                // `index`, or defer to `gapPending` only if no row follows it yet.
+                if (index < rows.length) {
+                  if (index > 0) rows[index]!.gapBefore = true;
+                } else if (rows.length > 0) {
+                  gapPending = true;
+                }
+              }
+            }
+          }
+        } else if (rawPhase === "post" || rawPhase === "ended") {
+          if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
+            continue;
+          }
+          const existing = correlationKey
+            ? openCompactionsByKey.get(correlationKey)
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          if (!existing || !existing.compaction) {
+            // Unmatched completion fails closed: never fabricate a compacted row.
+            continue;
+          }
+          if (
+            correlationKey === null &&
+            existing.compaction.trigger &&
+            trigger &&
+            existing.compaction.trigger !== trigger
+          ) {
+            // Unkeyed legacy completion with a different trigger never ends another episode.
+            continue;
+          }
+          const prev = existing.compaction;
+          const resolvedStart = prev.startedAt ?? null;
+          const resolvedEnd = endedAt;
+          const durationMs =
+            explicitDurationMs ??
+            (resolvedStart !== null && resolvedEnd !== null && resolvedEnd >= resolvedStart
+              ? resolvedEnd - resolvedStart
+              : null);
+          existing.compaction = {
+            ...prev,
+            phase: "ended",
+            trigger: trigger ?? prev.trigger ?? null,
+            ...(resolvedEnd !== null ? { endedAt: resolvedEnd } : {}),
+            ...(durationMs !== null ? { durationMs } : {}),
+          };
+          if (correlationKey) {
+            openCompactionsByKey.delete(correlationKey);
+            terminatedCompactionKeys.add(correlationKey);
+          } else {
+            openLegacyCompactionsBySource.delete(legacySourceKey);
+          }
+        }
+        continue;
+      }
       if ((kind === "text" || (unresolved && kind === "thinking")) && typeof data.text === "string") {
         push({ ...base, ...agentFields, body: data.text, tool: null,
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}) });
@@ -2144,7 +2328,10 @@ export class NexusUi {
       when: event.when,
       summary: null,
       body: event.text,
-      ...(event.channel === "reasoning" ? { channel: event.channel } : {}),
+      ...(event.channel === "reasoning" || event.channel === "compaction"
+        ? { channel: event.channel }
+        : {}),
+      ...(event.compaction ? { compaction: event.compaction } : {}),
       presence:
         event.role === "operator"
           ? null

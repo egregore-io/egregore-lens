@@ -1,0 +1,391 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CompactingStrip } from "./CompactingStrip";
+import { CompactionTranscriptMarker } from "./CompactionTranscriptMarker";
+import { makeRailSection } from "./RailSection";
+import { buildLaneHeader } from "../laneHeader";
+import { NexusSessionStreamStore, type NexusLaneCompactionState } from "../sessionStreamStore";
+import type { NexusSnapshot } from "../store";
+import type { NexusUi } from "../runtime";
+import type { NexusMember, NexusRuntime } from "../model";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("CompactingStrip (approved Mock-up B)", () => {
+  it("renders active state with spinner, trigger, and waiting-messages badge", () => {
+    const compaction: NexusLaneCompactionState = {
+      active: {
+        operationId: "cmp-1",
+        phase: "started",
+        source: "claude",
+        trigger: "auto",
+        startedAt: 1_700_000_000_000,
+      },
+      lastCompleted: null,
+    };
+    render(<CompactingStrip compaction={compaction} waitingCount={2} />);
+
+    const strip = screen.getByTestId("nexus-compacting-strip");
+    expect(strip.textContent).toContain("Compacting context");
+    expect(strip.textContent).toContain("auto");
+    expect(strip.getAttribute("title")).toBe("Compacting context · auto");
+
+    const waitBadge = screen.getByTestId("nexus-compacting-waiting");
+    expect(waitBadge.textContent).toContain("2");
+    expect(waitBadge.getAttribute("title")).toBe(
+      "2 messages waiting · sent when compaction ends",
+    );
+  });
+
+  it("hides waiting badge when waitingCount is 0", () => {
+    const compaction: NexusLaneCompactionState = {
+      active: {
+        operationId: "cmp-2",
+        phase: "started",
+        source: "agy",
+        trigger: "manual",
+      },
+      lastCompleted: null,
+    };
+    render(<CompactingStrip compaction={compaction} waitingCount={0} />);
+    expect(screen.queryByTestId("nexus-compacting-waiting")).toBeNull();
+    expect(screen.getByTestId("nexus-compacting-strip").textContent).toContain("manual");
+  });
+
+  it("transitions to verified 'Context compacted' briefly (~1.8s), collapses, and unmounts", () => {
+    vi.useFakeTimers();
+    const active: NexusLaneCompactionState = {
+      active: {
+        operationId: "cmp-3",
+        phase: "started",
+        source: "claude",
+        trigger: "auto",
+      },
+      lastCompleted: null,
+    };
+    const { rerender } = render(<CompactingStrip compaction={active} waitingCount={1} />);
+    expect(screen.getByTestId("nexus-compacting-strip").textContent).toContain(
+      "Compacting context",
+    );
+
+    const completed: NexusLaneCompactionState = {
+      active: null,
+      lastCompleted: {
+        operationId: "cmp-3",
+        phase: "ended",
+        source: "claude",
+        trigger: "auto",
+        endedAt: 1_700_000_072_000,
+        durationMs: 72_000,
+      },
+    };
+    rerender(<CompactingStrip compaction={completed} waitingCount={0} />);
+
+    const doneStrip = screen.getByTestId("nexus-compacting-strip");
+    expect(doneStrip.textContent).toContain("Context compacted");
+    expect(doneStrip.getAttribute("data-state")).toBe("done");
+    expect(doneStrip.className).not.toContain("nx-compact-strip-out");
+
+    act(() => {
+      vi.advanceTimersByTime(1850);
+    });
+    expect(screen.getByTestId("nexus-compacting-strip").className).toContain(
+      "nx-compact-strip-out",
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  });
+
+  it("unmounts quietly on fail-closed clear WITHOUT showing Context compacted", () => {
+    const active: NexusLaneCompactionState = {
+      active: { operationId: "cmp-4", phase: "started", source: "claude" },
+      lastCompleted: null,
+    };
+    const { rerender } = render(<CompactingStrip compaction={active} waitingCount={0} />);
+    expect(screen.getByTestId("nexus-compacting-strip")).toBeTruthy();
+
+    rerender(
+      <CompactingStrip
+        compaction={{ active: null, lastCompleted: null }}
+        waitingCount={0}
+      />,
+    );
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    expect(screen.queryByText(/Context compacted/i)).toBeNull();
+  });
+
+  it("does NOT re-announce an expired Context compacted confirmation when remounted 60s later", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T14:32:00Z"));
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("paul", "s_paul");
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-remount", phase: "started", source: "claude", trigger: "auto" },
+    });
+    store.apply({
+      session: "paul",
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "completed",
+      compaction: {
+        operationId: "cmp-remount",
+        phase: "ended",
+        source: "claude",
+        trigger: "auto",
+        durationMs: 12_000,
+      },
+    });
+
+    const first = render(
+      <CompactingStrip compaction={store.getSnapshot("paul").compaction} waitingCount={0} />,
+    );
+    expect(screen.getByTestId("nexus-compacting-strip").textContent).toContain("Context compacted");
+    first.unmount();
+
+    // Advance 60 seconds and remount the pane with the same store snapshot
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    render(<CompactingStrip compaction={store.getSnapshot("paul").compaction} waitingCount={0} />);
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+    expect(screen.queryByText(/Context compacted/i)).toBeNull();
+  });
+});
+
+describe("CompactionTranscriptMarker", () => {
+  it("renders active left-aligned chip with spinner and trigger", () => {
+    render(
+      <CompactionTranscriptMarker
+        role="system"
+        content=""
+        metadata={{
+          source: "nexus-compaction",
+          compaction: {
+            operationId: "cmp-1",
+            phase: "started",
+            trigger: "auto",
+          },
+        }}
+      />,
+    );
+    const chip = screen.getByTestId("nexus-compaction-marker");
+    expect(chip.textContent).toContain("Compacting…");
+    expect(chip.textContent).toContain("auto");
+    expect(chip.getAttribute("data-state")).toBe("active");
+  });
+
+  it("renders completed left-aligned chip with duration and tooltip, omitting unknown fields", () => {
+    const endedAt = new Date(2026, 10, 27, 14, 32, 0).getTime();
+    const { rerender } = render(
+      <CompactionTranscriptMarker
+        role="system"
+        content=""
+        metadata={{
+          source: "nexus-compaction",
+          compaction: {
+            operationId: "cmp-1",
+            phase: "ended",
+            trigger: "auto",
+            endedAt,
+            durationMs: 72_000,
+          },
+        }}
+      />,
+    );
+    const chip = screen.getByTestId("nexus-compaction-marker");
+    expect(chip.textContent).toContain("Context compacted");
+    expect(chip.textContent).toContain("auto");
+    expect(chip.textContent).toContain("1m 12s");
+    expect(chip.getAttribute("title")).toMatch(/Compacted automatically at 14:32 · took 1m 12s/);
+
+    // Unknown fields omitted cleanly
+    rerender(
+      <CompactionTranscriptMarker
+        role="system"
+        content=""
+        metadata={{
+          source: "nexus-compaction",
+          compaction: {
+            operationId: "cmp-2",
+            phase: "ended",
+          },
+        }}
+      />,
+    );
+    const minimal = screen.getByTestId("nexus-compaction-marker");
+    expect(minimal.textContent).toContain("Context compacted");
+    expect(minimal.getAttribute("title")).toBe("Context compacted");
+  });
+});
+
+describe("Left rail compaction badge and waiting count (Mock-up B)", () => {
+  it("shows avatar spinner badge while keeping presence dot, plus waiting count badge", () => {
+    const stream = new NexusSessionStreamStore();
+    const laneKey = "exact:paul";
+    stream.bindRuntimeSession(laneKey, "s_paul");
+    stream.apply({
+      session: laneKey,
+      runtimeSessionId: "s_paul",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-rail", phase: "started", source: "claude", trigger: "auto" },
+    });
+    stream.apply({
+      session: laneKey,
+      runtimeSessionId: "s_paul",
+      op: "queue_snapshot",
+      queueRevision: 2,
+      queueSequence: 2,
+      commands: [
+        { commandId: "q1", text: "msg 1", state: "queued", createdAt: 1, sequence: 1, revision: 1 },
+        { commandId: "q2", text: "msg 2", state: "queued", createdAt: 2, sequence: 2, revision: 2 },
+      ],
+    });
+
+    const snapshot: NexusSnapshot = {
+      status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4100" },
+      threads: [],
+      members: [
+        {
+          agentId: "a_paul",
+          name: "paul",
+          sessionId: "s_paul",
+          agent: "claude",
+          role: null,
+          presence: "busy",
+          currentWork: null,
+        },
+        {
+          agentId: "a_bob",
+          name: "bob",
+          sessionId: "s_bob",
+          agent: "codex",
+          role: null,
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+    };
+
+    const ui = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      sessionStream: stream,
+      sessionLaneKey: (name: string) => (name === "paul" ? laneKey : `exact:${name}`),
+      ctx: {
+        storage: { get: (_k: string, fb: unknown) => fb, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const badges = screen.getAllByTestId("nexus-rail-compacting-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]?.getAttribute("title")).toBe("Compacting context · auto");
+
+    const waitBadge = screen.getByTestId("nexus-rail-waiting-badge");
+    expect(waitBadge.textContent).toContain("2");
+    expect(waitBadge.getAttribute("title")).toBe(
+      "2 messages waiting · sent when compaction ends",
+    );
+
+    // Loss of queue authority hides cached rail waiting badge while keeping avatar spinner
+    act(() => {
+      stream.apply({
+        session: laneKey,
+        runtimeSessionId: "s_paul",
+        op: "queue_authority",
+        available: false,
+        phase: "refresh",
+        error: "refresh failed",
+      });
+    });
+    expect(screen.queryByTestId("nexus-rail-waiting-badge")).toBeNull();
+    expect(screen.getAllByTestId("nexus-rail-compacting-badge")).toHaveLength(1);
+  });
+});
+
+describe("Lane header: Antigravity label and no-signal harness indicator", () => {
+  const baseMember = (over: Partial<NexusMember> = {}): NexusMember => ({
+    agentId: "a_1",
+    name: "ray",
+    sessionId: "s_1",
+    agent: "opencode",
+    role: null,
+    presence: "busy",
+    currentWork: null,
+    ...over,
+  });
+  const baseRuntime = (over: Partial<NexusRuntime> = {}): NexusRuntime => ({
+    agentId: "a_1",
+    runtimeId: "s_1",
+    presence: "online",
+    harness: "opencode",
+    transport: "acp",
+    cwd: "/tmp",
+    ...over,
+  });
+
+  it("maps agy to Antigravity and keeps header state pill as 'working'", () => {
+    const decl = buildLaneHeader({
+      member: baseMember({ name: "neon", agent: "agy" }),
+      runtime: baseRuntime({ harness: "agy", transport: "pty" }),
+      turnActive: true,
+      workingSince: 0,
+      now: 180_000,
+      face: "chat",
+      setFace: vi.fn(),
+      onInterrupt: vi.fn(),
+      avatarSeed: "neon",
+    });
+    const harness = decl.items.find((i) => i.id === "harness");
+    expect(harness?.label).toContain("Antigravity");
+    const state = decl.items.find((i) => i.id === "state");
+    expect(state?.label).toBe("working");
+    expect(decl.items.find((i) => i.id === "compaction-unsupported")).toBeUndefined();
+  });
+
+  it("shows no-signal telemetry icon with fold:3 for opencode", () => {
+    const decl = buildLaneHeader({
+      member: baseMember({ name: "ray", agent: "opencode" }),
+      runtime: baseRuntime({ harness: "opencode" }),
+      turnActive: true,
+      workingSince: 0,
+      now: 60_000,
+      face: "chat",
+      setFace: vi.fn(),
+      onInterrupt: vi.fn(),
+      avatarSeed: "ray",
+    });
+    const indicator = decl.items.find((i) => i.id === "compaction-unsupported");
+    expect(indicator).toBeTruthy();
+    expect(indicator?.display).toBe("icon");
+    expect(indicator?.fold).toBe(3);
+    expect(indicator?.label).toBe("OpenCode does not report compaction");
+  });
+});

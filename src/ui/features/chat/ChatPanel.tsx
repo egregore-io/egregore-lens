@@ -16,6 +16,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
 import { PanelSurface } from "@/ui/design/patterns";
 import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -201,6 +202,7 @@ export function ChatPanel({
   }, []);
 
   return (
+    <TicketReferenceTarget.Provider value="rail">
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
@@ -289,6 +291,7 @@ export function ChatPanel({
     </ChatContractProvider>
     </ChatQuoteNavigationContext.Provider>
     </ChatRowRevealContext.Provider>
+    </TicketReferenceTarget.Provider>
   );
 }
 

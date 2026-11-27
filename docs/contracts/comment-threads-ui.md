@@ -1143,3 +1143,12 @@ returns focus to the chip. Other threads keep their drafts. A pending post
 retains its text until its receipt arrives. If a peer opens the first thread
 while a reply has no destination, its author must choose a thread before
 posting the draft.
+
+### Ticket references inside chat (T-454, Earl 2026-11-27)
+
+The shared ChatPanel selects right-rail activation for ordinary ticket-chip
+clicks in all chat adapters, independent of the active project or a mounted
+Action Board surface. The chip first uses the registered ticket opener, then
+its actual layout's canonical task door. Explicit alternate gestures and the
+context menu retain popup activation. A host without a layout falls back to
+its overlay/navigation path rather than silently dropping a rail click.

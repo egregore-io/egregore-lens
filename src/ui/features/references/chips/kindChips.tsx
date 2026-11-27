@@ -136,7 +136,10 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
         {...linkActivation((alternate, from) => {
           if (alternate && openTicketAnywhere(alias, "popup", from) !== "fallback") return;
           if (ticketTarget === "rail" && !alternate) {
-            if (openTicketAnywhere(alias, "rail", from) === "fallback" && context.layout) openTaskTab(context.layout, alias);
+            if (openTicketAnywhere(alias, "rail", from) === "fallback") {
+              if (context.layout) openTaskTab(context.layout, alias);
+              else open();
+            }
           } else open();
         })}
       />

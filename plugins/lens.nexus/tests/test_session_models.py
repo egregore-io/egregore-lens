@@ -67,6 +67,13 @@ ACP_CATALOG = json.loads(
 )
 
 
+# Source-shaped projection from Nexus d91b89e3 gateway/src/server/acp/session.ts
+# and gateway/src/routes/api/v1/sessionAcp.test.ts (headed catalog/native report).
+R8A_CATALOG = json.loads(
+    (Path(__file__).parent / "fixtures/session-model-catalog-r8a.json").read_text()
+)
+
+
 def _nexus(
     handler: Callable[[httpx.Request], httpx.Response],
 ) -> Nexus:
@@ -89,6 +96,55 @@ async def test_acp_projection_preserves_grouped_options_and_configured_value() -
     assert catalog.configured[0].config_id == "provider-model"
     assert catalog.configured[0].value == "m/a"
     assert catalog.reported_active is None
+
+
+@pytest.mark.asyncio
+async def test_r8a_headed_catalog_preserves_native_report_and_catalog() -> None:
+    catalog = await _read_catalog(R8A_CATALOG)
+    assert catalog.model_dump(by_alias=True, exclude_unset=True) == R8A_CATALOG
+    assert catalog.reported_active.kind == "responseReported"
+    assert catalog.reported_active.model_id == "claude-opus-4-1"
+    assert catalog.model_catalog.options[0].model_id == "opus"
+
+
+@pytest.mark.asyncio
+async def test_r8a_unavailable_catalog_retains_configured_observation() -> None:
+    payload = {
+        **R8A_CATALOG, "availability": "unavailable", "reason": "model_list_unavailable",
+        "methods": [], "reportedActive": {
+            "kind": "configured", "modelId": "gpt-astra", "effort": "high",
+            "source": "codex.appserver.thread", "observedAt": -1234,
+        },
+        "reportedActiveReason": "invalid_stored_model_report",
+    }
+    catalog = await _read_catalog(payload)
+    assert catalog.model_dump(by_alias=True, exclude_unset=True) == payload
+    assert catalog.reported_active.kind == "configured"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report", [
+    {}, [], "model", {**R8A_CATALOG["reportedActive"], "kind": "requested"},
+    {**R8A_CATALOG["reportedActive"], "modelId": ""},
+    {**R8A_CATALOG["reportedActive"], "source": ""},
+    {**R8A_CATALOG["reportedActive"], "observedAt": True},
+    {**R8A_CATALOG["reportedActive"], "observedAt": 9007199254740992},
+    {**R8A_CATALOG["reportedActive"], "observedAt": "1234"},
+])
+async def test_r8a_catalog_rejects_malformed_native_observation(report) -> None:
+    with pytest.raises(NexusProtocolError):
+        await _read_catalog({**R8A_CATALOG, "reportedActive": report})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("catalog", [
+    {"source": "", "options": []},
+    {"source": "native", "options": [{"modelId": "opus", "name": "Opus", "efforts": [1]}]},
+    {"source": "native", "options": [{"modelId": "opus", "name": "Opus", "efforts": [], "alias": 1}]},
+])
+async def test_r8a_catalog_rejects_malformed_headed_choices(catalog) -> None:
+    with pytest.raises(NexusProtocolError):
+        await _read_catalog({**R8A_CATALOG, "modelCatalog": catalog})
 
 
 @pytest.mark.asyncio

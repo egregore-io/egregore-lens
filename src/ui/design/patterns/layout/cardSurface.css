@@ -1,0 +1,19 @@
+@layer lens-patterns {
+  .lens-card-surface {
+    min-inline-size: 0;
+    color: var(--lens-text-primary);
+    background: var(--lens-surface-panel);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    font: 400 var(--lens-text-sm) / var(--lens-line-normal) var(--lens-font-ui);
+  }
+  .lens-card-surface[data-hoverable]:not([data-disabled]):is(:hover, :focus-within) {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-strong);
+  }
+  .lens-card-surface[data-selected] {
+    background: var(--lens-row-selected);
+    border-color: var(--lens-border-focus);
+  }
+  .lens-card-surface[data-disabled] { color: var(--lens-text-muted); }
+}

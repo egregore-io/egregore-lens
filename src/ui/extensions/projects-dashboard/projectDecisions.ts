@@ -28,6 +28,8 @@ export type AdmittedDecision = Readonly<{
   recommendation: string;
   /** Kept for later slices; S1 always records the local user. */
   askedBy: Readonly<{ type: "user" | "agent"; id: string; label: string }>;
+  asker?: Readonly<{ kind: "person" | "agent" | "system"; id: string }> | null;
+  linkedTicketId?: string | null;
   createdAt: number;
   /** The stored revision this row was read at; an answer is committed only at it. */
   revision: number;
@@ -66,6 +68,8 @@ export type DecisionNoteSender = Readonly<{
   recipientLabel: string | null;
   /** That recipient's identity, held from the click and handed back to `send`. */
   recipientKey?: string | null;
+  outcomeRecipientLabel?: string | null;
+  outcomeRecipientKey?: string | null;
   /** Sending also adds the recipient to the decision's thread; the Send control says so. */
   adds?: boolean;
   /** Why there is nobody to send to (several on the thread, membership unreadable…), when there is a reason. */
@@ -73,7 +77,7 @@ export type DecisionNoteSender = Readonly<{
   /** `expected`: the recipient seen at the click; another recipient by then means nothing is written or sent. */
   send(
     text: string,
-    expected?: { recipientKey: string | null },
+    expected?: { recipientKey: string | null; purpose?: "outcome"; revision?: number },
   ): Promise<Readonly<{ ok: true; threadRef: string }> | Readonly<{ ok: false; message: string; saved: boolean }>>;
 }>;
 
@@ -83,6 +87,7 @@ export type DecisionNotice = Readonly<{
   text: string;
   /** A removal that can be put back: the decision at the revision the removal left it. */
   undo?: DecisionAtRevision;
+  notification?: { detail: string; retry: () => Promise<DecisionNotice> };
 }>;
 
 /** A hook the host passes down (always the same function), called once per open decision card. */
@@ -251,6 +256,15 @@ function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDeci
   if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
     refuse("returned a row without a revision");
   }
+  let asking: AdmittedDecision["asker"] = null;
+  if (row.asker != null) {
+    const identity = record(row.asker, "returned malformed asking metadata");
+    const kind = identity.kind;
+    if (kind !== "person" && kind !== "agent" && kind !== "system") refuse("returned malformed asking identity kind");
+    const id = text(identity.id, "returned malformed asking identity");
+    if (!id || id.length > 256 || /[\x00-\x1f\x7f]/.test(id)) refuse("returned malformed asking identity");
+    asking = Object.freeze({kind, id});
+  }
   return Object.freeze({
     id,
     ref,
@@ -260,6 +274,8 @@ function admitDecision(raw: unknown, owner: ProjectDecisionsOwner): AdmittedDeci
     options: Object.freeze(admittedOptions),
     recommendation,
     askedBy: asker,
+    asker: asking,
+    linkedTicketId: typeof row.linked_ticket_id === "string" ? row.linked_ticket_id : null,
     createdAt,
     revision,
   });

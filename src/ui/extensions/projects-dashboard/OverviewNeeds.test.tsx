@@ -11,7 +11,7 @@ import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
 
 const save = vi.hoisted(() => vi.fn());
 const official = vi.hoisted(() => vi.fn());
-const comments = vi.hoisted(() => ({ listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
+const comments = vi.hoisted(() => ({ subjectKey: (s: { kind: string; taskId?: string; decisionId?: string }) => s.taskId ?? s.decisionId, listThreads: vi.fn(async () => ({threads: [], olderThreads: null})), listRecipients: vi.fn(async () => []), listEntries: vi.fn(), appendComment: vi.fn(), subscribe: () => () => {} }));
 vi.mock("@/ui/extensions/host", async (original) => ({
   ...(await original<object>()),
   listRegisteredProjectIntegrations: official,
@@ -272,4 +272,15 @@ it("uses the shared Needs you frame, count, answer controls and empty state", ()
   expect(within(panel).getByRole("textbox", {name: "Answer"}).classList.contains("lens-input")).toBe(true);
   page.rerender(<Panel {...base} actions={[]} decisions={{ ...choices, view: {state: "current", decisions: [], openTotal: 0, readAt: 1} }}/>);
   expect(screen.getByText("Nothing needs you in Nexus").closest(".lens-empty-state")).toBeTruthy();
+});
+
+it("opens inline discussion on either kind without answering or accepting", async () => {
+  render(<Panel {...base} actions={[ticket]} />);
+  fireEvent.click(screen.getByRole("button", { name: /D-2 Choose a window/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
+  expect(await screen.findByRole("textbox", { name: "Reply or ask on D-2" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /T-1 Review package/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Discussion" }));
+  expect(await screen.findByRole("textbox", { name: "Reply or ask on T-1" })).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
 });

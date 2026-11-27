@@ -279,10 +279,10 @@ describe("ProjectNeedsYouPanel", () => {
       expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("true");
       expect(tile(/Ship now/).getAttribute("aria-pressed")).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: "Approve B: Wait for editor" }));
-      await screen.findByText("D-3 recorded and sent to trisha.");
+      await screen.findByText("D-3 recorded and accepted by the bus for trisha.");
       expect(answer).toHaveBeenCalledTimes(1);
       expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "" }, expect.any(Function));
-      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor", { recipientKey: "link-trisha" });
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor", { recipientKey: "link-trisha", purpose: "outcome", revision: expect.any(Number) });
     });
 
     it("a picked tile with a note records the tile with the note", async () => {
@@ -299,9 +299,9 @@ describe("ProjectNeedsYouPanel", () => {
       // Typing never changes the mode by itself.
       expect(screen.getByRole("button", { name: "Approve" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "Approve B: Wait for editor, with note" }));
-      await screen.findByText("D-3 recorded and sent to trisha.");
+      await screen.findByText("D-3 recorded and accepted by the bus for trisha.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "option", key: "b", note: "after the demo" }, expect.any(Function));
-      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo", { recipientKey: "link-trisha" });
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: (b) Wait for editor. Note: after the demo", { recipientKey: "link-trisha", purpose: "outcome", revision: expect.any(Number) });
     });
 
     it("approves the recommended option only when Send says so, and picking twice unpicks", async () => {
@@ -314,7 +314,7 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.click(tile(/Wait for editor/));
       expect(tile(/Wait for editor/).getAttribute("aria-pressed")).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: "Approve A: Ship now (recommended)" }));
-      await screen.findByText("D-3 recorded and sent to trisha.");
+      await screen.findByText("D-3 recorded and accepted by the bus for trisha.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "approve", note: "" }, expect.any(Function));
     });
 
@@ -347,7 +347,7 @@ describe("ProjectNeedsYouPanel", () => {
       expect((send as HTMLButtonElement).disabled).toBe(true);
       fireEvent.click(tile(/Hold/));
       fireEvent.click(screen.getByRole("button", { name: "Approve B: Hold" }));
-      await screen.findByText("D-3 recorded and sent to trisha.");
+      await screen.findByText("D-3 recorded and accepted by the bus for trisha.");
       expect(answer).toHaveBeenCalledWith(plain, { kind: "option", key: "b", note: "" }, expect.any(Function));
     });
 
@@ -366,9 +366,9 @@ describe("ProjectNeedsYouPanel", () => {
       fireEvent.change(box, { target: { value: "Neither, park it" } });
       expect(screen.getByRole("button", { name: "Change" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "Record my answer" }));
-      await screen.findByText("D-3 recorded and sent to trisha.");
+      await screen.findByText("D-3 recorded and accepted by the bus for trisha.");
       expect(answer).toHaveBeenCalledWith(shown, { kind: "text", text: "Neither, park it" }, expect.any(Function));
-      expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it", { recipientKey: "link-trisha" });
+      expect(given!.send).toHaveBeenCalledWith("Decided D-3: Neither, park it", { recipientKey: "link-trisha", purpose: "outcome", revision: expect.any(Number) });
     });
 
     it("Discuss reveals the box, focused; its Send says the decision stays open, records nothing, and Approve comes back", async () => {
@@ -466,7 +466,9 @@ describe("ProjectNeedsYouPanel", () => {
       }), failing);
       fireEvent.click(tile(/Ship now/));
       fireEvent.click(screen.getByRole("button", { name: "Approve A: Ship now" }));
-      expect((await screen.findByRole("alert")).textContent).toBe("D-3 recorded. Telling trisha failed: trisha is offline");
+      expect((await screen.findByRole("img", {name:"Decision notification needs attention"})).getAttribute("title")).toBe("trisha is offline");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByRole("button", {name:"Retry decision notification"})).toBeTruthy();
     });
 
     it("says when sending adds the agent to the thread, and why there is nobody to send to", () => {
@@ -528,10 +530,10 @@ describe("ProjectNeedsYouPanel", () => {
       now = { recipientLabel: "bob", recipientKey: "link-bob", send: sendBob };
       view.rerender(<Harness base={base(answer)} useNoteSender={useNoteSender} />);
       await act(async () => { release({ ok: true }); });
-      const alert = await screen.findByRole("alert");
-      expect(alert.textContent).toContain("D-3 recorded. Telling trisha failed");
+      const mark = await screen.findByRole("img", {name:"Decision notification needs attention"});
+      expect(mark.getAttribute("title")).toContain("who this goes to changed");
       expect(sendBob).not.toHaveBeenCalled();
-      expect(sendTrisha).toHaveBeenCalledWith("Decided D-3: (a) Ship now", { recipientKey: "link-trisha" });
+      expect(sendTrisha).toHaveBeenCalledWith("Decided D-3: (a) Ship now", { recipientKey: "link-trisha", purpose: "outcome", revision: expect.any(Number) });
     });
 
     it("F1B and F2: with nobody to tell at the click, Record records and never sends, whatever loads meanwhile", async () => {

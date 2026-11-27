@@ -1143,3 +1143,24 @@ returns focus to the chip. Other threads keep their drafts. A pending post
 retains its text until its receipt arrives. If a peer opens the first thread
 while a reply has no destination, its author must choose a thread before
 posting the draft.
+
+### Compact discussion in expanded subject rows (T-388)
+
+The bundled `InlineSubjectDiscussion` host door reuses the reference peek's
+compact comment reader and reply implementation. It resolves the exact task or
+decision subject, reads the count without opening a thread, and creates a first
+thread only when the person posts. `SubjectDiscussionProvider` owns drafts for
+the current runtime and row collection. Collapsing a row keeps its draft;
+changing runtime or subject fences it. Escape clears the active unsent draft,
+closes the discussion and returns focus to Discuss before the surrounding row
+can close. Existing multiple-thread selection and write-refusal behavior apply.
+A discussion closed by a decided decision accepts a follow-up reply, reopening
+that discussion only. The answer and decided state stay intact (T-392).
+
+The bundled `useDecisionOutcomeSender` door uses the project's existing C35
+provider delivery to tell the kind-qualified asking agent directly. It does
+not append a discussion comment or register discussion membership. C43 freezes
+the current answer, exact linked recipient, message and idempotency key before
+sending; accepted-by-bus receipts never imply the recipient read the message.
+Failed/unknown receipts retain the frozen message for a retry. Identity ids
+are canonical ids (for Nexus, the runtime link's agent target id), never names.

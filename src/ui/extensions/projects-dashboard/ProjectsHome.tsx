@@ -9,7 +9,7 @@ import {
 } from "@/ui/extensions/host";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
-import { ProjectsHomeCards, ProjectsHomeCardStyles, useProjectsHomeCardStyle, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
+import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import { projectsHomeArchivePrompt, projectsHomeTicketCounts, restoreProjectsHomeProject, useProjectsHomeArchiveDeferral } from "./ProjectsHomeCardsModel";
 import { ProjectsHomeManagerAvatar, useProjectsHomeFleet, type ProjectsHomeFleet } from "./ProjectsHomeFleet";
 import {
@@ -60,7 +60,6 @@ const ProjectReader = memo(function ProjectReader({ project, tickets, now, sessi
     const card: ProjectsHomeCardRow = {
       project, working: fleet.working, needs: partial && !rows.length ? null : rows.length,
       ...(!actionsUnavailable ? projectsHomeTicketCounts(project.id, tickets) : { blocked: null, review: null }),
-      activityTimes: activity.loading || activity.error ? undefined : activityTimes,
       manager: fleet.manager ? <ProjectsHomeManagerAvatar fleet={fleet} projectName={project.name} /> : null,
     };
     return { card, rows, partial, fleet };
@@ -80,7 +79,6 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
   onOpenItem(key: string, title: string): void;
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [style, setStyle] = useProjectsHomeCardStyle();
   const { sideOpen, toggleSide } = useLayoutMax();
   const [now, setNow] = useState(Date.now);
   const [sessions, setSessions] = useState<SessionMeta[] | null>(null);
@@ -155,12 +153,11 @@ export function ProjectsHome({ projects, actions, actionsUnavailable, projectsLo
           <i data-working={working > 0} />{workingUnknown ? working ? `${working}+` : "–" : working}</Chip>
         <Chip title="Needs you" data-needs={needsCount > 0}><MessageSquareWarning />{partial ? needsCount ? `${needsCount}+` : "–" : needsCount}</Chip>
       </>}>
-        <ProjectsHomeCardStyles style={style} onChange={setStyle} />
         <IconButton size="icon-sm" variant="outline" className="ph-side-toggle" aria-label="Side panel" aria-pressed={sideOpen}
           title={sideOpen ? "Close side panel" : "Open side panel"} onClick={toggleSide}><PanelRight size={14} /></IconButton>
       </SectionHeaderCount>
       <ProjectsHomeNeeds scope="queue" unknown={partial} />
-      <ProjectsHomeCards style={style} rows={cards} archived={archived} expandedId={activeCard}
+      <ProjectsHomeCards rows={cards} archived={archived} expandedId={activeCard}
         onExpand={setExpandedId} onGo={onOpenProject} onRestore={restoreProjectsHomeProject}
         renderNeeds={id => <ProjectsHomeNeeds scope="card" projectId={id} unknown={results.get(id)?.partial} />} />
       <ProjectsHomeItemPortal homePaneId={homePaneId} renderItem={key => <ProjectsHomeNeedDetail itemKey={key} />} />

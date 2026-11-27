@@ -76,6 +76,7 @@ describe("admitProjectDecisionsSnapshot", () => {
       ],
       recommendation: "Smaller risk.",
       askedBy: { type: "user", id: "user", label: "User" },
+      asker: null, linkedTicketId: null,
       createdAt: 1_700_000_000_000,
       revision: 1,
     });

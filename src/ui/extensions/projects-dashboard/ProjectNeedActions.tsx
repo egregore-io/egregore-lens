@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Clock3, CornerUpLeft, Send, X } from "lucide-react";
+import { useDecisionCardSender } from "./DecisionDiscussSlot";
+import { InlineSubjectDiscussion } from "@/ui/extensions/host";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type { CommentEntryView } from "@/ports/comments/CommentsPort";
 import { Button, IconButton, Identicon, Input } from "@/ui/design/primitives";
@@ -115,15 +117,20 @@ function Discussion({ row, threadId }: { row: ProjectsHomeNeed; threadId: string
   );
 }
 
-export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
-  const body = row.body;
-  const [mode, setMode] = useState<"normal" | "return" | "later">("normal");
-  const [windowTime, setWindowTime] = useState("");
-  let content: ReactNode;
-  if (body.kind === "decision") {
-    const answer = (given: Parameters<typeof recordDecision>[1], label: string) =>
-      void recordNeed(row, label, () => recordDecision(body, given));
-    content = (
+function DecisionActions({ row, body }: { row: ProjectsHomeNeed; body: Extract<ProjectsHomeNeed["body"], { kind: "decision" }> }) {
+  const sender = useDecisionCardSender(body.decision);
+  const answer = (given: Parameters<typeof recordDecision>[1], label: string) => {
+    const who = sender?.outcomeRecipientLabel;
+    const expected = {recipientKey: sender?.outcomeRecipientKey ?? null, purpose: "outcome" as const, revision: body.decision.revision + 1};
+    const tell = async (): Promise<import("./projectDecisions").DecisionNotice> => {
+      if (!sender) return {tone:"done",text:body.decision.ref + " recorded."};
+      const result = await sender.send("", expected);
+      return result.ok ? {tone:"done",text:body.decision.ref + " recorded and accepted by the bus for " + who + "."}
+        : {tone:"done",text:body.decision.ref + " recorded.",notification:{detail:result.message,retry:tell}};
+    };
+    void recordNeed(row, label, () => recordDecision(body, given, ...(who ? [async () => { body.source.setNotice?.(await tell()); }] as const : [])));
+  };
+  return (
       <>
         {body.decision.context && <p>{body.decision.context}</p>}
         <div className="project-need-options">
@@ -151,7 +158,16 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
           submit={(text) => answer({ kind: "text", text }, "Answer recorded")}
         />
       </>
-    );
+);
+}
+
+export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
+  const body = row.body;
+  const [mode, setMode] = useState<"normal" | "return" | "later">("normal");
+  const [windowTime, setWindowTime] = useState("");
+  let content: ReactNode;
+  if (body.kind === "decision") {
+    content = <DecisionActions row={row} body={body} />;
   } else if (body.kind === "discussion") {
     content = <Discussion row={row} threadId={body.threadId} />;
   } else if (body.kind === "ticket" || body.kind === "install") {
@@ -240,5 +256,11 @@ export function ProjectNeedActions({ row }: { row: ProjectsHomeNeed }) {
       </>
     );
   }
-  return <div className="project-need-detail">{content}</div>;
+  return <div className="project-need-detail">{content}
+    {body.kind === "decision" && <InlineSubjectDiscussion alias={body.decision.ref} subject={{
+      kind: "decision", decisionId: body.decision.id, alias: body.decision.ref, projectId: body.decision.projectId,
+    }} />}
+    {(body.kind === "ticket" || body.kind === "install") && <InlineSubjectDiscussion alias={body.ticket.ref ?? body.ticket.title}
+      subject={{ kind: "task", taskId: body.ticket.id, alias: body.ticket.ref ?? undefined }} />}
+  </div>;
 }

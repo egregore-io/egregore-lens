@@ -1,3 +1,4 @@
+import { SubjectDiscussionProvider } from "@/ui/extensions/host";
 import {
   createContext,
   useContext,
@@ -81,7 +82,7 @@ export function ProjectsHomeNeedsProvider({
     setOpen(id === open ? null : id);
   };
   return (
-    <Context.Provider
+    <SubjectDiscussionProvider><Context.Provider
       value={{
         rows,
         receipts,
@@ -94,7 +95,7 @@ export function ProjectsHomeNeedsProvider({
       }}
     >
       {children}
-    </Context.Provider>
+    </Context.Provider></SubjectDiscussionProvider>
   );
 }
 

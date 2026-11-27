@@ -14,6 +14,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactElement,
+  type ReactNode,
   type RefObject,
   type SyntheticEvent,
 } from "react";
@@ -57,6 +58,21 @@ export function usePeekDiscussion() {
 export function useDiscardPeekReply(discard: () => void) {
   const { discardReply } = useContext(PeekDiscussion);
   useImperativeHandle(discardReply, () => discard, [discard]);
+}
+
+/** Local discussion host for an expanded subject row; Escape returns to Discuss. */
+export function InlineDiscussionScope({ children }: { children: ReactNode }) {
+  const [discussionOpen, setDiscussionOpen] = useState(false);
+  const discardReply = useRef<(() => void) | null>(null);
+  return <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+    <div onKeyDown={event => {
+      if (event.key !== "Escape" || !discussionOpen) return;
+      event.preventDefault(); event.stopPropagation();
+      discardReply.current?.();
+      setDiscussionOpen(false);
+      event.currentTarget.querySelector<HTMLButtonElement>("[data-peek-discuss]")?.focus();
+    }}>{children}</div>
+  </PeekDiscussion.Provider>;
 }
 
 const focusable = "button:not(:disabled),a[href],input:not(:disabled),textarea:not(:disabled),select:not(:disabled)";

@@ -9,6 +9,8 @@ from lens.schemas import (
     ActionDecision,
     ActionDecisionAnswerArgs,
     ActionDecisionCreateArgs,
+    ActionDecisionMetadataUpdateArgs,
+    DecisionOutcome, DecisionOutcomePrepareArgs, DecisionOutcomeReceiptArgs,
     ActionDecisionEventsListArgs,
     ActionDecisionEventsListResult,
     ActionDecisionReopenArgs,
@@ -537,6 +539,24 @@ class ProjectsService(CommandService):
         """wire: projects.action_decision_create"""
         from lens.domains.projects.action_decisions import action_decision_create_impl
         return await action_decision_create_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_metadata_update(self, body: ActionDecisionMetadataUpdateArgs, app_handle: "AppHandle") -> ActionDecisionWriteResult:
+        """wire: projects.action_decision_metadata_update"""
+        from lens.domains.projects.action_decisions import action_decision_metadata_update_impl
+        return await action_decision_metadata_update_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_outcome_prepare(self, body: DecisionOutcomePrepareArgs, app_handle: "AppHandle") -> DecisionOutcome:
+        """wire: projects.action_decision_outcome_prepare"""
+        from lens.domains.projects.action_decision_outcomes import prepare_impl
+        return await prepare_impl(body, app_handle)
+
+    @register_command
+    async def action_decision_outcome_receipt(self, body: DecisionOutcomeReceiptArgs, app_handle: "AppHandle") -> DecisionOutcome:
+        """wire: projects.action_decision_outcome_receipt"""
+        from lens.domains.projects.action_decision_outcomes import receipt_impl
+        return await receipt_impl(body, app_handle)
 
     @register_command
     async def action_decision_answer(self, body: ActionDecisionAnswerArgs, app_handle: "AppHandle") -> ActionDecisionWriteResult:

@@ -2281,3 +2281,14 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   `/home/user/Projects/egregore-lens/src/testing/wire/wireSnapshot.schema.json`,
   `/home/user/Projects/egregore-lens/src/testing/wire/snapshot.test.ts`,
   and `/home/user/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs`.
+
+- 2026-11-27 — T-388/T-389/T-392: C40 exposes the approved compact subject
+  discussion through the bundled host door for Projects Center/Overview.
+  C43 adds descriptive kind-qualified asker and same-project ticket metadata,
+  revision-checked metadata correction, and decision outcome notification.
+  C39 permits follow-up replies on decided decisions without undoing answers.
+  Asker-avatar visuals remain gated on Projects Center v7 approval.
+- 2026-11-27 — T-392 source-review correction freezes notification routing in
+  the answer transaction, recovers the immutable answer's outcome independently
+  of later answers, and retains Widget popup notification failure/Retry in the
+  persistent Actionables host.

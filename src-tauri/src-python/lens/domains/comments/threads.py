@@ -749,7 +749,7 @@ async def comment_threads_list_impl(
         subject_closed = None
         if body.subject is not None:
             ref, word = lifecycle.subject_terminal(conn, kind, key)
-            if word is not None:
+            if word is not None and not lifecycle.allows_decision_followup(conn, kind, key):
                 subject_closed = lifecycle.closed_subject_message(kind, ref, word)
     return CommentThreadsListResult(
         threads=pages,
@@ -941,6 +941,8 @@ async def comment_entry_append_impl(
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         _require_decision(conn, thread)
+        if thread.state == "closed" and body.kind != "system" and lifecycle.reopen_for_reply(conn, thread_id):
+            thread = _require_thread(conn, thread_id)
         if thread.state == "closed" and body.kind != "system":
             if thread.closed_reason is not None:
                 raise lifecycle.SubjectClosed(lifecycle.closed_thread_message(_thread_label(thread), thread.closed_reason))
@@ -983,6 +985,8 @@ async def _set_state(body: CommentThreadStateArgs, app_handle: "AppHandle", *, s
             (state, time.time() if state == "closed" else None, thread_id),
         )
         revoked: list[str] = []
+        if state == "open":
+            conn.execute("DELETE FROM comment_thread_closures WHERE thread_id = ?", (thread_id,))
         if state == "closed":
             revoked = capabilities().revoke_issued(conn, "thread_id = ?", (thread_id,), "thread_closed")
         thread = _require_thread(conn, thread_id)

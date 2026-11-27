@@ -1,54 +1,16 @@
 import {
-  useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
+  useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
 } from "react";
 import {
   ArrowUpRight, Ban, ChevronDown, ChevronRight, CircleAlert, Eye, RotateCcw, UserRound, UserRoundPlus, X,
 } from "lucide-react";
 import {
-  createExtensionStorage, flushExtensionStorage, projectIconForValue, surfaceUserActionError, type ProjectMeta,
+  projectIconForValue, surfaceUserActionError, type ProjectMeta,
 } from "@/ui/extensions/host";
-import { EmptyState, PanelSurface, Pill, PillGroup, Row, SectionHeader } from "@/ui/design/patterns";
-import { Button, IconButton, Surface } from "@/ui/design/primitives";
+import { CardSurface, PanelSurface, Row, SectionHeader } from "@/ui/design/patterns";
+import { Button, IconButton, ProjectMark } from "@/ui/design/primitives";
 import { ProjectCount } from "./ProjectIndicators";
 import "./ProjectsHomeCards.css";
-
-const STYLE_NAMES = { A: "flat tile", B: "compact row", C: "tall card with an activity line" } as const;
-type CardStyle = keyof typeof STYLE_NAMES;
-const styles = Object.keys(STYLE_NAMES) as CardStyle[];
-const storage = createExtensionStorage("projects-dashboard");
-const styleKey = "home:card-style:v1";
-
-function readStyle(): CardStyle {
-  const value = storage.readJson<unknown>(styleKey, null);
-  return value === "B" || value === "C" ? value : "A";
-}
-
-export function useProjectsHomeCardStyle() {
-  const [style, setStyle] = useState(readStyle);
-  useEffect(() => storage.subscribe(styleKey, () => setStyle(readStyle())), []);
-  const change = (value: CardStyle) => {
-    setStyle(value);
-    try {
-      storage.writeJson(styleKey, value);
-      flushExtensionStorage();
-    } catch {
-      // If this window cannot persist preferences, the choice lasts for this visit.
-    }
-  };
-  return [style, change] as const;
-}
-
-export function ProjectsHomeCardStyles({ style, onChange }: { style: CardStyle; onChange(value: CardStyle): void }) {
-  return <PillGroup className="ph-card-styles" role="group" aria-label="Card style">
-    {styles.map(value => {
-      const label = `Card style ${value} · ${STYLE_NAMES[value]}`;
-      return <Pill key={value} active={style === value}>
-        <Button size="xs" variant="ghost" aria-label={label} title={label} aria-pressed={style === value}
-          onClick={() => onChange(value)}>{value}</Button>
-      </Pill>;
-    })}
-  </PillGroup>;
-}
 
 export type ProjectsHomeCardRow = {
   project: ProjectMeta;
@@ -57,36 +19,14 @@ export type ProjectsHomeCardRow = {
   blocked: number | null;
   review: number | null;
   manager: ReactNode;
-  activityTimes?: readonly number[];
 };
 
-export function ProjectsHomeProjectMark({ project, working }: { project: Pick<ProjectMeta, "id" | "name" | "icon" | "color">; working?: number | null }) {
+export function ProjectsHomeProjectMark({ project, working, size }: { size?: "default" | "lg"; project: Pick<ProjectMeta, "id" | "name" | "icon" | "color">; working?: number | null }) {
   const Icon = project.icon ? projectIconForValue(project.icon) : null;
-  return <span className="ph-card-mark" aria-hidden="true" style={{ color: project.color || undefined }}>
-    {Icon ? <Icon /> : Array.from(project.name.trim()).slice(0, 2).join("").toUpperCase()}
-    {working != null && <i data-working={working > 0} />}
-  </span>;
-}
-
-function ActivityLine({ times }: { times?: readonly number[] }) {
-  if (!times) return <EmptyState className="ph-card-no-activity">Activity unavailable</EmptyState>;
-  const hour = 3_600_000;
-  const latest = Math.floor(Date.now() / hour);
-  const buckets = new Array<number>(24).fill(0);
-  for (const time of times) {
-    const index = 23 - (latest - Math.floor(time / hour));
-    if (index >= 0 && index < 24) buckets[index]++;
-  }
-  const scale = 20 / Math.max(1, ...buckets);
-  const points = buckets.map((count, i) => `${i * 4},${22 - count * scale}`).join(" ");
-  return <svg className="ph-card-spark" viewBox="0 0 92 24" preserveAspectRatio="none" role="img" aria-label="Project activity, last 24 hours, from up to 100 recent events">
-    <title>Activity in the last 24 hours, from up to 100 recent events</title>
-    <polyline vectorEffect="non-scaling-stroke" points={points} />
-  </svg>;
+  return <ProjectMark size={size} name={project.name} glyph={Icon ? <Icon /> : undefined} color={project.color} working={working} />;
 }
 
 type CardsProps = {
-  style: CardStyle;
   rows: readonly ProjectsHomeCardRow[];
   archived: readonly ProjectMeta[];
   expandedId: string | null;
@@ -96,18 +36,17 @@ type CardsProps = {
   renderNeeds(projectId: string): ReactNode;
 };
 
-function ProjectCard({ row, style, open, panelId, toggle, onGo, buttonRef }: {
-  row: ProjectsHomeCardRow; style: CardStyle; open: boolean; panelId: string;
+function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
+  row: ProjectsHomeCardRow; open: boolean; panelId: string;
   toggle(): void; onGo(): void; buttonRef(button: HTMLButtonElement | null): void;
 }) {
-  const { project, working, needs, blocked, review, manager, activityTimes } = row;
-  return <Surface role="article" className="ph-project-card" data-open={open} data-quiet={working === 0}>
+  const { project, working, needs, blocked, review, manager } = row;
+  return <CardSurface role="article" className="ph-project-card" hoverable selected={open}>
     <Button className="ph-card-toggle" variant="ghost" ref={buttonRef}
       aria-label={project.name} aria-expanded={open} aria-controls={open ? panelId : undefined}
       onClick={toggle}>
-      <ProjectsHomeProjectMark project={project} working={working} />
+      <ProjectsHomeProjectMark project={project} working={working} size="lg" />
       <span className="ph-card-name" title={project.name}>{project.name}</span>
-      {style === "C" && <ActivityLine times={activityTimes} />}
       <span className="ph-card-numbers">
         <ProjectCount className="ph-card-metric" value={working} label={working === 1 ? "agent working" : "agents working"} Icon={UserRound} tone="working" />
         <ProjectCount className="ph-card-metric" value={needs} label="need action" Icon={CircleAlert} tone="needs" />
@@ -123,7 +62,7 @@ function ProjectCard({ row, style, open, panelId, toggle, onGo, buttonRef }: {
       <IconButton className="ph-card-icon" size="icon-sm" variant="ghost" aria-label={`Go to ${project.name}`} title="Go to project"
         onClick={onGo}><ArrowUpRight /></IconButton>
     </div>
-  </Surface>;
+  </CardSurface>;
 }
 
 function Details({ id, row, open, pointer, onGo, close, renderNeeds }: {
@@ -180,7 +119,7 @@ function ArchivedProjects({ projects, restore }: {
   </div>;
 }
 
-export function ProjectsHomeCards({ rows, archived, style, expandedId, onExpand, onGo, onRestore, renderNeeds }: CardsProps) {
+export function ProjectsHomeCards({ rows, archived, expandedId, onExpand, onGo, onRestore, renderNeeds }: CardsProps) {
   const root = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement>());
   const [width, setWidth] = useState(0);
@@ -196,8 +135,7 @@ export function ProjectsHomeCards({ rows, archived, style, expandedId, onExpand,
     return () => observer.disconnect();
   }, []);
   // Two 360px flat tiles plus the gap keep all four metrics alongside their controls.
-  const columns = style === "A" ? (width >= 730 ? 2 : 1)
-    : style === "C" && width > 400 ? (width > 940 ? 4 : 2) : 1;
+  const columns = width >= 730 ? 2 : 1;
   const close = () => {
     if (expandedId) triggers.current.get(expandedId)?.focus();
     onExpand(null);
@@ -208,20 +146,20 @@ export function ProjectsHomeCards({ rows, archived, style, expandedId, onExpand,
   for (let i = 0; i < rows.length; i += columns) {
     const group = rows.slice(i, i + columns);
     for (const row of group) {
-      cells.push(<ProjectCard key={`card-${row.project.id}`} row={row} style={style}
+      cells.push(<ProjectCard key={`card-${row.project.id}`} row={row}
         open={expandedId === row.project.id} panelId={`${baseId}-${row.project.id}`}
         buttonRef={button => { if (button) triggers.current.set(row.project.id, button); else triggers.current.delete(row.project.id); }}
         toggle={() => onExpand(expandedId === row.project.id ? null : row.project.id)} onGo={() => onGo(row.project.id)} />);
     }
     group.forEach((row, index) => {
       cells.push(<Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
-        row={row} open={expandedId === row.project.id} pointer={style === "B" ? "26px" : `${100 * (index + .5) / columns}%`}
+        row={row} open={expandedId === row.project.id} pointer={`${100 * (index + .5) / columns}%`}
         close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} />);
     });
   }
   return <section className="ph-cards-section" aria-label="Projects" ref={root}>
     <SectionHeader><h2>Projects</h2></SectionHeader>
-    <div className="ph-cards-grid" data-style={style} style={{ "--ph-columns": columns } as CSSProperties}
+    <div className="ph-cards-grid" style={{ "--ph-columns": columns } as CSSProperties}
       onKeyDown={event => { if (expandedId && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}>
       {cells}
     </div>

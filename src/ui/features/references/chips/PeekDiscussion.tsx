@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Input } from "@/ui/design/primitives";
 import { ArrowUp, Check, MessageSquare } from "lucide-react";
 import type { CommentEntryView, CommentsPort, CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { PeekReplyDraft, useNewPeekReplyOwner, usePeekReplyOwner, type PeekReplyOwner } from "./peekReplyDraft";
@@ -6,7 +7,7 @@ import { useCommentThreads } from "@/ui/features/comments/useCommentThreads";
 import { CommentAuthorAvatar } from "@/ui/features/comments/CommentThreadParts";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { useDiscardPeekReply, usePeekDiscussion } from "./ReferencePeek";
+import { InlineDiscussionScope, useDiscardPeekReply, usePeekDiscussion } from "./ReferencePeek";
 import "./peekDiscussion.css";
 
 type PeekSubject = Extract<CommentSubjectInput, { kind: "task" | "decision" }>;
@@ -96,7 +97,7 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
     return () => window.clearTimeout(timer);
   }, [posted]);
 
-  const closed = Boolean(state.subjectClosed || selected?.thread.state === "closed");
+  const closed = Boolean(state.subjectClosed || (selected?.thread.state === "closed" && !(subject.kind === "decision" && selected.thread.closedReason === "decision decided")));
   const chooseThread = needsDestination || state.threads.length > 1 || state.olderThreads !== null;
   const canPost = !needsDestination && !closed && !state.unavailable && !state.storeUnavailable && !state.loadError &&
     (!!selected || (!chosen && !state.threads.length && state.olderThreads === null));
@@ -121,7 +122,7 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
     finally { editor.update({ busy: false }); }
   }
 
-  const keptDraft = draft && <input className="lens-peek-kept-draft" aria-label={"Unposted reply on " + alias} value={draft} readOnly />;
+  const keptDraft = draft && <Input className="lens-peek-kept-draft" aria-label={"Unposted reply on " + alias} value={draft} readOnly />;
   if (state.phase === "loading") return <p role="status">Loading discussion…</p>;
   if (state.unavailable || state.storeUnavailable || state.loadError) {
     return <><p role="alert">{state.loadError?.message || "Discussion unavailable"}</p>{keptDraft}</>;
@@ -147,7 +148,7 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
     {chosen && !selected && <p role="status">This discussion is no longer available.</p>}
     {!canPost && keptDraft}
     {canPost && <form onSubmit={e => { e.preventDefault(); void post(); }}>
-      <input ref={field} type="text" value={draft} autoComplete="off" readOnly={busy}
+      <Input ref={field} type="text" value={draft} autoComplete="off" readOnly={busy}
         aria-label={"Reply or ask on " + alias} placeholder="Reply or ask"
         onChange={e => {
           const value = e.target.value;
@@ -164,6 +165,20 @@ export function PeekDiscussion(props: Props) {
   const owner = usePeekReplyOwner();
   return owner ? <SubjectDiscussion {...props} owner={owner} />
     : <StandaloneDiscussion {...props} />;
+}
+
+/** The approved compact discussion, hosted in place outside a reference peek. */
+export function InlineSubjectDiscussion({ subject, alias }: Omit<Props, "renderFooter">) {
+  const inherited = usePeekReplyOwner();
+  const local = useNewPeekReplyOwner();
+  const owner = inherited ?? local;
+  const visit = useRef({ owner, generation: 0 });
+  if (visit.current.owner !== owner) visit.current = { owner, generation: visit.current.generation + 1 };
+  const id = subject.kind === "task" ? subject.taskId : subject.decisionId;
+  const key = JSON.stringify([visit.current.generation, subject.kind, id, subject.kind === "decision" ? subject.projectId : null]);
+  return <InlineDiscussionScope key={key}>
+    <SubjectDiscussion subject={subject} alias={alias} owner={owner} renderFooter={toggle => <footer>{toggle}</footer>} />
+  </InlineDiscussionScope>;
 }
 
 function StandaloneDiscussion(props: Props) {

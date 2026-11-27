@@ -197,9 +197,10 @@ export function canUndoDecision(original: ProjectOpenDecisions, current: Project
 export async function recordDecision(
   body: Extract<NeedBody, { kind: "decision" }>,
   answer: DecisionAnswer,
+  onceRecorded?: () => Promise<void>,
 ): Promise<Undo | undefined> {
   if (!body.source.answer) throw new Error("This window cannot record an answer.");
-  const result = await body.source.answer(body.decision, answer);
+  const result = await body.source.answer(body.decision, answer, ...(onceRecorded ? [onceRecorded] as const : []));
   if (!result.ok) throw new Error(result.message);
   const revision = result.revision;
   if (!body.source.reopen || revision === undefined) return;

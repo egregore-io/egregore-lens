@@ -347,3 +347,9 @@ export function createExtensionStorage(namespace: string) {
     },
   };
 }
+
+// C40: the same compact discussion and scoped draft lifetime used by peeks.
+export { InlineSubjectDiscussion } from "@/ui/features/references/chips/PeekDiscussion";
+export { PeekReplyProvider as SubjectDiscussionProvider } from "@/ui/features/references/chips/peekReplyDraft";
+
+export { useDecisionOutcomeSender } from "@/ui/features/comments/useDecisionOutcomeSender";

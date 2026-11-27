@@ -57,6 +57,8 @@ from lens.domains.projects.action_tracks import _require_project
 from lens.schemas import (
     ActionDecision,
     ActionDecisionActor,
+    ActionDecisionAsker,
+    ActionDecisionMetadataUpdateArgs,
     ActionDecisionAnswerArgs,
     ActionDecisionCounts,
     ActionDecisionCreateArgs,
@@ -131,7 +133,7 @@ _TRANSITION_REFUSALS = {
 _DECISION_COLUMNS = (
     "id", "ref_number", "project_id", "track_id", "title", "context", "area", "options_json",
     "recommended_key", "recommendation", "state", "origin", "asked_by_json", "current_answer_id",
-    "revision", "created_at", "updated_at", "decided_at",
+    "revision", "created_at", "updated_at", "decided_at", "asker_json", "linked_ticket_id",
 )
 _EVENT_COLUMNS = (
     "id", "decision_id", "number", "action", "option_key", "option_label", "text", "note",
@@ -185,7 +187,7 @@ def _decision_from_row(row: tuple[Any, ...]) -> ActionDecision:
     answer = row[len(_DECISION_COLUMNS):]
     (decision_id, ref_number, project_id, track_id, title, context, area, options_json,
      recommended_key, recommendation, state, origin, asked_by_json, _current_answer_id,
-     revision, created_at, updated_at, decided_at) = values
+     revision, created_at, updated_at, decided_at, asker_json, linked_ticket_id) = values
     return ActionDecision(
         id=str(decision_id),
         ref=decision_ref(ref_number),
@@ -200,6 +202,8 @@ def _decision_from_row(row: tuple[Any, ...]) -> ActionDecision:
         state=str(state),
         origin=str(origin),
         asked_by=ActionDecisionActor(**json.loads(str(asked_by_json))),
+        asker=None if asker_json is None else ActionDecisionAsker(**json.loads(str(asker_json))),
+        linked_ticket_id=linked_ticket_id,
         answer=None if answer[0] is None else _event_from_values(answer),
         revision=int(revision),
         created_at=_project_ms(created_at),
@@ -422,6 +426,11 @@ def _transition(
             if updated_rows != 1:
                 raise RuntimeError(f"action decision changed during its write: {decision_id}")
             updated = _decision_from_row(_read_row(conn, decision_id))
+            if decided:
+                from lens.domains.projects.action_decision_outcomes import append_system_outcome, freeze_outcome
+                freeze_outcome(conn, updated)
+                words = f"({change.option_key}) {change.option_label}" if change.option_key else change.text or ""
+                append_system_outcome(conn, decision_id, updated.ref, words + (f". Note: {change.note}" if change.note else ""))
             # Decided or withdrawn closes the decision's open discussions in this write.
             closed = lifecycle.Closed()
             lifecycle.close_for_subject(conn, "decision", decision_id, was_terminal, closed)
@@ -486,6 +495,53 @@ async def action_decisions_list_impl(
     )
 
 
+def _asking_json(identity: ActionDecisionAsker | None) -> str | None:
+    if identity is None:
+        return None
+    clean = single_line_text(identity.id, "asking identity", max_len=256, required=True)
+    if clean != identity.id:
+        raise RuntimeError("asking identity must not have surrounding whitespace")
+    return json.dumps(identity.model_dump(), ensure_ascii=False, separators=(",", ":"))
+
+
+def _require_linked_ticket(conn: Any, ticket_id: str | None, project_id: str | None) -> None:
+    if ticket_id is None:
+        return
+    entity_id(ticket_id, "linked ticket id")
+    row = conn.execute("SELECT project_id FROM action_items WHERE id = ?", (ticket_id,)).fetchone()
+    if row is None or (row[0] or None) != project_id:
+        raise RuntimeError("linked ticket must exist in the decision's project")
+
+
+async def action_decision_metadata_update_impl(
+    body: ActionDecisionMetadataUpdateArgs, app_handle: "AppHandle",
+) -> ActionDecisionWriteResult:
+    decision_id = _decision_id(body.id)
+    expected = _expected_revision(body.expected_revision)
+    fields = body.model_fields_set & {"asker", "linked_ticket_id"}
+    if not fields:
+        raise RuntimeError("provide asking identity or linked ticket metadata")
+    asking = _asking_json(body.asker)
+    with _write_transaction() as conn:
+        row = _read_row(conn, decision_id)
+        if row is None:
+            raise RuntimeError(f"action decision not found: {decision_id}")
+        current = _decision_from_row(row)
+        if current.revision != expected:
+            return ActionDecisionWriteResult(status="conflict", decision=current)
+        if "linked_ticket_id" in fields:
+            _require_linked_ticket(conn, body.linked_ticket_id, current.project_id)
+        patches = {"asker_json": asking} if "asker" in fields else {}
+        if "linked_ticket_id" in fields:
+            patches["linked_ticket_id"] = body.linked_ticket_id
+        conn.execute("UPDATE action_decisions SET " + ", ".join(f"{key} = ?" for key in patches) +
+                     ", revision = revision + 1, updated_at = ? WHERE id = ?",
+                     (*patches.values(), time.time(), decision_id))
+        updated = _decision_from_row(_read_row(conn, decision_id))
+    emit_change(app_handle, _CHANGE_CHANNEL, _change_event("metadata", updated))
+    return ActionDecisionWriteResult(status="ok", decision=updated)
+
+
 async def action_decision_create_impl(
     body: ActionDecisionCreateArgs,
     app_handle: "AppHandle",
@@ -503,6 +559,7 @@ async def action_decision_create_impl(
     track_id = None if body.track_id is None else entity_id(body.track_id, "track id")
     if track_id is not None and project_id is None:
         raise RuntimeError("a decision needs a project to have a track")
+    asking = _asking_json(body.asker)
     options_json = json.dumps(
         [option.model_dump() for option in options], ensure_ascii=False, separators=(",", ":"), sort_keys=True
     )
@@ -512,13 +569,14 @@ async def action_decision_create_impl(
             _require_project(conn, project_id)
             if track_id is not None:
                 _require_track_of(conn, track_id, project_id)
+        _require_linked_ticket(conn, body.linked_ticket_id, project_id)
         decision_id = _new_id()
         conn.execute(
             f"INSERT INTO action_decisions ({', '.join(_DECISION_COLUMNS)})"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'local_user', ?, NULL, 1, ?, ?, NULL)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'local_user', ?, NULL, 1, ?, ?, NULL, ?, ?)",
             (
                 decision_id, allocate_ref_number(conn, _COUNTER), project_id, track_id, title, context,
-                area, options_json, recommended_key, recommendation, _LOCAL_USER_JSON, now, now,
+                area, options_json, recommended_key, recommendation, _LOCAL_USER_JSON, now, now, asking, body.linked_ticket_id,
             ),
         )
         decision = _decision_from_row(_read_row(conn, decision_id))

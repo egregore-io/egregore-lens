@@ -816,6 +816,8 @@ export interface ActionDecisionEvent {
   created_at: number;
 }
 
+export type ActionDecisionAsker = { kind: "person" | "agent" | "system"; id: string };
+
 export interface ActionDecision {
   id: string;
   /** Display alias `D-<n>`; unique within this Lens data root only, never reused. */
@@ -831,6 +833,9 @@ export interface ActionDecision {
   state: ActionDecisionState;
   origin: ActionDecisionOrigin;
   asked_by: ActionDecisionActor;
+  /** Descriptive metadata, independent of the authenticated writer. */
+  asker?: ActionDecisionAsker | null;
+  linked_ticket_id?: string | null;
   /** The current answer while `decided`, else `null`. */
   answer: ActionDecisionEvent | null;
   revision: number;
@@ -874,6 +879,13 @@ export interface ActionDecisionCreateInput {
   options?: Array<{ label: string; description?: string }>;
   recommended_key?: string;
   recommendation?: string;
+  asker?: ActionDecisionAsker | null;
+  linked_ticket_id?: string | null;
+}
+
+export interface ActionDecisionMetadataInput {
+  asker?: ActionDecisionAsker | null;
+  linked_ticket_id?: string | null;
 }
 
 /**
@@ -2124,11 +2136,21 @@ export async function createActionDecision(input: ActionDecisionCreateInput): Pr
       ),
       recommended_key: input.recommended_key,
       recommendation: input.recommendation,
+      asker: input.asker,
+      linked_ticket_id: input.linked_ticket_id,
     }),
   );
   if (!isActionDecision(created)) throw new Error("invalid action decision result");
   return created;
 }
+
+/** Revision-checked descriptive metadata only; never edits the frozen question. */
+export async function updateActionDecisionMetadata(id: string, expectedRevision: number, input: ActionDecisionMetadataInput): Promise<ActionDecisionWriteResult> {
+  return actionDecisionWriteResult(await invokeBackend<unknown>("projects.action_decision_metadata_update", definedArgs({
+    id, expected_revision: expectedRevision, asker: input.asker, linked_ticket_id: input.linked_ticket_id,
+  })));
+}
+
 
 /**
  * Answer an open decision at `expected_revision`. A stale revision resolves
@@ -3867,4 +3889,34 @@ export async function readLogWindow(
   input: RuntimeLogWindowInput,
 ): Promise<RuntimeLogWindowResult> {
   return invokeBackend<RuntimeLogWindowResult>("logs.window", { ...input });
+}
+
+
+export interface DecisionOutcome {
+  id: string; decision_id: string; answer_id: string;
+  recipient: { project_id: string; kind: string; source: string; target_id: string };
+  body: string; delivery_key: string;
+  status: "pending" | "accepted_by_bus" | "failed" | "unknown";
+  provider_id: string | null; message_id: string | null; detail: string;
+}
+function decisionOutcome(raw: unknown): DecisionOutcome {
+  const row = decisionRecord(raw), recipient = decisionRecord(row?.recipient);
+  const states = new Set(["pending", "accepted_by_bus", "failed", "unknown"]);
+  if (!row || !recipient || !["id", "decision_id", "answer_id", "body", "delivery_key"].every(key => typeof row[key] === "string" && row[key] !== "") ||
+      !["project_id", "kind", "source", "target_id"].every(key => typeof recipient[key] === "string" && recipient[key] !== "") ||
+      typeof row.status !== "string" || !states.has(row.status) ||
+      (row.status === "accepted_by_bus" && !(typeof row.provider_id === "string" && row.provider_id && typeof row.message_id === "string" && row.message_id))) {
+    throw new Error("Invalid decision notification receipt");
+  }
+  return raw as DecisionOutcome;
+}
+export async function prepareDecisionOutcome(id: string, expectedRevision: number, recipient: DecisionOutcome["recipient"], answerId?: string): Promise<DecisionOutcome> {
+  const result = decisionOutcome(await invokeBackend<unknown>("projects.action_decision_outcome_prepare", definedArgs({id, expected_revision: expectedRevision, recipient, answer_id: answerId})));
+  if (result.decision_id !== id || Object.keys(recipient).some(key => result.recipient[key as keyof typeof recipient] !== recipient[key as keyof typeof recipient])) throw new Error("Decision notification target changed");
+  return result;
+}
+export async function recordDecisionOutcome(id: string, receipt: {status: "accepted_by_bus" | "failed" | "unknown"; provider_id?: string; message_id?: string; detail?: string}): Promise<DecisionOutcome> {
+  const result = decisionOutcome(await invokeBackend<unknown>("projects.action_decision_outcome_receipt", {id, ...receipt}));
+  if (result.id !== id) throw new Error("Decision notification receipt changed");
+  return result;
 }

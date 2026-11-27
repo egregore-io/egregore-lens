@@ -137,13 +137,28 @@ class UsageMonitor:
             if version < 3:
                 # Keep both acknowledged crossings and the exact pending event.
                 # Prior levels used configurable warning/alert cutoffs. Its
-                # frozen message is the observation at that crossing, not a
-                # potentially recovered current percentage.
+                # A rounded legacy percentage is only an interval. Use an
+                # exact retained observation only if it predates the delivery
+                # attempt and matches its text; otherwise keep only steps
+                # guaranteed by that interval. Never consume an ambiguous step.
                 for mark in db.execute("SELECT * FROM marks").fetchall():
                     percent = re.search(r"(\d+)% weekly left", mark["message"])
+                    profile = (mark["provider"], mark["slot"])
+                    saved = db.execute("SELECT reading FROM profiles WHERE provider=? AND slot=?", profile).fetchone()
+                    reading = QuotaReading.model_validate_json(saved["reading"]) if saved else QuotaReading()
+                    attempted = mark["retry_at"] - MIN_INTERVAL
+                    started = min(attempted, reading.observed_at) if reading.observed_at is not None else attempted
+                    db.execute("INSERT OR IGNORE INTO notice_windows VALUES (?,?,?,?)",
+                               (*profile, started, mark["reset_at"]))
                     if percent:
+                        left = int(percent[1]) + 0.5
+                        exact = weekly_window(reading, attempted)
+                        if (reading.auth_state == "ok" and reading.observed_at is not None
+                                and reading.observed_at <= attempted and exact is not None
+                                and math.floor(exact.percent_left + 0.5) == int(percent[1])):
+                            left = exact.percent_left
                         db.execute("UPDATE marks SET level=? WHERE provider=? AND slot=?",
-                                   (_notice_level(int(percent[1])), mark["provider"], mark["slot"]))
+                                   (_notice_level(left), *profile))
                 db.execute("PRAGMA main.user_version=3")
 
     @contextmanager
@@ -412,7 +427,7 @@ class UsageMonitor:
             return outcome
 
     @staticmethod
-    def _notice_period(db, profile, reset, observed_at, now):
+    def _notice_period(db, profile, reset, observed_at):
         """Return whether a proven new weekly window replaces the old one.
 
         A future endpoint changing by one second is still the current window.
@@ -430,13 +445,12 @@ class UsageMonitor:
             period = db.execute("SELECT * FROM notice_windows WHERE provider=? AND slot=?", profile).fetchone()
         end = period["reset_at"]
         if end is None:
-            if reset is not None:
+            rollover = observed_at >= period["started_at"] + WEEK
+            if reset is not None and not rollover:
                 db.execute("UPDATE notice_windows SET reset_at=? WHERE provider=? AND slot=?", (reset, *profile))
-                return False
-            rollover = now >= period["started_at"] + WEEK
         else:
             # A temporarily missing date cannot prove another weekly window.
-            rollover = reset is not None and now >= end and reset > end + MIN_INTERVAL
+            rollover = reset is not None and observed_at >= end and reset > end + MIN_INTERVAL
             if reset is not None and end < reset <= end + MIN_INTERVAL:
                 db.execute("UPDATE notice_windows SET reset_at=? WHERE provider=? AND slot=?", (reset, *profile))
         if rollover:
@@ -462,7 +476,7 @@ class UsageMonitor:
                     continue
                 profile = (row["provider"], row["slot"])
                 left, reset = window.percent_left, window.resets_at
-                new_period = self._notice_period(db, profile, reset, reading.observed_at, now)
+                new_period = self._notice_period(db, profile, reset, reading.observed_at)
                 if new_period:
                     db.execute("DELETE FROM marks WHERE provider=? AND slot=?", profile)
                 mark = db.execute("SELECT * FROM marks WHERE provider=? AND slot=?", profile).fetchone()

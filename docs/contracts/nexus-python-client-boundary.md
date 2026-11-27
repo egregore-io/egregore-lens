@@ -305,13 +305,17 @@ reading below several steps emits only the lowest current step; recovering
 above it never re-arms a step already crossed during that window.
 
 Countdown text, observation time and second-level reset timestamp drift do not
-create an event. A known period rolls only after its anchored reset has passed
+create an event. A known period rolls only after a quota observation reaches its anchored reset
 and the provider reports a later reset beyond the poll interval; a briefly
 missing reset does not prove a new period. Initially undated observations use
-a persisted seven-day fallback; learning their actual reset preserves their
-crossing history. Owner retirement still removes the retired login's marks.
-The v3 upgrade retains legacy acknowledged steps and exact pending IDs using
-the frozen crossing message, rather than a possibly recovered current reading.
+a persisted seven-day fallback that requires a post-boundary observation;
+wall-clock passage alone cannot reuse a cached reading as a new crossing.
+Learning an actual reset within that interval preserves crossing history. Owner retirement still removes the retired login's marks.
+The v3 upgrade retains legacy acknowledged steps and pending IDs. A rounded
+message represents an interval: an exact retained observation predating the
+attempt can resolve it; otherwise only guaranteed crossings are consumed.
+Retained attempt/observation times anchor undated legacy windows before another
+poll can replace that evidence.
 An unresolved retry keeps both its ID and original message. Recovery cancels
 an obsolete pending notice; a deeper new step supersedes it. The plugin uses its captured local Gateway and
 write credentials to read the current member roster. It addresses each online

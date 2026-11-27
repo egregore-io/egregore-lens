@@ -139,3 +139,40 @@ def test_same_provider_slots_have_independent_crossings(store):
     assert second["message"].startswith("Claude profile 2:")
     store.acknowledge(second["event_id"])
     assert not UsageMonitor(store.path).claim_alerts(1600)
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_legacy_rounded_25_percent_keeps_25_point_4_retry_without_consuming_25(store, acknowledged):
+    event, = poll(store, 1000, 25.4)
+    assert "25% weekly left" in event["message"]
+    if acknowledged:
+        store.acknowledge(event["event_id"])
+    with store.transaction() as db:
+        db.execute("UPDATE marks SET level=1")
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    assert poll(upgraded, 1300, 25.4) == ([] if acknowledged else [event])
+    upgraded.acknowledge(event["event_id"])
+    crossing, = poll(upgraded, 1600, 25)
+    assert crossing["event_id"] != event["event_id"]
+
+
+def test_undated_rollover_needs_a_post_boundary_observation(store):
+    event, = poll(store, 1000, 36, None)
+    store.acknowledge(event["event_id"])
+    assert not poll(store, 1000 + WEEK - 1, 36, None)
+    assert not UsageMonitor(store.path).claim_alerts(1000 + WEEK)
+    fresh, = poll(store, 1000 + WEEK + 300, 36, None)
+    assert fresh["event_id"] != event["event_id"]
+
+
+def test_old_undated_upgrade_preserves_retained_attempt_age(store):
+    event, = poll(store, 1000, 36, None)
+    store.acknowledge(event["event_id"])
+    with store.transaction() as db:
+        db.execute("DELETE FROM notice_windows")
+        db.execute("PRAGMA user_version=2")
+    upgraded = UsageMonitor(store.path)
+    fresh, = poll(upgraded, 1000 + 8 * 86400, 36, None)
+    assert fresh["event_id"] != event["event_id"]

@@ -448,4 +448,193 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     expect(compactionRows).toEqual([]);
     ui.dispose();
   });
+
+  it("legacy compaction B (different source, different trigger, or across gap) never ends legacy A", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_p", gateway: "http://127.0.0.1:4100", sessionId: "s_p" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          transaction_id: `tx_${rev}`,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: { event: { document: { kind: "thinking", data } } },
+          },
+        },
+        kind: "thinking",
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("paul");
+    const page1 = [
+      // Legacy A from source-a (auto)
+      makeSavedDoc("ev-legacy-a-pre", 1, 1_700_000_000_000, {
+        status: "compaction",
+        source: "source-a",
+        phase: "pre",
+        trigger: "auto",
+        text: "",
+      }),
+      // Legacy B from source-b tries to end A -> MUST fail closed
+      makeSavedDoc("ev-legacy-b-post", 2, 1_700_000_010_000, {
+        status: "compaction",
+        source: "source-b",
+        phase: "post",
+        trigger: "auto",
+        text: "",
+      }),
+      // Legacy B from same source-a but mismatched trigger "manual" tries to end A -> MUST fail closed
+      makeSavedDoc("ev-legacy-b-trigger-post", 3, 1_700_000_020_000, {
+        status: "compaction",
+        source: "source-a",
+        phase: "post",
+        trigger: "manual",
+        text: "",
+      }),
+    ];
+    ui.sessionStream.seed(laneKey, page1, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page1.map((r) => r.id!),
+      headRootId: "root-legacy",
+      headRevision: 3,
+    });
+    // Non-adjacent page after an unread gap: legacy post from same source-a/auto MUST NOT end pre-gap A
+    const page2 = [
+      makeSavedDoc("ev-legacy-post-after-gap", 20, 1_700_000_090_000, {
+        status: "compaction",
+        source: "source-a",
+        phase: "post",
+        trigger: "auto",
+        text: "",
+      }),
+    ];
+    ui.sessionStream.seed(laneKey, page2, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page2.map((r) => r.id!),
+      headRootId: "root-legacy",
+      headRevision: 20,
+    });
+    ui.sessionStream.setFollowingHistory(laneKey, true);
+
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    const compactionRows = rows.filter((row) => row.channel === "compaction");
+    expect(compactionRows).toHaveLength(1);
+    expect(compactionRows[0]?.compaction).toMatchObject({
+      phase: "started",
+      source: "source-a",
+      trigger: "auto",
+    });
+    ui.dispose();
+  });
+
+  it("removing a cancelled compaction row with gapBefore transfers gapBefore onto already-drawn text instead of skipping it", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_p", gateway: "http://127.0.0.1:4100", sessionId: "s_p" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          transaction_id: `tx_${rev}`,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: { event: { document: { kind, data } } },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const laneKey = ui.sessionLaneKey("paul");
+    // Seed an initial saved page at revision 1, then a non-adjacent newer page starting at revision 10
+    // so historyBreaks marks ev-start (rev 10) with an unread history gap before it.
+    const page1 = [
+      makeSavedDoc("ev-text-1", 1, 1_700_000_000_000, "text", { text: "Before gap" }),
+    ];
+    ui.sessionStream.seed(laneKey, page1, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page1.map((r) => r.id!),
+      headRootId: "root-1",
+      headRevision: 1,
+    });
+    const page2 = [
+      makeSavedDoc("ev-cmp-start", 10, 1_700_000_100_000, "thinking", {
+        status: "compaction",
+        operationId: "cmp-gap",
+        source: "claude",
+        phase: "started",
+        trigger: "auto",
+        text: "",
+      }),
+      makeSavedDoc("ev-text-2", 11, 1_700_000_105_000, "text", { text: "Already drawn right after gap" }),
+      makeSavedDoc("ev-cmp-cancel", 12, 1_700_000_110_000, "thinking", {
+        status: "compaction",
+        operationId: "cmp-gap",
+        source: "claude",
+        phase: "cancelled",
+        text: "",
+      }),
+      makeSavedDoc("ev-text-3", 13, 1_700_000_115_000, "text", { text: "Later message" }),
+    ];
+    ui.sessionStream.seed(laneKey, page2, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page2.map((r) => r.id!),
+      headRootId: "root-1",
+      headRevision: 13,
+    });
+    ui.sessionStream.setFollowingHistory(laneKey, true);
+
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    expect(rows.map((r) => r.body)).toEqual([
+      "Before gap",
+      "Already drawn right after gap",
+      "Later message",
+    ]);
+    // Gap divider MUST sit before "Already drawn right after gap", NOT skip it onto "Later message"
+    expect(rows[0]?.gapBefore).toBeFalsy();
+    expect(rows[1]?.gapBefore).toBe(true);
+    expect(rows[2]?.gapBefore).toBeFalsy();
+    ui.dispose();
+  });
 });

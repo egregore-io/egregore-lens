@@ -1991,7 +1991,7 @@ export class NexusUi {
     const tools = new Map<string, HistoryRow>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
     const terminatedCompactionKeys = new Set<string>();
-    let openLegacyCompaction: HistoryRow | null = null;
+    const openLegacyCompactionsBySource = new Map<string, HistoryRow>();
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -2002,7 +2002,11 @@ export class NexusUi {
     };
     for (const event of events) {
       if (!event.evidence) continue;
-      if (rows.length > 0 && breaks.has(rowIdentity(event))) gapPending = true;
+      if (rows.length > 0 && breaks.has(rowIdentity(event))) {
+        gapPending = true;
+        // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
+        openLegacyCompactionsBySource.clear();
+      }
       const document = savedHookDocument(event);
       if (!document) {
         if (unresolved) push(unresolved(event));
@@ -2067,14 +2071,20 @@ export class NexusUi {
               ? Math.trunc(data.duration_ms)
               : null;
         const correlationKey = rawOpId ? `${source ?? ""}\x1f${rawOpId}` : null;
+        const legacySourceKey = source ?? "";
         if (rawPhase === "pre" || rawPhase === "started") {
           if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
             continue;
           }
           const existingOpen = correlationKey
             ? openCompactionsByKey.get(correlationKey)
-            : openLegacyCompaction;
-          if (existingOpen?.compaction) {
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          const sameLegacyEpisode =
+            correlationKey !== null ||
+            !existingOpen?.compaction?.trigger ||
+            !trigger ||
+            existingOpen.compaction.trigger === trigger;
+          if (existingOpen?.compaction && sameLegacyEpisode) {
             existingOpen.compaction = {
               ...existingOpen.compaction,
               trigger: trigger ?? existingOpen.compaction.trigger ?? null,
@@ -2104,7 +2114,7 @@ export class NexusUi {
           if (correlationKey) {
             openCompactionsByKey.set(correlationKey, row);
           } else {
-            openLegacyCompaction = row;
+            openLegacyCompactionsBySource.set(legacySourceKey, row);
           }
           push(row);
         } else if (
@@ -2118,17 +2128,32 @@ export class NexusUi {
           }
           const existing = correlationKey
             ? openCompactionsByKey.get(correlationKey)
-            : openLegacyCompaction;
-          if (existing) {
+            : openLegacyCompactionsBySource.get(legacySourceKey);
+          if (
+            existing &&
+            (correlationKey !== null ||
+              !existing.compaction?.trigger ||
+              !trigger ||
+              existing.compaction.trigger === trigger)
+          ) {
             if (correlationKey) {
               openCompactionsByKey.delete(correlationKey);
             } else {
-              openLegacyCompaction = null;
+              openLegacyCompactionsBySource.delete(legacySourceKey);
             }
             const index = rows.indexOf(existing);
             if (index >= 0) {
-              if (existing.gapBefore) gapPending = true;
               rows.splice(index, 1);
+              if (existing.gapBefore) {
+                // Keep the unread-history divider at the exact boundary where the
+                // removed marker stood: attach it to the already-drawn row now at
+                // `index`, or defer to `gapPending` only if no row follows it yet.
+                if (index < rows.length) {
+                  if (index > 0) rows[index]!.gapBefore = true;
+                } else if (rows.length > 0) {
+                  gapPending = true;
+                }
+              }
             }
           }
         } else if (rawPhase === "post" || rawPhase === "ended") {
@@ -2137,9 +2162,18 @@ export class NexusUi {
           }
           const existing = correlationKey
             ? openCompactionsByKey.get(correlationKey)
-            : openLegacyCompaction;
+            : openLegacyCompactionsBySource.get(legacySourceKey);
           if (!existing || !existing.compaction) {
             // Unmatched completion fails closed: never fabricate a compacted row.
+            continue;
+          }
+          if (
+            correlationKey === null &&
+            existing.compaction.trigger &&
+            trigger &&
+            existing.compaction.trigger !== trigger
+          ) {
+            // Unkeyed legacy completion with a different trigger never ends another episode.
             continue;
           }
           const prev = existing.compaction;
@@ -2161,7 +2195,7 @@ export class NexusUi {
             openCompactionsByKey.delete(correlationKey);
             terminatedCompactionKeys.add(correlationKey);
           } else {
-            openLegacyCompaction = null;
+            openLegacyCompactionsBySource.delete(legacySourceKey);
           }
         }
         continue;

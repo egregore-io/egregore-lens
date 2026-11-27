@@ -39,6 +39,8 @@ export type LoopsBackend = {
 };
 
 type ListState = { scope: string; data: LoopsList | null; globalData: LoopsList | null; error: string };
+type GlobalScan = { scope: string; epoch: number };
+type GlobalSnapshot = { scope: string; epoch: number; result: LoopsList | null };
 
 function isLoopsList(value: unknown): value is LoopsList {
   return Boolean(
@@ -50,11 +52,14 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
   const scope = JSON.stringify([projectId ?? null, projectId ? [...new Set(targets)].sort() : [], projectId ? gatewayUrl ?? null : null]);
   const [state, setState] = useState<ListState | null>(null);
   const generation = useRef(0);
+  const scopeEpoch = useRef(0);
+  const inFlightGlobal = useRef<GlobalScan | null>(null);
+  const latestGlobal = useRef<GlobalSnapshot | null>(null);
+
   const refresh = useCallback(async () => {
     const request = ++generation.current;
+    const epoch = scopeEpoch.current;
     const [project, linkedTargets, gateway] = JSON.parse(scope) as [string | null, string[], string | null];
-    let resolvedGlobal: LoopsList | null = null;
-    let globalSucceeded = false;
 
     const scopedPromise = backend.invoke<LoopsList>(
       "loops_list",
@@ -62,37 +67,43 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
     );
 
     // Optional unscoped machine catalog read runs independently so a slow or
-    // failing secondary scan never blocks available project rows.
+    // failing secondary scan never blocks available project rows. Coalesce
+    // while a same-scope scan is already pending so hung scans never pile up,
+    // and clear stale global rows whenever a refresh scan fails or is invalid.
     if (project) {
-      void backend.invoke<LoopsList>("loops_list", {}).then(
-        res => {
-          if (!isLoopsList(res)) return;
-          globalSucceeded = true;
-          resolvedGlobal = res;
-          if (request !== generation.current) return;
-          setState(old => (old?.scope === scope ? { ...old, globalData: res } : old));
-        },
-        () => {
-          // Optional machine catalog read failed; keep the project view clean.
-        },
-      );
+      const pending = inFlightGlobal.current;
+      if (!pending || pending.scope !== scope || pending.epoch !== epoch) {
+        const scan: GlobalScan = { scope, epoch };
+        inFlightGlobal.current = scan;
+        const finishGlobal = (nextGlobal: LoopsList | null) => {
+          if (inFlightGlobal.current === scan) inFlightGlobal.current = null;
+          if (epoch !== scopeEpoch.current) return;
+          latestGlobal.current = { scope, epoch, result: nextGlobal };
+          setState(old => (old?.scope === scope ? { ...old, globalData: nextGlobal } : old));
+        };
+        try {
+          void Promise.resolve(backend.invoke<LoopsList>("loops_list", {})).then(
+            res => finishGlobal(isLoopsList(res) ? res : null),
+            () => finishGlobal(null),
+          );
+        } catch {
+          finishGlobal(null);
+        }
+      }
     }
 
     try {
       const data = await scopedPromise;
       if (!isLoopsList(data)) throw new Error("Invalid loops list");
-      if (request === generation.current) {
-        setState(old => ({
-          scope,
-          data,
-          globalData: project
-            ? (globalSucceeded ? resolvedGlobal : old?.scope === scope ? old.globalData : null)
-            : null,
-          error: "",
-        }));
+      if (request === generation.current && epoch === scopeEpoch.current) {
+        const latest = latestGlobal.current;
+        const globalData = project && latest && latest.scope === scope && latest.epoch === epoch
+          ? latest.result
+          : null;
+        setState({ scope, data, globalData, error: "" });
       }
     } catch {
-      if (request === generation.current) {
+      if (request === generation.current && epoch === scopeEpoch.current) {
         setState(old => ({
           scope,
           data: old?.scope === scope ? old.data : null,
@@ -111,7 +122,14 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
       if (active) timer = setTimeout(poll, 30000);
     }
     void poll();
-    return () => { active = false; clearTimeout(timer); generation.current++; };
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      generation.current++;
+      scopeEpoch.current++;
+      inFlightGlobal.current = null;
+      latestGlobal.current = null;
+    };
   }, [refresh]);
 
   return {

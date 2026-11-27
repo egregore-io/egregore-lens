@@ -436,4 +436,106 @@ describe("T-471: Global fold on the Loops page", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
   });
+
+  it("clears previously loaded Global rows when a subsequent machine catalog refresh fails or returns invalid data", async () => {
+    let globalCall = 0;
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "loops_list") {
+        if (args?.project) {
+          return { loops: [projectLoop], candidates: [], scheduler: "systemd", companion_ready: true };
+        }
+        globalCall += 1;
+        if (globalCall === 1) {
+          return {
+            loops: [projectLoop, globalManagedLoop],
+            candidates: [globalCandidate],
+            scheduler: "systemd",
+            companion_ready: true,
+          };
+        }
+        throw new Error("machine scan failed on refresh");
+      }
+      return { id: args?.loopId ?? "ok" };
+    });
+
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha"]} />);
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+
+    const toggle = await screen.findByRole("button", { name: /^Global\b/ });
+    fireEvent.click(toggle);
+    expect(screen.getByText("Global housekeeping")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run Global housekeeping now" })).toBeTruthy();
+
+    // Trigger a refresh via a managed project action while the optional machine refresh fails.
+    fireEvent.click(screen.getByRole("button", { name: "Run Lens branch check now" }));
+    expect(await screen.findByText("Run requested for Lens branch check.")).toBeTruthy();
+
+    // Stale Global rows must be cleared (never left actionable), while project rows remain healthy.
+    expect(screen.queryByText("Global housekeeping")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run Global housekeeping now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Global\b/ })).toBeNull();
+    expect(screen.getByText("Lens branch check")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("coalesces same-scope hung machine catalog scans instead of piling up concurrent calls, and resumes scanning after settlement", async () => {
+    let resolveHungGlobal!: (value: unknown) => void;
+    const hungGlobal = new Promise(resolve => { resolveHungGlobal = resolve; });
+    let scopedCalls = 0;
+    let globalCalls = 0;
+
+    const invoke = vi.fn((verb: string, args?: Record<string, unknown>) => {
+      if (verb === "loops_list") {
+        if (args?.project) {
+          scopedCalls += 1;
+          return Promise.resolve({ loops: [projectLoop], candidates: [], scheduler: "systemd", companion_ready: true });
+        }
+        globalCalls += 1;
+        if (globalCalls === 1) return hungGlobal;
+        return Promise.resolve({
+          loops: [projectLoop, globalManagedLoop],
+          candidates: [globalCandidate],
+          scheduler: "systemd",
+          companion_ready: true,
+        });
+      }
+      return Promise.resolve({ id: args?.loopId ?? "ok" });
+    });
+
+    render(<LoopsPage backend={{ invoke } as LoopsBackend} projectId="lens" targets={["agent:trisha"]} />);
+    expect(await screen.findByText("Lens branch check")).toBeTruthy();
+    expect(scopedCalls).toBe(1);
+    expect(globalCalls).toBe(1);
+
+    // Trigger two same-scope refreshes while the first machine scan is still hung.
+    fireEvent.click(screen.getByRole("button", { name: "Run Lens branch check now" }));
+    expect(await screen.findByText("Run requested for Lens branch check.")).toBeTruthy();
+    expect(scopedCalls).toBe(2);
+    expect(globalCalls).toBe(1);
+
+    fireEvent.click(screen.getByRole("switch", { name: "Enable Lens branch check" }));
+    await act(async () => { await Promise.resolve(); });
+    expect(scopedCalls).toBe(3);
+    expect(globalCalls).toBe(1);
+
+    // Once the hung scan settles, its result lands on the current scope.
+    await act(async () => {
+      resolveHungGlobal({
+        loops: [projectLoop, globalManagedLoop],
+        candidates: [globalCandidate],
+        scheduler: "systemd",
+        companion_ready: true,
+      });
+      await Promise.resolve();
+    });
+
+    const toggle = await screen.findByRole("button", { name: /^Global\b/ });
+    expect(toggle.textContent).toContain("2");
+
+    // A subsequent refresh after settlement starts a fresh machine scan.
+    fireEvent.click(screen.getByRole("button", { name: "Run Lens branch check now" }));
+    expect(await screen.findByText("Run requested for Lens branch check.")).toBeTruthy();
+    expect(scopedCalls).toBe(4);
+    expect(globalCalls).toBe(2);
+  });
 });

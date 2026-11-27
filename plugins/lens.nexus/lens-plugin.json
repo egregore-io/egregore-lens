@@ -205,6 +205,7 @@
     "events:terminal",
     "events:fleet",
     "events:session-stream",
+    "events:hook-requests",
     "events:runtime-snapshot"
   ],
   "backend": {

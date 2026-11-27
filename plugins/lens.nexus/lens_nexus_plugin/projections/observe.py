@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 import httpx
+from lens_nexus.models.hook_requests import HOOK_FRAMES
 from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
 from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
 from lens_nexus_plugin.pact.recording_gap import receipt_identity, validate_recording_gap
@@ -1678,6 +1679,8 @@ class ObserveReader:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(event, dict) and event.get("t") in HOOK_FRAMES:
+            return  # Never publish ACP request bodies to provenance or recording.
         if (
             isinstance(event, dict)
             and event.get("t") == "command.receipt"

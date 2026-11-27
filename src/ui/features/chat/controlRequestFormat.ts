@@ -7,6 +7,12 @@
 // so new egregore modes degrade gracefully instead of breaking.
 
 import type { ControlRequestEntry } from "@/stores/controlRequests/controlRequests";
+import type {
+  ControlRequestDetails,
+  ControlRequestDiffLine,
+} from "@/ui/workbench/contracts/types";
+
+type ControlPresentation = Pick<ControlRequestEntry, "purpose" | "metadata">;
 
 type ControlActionFormat = {
   label: string;
@@ -15,12 +21,12 @@ type ControlActionFormat = {
 
 type ControlPurposeFormat = {
   kicker: string;
-  title: (entry: ControlRequestEntry) => string;
-  detail?: (entry: ControlRequestEntry) => string | null;
+  title: (entry: ControlPresentation) => string;
+  detail?: (entry: ControlPresentation) => string | null;
   actions: Record<string, ControlActionFormat>;
 };
 
-function meta(entry: ControlRequestEntry, key: string): string | null {
+function meta(entry: ControlPresentation, key: string): string | null {
   const value = entry.metadata[key];
   if (typeof value === "string" && value.trim()) return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
@@ -48,14 +54,27 @@ export function controlRequestVisibleForSession(
   return !resolution && activeSessionId !== null && sessionId === activeSessionId;
 }
 
-export function selectVisibleControlRequestForSession<T extends ControlRequestEntry>(
+export function selectVisibleControlRequestsForSession<T extends Pick<ControlRequestEntry, "resolution" | "sessionId" | "audience">>(
   entries: readonly T[],
   activeSessionId: string | null,
-): T | null {
+): T[] {
   const visible = entries.filter((entry) =>
     controlRequestVisibleForSession(entry, activeSessionId),
   );
-  return visible.find(userMayAnswerControlRequest) ?? visible[0] ?? null;
+  const answerable: T[] = [];
+  const passive: T[] = [];
+  for (const entry of visible) {
+    if (userMayAnswerControlRequest(entry)) answerable.push(entry);
+    else passive.push(entry);
+  }
+  return [...answerable, ...passive];
+}
+
+export function selectVisibleControlRequestForSession<T extends Pick<ControlRequestEntry, "resolution" | "sessionId" | "audience">>(
+  entries: readonly T[],
+  activeSessionId: string | null,
+): T | null {
+  return selectVisibleControlRequestsForSession(entries, activeSessionId)[0] ?? null;
 }
 
 const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {
@@ -144,11 +163,11 @@ const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {
   },
 };
 
-export function controlRequestKicker(entry: ControlRequestEntry): string {
+export function controlRequestKicker(entry: ControlPresentation): string {
   return PURPOSE_FORMATS[entry.purpose]?.kicker ?? "decision needed";
 }
 
-export function controlRequestTitle(entry: ControlRequestEntry): string {
+export function controlRequestTitle(entry: ControlPresentation): string {
   const format = PURPOSE_FORMATS[entry.purpose];
   if (format) return format.title(entry);
   const purpose = entry.purpose.replace(/_/g, " ");
@@ -157,13 +176,13 @@ export function controlRequestTitle(entry: ControlRequestEntry): string {
 }
 
 export function controlRequestDetail(
-  entry: ControlRequestEntry,
+  entry: ControlPresentation,
 ): string | null {
   return PURPOSE_FORMATS[entry.purpose]?.detail?.(entry) ?? null;
 }
 
 export function controlActionFormat(
-  entry: ControlRequestEntry,
+  entry: ControlPresentation,
   action: string,
 ): ControlActionFormat {
   return (
@@ -171,4 +190,840 @@ export function controlActionFormat(
       label: action.replace(/_/g, " "),
     }
   );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function pickNonEmptyString(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) return value;
+  }
+  return undefined;
+}
+
+export function firstPreviewLine(text: string): string {
+  const first = text.split("\n").find((line) => line.trim().length > 0) ?? text;
+  return first.replace(/\s*\\$/, "").trim();
+}
+
+export function extractControlCommandPreview(input: unknown): string | undefined {
+  if (typeof input === "string") return input;
+  if (!isPlainObject(input)) return undefined;
+  const command =
+    "command" in input
+      ? input.command
+      : "cmd" in input
+        ? input.cmd
+        : undefined;
+  if (typeof command === "string") return command;
+  if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
+    return JSON.stringify(command);
+  }
+  return undefined;
+}
+
+export function parseControlDiffLines(text: string): ControlRequestDiffLine[] {
+  return text.split("\n").map((line) => ({
+    kind: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx",
+    text: line,
+  }));
+}
+
+function diffLinesFromOldNew(
+  oldText: string | undefined,
+  newText: string | undefined,
+): ControlRequestDiffLine[] {
+  const lines: ControlRequestDiffLine[] = [];
+  if (oldText !== undefined) {
+    for (const line of oldText.split("\n")) {
+      lines.push({ kind: "del", text: `- ${line}` });
+    }
+  }
+  if (newText !== undefined) {
+    for (const line of newText.split("\n")) {
+      lines.push({ kind: "add", text: `+ ${line}` });
+    }
+  }
+  return lines;
+}
+
+type ExtractedDiff = {
+  lines: ControlRequestDiffLine[];
+  paths: string[];
+  ambiguous: boolean;
+  hasUnrendered: boolean;
+};
+
+const MAX_DIFF_EXTRACT_DEPTH = 4;
+
+const KNOWN_DIFF_OBJECT_KEYS = new Set([
+  "path",
+  "file_path",
+  "filePath",
+  "old_string",
+  "oldText",
+  "new_string",
+  "newText",
+  "diff",
+  "patch",
+  "edits",
+  "type",
+  "text",
+  "content",
+  "arguments",
+]);
+
+function hasExtraCommandFields(input: Record<string, unknown>): boolean {
+  const commandKey = "command" in input ? "command" : "cmd";
+  for (const [key, value] of Object.entries(input)) {
+    if (key === commandKey) continue;
+    if (value !== undefined) return true;
+  }
+  return false;
+}
+
+function safeJsonStringify(value: unknown, space?: number): string | undefined {
+  try {
+    return JSON.stringify(value, null, space);
+  } catch {
+    try {
+      const ancestors: unknown[] = [];
+      return JSON.stringify(
+        value,
+        function (_key, val) {
+          if (typeof val === "bigint") return val.toString();
+          if (typeof val === "object" && val !== null) {
+            while (
+              ancestors.length > 0 &&
+              ancestors[ancestors.length - 1] !== this
+            ) {
+              ancestors.pop();
+            }
+            if (ancestors.includes(val)) return "[Circular]";
+            ancestors.push(val);
+          }
+          return val;
+        },
+        space,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function pushUniquePath(target: string[], candidate: string | undefined): void {
+  const trimmed = candidate?.trim();
+  if (!trimmed) return;
+  if (!target.includes(trimmed)) target.push(trimmed);
+}
+
+function combinePaths(
+  inheritedPath: string | undefined,
+  extra: readonly string[],
+): string[] {
+  const paths: string[] = [];
+  pushUniquePath(paths, inheritedPath);
+  for (const item of extra) pushUniquePath(paths, item);
+  return paths;
+}
+
+function normalizeDiffHeaderPath(raw: string): string | undefined {
+  let cleaned = raw.trim();
+  if (!cleaned) return undefined;
+  const tabIndex = cleaned.indexOf("\t");
+  if (tabIndex >= 0) cleaned = cleaned.slice(0, tabIndex).trim();
+  if (cleaned.length >= 2 && cleaned.startsWith('"') && cleaned.endsWith('"')) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned || cleaned === "/dev/null") return undefined;
+  if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) {
+    cleaned = cleaned.slice(2);
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function parseGitDiffHeaderPaths(line: string): string[] {
+  const rest = line.slice("diff --git ".length).trim();
+  if (!rest) return [];
+  const tokens: string[] = [];
+  const tokenRe = /"((?:\\.|[^"\\])*)"|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(rest)) !== null && tokens.length < 2) {
+    tokens.push(match[1] ?? match[2] ?? "");
+  }
+  const paths: string[] = [];
+  for (const token of tokens) {
+    pushUniquePath(paths, normalizeDiffHeaderPath(token));
+  }
+  return paths;
+}
+
+function extractUnifiedDiffPaths(text: string): {
+  paths: string[];
+  ambiguous: boolean;
+} {
+  const lines = text.split(/\r?\n/);
+  const paths: string[] = [];
+  let gitHeaderCount = 0;
+  let sawChangeBeforeHeader = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line.startsWith("diff --git ")) {
+      gitHeaderCount += 1;
+      for (const parsed of parseGitDiffHeaderPaths(line)) {
+        pushUniquePath(paths, parsed);
+      }
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      if (i > 0 && lines[i - 1]?.startsWith("--- ")) {
+        pushUniquePath(paths, normalizeDiffHeaderPath(lines[i - 1]!.slice(4)));
+      }
+      pushUniquePath(paths, normalizeDiffHeaderPath(line.slice(4)));
+      continue;
+    }
+    if (
+      line.startsWith("--- ") &&
+      i + 1 < lines.length &&
+      lines[i + 1]?.startsWith("+++ ")
+    ) {
+      continue;
+    }
+    const patchFileMatch = line.match(
+      /^\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s+(.+)$/,
+    );
+    if (patchFileMatch) {
+      pushUniquePath(paths, normalizeDiffHeaderPath(patchFileMatch[1]!));
+      continue;
+    }
+    if (paths.length === 0 && (line.startsWith("+") || line.startsWith("-"))) {
+      sawChangeBeforeHeader = true;
+    }
+  }
+
+  return {
+    paths,
+    ambiguous:
+      paths.length > 1 ||
+      (paths.length > 0 && sawChangeBeforeHeader) ||
+      (gitHeaderCount > 1 && paths.length !== 1),
+  };
+}
+
+function formatMultiFilePreview(
+  paths: readonly string[],
+  compactFallback: string,
+): string {
+  if (paths.length > 1) {
+    const extraCount = paths.length - 1;
+    return `${paths[0]} (+${extraCount} ${extraCount === 1 ? "file" : "files"})`;
+  }
+  if (paths.length === 1) {
+    return `${paths[0]} (+other edits)`;
+  }
+  return compactFallback;
+}
+
+function buildCombinedPayload(
+  input: unknown,
+  extraContent: unknown,
+): unknown {
+  const hasInput = input !== undefined;
+  const hasExtra = extraContent !== undefined;
+  if (!hasInput && !hasExtra) return undefined;
+  if (hasInput && !hasExtra) return input;
+  if (!hasInput && hasExtra) return extraContent;
+  return { rawInput: input, content: extraContent };
+}
+
+function diffSourceSignature(diff: ExtractedDiff): string {
+  const normalizedPaths = [...diff.paths].sort();
+  return JSON.stringify({
+    paths: normalizedPaths,
+    lines: diff.lines.map((line) => `${line.kind}:${line.text}`),
+  });
+}
+
+function hasDiffEvidence(diff: ExtractedDiff): boolean {
+  return diff.ambiguous || diff.lines.length > 0;
+}
+
+function combineDiffSources(
+  sources: readonly ExtractedDiff[],
+  basePaths: readonly string[] = [],
+  baseAmbiguous = false,
+  baseUnrendered = false,
+): ExtractedDiff {
+  const paths: string[] = [];
+  for (const path of basePaths) pushUniquePath(paths, path);
+
+  let anyAmbiguous = baseAmbiguous;
+  let anyUnrendered = baseUnrendered;
+  const seenSignatures = new Set<string>();
+  const distinctSources: ExtractedDiff[] = [];
+
+  for (const source of sources) {
+    if (source.hasUnrendered) anyUnrendered = true;
+    if (!hasDiffEvidence(source)) continue;
+    for (const path of source.paths) pushUniquePath(paths, path);
+    if (source.ambiguous) {
+      anyAmbiguous = true;
+      continue;
+    }
+    if (source.lines.length > 0) {
+      const signature = diffSourceSignature(source);
+      if (!seenSignatures.has(signature)) {
+        seenSignatures.add(signature);
+        distinctSources.push(source);
+      }
+    }
+  }
+
+  if (paths.length > 1) anyAmbiguous = true;
+
+  if (anyAmbiguous || distinctSources.length > 1) {
+    return { lines: [], paths, ambiguous: true, hasUnrendered: anyUnrendered };
+  }
+  if (distinctSources.length === 1) {
+    return {
+      lines: distinctSources[0]!.lines,
+      paths,
+      ambiguous: false,
+      hasUnrendered: anyUnrendered,
+    };
+  }
+  return {
+    lines: [],
+    paths,
+    ambiguous: baseAmbiguous || paths.length > 1,
+    hasUnrendered: anyUnrendered,
+  };
+}
+
+function extractDiffFromValue(
+  value: unknown,
+  options: {
+    allowPlainStrings: boolean;
+    inheritedPath?: string;
+    depth?: number;
+  },
+): ExtractedDiff {
+  const depth = options.depth ?? 0;
+  if (value === undefined) {
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+  }
+  if (depth >= MAX_DIFF_EXTRACT_DEPTH) {
+    return { lines: [], paths: [], ambiguous: true, hasUnrendered: true };
+  }
+  if (value === null) {
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+  }
+  if (typeof value === "string") {
+    if (!options.allowPlainStrings || value.length === 0) {
+      return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+    }
+    const patchInfo = extractUnifiedDiffPaths(value);
+    const paths = combinePaths(options.inheritedPath, patchInfo.paths);
+    return {
+      lines: parseControlDiffLines(value),
+      paths,
+      ambiguous: patchInfo.ambiguous || paths.length > 1,
+      hasUnrendered: false,
+    };
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+    }
+    const lines: ControlRequestDiffLine[] = [];
+    const paths: string[] = [];
+    let anyAmbiguous = false;
+    let anyUnrendered = false;
+    let sawOwnedChunk = false;
+    let sawUnownedChunk = false;
+    for (let i = 0; i < value.length; i += 1) {
+      if (!(i in value) || value[i] === undefined) {
+        anyUnrendered = true;
+        continue;
+      }
+      const extracted = extractDiffFromValue(value[i], {
+        allowPlainStrings: options.allowPlainStrings,
+        inheritedPath: options.inheritedPath,
+        depth: depth + 1,
+      });
+      for (const path of extracted.paths) pushUniquePath(paths, path);
+      if (extracted.ambiguous) anyAmbiguous = true;
+      if (extracted.hasUnrendered) anyUnrendered = true;
+      if (extracted.lines.length > 0) {
+        lines.push(...extracted.lines);
+        if (extracted.paths.length > 0) sawOwnedChunk = true;
+        else sawUnownedChunk = true;
+      } else {
+        anyUnrendered = true;
+      }
+    }
+    return {
+      lines,
+      paths,
+      ambiguous:
+        anyAmbiguous || paths.length > 1 || (sawOwnedChunk && sawUnownedChunk),
+      hasUnrendered: anyUnrendered,
+    };
+  }
+  if (!isPlainObject(value)) {
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+  }
+
+  const definedEntries = Object.entries(value).filter(([, v]) => v !== undefined);
+  if (definedEntries.length === 0) {
+    return { lines: [], paths: [], ambiguous: false, hasUnrendered: true };
+  }
+
+  const ownPaths: string[] = [];
+  let hasUnrendered = false;
+  let extraAmbiguous = false;
+
+  for (const key of ["path", "file_path", "filePath"]) {
+    if (!(key in value) || value[key] === undefined) continue;
+    const candidate = value[key];
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      pushUniquePath(ownPaths, candidate);
+    } else {
+      hasUnrendered = true;
+      if (Array.isArray(candidate) || isPlainObject(candidate)) {
+        const child = extractDiffFromValue(candidate, {
+          allowPlainStrings: false,
+          inheritedPath: options.inheritedPath,
+          depth: depth + 1,
+        });
+        if (child.ambiguous) extraAmbiguous = true;
+      }
+    }
+  }
+
+  const basePaths = combinePaths(options.inheritedPath, ownPaths);
+  const baseAmbiguous = basePaths.length > 1 || extraAmbiguous;
+  const effectivePath = ownPaths[0] ?? options.inheritedPath;
+
+  const mergeWithBase = (child: ExtractedDiff): ExtractedDiff => {
+    const paths = [...basePaths];
+    for (const path of child.paths) pushUniquePath(paths, path);
+    return {
+      lines: child.lines,
+      paths,
+      ambiguous: baseAmbiguous || child.ambiguous || paths.length > 1,
+      hasUnrendered: child.hasUnrendered,
+    };
+  };
+
+  const sources: ExtractedDiff[] = [];
+
+  const oldStrings = [value.old_string, value.oldText].filter(
+    (v): v is string => typeof v === "string",
+  );
+  const newStrings = [value.new_string, value.newText].filter(
+    (v): v is string => typeof v === "string",
+  );
+  if (oldStrings.length > 1 && new Set(oldStrings).size > 1) {
+    hasUnrendered = true;
+  }
+  if (newStrings.length > 1 && new Set(newStrings).size > 1) {
+    hasUnrendered = true;
+  }
+  for (const key of ["old_string", "oldText", "new_string", "newText"]) {
+    if (!(key in value) || value[key] === undefined) continue;
+    const raw = value[key];
+    if (typeof raw !== "string") {
+      const isOldKey = key === "old_string" || key === "oldText";
+      const isValidNullCounterpart =
+        raw === null &&
+        (isOldKey
+          ? oldStrings.length === 0 && newStrings.length > 0
+          : newStrings.length === 0 && oldStrings.length > 0);
+      if (!isValidNullCounterpart) {
+        hasUnrendered = true;
+        if (Array.isArray(raw) || isPlainObject(raw)) {
+          const child = extractDiffFromValue(raw, {
+            allowPlainStrings: false,
+            inheritedPath: effectivePath,
+            depth: depth + 1,
+          });
+          if (child.ambiguous) extraAmbiguous = true;
+        }
+      }
+    }
+  }
+
+  const pairLines = diffLinesFromOldNew(oldStrings[0], newStrings[0]);
+  if (pairLines.length > 0) {
+    sources.push({
+      lines: pairLines,
+      paths: basePaths,
+      ambiguous: baseAmbiguous,
+      hasUnrendered: false,
+    });
+  }
+
+  const inspectNestedKey = (key: string, allowPlainStrings: boolean) => {
+    if (!(key in value) || value[key] === undefined) return;
+    const child = extractDiffFromValue(value[key], {
+      allowPlainStrings,
+      inheritedPath: effectivePath,
+      depth: depth + 1,
+    });
+    if (child.ambiguous) extraAmbiguous = true;
+    if (child.hasUnrendered || child.lines.length === 0) hasUnrendered = true;
+    if (hasDiffEvidence(child)) {
+      sources.push(mergeWithBase(child));
+    }
+  };
+
+  inspectNestedKey("diff", true);
+  inspectNestedKey("patch", true);
+  inspectNestedKey("edits", false);
+  inspectNestedKey("content", false);
+  inspectNestedKey("arguments", false);
+
+  let consumedTypeText = false;
+  if (
+    value.type === "diff" &&
+    typeof value.text === "string" &&
+    value.text.length > 0
+  ) {
+    consumedTypeText = true;
+    const patchInfo = extractUnifiedDiffPaths(value.text);
+    sources.push(
+      mergeWithBase({
+        lines: parseControlDiffLines(value.text),
+        paths: patchInfo.paths,
+        ambiguous: patchInfo.ambiguous,
+        hasUnrendered: false,
+      }),
+    );
+  }
+  if (!consumedTypeText) {
+    if ("text" in value && value.text !== undefined) {
+      hasUnrendered = true;
+      if (Array.isArray(value.text) || isPlainObject(value.text)) {
+        const child = extractDiffFromValue(value.text, {
+          allowPlainStrings: false,
+          inheritedPath: effectivePath,
+          depth: depth + 1,
+        });
+        if (child.ambiguous) extraAmbiguous = true;
+      }
+    }
+    if ("type" in value && value.type !== undefined && value.type !== "diff") {
+      hasUnrendered = true;
+    }
+  }
+
+  for (const [key, raw] of definedEntries) {
+    if (KNOWN_DIFF_OBJECT_KEYS.has(key)) continue;
+    hasUnrendered = true;
+    if (Array.isArray(raw) || isPlainObject(raw)) {
+      const child = extractDiffFromValue(raw, {
+        allowPlainStrings: false,
+        inheritedPath: effectivePath,
+        depth: depth + 1,
+      });
+      if (child.ambiguous) extraAmbiguous = true;
+      if (hasDiffEvidence(child)) {
+        sources.push(mergeWithBase(child));
+      }
+    }
+  }
+
+  const combined = combineDiffSources(
+    sources,
+    basePaths,
+    baseAmbiguous || extraAmbiguous,
+    hasUnrendered,
+  );
+  const onlyValidPathKeys =
+    ownPaths.length === 1 &&
+    definedEntries.every(
+      ([k]) => k === "path" || k === "file_path" || k === "filePath",
+    );
+  const objectHasUnrendered =
+    combined.hasUnrendered ||
+    (combined.lines.length === 0 && !onlyValidPathKeys);
+
+  return {
+    ...combined,
+    hasUnrendered: objectHasUnrendered,
+  };
+}
+
+export function extractControlRequestDetails(
+  input: unknown,
+  extraContent?: unknown,
+): ControlRequestDetails | undefined {
+  const hasExtra = extraContent !== undefined;
+  const hasNonEmptyExtra =
+    hasExtra && !(Array.isArray(extraContent) && extraContent.length === 0);
+  const payload = buildCombinedPayload(input, extraContent);
+  if (payload === undefined) return undefined;
+
+  const formattedArgs = safeJsonStringify(payload, 2);
+  if (!formattedArgs) return undefined;
+  const compact = safeJsonStringify(payload) ?? firstPreviewLine(formattedArgs);
+
+  // Collapsed row shows a compact 1-line summary; expanded view ALWAYS renders
+  // the faithful raw combined payload (`formattedArgs`), preserving explicitly
+  // supplied empty/null fields without inventing absent ones.
+  const cmd = extractControlCommandPreview(input);
+  if (cmd !== undefined) {
+    const hasExtraInputFields =
+      isPlainObject(input) && hasExtraCommandFields(input);
+    const cmdPreview = firstPreviewLine(cmd);
+    const previewLine =
+      !hasNonEmptyExtra && !hasExtraInputFields
+        ? cmdPreview || compact
+        : cmdPreview
+          ? `${cmdPreview} (+details)`
+          : compact;
+    return {
+      previewLine,
+      formattedArgs,
+    };
+  }
+
+  const topPath = isPlainObject(input)
+    ? pickNonEmptyString(input, "path", "file_path", "filePath")?.trim()
+    : undefined;
+
+  const fromInput: ExtractedDiff =
+    input !== undefined
+      ? extractDiffFromValue(input, { allowPlainStrings: false })
+      : { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+  const fromExtra: ExtractedDiff = hasNonEmptyExtra
+    ? extractDiffFromValue(extraContent, {
+        allowPlainStrings: false,
+        inheritedPath: topPath,
+      })
+    : { lines: [], paths: [], ambiguous: false, hasUnrendered: false };
+
+  const sources: ExtractedDiff[] = [];
+  if (hasDiffEvidence(fromInput)) sources.push(fromInput);
+  if (hasDiffEvidence(fromExtra)) sources.push(fromExtra);
+
+  const extracted = combineDiffSources(
+    sources,
+    topPath ? [topPath] : [],
+    fromInput.ambiguous || fromExtra.ambiguous,
+    fromInput.hasUnrendered || fromExtra.hasUnrendered,
+  );
+
+  let previewLine: string;
+  if (extracted.ambiguous) {
+    previewLine = formatMultiFilePreview(extracted.paths, compact);
+  } else if (!extracted.hasUnrendered && extracted.lines.length > 0) {
+    const path = extracted.paths[0] ?? topPath;
+    const firstChanged =
+      extracted.lines.find((line) => line.kind !== "ctx")?.text ??
+      extracted.lines[0]?.text ??
+      "";
+    previewLine = path ? `${path}  ${firstChanged}`.trim() : firstChanged;
+  } else if (
+    extracted.hasUnrendered &&
+    (extracted.lines.length > 0 || hasNonEmptyExtra)
+  ) {
+    previewLine =
+      extracted.paths.length > 1
+        ? formatMultiFilePreview(extracted.paths, compact)
+        : extracted.paths.length === 1
+          ? `${extracted.paths[0]} (+details)`
+          : compact;
+  } else {
+    previewLine =
+      !hasNonEmptyExtra && topPath ? `${topPath}  ${compact}`.trim() : compact;
+  }
+
+  return {
+    previewLine,
+    formattedArgs,
+  };
+}
+
+export function normalizeControlRequestDetails(
+  details: unknown,
+): ControlRequestDetails | undefined {
+  if (!isPlainObject(details)) return undefined;
+  const path =
+    typeof details.path === "string" && details.path.trim()
+      ? details.path.trim()
+      : undefined;
+  const command =
+    typeof details.command === "string" && details.command
+      ? details.command
+      : undefined;
+  const formattedArgs =
+    typeof details.formattedArgs === "string" && details.formattedArgs
+      ? details.formattedArgs
+      : undefined;
+  const previewLine =
+    typeof details.previewLine === "string" && details.previewLine
+      ? details.previewLine
+      : undefined;
+
+  let diffLines: ControlRequestDiffLine[] | undefined;
+  const diffPaths: string[] = [];
+  pushUniquePath(diffPaths, path);
+  let diffAmbiguous = false;
+  let allPlainLineEntries = true;
+
+  if (Array.isArray(details.diffLines)) {
+    const normalized: ControlRequestDiffLine[] = [];
+    let sawOwnedChunk = false;
+    let sawUnownedChunk = false;
+    for (const entry of details.diffLines) {
+      if (typeof entry === "string") {
+        allPlainLineEntries = false;
+        if (entry.length > 0) {
+          const patchInfo = extractUnifiedDiffPaths(entry);
+          const entryPaths = combinePaths(path, patchInfo.paths);
+          for (const entryPath of entryPaths) pushUniquePath(diffPaths, entryPath);
+          if (patchInfo.ambiguous || entryPaths.length > 1) diffAmbiguous = true;
+          normalized.push(...parseControlDiffLines(entry));
+          if (entryPaths.length > 0) sawOwnedChunk = true;
+          else sawUnownedChunk = true;
+        }
+      } else if (isPlainObject(entry)) {
+        if (typeof entry.text === "string") {
+          const entryPath = pickNonEmptyString(entry, "path", "file_path", "filePath")?.trim();
+          if (entryPath) pushUniquePath(diffPaths, entryPath);
+          const kind =
+            entry.kind === "add" || entry.kind === "del" || entry.kind === "ctx"
+              ? entry.kind
+              : entry.text.startsWith("+")
+                ? "add"
+                : entry.text.startsWith("-")
+                  ? "del"
+                  : "ctx";
+          normalized.push({ kind, text: entry.text });
+        } else {
+          allPlainLineEntries = false;
+          const isMalformedDiffLine =
+            "text" in entry &&
+            (entry.kind === "add" || entry.kind === "del" || entry.kind === "ctx") &&
+            Object.keys(entry).every((k) => k === "kind" || k === "text");
+          if (isMalformedDiffLine) {
+            const textCheck = extractDiffFromValue(entry.text, {
+              allowPlainStrings: false,
+              inheritedPath: path,
+            });
+            if (textCheck.ambiguous) {
+              diffAmbiguous = true;
+            }
+          } else {
+            const extracted = extractDiffFromValue(entry, {
+              allowPlainStrings: true,
+              inheritedPath: path,
+            });
+            for (const entryPath of extracted.paths) pushUniquePath(diffPaths, entryPath);
+            if (extracted.ambiguous || extracted.hasUnrendered) diffAmbiguous = true;
+            if (extracted.lines.length > 0) {
+              normalized.push(...extracted.lines);
+              if (extracted.paths.length > 0) sawOwnedChunk = true;
+              else sawUnownedChunk = true;
+            }
+          }
+        }
+      }
+    }
+    if (sawOwnedChunk && sawUnownedChunk) diffAmbiguous = true;
+    if (normalized.length > 0) diffLines = normalized;
+  } else if (details.diffLines !== undefined && details.diffLines !== null) {
+    allPlainLineEntries = false;
+    const extracted = extractDiffFromValue(details.diffLines, {
+      allowPlainStrings: true,
+      inheritedPath: path,
+    });
+    for (const entryPath of extracted.paths) pushUniquePath(diffPaths, entryPath);
+    if (extracted.ambiguous || extracted.hasUnrendered) diffAmbiguous = true;
+    if (extracted.lines.length > 0) diffLines = extracted.lines;
+  }
+
+  if (diffLines && diffLines.length > 0) {
+    const joinedInfo = extractUnifiedDiffPaths(
+      diffLines.map((line) => line.text).join("\n"),
+    );
+    for (const joinedPath of joinedInfo.paths) pushUniquePath(diffPaths, joinedPath);
+    if (joinedInfo.ambiguous) diffAmbiguous = true;
+  }
+
+  if (diffPaths.length > 1) diffAmbiguous = true;
+
+  const representationCount =
+    (diffLines && diffLines.length > 0 ? 1 : 0) +
+    (command ? 1 : 0) +
+    (formattedArgs ? 1 : 0);
+
+  if (
+    (diffAmbiguous && details.diffLines !== undefined && details.diffLines !== null) ||
+    representationCount > 1
+  ) {
+    let fallbackArgs: string | undefined;
+    if (!command && formattedArgs && !(diffLines && diffLines.length > 0 && !diffAmbiguous)) {
+      fallbackArgs = formattedArgs;
+    } else if (!command && !formattedArgs && allPlainLineEntries && diffLines && diffLines.length > 0) {
+      const rawText = diffLines.map((line) => line.text).join("\n");
+      fallbackArgs =
+        path && !rawText.includes(path)
+          ? safeJsonStringify({ path, diff: rawText }, 2) ?? rawText
+          : rawText;
+    } else {
+      const combinedPayload: Record<string, unknown> = {};
+      if (command) combinedPayload.command = command;
+      if (path) combinedPayload.path = path;
+      if (details.diffLines !== undefined && details.diffLines !== null) {
+        combinedPayload.diffLines = details.diffLines;
+      }
+      if (formattedArgs) combinedPayload.formattedArgs = formattedArgs;
+      const singleUnwrapped =
+        !command &&
+        !path &&
+        !formattedArgs &&
+        details.diffLines !== undefined &&
+        details.diffLines !== null
+          ? details.diffLines
+          : combinedPayload;
+      fallbackArgs =
+        safeJsonStringify(singleUnwrapped, 2) ??
+        formattedArgs ??
+        diffLines?.map((line) => line.text).join("\n") ??
+        command;
+    }
+    const safePreview = command
+      ? `${firstPreviewLine(command)} (+details)`
+      : formatMultiFilePreview(
+          diffPaths,
+          fallbackArgs ? firstPreviewLine(fallbackArgs) : (previewLine ?? ""),
+        );
+    return {
+      ...(safePreview ? { previewLine: safePreview } : {}),
+      ...(fallbackArgs ? { formattedArgs: fallbackArgs } : {}),
+    };
+  }
+
+  if (!path && !command && !formattedArgs && !previewLine && !diffLines) {
+    return undefined;
+  }
+
+  return {
+    ...(previewLine ? { previewLine } : {}),
+    ...(path ? { path } : {}),
+    ...(command ? { command } : {}),
+    ...(diffLines ? { diffLines } : {}),
+    ...(formattedArgs ? { formattedArgs } : {}),
+  };
 }

@@ -698,6 +698,7 @@ export type ChatQueueAddOnCapability = {
 
 export type ChatControlRequestsAddOnCapability = {
   requests: ControlRequestContract[];
+  settledNotice?: ControlRequestSettledNotice | null;
 };
 
 export type ChatAuxiliariesAddOnCapability = {
@@ -925,6 +926,27 @@ export type ControlRequestResolution = {
   resolvedAt: number;
 };
 
+export type ControlRequestDiffLine = {
+  kind: "add" | "del" | "ctx";
+  text: string;
+};
+
+export type ControlRequestDetails = {
+  previewLine?: string;
+  path?: string;
+  command?: string;
+  diffLines?: readonly ControlRequestDiffLine[];
+  formattedArgs?: string;
+};
+
+export type ControlRequestSettledNotice = {
+  key: string;
+  state: "lens" | "tui" | "expired" | "unknown";
+  summary: string;
+  detail?: string;
+  settledAtMs: number;
+};
+
 export type ControlRequestContract = {
   id: string;
   key: string;
@@ -937,6 +959,18 @@ export type ControlRequestContract = {
   metadata: Record<string, unknown>;
   placement: "dock" | "overlay" | "modal";
   resolution: ControlRequestResolution | null;
+  answering?: boolean;
+  presentation?: {
+    kicker: string;
+    title: string;
+    detail?: string;
+    actionLabels: Record<string, string>;
+    actionTones?: Record<string, "primary" | "default" | "danger">;
+    actionShortcuts?: Record<string, string>;
+    deadlineAtMs?: number;
+    deadlineMs?: number;
+    details?: ControlRequestDetails;
+  };
   respond(action: string): Promise<unknown>;
 };
 

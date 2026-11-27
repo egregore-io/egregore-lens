@@ -127,3 +127,17 @@ describe("runtime snapshot event readiness", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 });
+
+describe("terminal approval request stream", () => {
+  it("requires the dedicated capability and preserves native listener readiness", async () => {
+    vi.mocked(nativeListen).mockResolvedValue(() => {});
+    const sibling = createPluginEvents(["events:session-stream"])!;
+    expect(() => sibling.on("hook-requests", vi.fn())).toThrow(/events:hook-requests/);
+    const events = createPluginEvents(["events:hook-requests"]);
+    expect(events).toBeDefined();
+    const off = events!.on("hook-requests", vi.fn());
+    await off.ready;
+    expect(nativeListen).toHaveBeenCalledWith("nexus:hook-requests", expect.any(Function));
+    off();
+  });
+});

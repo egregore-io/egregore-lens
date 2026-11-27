@@ -219,3 +219,7 @@ its Gateway and exact name: `{resolverId: "lens.nexus.conversation", target:
 ## 6. Out of scope
 
 This contract does not define Nexus thread target fields beyond the exact project form in §5, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.
+
+## Lane control requests
+
+A plugin conversation can supply `addOns.controlRequests.requests` and an optional `addOns.controlRequests.settledNotice` through its chat plane. The composer shows unresolved entries for its bound session (with a queue pager when multiple requests wait) and a quiet auto-retiring settled line once no pending request remains. Each control row and action button is keyed by its request identity and guarded against held pointer/keyboard press releases across request replacement, so settling one request in the terminal can never activate its replacement without a fresh press. Each entry owns its action labels, optional tones/shortcuts, deadline, expandable details, submission state and responder. Keyboard shortcuts `1`–`4` fire only when no text input or dialog is focused. A click passes the offered action ID to that responder. The provider must verify that the captured request, lane and source still match before delivering the answer. Native sessions continue to consume the session control store.

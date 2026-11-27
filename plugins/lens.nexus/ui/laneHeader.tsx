@@ -336,6 +336,13 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   // Every new attach still revalidates the local agent/session at the daemon.
   const disconnected = snapshot.status?.connected !== true;
   const retained = useRef<{ member: NexusMember; identity: ExactAgentIdentity; runtime: NexusRuntime; viewer: string | null | undefined; target: string } | null>(null);
+  const proved = retained.current?.identity;
+  if (liveAuthority && proved && (liveAuthority.gatewayUrl !== proved.gatewayUrl ||
+      liveAuthority.agentId !== proved.agentId || liveAuthority.sessionId !== proved.sessionId)) {
+    // A proved replacement owns no capability from the previous runtime,
+    // even while its own runtime read is pending under the same name.
+    retained.current = null;
+  }
   if (!disconnected) {
     if (liveMember && liveAuthority && liveRuntime) {
       retained.current = {member:liveMember, identity:liveAuthority, runtime:liveRuntime, viewer:ui.store.cacheAuthority, target};
@@ -365,18 +372,21 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const authority = liveAuthority ?? held?.identity;
   const runtime = liveRuntime ?? held?.runtime ?? null;
   const laneKey = authority ? ui.sessionLaneKey(target, authority) : null;
-  const [attached, setAttached] = useState<ExactAgentIdentity>();
+  const [attached, setAttached] = useState<{identity:ExactAgentIdentity; owner:object}>();
   const attachmentScope = JSON.stringify([
     bound.kind === "exact" ? bound.identity : legacy,
     hasSelectors ? [gatewayUrl, agentId, sessionId] : target,
+    authority?.agentId, authority?.sessionId,
     params.mode, params.me, snapshot.status?.offlineGatewayUrl ?? snapshot.status?.gatewayUrl ?? authority?.gatewayUrl,
     ui.store.cacheAuthority ?? (disconnected ? retained.current?.viewer : undefined),
   ]);
-  useEffect(() => { setAttached(undefined); }, [attachmentScope]);
-  const terminalOpen = !!authority && attached?.gatewayUrl === authority.gatewayUrl &&
-    attached.agentId === authority.agentId && attached.sessionId === authority.sessionId && !!runtime && runtime.presence !== "offline" &&
+  const selectionScope = useRef({key:attachmentScope, owner:{}});
+  if (selectionScope.current.key !== attachmentScope) selectionScope.current = {key:attachmentScope,owner:{}};
+  const selectionOwner = selectionScope.current.owner;
+  const terminalOpen = attached?.owner === selectionOwner && !!authority && attached.identity.gatewayUrl === authority.gatewayUrl &&
+    attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId && !!runtime && runtime.presence !== "offline" &&
     member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
-  const setFace = (next: LaneFace) => setAttached(next === "terminal" ? authority : undefined);
+  const setFace = (next: LaneFace) => setAttached(next === "terminal" && authority ? {identity:authority,owner:selectionOwner} : undefined);
   const turnActive = useSyncExternalStore(
     ui.sessionStream.subscribe,
     () => (laneKey ? ui.sessionStream.getSnapshot(laneKey).turnActive : false),

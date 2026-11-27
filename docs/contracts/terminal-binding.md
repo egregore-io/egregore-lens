@@ -225,3 +225,10 @@ selectors but no URL retains its Gateway captured on entry. Both `gatewayUrl`
 and `offlineGatewayUrl` in status are explicit source evidence; a different
 value retires the selection. Backend attach rechecks the Nexus home and local
 origin after the awaited identity read and before either adapter is reached.
+
+T-463 exact-runtime replacement correction: a newly proved agent/session
+identity immediately retires the previous runtime's cached attach capability,
+even while the new runtime read is pending under the same display name.
+Terminal selection belongs to that exact identity's presentation lifetime;
+A-to-B-to-A requires a fresh click. Mere Gateway evidence loss preserves the
+same identity and selected terminal connection.

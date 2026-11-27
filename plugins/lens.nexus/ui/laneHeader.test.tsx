@@ -401,3 +401,40 @@ it.each(["legacy pair, same source", "different offline source"])("review %s", a
   if(scenario==="different offline source") expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
   else expect(screen.queryByTestId("terminal-pane-stub")).toBe(old);
 });
+
+it.each(["fresh capability", "explicit reselect"])("same-name session replacement requires %s", async scenario => {
+  const ui = fakeUi();
+  const initial = ui.store.getSnapshot();
+  let snap = initial;
+  const listeners = new Set<() => void>();
+  ui.store.getSnapshot = () => snap;
+  ui.store.subscribe = fn => {listeners.add(fn); return () => listeners.delete(fn);};
+  ui.memberForAgent = () => snap.members[0] ?? null;
+  let release!: () => void;
+  const pending = new Promise<void>(r => { release = r; });
+  vi.spyOn(ui.ctx.backend, "invoke").mockImplementation((async () => {
+    const session = snap.members[0].sessionId;
+    if (session === "s_new") await pending;
+    return {runtimes:[runtime({runtimeId:session, ...(session === "s_new" && scenario === "fresh capability"
+      ? {transport:"acp", capabilities:["prompt","observe"]} : {})})]};
+  }) as typeof ui.ctx.backend.invoke);
+  renderLane(ui, {mode:"session",target:"trisha"});
+  fireEvent.click(within(await screen.findByRole("group", {name:"Chat | Terminal"})).getByRole("button",{name:/^Terminal/}));
+  expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
+  const publish = (s: typeof initial) => { snap=s; for (const fn of listeners) fn(); };
+  await act(async () => publish({...initial,members:[member({sessionId:"s_new"})]}));
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  if (scenario === "fresh capability") {
+    const offered = screen.queryByRole("button", {name:/^Terminal/});
+    if (offered) fireEvent.click(offered);
+    const premature = screen.queryByTestId("terminal-pane-stub")?.textContent ?? null;
+    await act(async () => release());
+    expect(premature).toBeNull();
+  } else {
+    await act(async () => release());
+    await screen.findByRole("group",{name:"Chat | Terminal"});
+    await act(async () => publish(initial));
+    await screen.findByRole("group",{name:"Chat | Terminal"});
+    expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  }
+});

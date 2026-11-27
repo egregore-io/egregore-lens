@@ -2322,3 +2322,6 @@ record-free transcript policy.
 - 2026-11-27 — T-463 HOLD controls: implicit captured URLs survive same-source
   loss; explicit offline source replacement retires the terminal; post-lookup
   local-origin/home checks fence both attach adapters.
+- 2026-11-27 — T-463 replacement gate: cached terminal capability and selection
+  retire on a proved exact-runtime replacement; same-source evidence loss
+  remains continuous, and A-to-B-to-A cannot restore an older selection.

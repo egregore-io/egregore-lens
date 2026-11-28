@@ -1434,19 +1434,21 @@ export class NexusSessionStreamStore {
       return;
     }
     if (mutation.op === "turn_active") {
-      // Once stamped native evidence exists, an unstamped legacy completion is
-      // not positive native-idle proof. It may still open activity.
+      // Stamped native observations own both activity directions. A delayed
+      // bare RUN_STARTED cannot reopen an idle lane whose bare end is ignored.
       const turnActive =
-        current.observation?.owner && mutation.turnActive === false
+        current.observation?.owner
           ? current.turnActive
           : Boolean(mutation.turnActive);
-      this.queueOrder(mutation.session).activityRevision += 1;
+      if (!current.observation?.owner) {
+        this.queueOrder(mutation.session).activityRevision += 1;
+      }
       if (current.turnActive !== turnActive) {
         this.bumpArtifactRevision(mutation.session);
       }
       const liveTurnEnded = mutation.turnActive === false &&
         mutation.turnEndObserved !== false && !current.observation?.owner;
-      const liveTurnBegan = turnActive && mutation.turnEndObserved !== false;
+      const liveTurnBegan = turnActive && mutation.turnEndObserved !== false && !current.observation?.owner;
       const evidence = current.nativeTurnEvidence;
       this.commit(mutation.session, {
         ...current,
@@ -1462,10 +1464,10 @@ export class NexusSessionStreamStore {
     }
     if (mutation.op === "lane_state") {
       const turnActive =
-        current.observation?.owner && mutation.turnActive === false
+        current.observation?.owner
           ? current.turnActive
           : mutation.turnActive;
-      if (mutation.turnActive !== undefined) {
+      if (mutation.turnActive !== undefined && !current.observation?.owner) {
         this.queueOrder(mutation.session).activityRevision += 1;
       }
       if (turnActive !== undefined && turnActive !== current.turnActive) {

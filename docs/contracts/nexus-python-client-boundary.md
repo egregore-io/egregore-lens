@@ -304,6 +304,19 @@ for remote Gateways.
 8. PACTBIN2 and terminal failures remain independent from ordinary Gateway
    client operations.
 
+### Lane working-state ownership (T-126)
+
+Once an exact session has a stamped native owner/revision observation, that
+observation owns both directions of the lane's working state. Accepted
+`verifiedIdle` clears it even without assistant text or a `RUN_FINISHED`;
+a newer `nativeOpen` starts it again. Bare run brackets and legacy activity
+corrections cannot reopen or finish that owned lane or invalidate its native
+activity read. Unknown/unavailable evidence does not imply idle, and stale or
+foreign observations remain rejected. Ownerless peers keep their existing run
+brackets. A completed tool alone is not a turn-end signal. This controls the
+working indicator only; row settlement and input/control authority stay with
+their existing owners.
+
 ### Weekly allowance notifications
 
 `nexus.notify_quota` receives a provider, a threshold message and a stable event

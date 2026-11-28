@@ -2273,6 +2273,38 @@ def test_lower_queue_cursor_preserves_newer_native_observation():
     assert mutations[-1]["observation"]["revision"] == 3
 
 
+def test_native_idle_clears_reader_activity_without_a_run_finished():
+    mutations = []
+    reader = _reader(mutations)
+    frame = {**_queue_snapshot_frame(10), "observation": {
+        "sessionId": "s_otto", "state": "nativeOpen", "owner": "A",
+        "revision": 1, "steerCapability": "none",
+    }}
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "101"})
+    _feed(reader, frame)
+    assert reader.turn_active is True
+    # Native revision, not queue sequence or an assistant text end, owns idle.
+    _feed(reader, {**frame, "seq": 9, "observation": {
+        **frame["observation"], "state": "verifiedIdle", "revision": 2,
+    }})
+    assert reader.turn_active is False
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "102"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "103"})
+    assert reader.turn_active is False
+    assert [m["turnActive"] for m in mutations if m["op"] == "turn_active"] == [True]
+    _feed(reader, {**frame, "observation": {**frame["observation"], "revision": 3}})
+    assert reader.turn_active is True
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "104"})
+    assert reader.turn_active is True
+    _feed(reader, {**frame, "observation": {
+        **frame["observation"], "state": "unknown", "revision": 4,
+    }})
+    _feed(reader, {**frame, "observation": {
+        **frame["observation"], "state": "verifiedIdle", "revision": 2,
+    }})
+    assert reader.turn_active is True
+
+
 def test_contract_run_loop_applies_growing_backoff(monkeypatch) -> None:
     # Actual _run loop proof: repeated socket failures retry with growing
     # backoff (base, then doubled) and leave live=False between attempts.

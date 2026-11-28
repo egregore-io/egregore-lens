@@ -3690,6 +3690,74 @@ describe("conversation", () => {
     });
   });
 
+  it("sends a natively queued prompt now on its exact lane without marking it delivered", async () => {
+    let release!: (value: unknown) => void;
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true, sourceGeneration: "fixture-source" },
+        send_now: () => new Promise((resolve) => { release = resolve; }),
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(<Conversation params={{ mode: "session", target: "hugo", view: "chat" }}
+      updateParams={() => {}} active />);
+    await screen.findByPlaceholderText(/Prompt session.*hugo/u);
+
+    const clientMessageId = "native-send-now-client";
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "queue_snapshot",
+      sourceGeneration: "fixture-source",
+      queueRevision: 4,
+      queueSequence: 4,
+      correlationCurrent: true,
+      commands: [{
+        commandId: "native-send-now-command",
+        clientMessageId,
+        sessionId: "s_475",
+        correlationOwned: true,
+        text: "send me now",
+        state: "completed",
+        nativeQueued: true,
+        mode: "queue",
+        createdAt: Date.now(),
+        revision: 4,
+        sequence: 4,
+      }],
+    }));
+    await screen.findByLabelText("Queue state: Queued");
+    expect(screen.getByLabelText(/^Waiting \d+s$/u)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    const calls = invoke.mock.calls.filter(([verb]) => verb === "send_now");
+    expect(calls).toEqual([["send_now", {
+      name: "hugo", agentId: "a1", sessionId: "s_475", expectedGatewayUrl: "http://g",
+    }]]);
+    await act(async () => { release({ ok: true }); });
+    await screen.findByRole("button", { name: "Send now" });
+    expect(screen.getByLabelText("Queue state: Queued")).toBeTruthy();
+    expect(document.querySelector(".lens-chat-user-text")).toBeNull();
+
+    emitEvent("session-stream", exactHugoStreamMutation({
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "send-now-native-hook",
+        role: "operator",
+        when: Date.now(),
+        text: "send me now",
+      },
+    }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Queue state: Queued")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+    });
+  });
+
   it("shows a fail-loud queue-authority banner while degraded and clears it on restore", async () => {
     // Bob/Paul queue wire contract: a typed recoverable queue.err must be
     // VISIBLE to the human (queued sends may be stale), and the affordance

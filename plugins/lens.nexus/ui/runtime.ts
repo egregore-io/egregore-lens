@@ -2592,6 +2592,38 @@ export class NexusUi {
     };
   }
 
+  /**
+   * T-539: ask the agent to take an input waiting in its own native queue now
+   * (Claude Ctrl+Enter, agy Alt+M) through the daemon's `send_now`, on the
+   * exact captured Gateway, agent and runtime session. Refuses when that
+   * binding has changed or the command is no longer natively queued on it.
+   * The command stays Queued: only the agent's own user_input with the same
+   * client id and text delivers it.
+   */
+  async sendQueuedNow(
+    target: string,
+    commandId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    // Throws unless one Gateway, agent and runtime session are bound now.
+    const lane = this.captureQueueLane(target, authority);
+    const waiting = this.queueProjection(target, authority).messages.find(
+      (message) => message.commandId === commandId,
+    );
+    if (
+      !waiting ||
+      waiting.deliveryEvidence !== "native_queued" ||
+      !waiting.sessionId ||
+      waiting.sessionId !== lane.args.sessionId
+    ) {
+      throw new Error("This message is no longer waiting in this agent's queue");
+    }
+    await this.ctx.backend.invoke("send_now", { ...lane.args });
+    if (!lane.isCurrent()) {
+      throw new Error("Send now completed after the captured session binding changed");
+    }
+  }
+
   async mutateQueue(
     target: string,
     action: "cancel" | "edit" | "reorder" | "redirect_now",

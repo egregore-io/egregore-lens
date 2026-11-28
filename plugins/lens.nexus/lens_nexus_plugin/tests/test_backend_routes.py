@@ -18,6 +18,7 @@ from lens_nexus_plugin.projections.observe import ObserveReader
 from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCompactArgs,
+    NexusSendNowArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
     NexusEmptyArgs,
@@ -240,7 +241,7 @@ def test_auth_rotation_invalidates_existing_streams_and_captured_http_read(monke
     _run(exercise())
 
 
-@pytest.mark.parametrize("operation", ["steer", "interrupt", "command", "compact"])
+@pytest.mark.parametrize("operation", ["steer", "interrupt", "command", "compact", "send_now"])
 def test_session_control_uses_captured_pair_without_first_match_roster_lookup(monkeypatch, operation):
     backend = _backend(monkeypatch)
     captured = []
@@ -272,7 +273,7 @@ def test_session_control_uses_captured_pair_without_first_match_roster_lookup(mo
 
 @pytest.mark.parametrize("model,fields", [
     (NexusSteerArgs, {"message": "draft"}), (NexusInterruptArgs, {}),
-    (NexusCommandArgs, {"command": "compact"}), (NexusCompactArgs, {}),
+    (NexusCommandArgs, {"command": "compact"}), (NexusCompactArgs, {}), (NexusSendNowArgs, {}),
     (NexusQueueMutationArgs, {"action": "cancel", "clientMutationId": "stable"}),
 ])
 def test_mutation_bridge_args_require_complete_exact_authority(model, fields):
@@ -1885,6 +1886,35 @@ def test_compact_rides_the_command_envelope(monkeypatch):
     assert len(reader.sent) == 1
     assert reader.sent[0]["command"] == "compact"
     assert reader.sent[0]["args"] is None
+
+
+def test_send_now_rides_the_command_envelope_for_the_exact_session(monkeypatch):
+    reader = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader)
+    opened = []
+
+    async def session_reader(name, session_id=None, agent_id=None, **kwargs):
+        opened.append((name, session_id, agent_id, kwargs))
+        return reader
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    result = _run(backend.send_now(NexusSendNowArgs(
+        name="otto", agentId="a_otto", sessionId="s_otto",
+        expectedGatewayUrl="http://localhost:19999"), object()))
+
+    assert result.model_dump()["ok"] is True
+    assert opened == [("otto", "s_otto", "a_otto", {"expected_gateway_url": "http://localhost:19999"})]
+    assert len(reader.sent) == 1
+    assert reader.sent[0]["command"] == "send_now"
+    assert reader.sent[0]["args"] is None
+
+
+def test_send_now_surfaces_a_gateway_refusal(monkeypatch):
+    reader = _CommandReader(result={"t": "command.err", "error": "unknown command: send_now",
+                                    "code": "unknown_command"})
+    backend = _command_backend(monkeypatch, reader)
+    with pytest.raises(backend_module.PluginCommandError, match="send_now"):
+        _run(backend.send_now(NexusSendNowArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object()))
 
 
 def test_commands_returns_the_session_catalog(monkeypatch):

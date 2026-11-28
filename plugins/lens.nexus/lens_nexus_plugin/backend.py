@@ -109,6 +109,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCommandCatalogResult,
     NexusCompactArgs,
+    NexusSendNowArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
     NexusQueueMutationResult,
@@ -3721,6 +3722,21 @@ class NexusBackend:
                 **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
         )
 
+    async def send_now(
+        self, body: NexusSendNowArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """T-539: send the session's natively queued input now (Claude
+        Ctrl+Enter, agy Alt+M).  wire: nexus.send_now → `command` envelope
+        {name:"send_now"} on the exact session's AG-UI websocket, the same
+        path compact takes to the daemon's `send_now` RPC.
+
+        Success means the Gateway ran it, not that the input was delivered:
+        delivery is still the agent's own user_input for that client id."""
+        return await self.command(
+            NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="send_now",
+                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
+        )
+
     async def rename_agent(
         self, body: NexusRenameAgentArgs, app_handle: "AppHandle"
     ) -> NexusRenameAgentResult:
@@ -4151,6 +4167,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.send_now)
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
     host.command(backend.kill_agent)

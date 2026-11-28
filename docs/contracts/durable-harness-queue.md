@@ -240,7 +240,13 @@ mode—the corresponding **Steer now** or **Interrupt & send** action.
 Claimed/started rows are read-only. The presentation stays **Queued** through
 claim, changes to **Dispatching** at start and **Sent** at completion when the
 adapter reports delivery. A completion reporting native queue admission stays
-read-only and follows I15. The internal word `claimed` is never shown to the user.
+read-only and follows I15: it reads **Queued** with how long it has waited, never
+Unconfirmed. On a Claude or agy lane it offers **Send now**, which calls the
+daemon's `send_now` (the `command` envelope `send_now`, the path compact takes)
+for the exact captured Gateway, agent and runtime session, refuses when that
+binding changed or the command is no longer natively queued on it, and leaves the
+row Queued until the matching native `user_input` arrives. Send now is disabled,
+with a short reason, when the lane is offline, unbound or has no send-now key. The internal word `claimed` is never shown to the user.
 An accepted redirect row is shown as **Steering** and
 exposes no further mutation controls. Every read-only row exposes **Dismiss**
 as projection-only cleanup. An ordinary confirmed failed row remains inspectable

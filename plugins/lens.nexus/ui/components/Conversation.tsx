@@ -65,6 +65,7 @@ import {
   type CompactCommand,
 } from "../composerCompact";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
+import { sendNowDisabledReason } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
 
@@ -619,7 +620,9 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       };
       return {
         label: `Commands for ${displayTarget}`,
-        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) => command.name !== "compact")
+        // send_now acts on a queued message (its row's Send now), never a typed command.
+        items: [compact, ...(commandCatalog?.commands ?? []).filter((command) =>
+          command.name !== "compact" && command.name !== "send_now")
           .map((command): ChatComposerCommand => ({
             name: command.name,
             description: command.description || command.title || (
@@ -1364,6 +1367,13 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           : conversationIdentity,
       [conversationIdentity, liveSourceKey, sourceKey],
     );
+    const queueSendNowBlocked = mode === "session"
+      ? sendNowDisabledReason({
+          connected: status?.connected === true && !snapshot.gatewayOffline,
+          bound: Boolean(sessionAuthority),
+          harness,
+        })
+      : undefined;
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -1481,6 +1491,11 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                       },
                       sessionAuthority,
                     ),
+                  sendQueuedMessageNow: (commandId: string) =>
+                    ui.sendQueuedNow(target, commandId, sessionAuthority),
+                  ...(queueSendNowBlocked
+                    ? { sendNowDisabledReason: queueSendNowBlocked }
+                    : {}),
                 },
               }
             : {}),
@@ -1634,6 +1649,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         interactive,
         thread,
         queueProjection,
+        queueSendNowBlocked,
         sessionAuthority,
         sessionModelProfile,
         displayTarget,

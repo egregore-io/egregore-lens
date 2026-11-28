@@ -801,6 +801,10 @@ class NexusCompactArgs(_ExactSessionMutationArgs):
     pass
 
 
+class NexusSendNowArgs(_ExactSessionMutationArgs):
+    """T-539: push the session's natively queued input now (same exact selectors as compact)."""
+
+
 # -- structured commands (SPEC-ws-full-command-access v1) ---------------------
 
 

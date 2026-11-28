@@ -509,6 +509,12 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
                     queue.redirectQueuedMessage!(message.id, message.revision)
                 : undefined
             }
+            onSendNow={
+              queue.sendQueuedMessageNow
+                ? () => queue.sendQueuedMessageNow!(message.id)
+                : undefined
+            }
+            sendNowDisabledReason={queue.sendNowDisabledReason}
             onMove={
               queue.reorderQueuedMessages && mutableIndex >= 0
                 ? (offset) => {
@@ -544,6 +550,8 @@ function DurableQueueRow({
   onDismiss,
   onEdit,
   onRedirect,
+  onSendNow,
+  sendNowDisabledReason,
   onMove,
   canMoveUp,
   canMoveDown,
@@ -554,6 +562,8 @@ function DurableQueueRow({
   onDismiss?: () => Promise<void> | void;
   onEdit?: (content: string) => Promise<void> | void;
   onRedirect?: () => Promise<void> | void;
+  onSendNow?: () => Promise<void> | void;
+  sendNowDisabledReason?: string;
   onMove?: (offset: -1 | 1) => Promise<void> | void;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -567,8 +577,16 @@ function DurableQueueRow({
   onDismissRef.current = onDismiss;
   const state = message.state ?? "queued";
   const redirected = state === "queued" && message.mode === "redirect";
+  // T-539: the agent holds this input in its own queue. It is still waiting,
+  // so it keeps the calm queued look whatever the command ledger says.
+  const nativeQueued = message.deliveryEvidence === "native_queued";
   const displayState =
-    pendingAction === "redirect" || redirected ? "steering" : state;
+    pendingAction === "redirect" || redirected
+      ? "steering"
+      : nativeQueued
+        ? "queued"
+        : state;
+  const waited = useQueuedWait(nativeQueued ? message.timestamp : null);
   const uncertain =
     message.deliveryEvidence === "reconciling" ||
     message.deliveryEvidence === "ack_pending_uncertain" ||
@@ -621,7 +639,9 @@ function DurableQueueRow({
       message:
         name === "reorder"
           ? "Queue reorder needs attention."
-          : `Could not ${name.replaceAll("_", " ")} queued message.`,
+          : name === "send_now"
+            ? "Could not send the queued message now."
+            : `Could not ${name.replaceAll("_", " ")} queued message.`,
     }).finally(() => {
       pendingActionRef.current = false;
       setPendingAction(null);
@@ -658,6 +678,33 @@ function DurableQueueRow({
       >
         {displayLabel}
       </span>
+      {waited ? (
+        <span
+          aria-label={`Waiting ${waited}`}
+          className="lens-composer-auxbar-meta lens-composer-queue-state"
+          title={`Waiting in the agent's queue for ${waited}`}
+        >
+          {waited}
+        </span>
+      ) : null}
+      {nativeQueued && onSendNow ? (
+        <Button
+          type="button"
+          disabled={pendingAction !== null || Boolean(sendNowDisabledReason)}
+          onClick={() => {
+            if (sendNowDisabledReason) return;
+            invoke(onSendNow, "send_now");
+          }}
+          variant="ghost"
+          size="xs"
+          title={
+            sendNowDisabledReason ??
+            "Ask the agent to take this message now instead of after its turn"
+          }
+        >
+          {pendingAction === "send_now" ? "Sending…" : "Send now"}
+        </Button>
+      ) : null}
       {effectiveEditing ? (
         <>
           <Button
@@ -771,6 +818,24 @@ function DurableQueueRow({
       ) : null}
     </div>
   );
+}
+
+/** How long a natively queued message has waited, ticking once a second. */
+function useQueuedWait(since: number | null): string | null {
+  // Only a wall-clock timestamp can say how long; ledger ordinals cannot.
+  const valid = since !== null && Number.isFinite(since) && since > 1e12;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!valid) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [valid]);
+  if (!valid) return null;
+  return formatDuration(now - since, {
+    inputUnit: "milliseconds",
+    underMinute: "seconds",
+  });
 }
 
 function durableQueueStateLabel(

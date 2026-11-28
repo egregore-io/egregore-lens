@@ -281,6 +281,97 @@ describe("NexusUi session runtime contract", () => {
       }
     });
 
+    describe("send now", () => {
+      const exactArgs = {
+        name: target, agentId: authority.agentId, sessionId: authority.sessionId,
+        expectedGatewayUrl: authority.gatewayUrl,
+      };
+
+      async function queuedLane(responses: Record<string, unknown>, command: NexusQueueCommand) {
+        const { ctx, invoke } = fakeCtx(responses);
+        const ui = new NexusUi(ctx);
+        await ui.store.refresh();
+        const lane = ui.sessionLaneKey(target, authority);
+        ui.sessionStream.bindRuntimeSession(lane, authority.sessionId);
+        applySnapshot(ui, lane, 1, [command]);
+        return { ui, lane, invoke };
+      }
+
+      const sendNowCalls = (invoke: ReturnType<typeof vi.fn>) =>
+        invoke.mock.calls.filter(([verb]) => verb === "send_now");
+
+      it("calls send_now on the exact lane and stays Queued until the matching input", async () => {
+        const command = nativeCommand(1);
+        const { ui, lane, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          await ui.sendQueuedNow(target, command.commandId, authority);
+          expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
+          // No optimistic delivery: the RPC succeeding is not the agent's input.
+          expect(ui.queueProjection(target, authority).messages).toEqual([
+            expect.objectContaining({ commandId: command.commandId, deliveryEvidence: "native_queued" }),
+          ]);
+          ui.sessionStream.apply({ session: lane, op: "upsert", row: nativeInput(command) });
+          expect(ui.queueProjection(target, authority).messages).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("refuses when the lane binding changed before sending", async () => {
+        const command = nativeCommand(1);
+        const responses: Record<string, unknown> = { ...CONNECTED, send_now: { ok: true } };
+        const { ui, invoke } = await queuedLane(responses, command);
+        try {
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
+          };
+          await ui.store.refresh();
+          await expect(ui.sendQueuedNow(target, command.commandId, authority)).rejects.toThrow();
+          expect(sendNowCalls(invoke)).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it("reports a binding change while send_now was in flight", async () => {
+        const command = nativeCommand(1);
+        let release!: (value: unknown) => void;
+        const responses: Record<string, unknown> = {
+          ...CONNECTED,
+          send_now: () => new Promise((resolve) => { release = resolve; }),
+        };
+        const { ui, invoke } = await queuedLane(responses, command);
+        try {
+          const sent = ui.sendQueuedNow(target, command.commandId, authority);
+          await vi.waitFor(() => expect(sendNowCalls(invoke)).toHaveLength(1));
+          responses.members = {
+            members: [{ ...CONNECTED.members.members[0], sessionId: "s_replacement" }],
+          };
+          await ui.store.refresh();
+          release({ ok: true });
+          await expect(sent).rejects.toThrow(/binding changed/u);
+          expect(sendNowCalls(invoke)).toEqual([["send_now", exactArgs]]);
+        } finally {
+          ui.dispose();
+        }
+      });
+
+      it.each([
+        ["a command still in the Lens queue", { state: "queued", nativeQueued: undefined }],
+        ["another session's command", { sessionId: "s_other" }],
+      ] as const)("refuses %s", async (_label, patch) => {
+        const command = { ...nativeCommand(1), ...patch } as NexusQueueCommand;
+        const { ui, invoke } = await queuedLane({ ...CONNECTED, send_now: { ok: true } }, command);
+        try {
+          await expect(ui.sendQueuedNow(target, command.commandId, authority))
+            .rejects.toThrow(/no longer waiting/u);
+          expect(sendNowCalls(invoke)).toEqual([]);
+        } finally {
+          ui.dispose();
+        }
+      });
+    });
+
     it("reconciles hydrated input with a later queue snapshot while ignoring approvals", () => {
       const { ctx } = fakeCtx(CONNECTED);
       const ui = new NexusUi(ctx);

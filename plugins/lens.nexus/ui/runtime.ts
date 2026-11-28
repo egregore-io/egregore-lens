@@ -4034,6 +4034,12 @@ export class NexusUi {
     const args = binding ? this.sessionReadArgs(target, authority) : null;
     if (!binding || !args) throw new Error("Model switching requires the connected exact session");
     const modelSourceEpoch = this.provenSourceEpoch();
+    // Admission: the choice must come from a catalog read under the current,
+    // proven viewer (a retained offer from A never dispatches under B).
+    const offeredBy = this.sessionModels.getSnapshot(binding).acpCatalog;
+    if (!offeredBy || !this.admit(this.catalogSourceEpochs.get(offeredBy), modelSourceEpoch)) {
+      throw new Error("This model is no longer offered by the exact session. Reopen the menu to see the current choices.");
+    }
     const request = this.sessionModels.beginNativeSwitch(binding, choice, effort);
     if (!request) throw new Error("Model switching is unavailable or already awaiting confirmation");
     this.nativeSwitchEpochs.set(request.id, modelSourceEpoch);
@@ -4107,12 +4113,12 @@ export class NexusUi {
     // viewer: a pending authority, stale roster or retired operator refuses.
     const sourceEpoch = this.provenSourceEpoch();
     if (!catalog || !option?.writable || !option.values.some(candidate => candidate.id === value)
-      || sourceEpoch === null || this.catalogSourceEpochs.get(catalog) !== sourceEpoch) {
+      || !this.admit(this.catalogSourceEpochs.get(catalog), sourceEpoch)) {
       throw new Error("This option is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
     // Only a switch begun under this viewer locks the options.
     if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected"
-      && this.nativeSwitchEpochs.get(snapshot.nativeSwitch.id) === sourceEpoch) {
+      && this.admit(this.nativeSwitchEpochs.get(snapshot.nativeSwitch.id), sourceEpoch)) {
       throw new Error("Wait for the model change to finish");
     }
     const key = `${binding.gateway}\u0000${binding.agentId}\u0000${binding.sessionId}`;
@@ -4162,7 +4168,16 @@ export class NexusUi {
    * success or failure, model reply, option reply): it may change state only
    * while the proven source epoch it started under is still current. */
   private sessionResultCurrent(sourceEpoch: number | null): boolean {
-    return sourceEpoch === this.provenSourceEpoch();
+    return this.admit(sourceEpoch);
+  }
+
+  /** THE admission rule for every session-model offer and async result:
+   * the captured proof (the source epoch a catalog was read, a switch began
+   * or a request started under) must equal the current proof, and both must
+   * be positive. Missing, null or pending proof never matches anything, not
+   * even another missing proof: absent proof fails closed. */
+  private admit(captured: number | null | undefined, current: number | null = this.provenSourceEpoch()): boolean {
+    return typeof captured === "number" && typeof current === "number" && captured === current;
   }
 
   /** Every write of a native catalog (or its load error) goes through here:

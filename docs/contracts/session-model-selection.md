@@ -317,7 +317,18 @@ from a retired viewer publishes nothing, leaves the newer viewer's catalog,
 error state and offers untouched, and retires its own model operation
 without claiming success or rejection; its outcome is reported as unknown
 and never retried. A model switch begun under a retired viewer does not lock
-the newer viewer's options. The rendered control passes that offer with the pick, and admission
+the newer viewer's options.
+
+All of these go through one admission rule, `admit(captured, current)`:
+the captured proof (the source epoch a catalog was read, a switch began or a
+request started under) must equal the current proof, and both must be
+positive. A missing, null or pending proof never matches anything, not even
+another missing proof. Admission points: catalog read success and failure,
+model offer before dispatch, model reply (success, rejection, transport
+failure) and its catalog, option offer before dispatch, the in-flight switch
+lock on options, and option reply and its catalog. Nothing dispatches and
+nothing publishes while proof is pending; a model choice retained from an
+earlier viewer's catalog is refused before any RPC, like an option. The rendered control passes that offer with the pick, and admission
 rechecks it against the current catalog. A control displayed for an earlier
 runtime or revision cannot write to a replacement that reuses the same IDs;
 it is refused with no IPC, and the current control issues at most one call.

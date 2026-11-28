@@ -70,6 +70,35 @@ export type NexusStreamRow = {
   settled?: boolean;
 };
 
+/** The agent-hook document a saved Gateway record carries, if it is one. */
+export function savedHookDocument(
+  row: NexusStreamRow,
+): { kind: string; data: Record<string, unknown> } | null {
+  const entry = row.evidence?.entry;
+  if (!entry || entry.record.schema !== "nexus.recording.hook.v1") return null;
+  const payload = entry.record.payload as { event?: unknown } | undefined;
+  const event = (payload?.event ?? entry.hook) as { document?: unknown } | undefined;
+  const document = event?.document as { kind?: unknown; data?: unknown } | undefined;
+  if (!document || typeof document.kind !== "string" || !document.data
+      || typeof document.data !== "object" || Array.isArray(document.data)) return null;
+  return { kind: document.kind, data: document.data as Record<string, unknown> };
+}
+
+export function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
+  if (row.evidence) {
+    const document = savedHookDocument(row);
+    if (document?.kind === "user_input" && typeof document.data.text === "string") {
+      const clientMessageId = document.data.clientMessageId;
+      return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
+    }
+    return null;
+  }
+  if (row.role !== "operator") return null;
+  // The observer replaces a generated bracket ID with its occurrence ID.
+  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
+  return { text: row.text, clientMessageId: generated ? null : row.messageId };
+}
+
 export type NexusStreamCursor = {
   rowId: string;
   seq?: number | null;
@@ -295,6 +324,8 @@ export type NexusInputResult = {
   uncertain?: boolean;
 };
 
+type NativeSubmission = Pick<NexusQueueCommand, "commandId" | "text">;
+
 export type NexusSessionStreamState = {
   observation?: NexusTurnObservation;
   /** A native revision fence, with the lane revision of any valid live idle proof. */
@@ -316,6 +347,8 @@ export type NexusSessionStreamState = {
   compaction: NexusLaneCompactionState;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
+  /** Exact native input observed for retained queue commands, keyed by client message ID. */
+  nativeSubmissions: ReadonlyMap<string, NativeSubmission>;
   queueRevision: number;
   queueSequence: number;
   queueAuthority: NexusQueueAuthority;
@@ -347,6 +380,7 @@ const EMPTY: NexusSessionStreamState = {
   compaction: EMPTY_COMPACTION_STATE,
   redirectMode: "none",
   queueCommands: new Map(),
+  nativeSubmissions: new Map(),
   queueRevision: 0,
   queueSequence: 0,
   queueAuthority: QUEUE_AUTHORITY_OK,
@@ -931,6 +965,7 @@ export class NexusSessionStreamStore {
     // lane already holds is known only by overlap or adjacent positions.
     if (page) this.recordHistoryPage(session, orderedRows, (id) => Boolean(page.joinsPrevious) || current.rows.has(id),
       page.canonicalRowIds ?? rows.map(rowIdentity), false);
+    const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
       settledRowRevisions.delete(evicted),
     );
@@ -938,6 +973,7 @@ export class NexusSessionStreamStore {
     this.commit(session, {
       ...current,
       rows: orderedRows,
+      nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
       openRowIds,
@@ -1023,6 +1059,7 @@ export class NexusSessionStreamStore {
     // While an unread stretch separates two saved windows, the page is filling
     // that stretch from below: evict the oldest window's top instead, so the
     // newest rows (the ones being read) never drop out under the reader.
+    const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     const evictedEvidence = trimRows(
       orderedRows,
       rowRevisions,
@@ -1034,6 +1071,7 @@ export class NexusSessionStreamStore {
     this.commit(session, {
       ...current,
       rows: orderedRows,
+      nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
       openRowIds,
@@ -1095,6 +1133,7 @@ export class NexusSessionStreamStore {
     );
     // A forward page starts where the saved rows it was read after end.
     this.recordHistoryPage(session, orderedRows, () => true, rows.map(rowIdentity), false);
+    const nativeSubmissions = this.observeNativeSubmissions(current, orderedRows.values());
     trimRows(orderedRows, rowRevisions, openRowIds, false, (evicted) =>
       settledRowRevisions.delete(evicted),
     );
@@ -1102,6 +1141,7 @@ export class NexusSessionStreamStore {
     this.commit(session, {
       ...current,
       rows: orderedRows,
+      nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
       openRowIds,
@@ -1949,6 +1989,7 @@ export class NexusSessionStreamStore {
       settledRowRevisions = nextSettled;
     };
     const openRowIds = this.writableSet(current.openRowIds);
+    let nativeSubmissions = current.nativeSubmissions;
     let artifactsChanged = false;
     if (mutation.op === "remove" && mutation.rowId) {
       artifactsChanged = Boolean(rows.get(mutation.rowId)?.tool);
@@ -1967,6 +2008,9 @@ export class NexusSessionStreamStore {
         ...mutation.row,
         sourceSeq: incomingSourceSeq,
       });
+      if (mutation.row.role === "operator" || mutation.row.evidence) {
+        nativeSubmissions = this.observeNativeSubmissions(current, [mutation.row]);
+      }
       rowRevisions.set(id, nextRev);
       const canAttestSettled =
         mutation.row.settled === true &&
@@ -2028,6 +2072,7 @@ export class NexusSessionStreamStore {
       ...current,
       seenSourceEvents: commitSeen(),
       rows,
+      nativeSubmissions,
       rowRevisions,
       settledRowRevisions,
       openRowIds,
@@ -2141,10 +2186,60 @@ export class NexusSessionStreamStore {
     this.canonicalContent.get(session)?.delete(rowId);
   }
 
+  private observeNativeSubmissions(
+    state: NexusSessionStreamState,
+    rows: Iterable<NexusStreamRow>,
+    prior = state.nativeSubmissions,
+  ): ReadonlyMap<string, NativeSubmission> {
+    if (!state.runtimeSessionId || !state.queueCommands.size) return prior;
+    const awaiting = new Map<string, NexusQueueCommand>();
+    for (const command of state.queueCommands.values()) {
+      const clientId = command.clientMessageId;
+      if (!clientId || command.sessionId !== state.runtimeSessionId ||
+          command.correlationOwned !== true) continue;
+      const observed = prior.get(clientId);
+      if (observed?.commandId !== command.commandId || observed.text !== command.text) {
+        awaiting.set(clientId, command);
+      }
+    }
+    let observed: Map<string, NativeSubmission> | undefined;
+    for (const row of rows) {
+      if (!awaiting.size) break;
+      if (row.evidence) {
+        if (row.evidence.binding.sessionId !== state.runtimeSessionId) continue;
+      } else if (isOpeningPlaceholder(row) || this.liveFragmentRows.has(row)) {
+        continue;
+      }
+      const input = operatorInput(row);
+      if (!input?.clientMessageId) continue;
+      const command = awaiting.get(input.clientMessageId);
+      if (command && input.text === command.text) {
+        observed ??= new Map(prior);
+        observed.set(input.clientMessageId, { commandId: command.commandId, text: input.text });
+        awaiting.delete(input.clientMessageId);
+      }
+    }
+    return observed ?? prior;
+  }
+
   private commit(session: string, state: NexusSessionStreamState): void {
-    const previousRows = this.currentState(session).rows;
+    const current = this.currentState(session);
+    if (state.queueCommands !== current.queueCommands) {
+      const retained = new Map(state.nativeSubmissions);
+      for (const [clientId, observed] of retained) {
+        const command = state.queueCommands.get(observed.commandId);
+        if (command?.clientMessageId !== clientId || command.sessionId !== state.runtimeSessionId) {
+          retained.delete(clientId);
+        }
+      }
+      // The queue can hydrate after the native input has already been observed.
+      state = {
+        ...state,
+        nativeSubmissions: this.observeNativeSubmissions(state, state.rows.values(), retained),
+      };
+    }
     if (
-      state.rows !== previousRows &&
+      state.rows !== current.rows &&
       !this.batchOwnedCollections?.has(state.rows)
     ) {
       const canonicalIds = this.canonicalRows.get(session);

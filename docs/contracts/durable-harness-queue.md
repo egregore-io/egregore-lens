@@ -221,6 +221,10 @@ fact keyed by stable identity.
   `started` is **Dispatching**, not native acceptance. Only `completed` may be
   presented as **Sent** in the queue affordance, with the adapter's documented
   completion/acceptance boundary rather than an inference-complete promise.
+  An owned `completed` command with `nativeQueued: true` stays **Queued** until
+  its lane observes a native `user_input` with the exact client message ID and
+  text. Lens retains that observation while the command remains in the bounded
+  queue projection, including across transcript removal, eviction and reconnect.
   Dismissal filters the status viewport without deleting retained command facts
   used for transcript withholding. Hidden facts still reconcile receipts and
   snapshots; stable client correlation carries dismissal to the durable command
@@ -234,8 +238,10 @@ The auxiliary chat bar renders the durable queue above the composer. Pending
 rows expose Edit, Cancel, Reorder, and—when the lane advertises a redirect
 mode—the corresponding **Steer now** or **Interrupt & send** action.
 Claimed/started rows are read-only. The presentation stays **Queued** through
-claim, changes to **Dispatching** at start and **Sent** at completion; the internal word `claimed` is never
-shown to the user. An accepted redirect row is shown as **Steering** and
+claim, changes to **Dispatching** at start and **Sent** at completion when the
+adapter reports delivery. A completion reporting native queue admission stays
+read-only and follows I15. The internal word `claimed` is never shown to the user.
+An accepted redirect row is shown as **Steering** and
 exposes no further mutation controls. Every read-only row exposes **Dismiss**
 as projection-only cleanup. An ordinary confirmed failed row remains inspectable
 for five seconds, then fades and dismisses automatically. Unconfirmed or uncertain

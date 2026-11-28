@@ -20,8 +20,10 @@ import {
   isRowMarkdownSettled,
   isSourceNewer,
   normalizeTurnObservation,
+  operatorInput,
   rowIdentity,
   sameCompactionKey,
+  savedHookDocument,
   type NexusCompactionEpisode,
   type NexusCompactionKey,
   type NexusCompactionObservation,
@@ -255,21 +257,6 @@ type ComposerCompactEntry = {
   dispatchSequence?: number;
   wake?: () => void;
 };
-
-function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
-  if (row.evidence) {
-    const document = savedHookDocument(row);
-    if (document?.kind === "user_input" && typeof document.data.text === "string") {
-      const clientMessageId = document.data.clientMessageId;
-      return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
-    }
-    return null;
-  }
-  if (row.role !== "operator") return null;
-  // The observer replaces a generated bracket ID with its occurrence ID.
-  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
-  return { text: row.text, clientMessageId: generated ? null : row.messageId };
-}
 
 export type ComposerRoute =
   | { kind: "input" }
@@ -2458,10 +2445,8 @@ export class NexusUi {
       if (command.nativeQueued !== true || !clientId || !this.isCurrentQueueCorrelation(command, clientId)) {
         return false;
       }
-      return ![...state.rows.values()].some((row) => {
-        const input = operatorInput(row);
-        return input?.clientMessageId === clientId && input.text === command.text;
-      });
+      const submission = state.nativeSubmissions.get(clientId);
+      return submission?.commandId !== command.commandId || submission.text !== command.text;
     };
     return {
       messages: [...commands.values()]
@@ -5105,20 +5090,6 @@ function sessionPageMovesBefore(
 
 /** How long a live stream may stay behind its saved history before the lane follows the history. */
 const HISTORY_FOLLOW_AFTER_MS = 10_000;
-
-/** The agent-hook document a saved Gateway record carries, if it is one. */
-function savedHookDocument(
-  row: NexusStreamRow,
-): { kind: string; data: Record<string, unknown> } | null {
-  const entry = row.evidence?.entry;
-  if (!entry || entry.record.schema !== "nexus.recording.hook.v1") return null;
-  const payload = entry.record.payload as { event?: unknown } | undefined;
-  const event = (payload?.event ?? entry.hook) as { document?: unknown } | undefined;
-  const document = event?.document as { kind?: unknown; data?: unknown } | undefined;
-  if (!document || typeof document.kind !== "string" || !document.data
-      || typeof document.data !== "object" || Array.isArray(document.data)) return null;
-  return { kind: document.kind, data: document.data as Record<string, unknown> };
-}
 
 function reconcilePactAndLiveRows(
   durableRows: readonly NexusStreamRow[],

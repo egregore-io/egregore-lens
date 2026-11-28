@@ -236,13 +236,27 @@ The owning conversation retains its lane's execution authority.
 
 Nexus `/compact` refuses drafts with attachments and preserves their text and
 attachments. The exact Gateway, agent and runtime session share one held request
-and waiter across panes and remounts. The request dispatches once on live
-turn-end evidence newer than the baseline captured at submission. Status reads
-leave that baseline intact. For the same native owner, a newer non-idle
+and waiter across panes and remounts. Requested and compacting requests block
+another submit. A new submit can replace a failed request and clears its failure
+line. The request dispatches once on live turn-end evidence newer than the
+baseline captured at submission. Status reads leave that baseline intact. For
+the same native owner, a newer non-idle
 observation from the live stream or a current status read vetoes older idle
 proof. Only live idle at a revision newer than the veto can release the hold.
 Observer loss leaves the request held while the binding remains valid. An
 episode can resolve the request only after dispatch and a live start on
-that lane. Automatic episodes and recovered snapshots
-drive the compaction strip. Nexus suppresses a prompt echo only when its text
-and client message ID match the request dispatched on that lane.
+that lane. Once Lens observes the request's own episode, its compaction events
+determine the outcome. Before Lens observes an episode, a failed or cancelled
+prompt marks the request failed, including a terminal `-32011`. The composer
+restores the command for an explicit retry. Queue inspection keeps the original
+prompt identity and its delivery evidence.
+
+Keyed `nexus.compaction` events use `started`, `ended` and `cleared`. Lens also
+accepts `unknown`, `cancelled`, `expired` and `retired` as clear phases. A keyed
+clear removes the matching active strip and transcript row. A clear for the
+request's own episode marks it failed when it carries a non-empty `detail`
+string. Lens trims the detail and caps it at 500 characters, uses it as the
+failure reason on hover, and restores the command with a resend control. A clear
+without detail returns the request to idle. Automatic episodes and recovered
+snapshots drive the compaction strip. Nexus suppresses a prompt echo only when
+its text and client message ID match the request dispatched on that lane.

@@ -2352,3 +2352,9 @@ record-free transcript policy.
   and observer loss leave held requests pending. Request progress follows keyed
   live compaction starts after dispatch. Prompt echo suppression requires
   matching text and client message ID. Attachment refusal preserves the full draft.
+
+- 2026-11-28 — T-395/C13: keyed [composer compaction](./chat-pane-binding.md#composer-command-catalog)
+  accepts the daemon's `cleared` phase. The request's own episode takes precedence
+  over later prompt failures or cancellations. A clear with a bounded refusal
+  detail restores the command with a resend control. A clear without detail
+  returns to idle. Failed requests release the lane for another submit.

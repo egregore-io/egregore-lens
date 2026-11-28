@@ -32,6 +32,7 @@ export type NexusCompactionEpisode = Readonly<{
 export type NexusLaneCompactionState = Readonly<{
   active: NexusCompactionEpisode | null;
   lastCompleted: NexusCompactionEpisode | null;
+  lastCleared?: Pick<NexusCompactionEpisode, "operationId" | "source" | "startRevision"> & { detail: string };
 }>;
 
 export const EMPTY_COMPACTION_STATE: NexusLaneCompactionState = {
@@ -217,6 +218,8 @@ export type NexusSessionStreamMutation = {
   /** False when the observer recovered an already-active operation from a snapshot. */
   compactionStartObserved?: boolean;
   reason?: string | null;
+  /** Refusal detail on a correlated compaction clear. */
+  detail?: string;
   turnActive?: boolean;
   /** False for activity corrections that did not observe a live turn ending. */
   turnEndObserved?: boolean;
@@ -299,7 +302,6 @@ export type NexusSessionStreamState = {
   /** Lane revision at the latest live turn end, cleared when it loses authority. */
   turnEndRevision: number;
   compaction: NexusLaneCompactionState;
-  lastNonAutomaticCompactionStartRevision?: number;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
   queueRevision: number;
@@ -396,6 +398,10 @@ export class NexusSessionStreamStore {
     private readonly onQueueTerminal?: (
       laneKey: string,
       command: NexusQueueCommand,
+    ) => void,
+    private readonly onCompactionObserved?: (
+      laneKey: string,
+      compaction: NexusLaneCompactionState,
     ) => void,
   ) {}
 
@@ -576,7 +582,7 @@ export class NexusSessionStreamStore {
     this.canonicalContent.clear();
     this.historyGaps.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId && !current.compaction.active && !current.compaction.lastCompleted && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
+      if (!current.rows.size && !current.pactRootId && current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
@@ -595,7 +601,7 @@ export class NexusSessionStreamStore {
   clearCompaction(session: string): void {
     const current = this.currentState(session);
     const evidence = current.nativeTurnEvidence;
-    if (!current.compaction.active && !current.compaction.lastCompleted && !current.turnEndRevision && !evidence?.liveIdleRevision) return;
+    if (current.compaction === EMPTY_COMPACTION_STATE && !current.turnEndRevision && !evidence?.liveIdleRevision) return;
     this.commit(session, {
       ...current,
       compaction: EMPTY_COMPACTION_STATE,
@@ -1336,16 +1342,23 @@ export class NexusSessionStreamStore {
         const lostObservation = mutation.reason === "disconnect" ||
           mutation.reason === "resync" || mutation.reason === "reset";
         const evidence = current.nativeTurnEvidence;
-        if (!current.compaction.active && !current.compaction.lastCompleted &&
+        const { active } = current.compaction;
+        if (!active && !current.compaction.lastCompleted &&
             !(lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision))) return;
+        const detail = !lostObservation && typeof mutation.detail === "string" ? mutation.detail.trim() : "";
+        const compaction = active && detail ? {
+          ...EMPTY_COMPACTION_STATE,
+          lastCleared: { operationId: active.operationId, source: active.source, startRevision: active.startRevision, detail },
+        } : EMPTY_COMPACTION_STATE;
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
-          compaction: EMPTY_COMPACTION_STATE,
+          compaction,
           turnEndRevision: lostObservation ? 0 : current.turnEndRevision,
           nativeTurnEvidence: lostObservation && evidence
             ? { ...evidence, liveIdleRevision: 0 } : evidence,
         });
+        if (compaction.lastCleared) this.onCompactionObserved?.(mutation.session, compaction);
         return;
       }
       const episode = normalizeCompactionEpisode(mutation.compaction);
@@ -1355,13 +1368,13 @@ export class NexusSessionStreamStore {
         if (previous?.operationId === episode.operationId && previous.source === episode.source) return;
         const startRevision = mutation.compactionStartObserved === false
           ? undefined : current.revision + 1;
+        const compaction = { active: { ...episode, startRevision }, lastCompleted: null };
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
-          compaction: { active: { ...episode, startRevision }, lastCompleted: null },
-          lastNonAutomaticCompactionStartRevision: startRevision && episode.trigger !== "auto"
-            ? startRevision : current.lastNonAutomaticCompactionStartRevision,
+          compaction,
         });
+        if (startRevision !== undefined) this.onCompactionObserved?.(mutation.session, compaction);
         return;
       }
       if (mutation.state === "completed" && episode.phase === "ended") {

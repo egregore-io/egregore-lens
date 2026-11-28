@@ -51,6 +51,8 @@ export type ComposerCompactRequest = {
   draftKey: number;
   draftRevision: number;
   dispatchRevision: number | null;
+  /** The first live non-automatic episode observed after dispatch. */
+  episodeStartRevision?: number;
   outcome: CompactRequestOutcome;
 };
 
@@ -124,17 +126,15 @@ export const COMPACT_DONE_HOLD_MS = 1800;
  * a verified end shows `done` briefly.
  */
 export function compactPhase(input: {
-  request: { dispatchRevision: number | null; outcome: CompactRequestOutcome } | null;
+  request: Pick<ComposerCompactRequest, "episodeStartRevision" | "outcome"> | null;
   compaction: NexusLaneCompactionState;
-  lastNonAutomaticCompactionStartRevision?: number;
   now: number;
 }): CompactPhase {
   const { request, compaction, now } = input;
   if (request?.outcome.kind === "failed") return "failed";
   const belongsToRequest = (episode: NexusLaneCompactionState["active"]) =>
     episode !== null && (!request || (
-      request.dispatchRevision !== null && episode.trigger !== "auto" &&
-      (episode.startRevision ?? 0) > request.dispatchRevision
+      request.episodeStartRevision !== undefined && episode.startRevision === request.episodeStartRevision
     ));
   if (belongsToRequest(compaction.active)) return "compacting";
   const done = compaction.lastCompleted;
@@ -142,8 +142,5 @@ export function compactPhase(input: {
   if (belongsToRequest(done)) {
     return doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS ? "done" : "idle";
   }
-  if (!request) return "idle";
-  const ownEpisodeCleared = request.dispatchRevision !== null &&
-    (input.lastNonAutomaticCompactionStartRevision ?? 0) > request.dispatchRevision;
-  return ownEpisodeCleared ? "idle" : "requested";
+  return request && request.episodeStartRevision === undefined ? "requested" : "idle";
 }

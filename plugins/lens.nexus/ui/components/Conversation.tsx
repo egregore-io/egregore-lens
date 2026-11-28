@@ -622,7 +622,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       () => sessionAuthority && !linkedSourceBlocked ? ui.composerCompactRequest(sessionLaneKey) : null,
       () => null,
     );
-    const phase = compactPhase({ request, ...streamSnapshot, now: Date.now() });
+    const phase = compactPhase({ request, compaction: streamSnapshot.compaction, now: Date.now() });
     const refusal = compactRefusal?.draftKey === draft.key && compactRefusal.laneKey === sessionLaneKey
       ? compactRefusal : null;
     const compactFailure = refusal ?? (request?.outcome.kind === "failed"
@@ -663,9 +663,9 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       (command) => command.clientMessageId === request.id,
     );
     useEffect(() => {
-      if (request?.outcome.kind !== "requested" || compactPrompt?.deliveryEvidence === "terminal_uncertain") return;
+      if (request?.outcome.kind !== "requested") return;
       if (compactPrompt?.state === "failed" || compactPrompt?.state === "cancelled") {
-        ui.failComposerCompact(sessionLaneKey, request.id, compactPrompt.error || "Could not compact.");
+        ui.failUnobservedComposerCompact(sessionLaneKey, request.id, compactPrompt.error || "Could not compact.");
       }
     }, [compactPrompt, request, sessionLaneKey, ui]);
     const retryCompact = () => {

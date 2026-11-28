@@ -58,7 +58,7 @@ _CHECKPOINT_UNREAD = object()
 
 _COMPACTION_ACTIVE_PHASES = frozenset({"started", "pre"})
 _COMPACTION_ENDED_PHASES = frozenset({"ended", "post"})
-_COMPACTION_CLEAR_PHASES = frozenset({"unknown", "cancelled", "expired", "retired"})
+_COMPACTION_CLEAR_PHASES = frozenset({"cleared", "unknown", "cancelled", "expired", "retired"})
 _COMPACTION_TRIGGERS = frozenset({"auto", "manual"})
 
 
@@ -137,15 +137,18 @@ def _parse_compaction_value(
         started_at = fallback_ts
     if canonical == "ended" and ended_at is None and fallback_ts is not None:
         ended_at = fallback_ts
+    raw_detail = value.get("detail")
+    detail = raw_detail.strip()[:500] if canonical == "cleared" and isinstance(raw_detail, str) else ""
     episode: dict[str, Any] = {
         "operationId": op_id,
-        "phase": "started" if canonical == "started" else "ended",
+        "phase": canonical,
         **({"source": source} if source else {}),
         **({"trigger": trigger} if trigger else {}),
         **({"vendorVersion": vendor_version} if vendor_version else {}),
         **({"startedAt": started_at} if started_at is not None else {}),
         **({"endedAt": ended_at} if ended_at is not None else {}),
         **({"durationMs": duration_ms} if duration_ms is not None else {}),
+        **({"detail": detail} if detail else {}),
     }
     return canonical, phase_lower, episode
 
@@ -2935,11 +2938,13 @@ class ObserveReader:
                             "sourceSeq": stream_event_id,
                         }
                     )
+                detail = episode.get("detail")
                 mutations.append(
                     {
                         "op": "compaction_state",
                         "state": "cleared",
                         "reason": raw_phase,
+                        **({"detail": detail} if detail else {}),
                         "sourceEventId": event_key,
                         "sourceSeq": stream_event_id,
                     }

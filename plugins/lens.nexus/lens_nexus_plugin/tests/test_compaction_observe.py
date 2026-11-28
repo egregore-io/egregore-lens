@@ -255,7 +255,7 @@ def test_unmatched_ended_fails_closed_for_unknown_op_or_mismatched_source():
     assert compaction_rows[0]["compaction"]["phase"] == "started"
 
 
-@pytest.mark.parametrize("clear_phase", ["unknown", "cancelled", "expired", "retired"])
+@pytest.mark.parametrize("clear_phase", ["cleared", "unknown", "cancelled", "expired", "retired"])
 def test_abort_or_unknown_phase_clears_without_verified_completion(clear_phase: str):
     mutations: list[dict] = []
     reader = _reader(mutations)
@@ -291,9 +291,47 @@ def test_abort_or_unknown_phase_clears_without_verified_completion(clear_phase: 
     state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
     assert [m["state"] for m in state_mutations] == ["active", "cleared"]
     assert state_mutations[1]["reason"] == clear_phase
+    assert "detail" not in state_mutations[1]
     assert not any(m.get("state") == "completed" for m in state_mutations)
     assert any(m.get("op") == "remove" for m in mutations)
     assert reader.tail() == []
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("  Not enough messages to compact.\n", "Not enough messages to compact."),
+        ("  " + "x" * 501, "x" * 500),
+        (" \n", None),
+        ({"text": "Not enough messages to compact."}, None),
+    ],
+    ids=["trimmed", "capped", "blank", "not-a-string"],
+)
+def test_cleared_compaction_projects_only_nonblank_bounded_string_detail(
+    detail: object, expected: str | None,
+):
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    episode = {"operationId": "cmp-refused", "source": "claude-hook", "trigger": "manual"}
+    _feed(reader, {**event, "streamEventId": "40", "value": {**episode, "phase": "started"}})
+    _feed(
+        reader,
+        {
+            **event,
+            "streamEventId": "41",
+            "value": {**episode, "phase": "cleared", "detail": detail},
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "cleared"]
+    clear = state_mutations[1]
+    assert clear["reason"] == "cleared"
+    if expected is None:
+        assert "detail" not in clear
+    else:
+        assert clear["detail"] == expected
 
 
 def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():

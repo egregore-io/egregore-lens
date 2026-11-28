@@ -22,6 +22,7 @@ import {
   normalizeTurnObservation,
   rowIdentity,
   type NexusCompactionEpisode,
+  type NexusLaneCompactionState,
   type NexusQueueCommand,
   type NexusQueueDismissal,
   type NexusQueueState,
@@ -576,6 +577,7 @@ export class NexusUi {
         )
           this.sessionModels.retireTerminal(binding, command.clientMessageId);
       },
+      (laneKey, compaction) => this.observeComposerCompact(laneKey, compaction),
     );
     let recoveryConnected = false;
     let historySource = "";
@@ -3710,10 +3712,27 @@ export class NexusUi {
     this.notifyComposerCompact();
   }
 
-  failComposerCompact(laneKey: string, id: string, reason: string): void {
+  failUnobservedComposerCompact(laneKey: string, id: string, reason: string): void {
     const entry = this.composerCompactRequests.get(laneKey);
-    if (entry?.request.id !== id || entry.request.outcome.kind === "failed") return;
+    if (entry?.request.id !== id || entry.request.outcome.kind === "failed" ||
+        entry.request.episodeStartRevision !== undefined) return;
     entry.request = { ...entry.request, outcome: { kind: "failed", reason } };
+    this.notifyComposerCompact();
+  }
+
+  private observeComposerCompact(laneKey: string, { active, lastCleared }: NexusLaneCompactionState): void {
+    const entry = this.composerCompactRequests.get(laneKey);
+    if (!entry) return;
+    const { request } = entry;
+    if (request.outcome.kind === "failed" || request.dispatchRevision === null) return;
+    if (request.episodeStartRevision === undefined) {
+      const startRevision = active?.startRevision;
+      if (startRevision === undefined || startRevision <= request.dispatchRevision || active?.trigger === "auto") return;
+      entry.request = { ...request, episodeStartRevision: startRevision };
+    } else {
+      if (lastCleared?.startRevision !== request.episodeStartRevision) return;
+      entry.request = { ...request, outcome: { kind: "failed", reason: lastCleared.detail } };
+    }
     this.notifyComposerCompact();
   }
 
@@ -3736,8 +3755,8 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, bound);
     const initial = this.sessionStream.getSnapshot(key);
     const request = this.composerCompactRequest(key);
-    if (request) {
-      const phase = compactPhase({ request, ...initial, now: Date.now() });
+    if (request?.outcome.kind === "requested") {
+      const phase = compactPhase({ request, compaction: initial.compaction, now: Date.now() });
       if (phase === "requested" || phase === "compacting") return null;
     }
     const id = this.createSessionMessageId(target);
@@ -3802,7 +3821,10 @@ export class NexusUi {
         onCompactDispatch: dispatched,
       })),
     }).then((outcome) => {
-      if (outcome.kind === "failed") this.failComposerCompact(key, id, outcome.reason);
+      if (outcome.kind === "failed") {
+        this.failUnobservedComposerCompact(key, id, outcome.reason);
+        if (entry.request.episodeStartRevision !== undefined) return entry.request.outcome;
+      }
       return outcome;
     });
   }

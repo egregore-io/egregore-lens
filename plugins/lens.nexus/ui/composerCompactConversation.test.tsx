@@ -15,6 +15,7 @@ const ids = { agentId: "a_one", sessionId: "s_one" };
 const authority = { ...ids, gatewayUrl: gateway };
 const selectors = { name: "one", ...ids, expectedGatewayUrl: gateway };
 const note = "/compact keep the release plan";
+const manualEpisode = { operationId: "cmp_one", source: "claude-hook", trigger: "manual" } as const;
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
@@ -332,7 +333,7 @@ it("shows the rejection on hover, restores the command and resends it", async ()
   expect(screen.queryByText("Could not compact")).toBeNull();
 });
 
-it("shows a headed note's terminal rejection when it arrives after prompt admission", async () => {
+it.each([undefined, -32011])("shows a headed note's terminal failure (%s) before any episode", async (errorCode) => {
   const reason = "Claude rejected the compaction note.";
   const { calls, apply, input, send } = await mountLane();
   send(note);
@@ -343,12 +344,74 @@ it("shows a headed note's terminal rejection when it arrives after prompt admiss
     op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
     command: {
       commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
-      state: "failed", error: reason, createdAt: 1, revision: 2, sequence: 2, correlationOwned: true,
+      state: "failed", error: reason, errorCode, createdAt: 1, revision: 2, sequence: 2, correlationOwned: true,
     },
   });
   expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
   expect(input.value).toBe(note);
   expect(screen.queryAllByText(note).filter((element) => element !== input)).toEqual([]);
+});
+
+it.each([
+  { phase: "started", state: "failed", outcome: "fails" },
+  { phase: "ended", state: "failed", outcome: "fails" },
+  { phase: "cleared", state: "cancelled", outcome: "is cancelled" },
+  { phase: "ended", state: "failed", outcome: "reports delivery unknown", errorCode: -32011 },
+] as const)("keeps the observed $phase episode when its prompt later $outcome", async ({ phase, state, errorCode }) => {
+  const { apply, calls, input, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+  if (phase === "ended") {
+    apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+    expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("done");
+  } else if (phase === "cleared") {
+    apply({ op: "compaction_state", state: "cleared", reason: "cleared" });
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  }
+  apply({
+    op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+    command: {
+      commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+      state, errorCode, error: "Delivery outcome is unknown; the agent may have received this message.",
+      createdAt: 1, revision: 2, sequence: 2, correlationOwned: true,
+    },
+  });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(input.value).toBe("");
+});
+
+it.each(["Send", "Send it again"])("shows the refused episode, then accepts %s", async (button) => {
+  const detail = "Not enough messages to compact.";
+  const { apply, calls, input, send } = await mountLane();
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail });
+  expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(detail);
+  expect(input.value).toBe("/compact");
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+});
+
+it("does not apply a later manual episode's refusal to the completed compact", async () => {
+  const { apply, calls, input, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  apply({ op: "compaction_state", state: "active",
+    compaction: { ...manualEpisode, operationId: "later-manual-compact", phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages to compact." });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(input.value).toBe("");
 });
 
 it("shows the unsupported reason for a manually typed command on a harness that cannot compact", async () => {

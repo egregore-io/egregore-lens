@@ -87,7 +87,8 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   disposers.push(() => ui.dispose());
   await ui.store.refresh();
   const Conversation = makeConversation(ui);
-  render(<Conversation active params={{ mode: "session", target: "one", ...authority }} updateParams={() => {}} />);
+  const view = () => render(<Conversation active params={{ mode: "session", target: "one", ...authority }} updateParams={() => {}} />);
+  const handle = view();
   await act(async () => {});
   const input = screen.getByRole<HTMLTextAreaElement>("textbox");
   const calls = (verb: string) => invoke.mock.calls.filter(([name]) => name === verb).map(([, args]) => args);
@@ -103,8 +104,79 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     connectedGateway = nextGateway;
     await ui.store.refresh();
   });
-  return { input, calls, apply, type, send, releaseCatalog, switchGateway };
+  return { input, calls, apply, type, send, releaseCatalog, switchGateway, handle, view };
 }
+
+it("review r2: replacing the pane cannot arm the same lane twice before one turn end", async () => {
+  const { apply, calls, send, handle, view } = await mountLane();
+  apply({ op: "turn_active", turnActive: true });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  handle.unmount();
+  await act(async () => {});
+  view();
+  await act(async () => {});
+  // If the new pane read a tail corrected to idle, reassert the same ongoing turn.
+  apply({ op: "turn_active", turnActive: true });
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "/compact" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(calls("compact")).toHaveLength(0);
+  apply({ op: "turn_active", turnActive: false, turnEndObserved: true });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("review r2: an intervening status read cannot swallow the live end of the held native turn", async () => {
+  const { apply, calls, send } = await mountLane();
+  const observe = (state: "nativeOpen" | "verifiedIdle", revision: number, read?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: read,
+    observation: { sessionId: ids.sessionId, state, owner: "boot", revision, steerCapability: "none" },
+  });
+  observe("nativeOpen", 1);
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  observe("verifiedIdle", 2, true);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 2);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+  observe("verifiedIdle", 2);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("uses the native revision at submission and ignores later status read revisions", async () => {
+  const { apply, calls, send } = await mountLane();
+  const idle = (revision: number, read?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: read,
+    observation: { sessionId: ids.sessionId, state: "verifiedIdle", owner: "boot", revision, steerCapability: "none" },
+  });
+  idle(2, true);
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
+  idle(2);
+  idle(4, true);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  idle(3);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("review r2: an identified own echo leaves the separate unkeyed same-text operator row visible", async () => {
+  const { apply, calls, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  apply({ op: "upsert", row: { id: "independent-terminal-input", role: "operator", when: 20, text: note, settled: true } });
+  apply({ op: "upsert", row: { id: "actual-sent-echo", messageId: clientMessageId, role: "operator", when: 21, text: note, settled: true } });
+  await act(async () => {});
+  expect(screen.queryAllByText(note)).toHaveLength(1);
+});
 
 it("updates an open picker when the lane catalog arrives and routes other commands as before", async () => {
   const { calls, input, type, send, releaseCatalog } = await mountLane({ lateCatalog: true });
@@ -173,7 +245,7 @@ it("keeps equal text with a different client message id visible while compact is
   expect(await screen.findByText(note)).toBeTruthy();
 });
 
-it.each(["queued", "completed"] as const)("matches only one new legacy echo for a %s compact prompt", async (state) => {
+it.each(["queued", "completed"] as const)("keeps same-text inputs without client identity visible for a %s compact prompt", async (state) => {
   const { apply, calls, send } = await mountLane();
   const addOperatorRow = (id: string, when: number, generated = false) => {
     const occurrenceId = `nexus-occurrence:v1:${id}`;
@@ -189,9 +261,10 @@ it.each(["queued", "completed"] as const)("matches only one new legacy echo for 
       command: { commandId: "c_prompt", clientMessageId: calls("prompt")[0]?.clientMessageId as string,
         sessionId: ids.sessionId, text: note, state, createdAt: 1, revision: 2, sequence: 2, correlationOwned: true } });
   }
-  addOperatorRow("compact-echo", 21, state === "completed");
-  expect(screen.getAllByText(note)).toHaveLength(1);
-  addOperatorRow("later-operator-input", 22);
+  addOperatorRow("independent-input", 21, state === "completed");
+  expect(screen.getAllByText(note)).toHaveLength(2);
+  apply({ op: "upsert", row: { id: "compact-echo", messageId: calls("prompt")[0]?.clientMessageId as string,
+    role: "operator", when: 22, text: note, settled: true } });
   expect(screen.getAllByText(note)).toHaveLength(2);
 });
 

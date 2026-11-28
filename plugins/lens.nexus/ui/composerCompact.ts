@@ -45,6 +45,15 @@ export type CompactRequestOutcome =
   | { kind: "requested" }
   | { kind: "failed"; reason: string };
 
+export type ComposerCompactRequest = {
+  id: string;
+  text: string;
+  draftKey: number;
+  draftRevision: number;
+  dispatchRevision: number | null;
+  outcome: CompactRequestOutcome;
+};
+
 export async function compactLane(
   ui: NexusUi,
   name: string,

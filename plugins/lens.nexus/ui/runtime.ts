@@ -9,7 +9,10 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
-import { compactLane, requestCompact, type CompactCommand, type CompactSupport } from "./composerCompact";
+import {
+  compactLane, compactPhase, requestCompact,
+  type CompactCommand, type CompactRequestOutcome, type CompactSupport, type ComposerCompactRequest,
+} from "./composerCompact";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -50,7 +53,6 @@ import {
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
-const COMPACT_ECHO_COMPLETION_WINDOW_MS = 2_000;
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Earl, 2026-07-05). */
@@ -236,9 +238,12 @@ export type NexusCommandCatalog = {
 
 type DispatchedCompactPrompt = {
   text: string;
-  legacyEchoRowId?: string;
   rejected?: boolean;
-  stopWatching?: () => void;
+};
+
+type ComposerCompactEntry = {
+  request: ComposerCompactRequest;
+  wake?: () => void;
 };
 
 function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
@@ -326,7 +331,8 @@ export class NexusUi {
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
   private eventUnsubscribers: (() => void)[] = [];
-  private compactWaits = new Set<() => void>();
+  private composerCompactRequests = new Map<string, ComposerCompactEntry>();
+  private composerCompactListeners = new Set<() => void>();
   private sessionBootstraps = new Map<
     string,
     { generation: number; promise: Promise<void> }
@@ -588,6 +594,7 @@ export class NexusUi {
       if (previewRetired || epochChanged) {
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
+        this.clearComposerCompactRequests();
         this.sessionStream.clearAllCompactions();
         const outageTransition = wasOffline || gatewayOffline;
         if (outageTransition && !this.sessionLoginPending) this.sessionSourceEpoch = {};
@@ -662,7 +669,8 @@ export class NexusUi {
   dispose(): void {
     this.disposed = true;
     this.clearCompactPrompts();
-    for (const check of this.compactWaits) check();
+    this.clearComposerCompactRequests();
+    this.composerCompactListeners.clear();
     this.reconcileOfflineRetry();
     this.hookRequests.dispose();
     this.unread.dispose();
@@ -2272,15 +2280,10 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
     const compactPrompts = this.compactPrompts.get(key);
-    const legacyEchoes = new Map<string, string>();
-    for (const prompt of compactPrompts?.values() ?? []) {
-      if (prompt.legacyEchoRowId && !prompt.rejected) legacyEchoes.set(prompt.legacyEchoRowId, prompt.text);
-    }
     const rows = [...state.rows.values()];
     const events = compactPrompts?.size ? rows.filter((event) => {
       const input = operatorInput(event);
-      if (!input) return true;
-      if (!input.clientMessageId) return legacyEchoes.get(rowIdentity(event)) !== input.text;
+      if (!input?.clientMessageId) return true;
       const prompt = compactPrompts.get(input.clientMessageId);
       return !prompt || prompt.rejected || prompt.text !== input.text;
     }) : rows;
@@ -2461,63 +2464,20 @@ export class NexusUi {
   }
 
   private clearCompactPrompts(): void {
-    for (const prompts of this.compactPrompts.values()) {
-      for (const prompt of prompts.values()) prompt.stopWatching?.();
-    }
     this.compactPrompts.clear();
   }
 
   private rememberCompactPrompt(
-    laneKey: string, clientMessageId: string, text: string, isCurrent: () => boolean,
+    laneKey: string, clientMessageId: string, text: string,
   ): DispatchedCompactPrompt {
     const prompts = this.compactPrompts.get(laneKey) ?? new Map<string, DispatchedCompactPrompt>();
     this.compactPrompts.set(laneKey, prompts);
     const prompt: DispatchedCompactPrompt = { text };
-    prompts.get(clientMessageId)?.stopWatching?.();
     prompts.set(clientMessageId, prompt);
     if (prompts.size > SESSION_STREAM_ROW_LIMIT) {
       const oldest = prompts.keys().next().value!;
-      prompts.get(oldest)?.stopWatching?.();
       prompts.delete(oldest);
     }
-    const dispatched = this.sessionStream.getSnapshot(laneKey);
-    let previous = dispatched;
-    let completedAt: number | undefined;
-    const unsubscribe = this.sessionStream.subscribe(() => {
-      if (!isCurrent() || (completedAt !== undefined &&
-          performance.now() - completedAt > COMPACT_ECHO_COMPLETION_WINDOW_MS)) return prompt.stopWatching?.();
-      const state = this.sessionStream.getSnapshot(laneKey);
-      if (state === previous) return;
-      const rowsChanged = state.rows !== previous.rows || state.openRowIds !== previous.openRowIds;
-      previous = state;
-      const command = [...state.queueCommands.values()].find((candidate) =>
-        this.isCurrentQueueCorrelation(candidate, clientMessageId));
-      if (!command || command.state === "failed" || command.state === "cancelled") return prompt.stopWatching?.();
-      if (command.state === "completed") completedAt ??= performance.now();
-      if (!rowsChanged) return;
-
-      // Native identity takes precedence. Older observers can only supply one
-      // new live row with exact text before or just after prompt completion.
-      let legacyId: string | undefined;
-      for (const [rowId, row] of state.rows) {
-        const input = operatorInput(row);
-        if (input?.text !== text) continue;
-        if (input.clientMessageId === clientMessageId) return prompt.stopWatching?.();
-        if (input.clientMessageId || row.evidence || dispatched.rows.has(rowId) || state.openRowIds.has(rowId) ||
-            this.sessionStream.isCanonicalRow(laneKey, rowId)) continue;
-        if (legacyId) return prompt.stopWatching?.();
-        legacyId = rowId;
-      }
-      if (legacyId && ![...prompts.values()].some((other) => other !== prompt &&
-          other.text === text && (other.stopWatching || other.legacyEchoRowId === legacyId))) {
-        prompt.legacyEchoRowId = legacyId;
-        prompt.stopWatching?.();
-      }
-    });
-    prompt.stopWatching = () => {
-      unsubscribe();
-      prompt.stopWatching = undefined;
-    };
     return prompt;
   }
 
@@ -3730,29 +3690,71 @@ export class NexusUi {
     return cached && this.commandCatalogLive(cached.owner) ? cached.catalog : null;
   }
 
+  composerCompactRequest = (laneKey: string): ComposerCompactRequest | null =>
+    this.composerCompactRequests.get(laneKey)?.request ?? null;
+
+  subscribeComposerCompact = (listener: () => void): (() => void) => {
+    this.composerCompactListeners.add(listener);
+    return () => { this.composerCompactListeners.delete(listener); };
+  };
+
+  private notifyComposerCompact(): void {
+    for (const listener of this.composerCompactListeners) listener();
+  }
+
+  private clearComposerCompactRequests(): void {
+    if (!this.composerCompactRequests.size) return;
+    const entries = [...this.composerCompactRequests.values()];
+    this.composerCompactRequests.clear();
+    for (const entry of entries) entry.wake?.();
+    this.notifyComposerCompact();
+  }
+
+  failComposerCompact(laneKey: string, id: string, reason: string): void {
+    const entry = this.composerCompactRequests.get(laneKey);
+    if (entry?.request.id !== id || entry.request.outcome.kind === "failed") return;
+    entry.request = { ...entry.request, outcome: { kind: "failed", reason } };
+    this.notifyComposerCompact();
+  }
+
   runComposerCompact(
     target: string,
     authority: NexusSessionLaneAuthority | undefined,
     command: CompactCommand,
     support: CompactSupport,
-    clientMessageId: string | undefined,
-    onDispatch: (revision: number) => void,
-  ) {
+    draft: Pick<ComposerCompactRequest, "text" | "draftKey" | "draftRevision">,
+  ): Promise<CompactRequestOutcome> | null {
+    if (!this.store.getSnapshot().status?.writeAuthenticated) {
+      throw new Error("Sign in to compact this agent.");
+    }
+    const lane = this.captureSessionMutation(target, authority);
+    const bound = {
+      agentId: lane.args.agentId,
+      sessionId: lane.args.sessionId,
+      gatewayUrl: lane.args.expectedGatewayUrl,
+    };
+    const key = this.sessionLaneKey(target, bound);
+    const initial = this.sessionStream.getSnapshot(key);
+    const request = this.composerCompactRequest(key);
+    if (request) {
+      const phase = compactPhase({ request, ...initial, now: Date.now() });
+      if (phase === "requested" || phase === "compacting") return null;
+    }
+    const id = this.createSessionMessageId(target);
+    const entry: ComposerCompactEntry = {
+      request: { ...draft, id, dispatchRevision: null, outcome: { kind: "requested" } },
+    };
+    // Reserve the exact lane synchronously, including across pane remounts.
+    this.composerCompactRequests.set(key, entry);
+    this.notifyComposerCompact();
+
     const deliver = async (send: (authority: NexusSessionLaneAuthority, dispatched: () => void) => Promise<void>) => {
-      const status = this.store.getSnapshot().status;
-      if (!status?.writeAuthenticated) throw new Error("Sign in to compact this agent.");
-      const lane = this.captureSessionMutation(target, authority);
-      const bound = {
-        agentId: lane.args.agentId,
-        sessionId: lane.args.sessionId,
-        gatewayUrl: lane.args.expectedGatewayUrl,
-      };
-      const key = this.sessionLaneKey(target, bound);
       const isCurrent = () => !this.disposed && !this.sessionLoginPending &&
-        this.store.getSnapshot().status?.writeAuthenticated === true && lane.isCurrent();
-      const initial = this.sessionStream.getSnapshot(key);
+        this.composerCompactRequests.get(key) === entry && lane.isCurrent() &&
+        this.store.getSnapshot().status?.writeAuthenticated === true;
       const isBusy = (state: typeof initial) => state.turnActive || state.compaction.active !== null;
       const heldAt = isBusy(initial) ? initial.revision : null;
+      const baseline = initial.observation;
       const observer = this.sessionObserverRefs.get(key);
       const canDispatch = () => {
         const state = this.sessionStream.getSnapshot(key);
@@ -3760,7 +3762,15 @@ export class NexusUi {
         if (heldAt === null) return true;
         // An unmounted watch cannot provide new evidence for the held request.
         const watching = !observer || (this.sessionObserverRefs.get(key)?.count ?? 0) > 0;
-        return watching && state.turnEndRevision > heldAt;
+        if (!watching) return false;
+        const live = state.liveTurnObservation;
+        if (baseline?.owner || state.observation?.owner || live) {
+          return live?.observation.state === "verifiedIdle" && live.laneRevision > heldAt && (
+            live.observation.owner !== baseline?.owner ||
+            (live.observation.revision ?? -1) > (baseline?.revision ?? -1)
+          );
+        }
+        return state.turnEndRevision > heldAt;
       };
       while (isCurrent() && !canDispatch()) {
         await new Promise<void>((resolve) => {
@@ -3768,26 +3778,32 @@ export class NexusUi {
             if (isCurrent() && !canDispatch()) return;
             unsubscribeStream();
             unsubscribeStore();
-            this.compactWaits.delete(check);
+            entry.wake = undefined;
             resolve();
           };
           const unsubscribeStream = this.sessionStream.subscribe(check);
           const unsubscribeStore = this.store.subscribe(check);
-          this.compactWaits.add(check);
+          entry.wake = check;
           check();
         });
       }
       if (!isCurrent()) throw new Error("The captured session changed before compaction could start.");
-      await send(bound, () => onDispatch(this.sessionStream.getSnapshot(key).revision));
+      await send(bound, () => {
+        entry.request = { ...entry.request, dispatchRevision: this.sessionStream.getSnapshot(key).revision };
+        this.notifyComposerCompact();
+      });
     };
     return requestCompact(command, support, {
       compact: () => deliver((bound, dispatched) => compactLane(this, target, bound, bound.gatewayUrl, dispatched)),
       sendPrompt: (text) => deliver((bound, dispatched) => this.send("session", target, text, {
         sessionAuthority: bound,
-        clientMessageId,
+        clientMessageId: id,
         compactNote: true,
         onCompactDispatch: dispatched,
       })),
+    }).then((outcome) => {
+      if (outcome.kind === "failed") this.failComposerCompact(key, id, outcome.reason);
+      return outcome;
     });
   }
 
@@ -4083,7 +4099,7 @@ export class NexusUi {
         );
       let outcome: unknown;
       const compactPrompt = options.compactNote
-        ? this.rememberCompactPrompt(originalLaneKey, clientMessageId, body, lane.isCurrent)
+        ? this.rememberCompactPrompt(originalLaneKey, clientMessageId, body)
         : undefined;
       try {
         options.onCompactDispatch?.();
@@ -4098,10 +4114,7 @@ export class NexusUi {
         // The portable prompt raises this only when enqueue itself rejects.
         // Keep receipt recovery for a bridge failure after possible admission.
         if (options.compactNote && reason.includes("Nexus session prompt was rejected:")) {
-          if (compactPrompt) {
-            compactPrompt.rejected = true;
-            compactPrompt.stopWatching?.();
-          }
+          if (compactPrompt) compactPrompt.rejected = true;
           if (lane.isCurrent()) this.markQueueFailed(target, body, clientMessageId, new Error(reason), options.sessionAuthority);
           throw error;
         }
@@ -4127,10 +4140,7 @@ export class NexusUi {
         typeof wire.error === "string"
       ) {
         const rejection = new Error(wire.error);
-        if (compactPrompt) {
-          compactPrompt.rejected = true;
-          compactPrompt.stopWatching?.();
-        }
+        if (compactPrompt) compactPrompt.rejected = true;
         this.markQueueFailed(
           target,
           body,

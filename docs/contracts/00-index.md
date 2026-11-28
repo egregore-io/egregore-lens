@@ -2344,8 +2344,10 @@ record-free transcript policy.
   stale signals; existing offline retention/retry preserves unsent drafts.
 
 - 2026-11-28 — T-395/C13: the [composer command catalog](./chat-pane-binding.md#composer-command-catalog)
-  exposes the bound lane's commands to the shared picker. Nexus dispatches
-  compaction on that exact session after fresh turn-end evidence. Automatic
-  compaction and observer loss leave held requests pending. Request progress
-  follows keyed live compaction starts after dispatch. Only correlated prompt
-  echoes are omitted. Attachment refusal preserves the full draft.
+  exposes the bound lane's commands to the shared picker. The exact Gateway,
+  agent and runtime session share one held compact request across panes.
+  Dispatch follows live turn-end evidence newer than the baseline at submission,
+  which status reads leave intact. Automatic compaction and observer loss
+  leave held requests pending. Request progress follows keyed live compaction
+  starts after dispatch. Prompt echo suppression requires matching text and
+  client message ID. Attachment refusal preserves the full draft.

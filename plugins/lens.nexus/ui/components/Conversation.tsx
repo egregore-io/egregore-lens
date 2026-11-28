@@ -62,7 +62,6 @@ import {
   compactSupport,
   parseCompactCommand,
   type CompactCommand,
-  type CompactRequestOutcome,
 } from "../composerCompact";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
@@ -163,16 +162,6 @@ function newDraft() {
   return { store: new ComposerDraft(), key: ++nextComposerId, mounts: 0 };
 }
 type HeldDraft = ReturnType<typeof newDraft>;
-
-type ComposerCompactRequest = {
-  id: string;
-  draftKey: number;
-  laneKey: string;
-  text: string;
-  draftRevision: number;
-  dispatchRevision: number | null;
-  outcome: CompactRequestOutcome;
-};
 
 export function makeConversation(
   ui: NexusUi,
@@ -625,13 +614,14 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           }))],
       };
     }, [commandCatalog, displayTarget, harness, mode, support]);
-    const [compactRequest, setCompactRequest] = useState<ComposerCompactRequest | null>(null);
     const [compactRefusal, setCompactRefusal] = useState<{
       draftKey: number; laneKey: string; text: string; reason: string;
     } | null>(null);
-    const latestCompactRequest = useRef<ComposerCompactRequest | null>(null);
-    const request = compactRequest?.draftKey === draft.key && compactRequest.laneKey === sessionLaneKey
-      ? compactRequest : null;
+    const request = useSyncExternalStore(
+      ui.subscribeComposerCompact,
+      () => sessionAuthority && !linkedSourceBlocked ? ui.composerCompactRequest(sessionLaneKey) : null,
+      () => null,
+    );
     const phase = compactPhase({ request, ...streamSnapshot, now: Date.now() });
     const refusal = compactRefusal?.draftKey === draft.key && compactRefusal.laneKey === sessionLaneKey
       ? compactRefusal : null;
@@ -640,53 +630,44 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     const refuseCompact = useCallback((text: string, reason: string) => {
       setCompactRefusal({ draftKey: draft.key, laneKey: sessionLaneKey, text, reason });
     }, [draft.key, sessionLaneKey]);
-    const publishCompactRequest = useCallback((next: ComposerCompactRequest) => {
-      latestCompactRequest.current = next;
-      setCompactRequest(next);
-    }, []);
-    const failCompact = useCallback((id: string, reason: string) => {
-      const current = latestCompactRequest.current;
-      if (current?.id !== id || current.outcome.kind === "failed") return;
-      publishCompactRequest({ ...current, outcome: { kind: "failed", reason } });
+    const restoreCompactDraft = useCallback((text: string, revision: number) => {
       const editor = draft.store.getSnapshot();
-      if (!editor.text && editor.textRevision === current.draftRevision) {
-        draft.store.setText(current.text);
+      if (!editor.text && editor.textRevision === revision) {
+        draft.store.setText(text);
       }
-    }, [draft, publishCompactRequest]);
+    }, [draft]);
+    useEffect(() => {
+      if (request?.outcome.kind === "failed" && request.draftKey === draft.key) {
+        restoreCompactDraft(request.text, request.draftRevision);
+      }
+    }, [draft.key, request, restoreCompactDraft]);
     const submitCompact = useCallback((text: string, parsed: CompactCommand) => {
-      const current = latestCompactRequest.current;
-      if (current?.draftKey === draft.key && current.laneKey === sessionLaneKey) {
-        const currentPhase = compactPhase({
-          request: current, ...ui.sessionStream.getSnapshot(sessionLaneKey), now: Date.now(),
-        });
-        if (currentPhase === "requested" || currentPhase === "compacting") {
-          throw new Error("A compaction request is already pending for this lane.");
-        }
-      }
-      setCompactRefusal(null);
-      const id = ui.createSessionMessageId(target);
-      publishCompactRequest({
-        id, draftKey: draft.key, laneKey: sessionLaneKey, text,
-        draftRevision: draft.store.getSnapshot().textRevision,
-        dispatchRevision: null, outcome: { kind: "requested" },
-      });
       const command = harness === "codex" ? {} : parsed;
-      void ui.runComposerCompact(displayTarget, sessionAuthority, command, support, id, (dispatchRevision) => {
-        const pending = latestCompactRequest.current;
-        if (pending?.id === id) publishCompactRequest({ ...pending, dispatchRevision });
-      }).then((outcome) => {
-        if (outcome.kind === "failed") failCompact(id, outcome.reason);
+      const draftRevision = draft.store.getSnapshot().textRevision;
+      let delivery: ReturnType<NexusUi["runComposerCompact"]>;
+      try {
+        delivery = ui.runComposerCompact(displayTarget, sessionAuthority, command, support, {
+          text, draftKey: draft.key, draftRevision,
+        });
+      } catch (error) {
+        refuseCompact(text, errorMessage(error));
+        throw error;
+      }
+      if (!delivery) throw new Error("A compaction request is already pending for this lane.");
+      setCompactRefusal(null);
+      void delivery.then((outcome) => {
+        if (outcome.kind === "failed") restoreCompactDraft(text, draftRevision);
       });
-    }, [displayTarget, draft, failCompact, harness, publishCompactRequest, sessionAuthority, sessionLaneKey, support, target, ui]);
+    }, [displayTarget, draft, harness, refuseCompact, restoreCompactDraft, sessionAuthority, support, ui]);
     const compactPrompt = request && [...streamSnapshot.queueCommands.values()].find(
       (command) => command.clientMessageId === request.id,
     );
     useEffect(() => {
       if (request?.outcome.kind !== "requested" || compactPrompt?.deliveryEvidence === "terminal_uncertain") return;
       if (compactPrompt?.state === "failed" || compactPrompt?.state === "cancelled") {
-        failCompact(request.id, compactPrompt.error || "Could not compact.");
+        ui.failComposerCompact(sessionLaneKey, request.id, compactPrompt.error || "Could not compact.");
       }
-    }, [compactPrompt, failCompact, request]);
+    }, [compactPrompt, request, sessionLaneKey, ui]);
     const retryCompact = () => {
       if (!compactFailure) return;
       const { text } = compactFailure;

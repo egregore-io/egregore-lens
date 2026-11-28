@@ -235,10 +235,11 @@ refuse the command and preserve the draft even after image capability changes.
 The owning conversation retains its lane's execution authority.
 
 Nexus `/compact` refuses drafts with attachments and preserves their text and
-attachments. A held request dispatches once the bound lane supplies fresh
-turn-end evidence. Observer loss leaves it held while that binding remains
-valid. An episode can resolve the request only after dispatch and a live start
-on that lane. Automatic episodes and recovered snapshots still drive the lane's
-compaction strip. Nexus suppresses a prompt echo only for an exact text match
-with the dispatched client message ID or, for a live row without an ID, a
-pending or just-sent request on the same lane.
+attachments. The exact Gateway, agent and runtime session share one held request
+and waiter across panes and remounts. The request dispatches once on live
+turn-end evidence newer than the baseline captured at submission. Status reads
+leave that baseline intact. Observer loss leaves the request held while the
+binding remains valid. An episode can resolve the request only after dispatch
+and a live start on that lane. Automatic episodes and recovered snapshots
+drive the compaction strip. Nexus suppresses a prompt echo only when its text
+and client message ID match the request dispatched on that lane.

@@ -956,6 +956,7 @@ def test_typed_no_active_turn_rejection_settles_stale_busy_projection(
             "runtimeSessionId": "s_otto",
             "op": "turn_active",
             "turnActive": False,
+            "turnEndObserved": False,
         },
         {
             "session": "otto",

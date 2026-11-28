@@ -63,6 +63,7 @@ export type ChatPlaneBuildConversationInput = {
   addOns?: {
     unavailableReason?: string;
     attachments?: ChatAddOnsContract["attachments"];
+    commands?: ChatAddOnsContract["commands"];
     custom?: ChatPlaneCustomAddOn[];
     profile?: ChatProfileAddOnCapability;
     telemetry?: ChatAddOnsContract["telemetry"];
@@ -180,6 +181,7 @@ export function createChatPlaneContract(
           ...fallbackAddOns,
           attachments: attachmentCapability,
           custom: input.addOns?.custom ?? [],
+          ...(input.addOns?.commands ? { commands: input.addOns.commands } : {}),
           ...(input.addOns?.telemetry ? { telemetry: input.addOns.telemetry } : {}),
           ...(input.addOns?.profile
             ? { profile: { available: true, ...input.addOns.profile } }

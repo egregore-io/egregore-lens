@@ -796,6 +796,59 @@ describe("NexusSessionStreamStore", () => {
     expect(store.getSnapshot("otto").turnActive).toBe(false);
   });
 
+  it("records live turn endings independently of corrections to the busy bit", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({ session: "otto", op: "turn_active", turnActive: true });
+    const busyRevision = store.getSnapshot("otto").revision;
+    store.apply({ session: "otto", op: "turn_active", turnActive: false, turnEndObserved: false });
+    expect(store.getSnapshot("otto").turnActive).toBe(false);
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(0);
+
+    store.apply({ session: "otto", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("otto").turnEndRevision).toBeGreaterThan(busyRevision);
+    store.apply({ session: "otto", op: "turn_active", turnActive: true });
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(0);
+  });
+
+  it("discards turn-end evidence when the observer disconnects in the same batch", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({ session: "otto", op: "turn_active", turnActive: true });
+    store.applyBatch([
+      { session: "otto", op: "turn_active", turnActive: false },
+      { session: "otto", op: "compaction_state", state: "cleared", reason: "disconnect" },
+    ]);
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(0);
+
+    store.apply({ session: "otto", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("otto").turnEndRevision).toBeGreaterThan(0);
+  });
+
+  it("requires fresh live verified idle when native observation owns turn state", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const apply = (
+      state: "nativeOpen" | "verifiedIdle",
+      revision: number,
+      observationReadCurrent?: boolean,
+    ) => store.apply({
+      session: "otto",
+      op: "queue_snapshot",
+      observationReadCurrent,
+      observation: { sessionId: "s_otto", state, owner: "boot", revision, steerCapability: "none" },
+    });
+    apply("nativeOpen", 1);
+    store.apply({ session: "otto", op: "turn_active", turnActive: false });
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(0);
+    apply("verifiedIdle", 2, true);
+    apply("verifiedIdle", 2);
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(0);
+    apply("verifiedIdle", 3);
+    const ended = store.getSnapshot("otto").turnEndRevision;
+    expect(ended).toBeGreaterThan(0);
+    apply("verifiedIdle", 3);
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(ended);
+  });
+
   it("drops native ownership on exact lane rebind", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession("otto", "S1");

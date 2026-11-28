@@ -70,6 +70,66 @@ def _feed(reader: ObserveReader, event: dict) -> None:
     reader._consume_message(json.dumps(event))
 
 
+def test_review_first_terminal_after_gap_for_the_known_episode():
+    mutations = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    key = {"operationId": "known", "source": "claude-hook", "trigger": "manual"}
+    _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
+    reader._clear_live_compaction("disconnect")
+    mutations.clear()
+    _feed(reader, {**event, "streamEventId": "11", "value": {**key, "phase": "cleared", "detail": "Not enough messages"}})
+    assert any(m.get("detail") == "Not enough messages" for m in mutations)
+
+
+def test_recovered_clear_requires_the_same_episode_and_owner():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    key = {"operationId": "known", "source": "claude-hook"}
+    _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
+    reader._clear_live_compaction("disconnect")
+    _feed(reader, {"t": "session.bound", "agentId": "a_paul", "sessionId": "s_paul"})
+    mutations.clear()
+
+    for index, mismatch in enumerate((
+        {"operationId": "unknown"},
+        {"source": "somewhere-else"},
+        {"agentId": "a_other"},
+        {"sessionId": "s_other"},
+    ), start=11):
+        _feed(reader, {
+            **event,
+            "streamEventId": str(index),
+            "value": {**key, **mismatch, "phase": "cleared", "detail": "Refused"},
+        })
+    assert not mutations
+
+    _feed(reader, {**event, "streamEventId": "15", "value": {**key, "phase": "cleared", "detail": "Refused"}})
+    _feed(reader, {**event, "streamEventId": "16", "value": {**key, "phase": "ended"}})
+    assert [(m["state"], m["compaction"], m["detail"]) for m in mutations] == [
+        ("cleared", {**key, "phase": "cleared", "detail": "Refused"}, "Refused")
+    ]
+    assert reader.tail() == []
+
+
+def test_recovered_completion_does_not_retire_an_unrelated_active_episode():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    key = {"operationId": "known", "source": "claude-hook"}
+    other = {"operationId": "unrelated", "source": "claude-hook"}
+    _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
+    reader._clear_live_compaction("disconnect")
+    _feed(reader, {**event, "streamEventId": "11", "value": {**other, "phase": "started"}})
+    _feed(reader, {**event, "streamEventId": "12", "value": {**key, "phase": "ended"}})
+
+    assert [row["compaction"] for row in reader.tail()] == [
+        {**other, "phase": "started"},
+        {**key, "phase": "ended"},
+    ]
+
+
 def test_compaction_started_and_correlated_ended_emit_state_and_transcript_row():
     mutations: list[dict] = []
     reader = _reader(mutations)
@@ -255,7 +315,7 @@ def test_unmatched_ended_fails_closed_for_unknown_op_or_mismatched_source():
     assert compaction_rows[0]["compaction"]["phase"] == "started"
 
 
-@pytest.mark.parametrize("clear_phase", ["unknown", "cancelled", "expired", "retired"])
+@pytest.mark.parametrize("clear_phase", ["cleared", "unknown", "cancelled", "expired", "retired"])
 def test_abort_or_unknown_phase_clears_without_verified_completion(clear_phase: str):
     mutations: list[dict] = []
     reader = _reader(mutations)
@@ -291,9 +351,47 @@ def test_abort_or_unknown_phase_clears_without_verified_completion(clear_phase: 
     state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
     assert [m["state"] for m in state_mutations] == ["active", "cleared"]
     assert state_mutations[1]["reason"] == clear_phase
+    assert "detail" not in state_mutations[1]
     assert not any(m.get("state") == "completed" for m in state_mutations)
     assert any(m.get("op") == "remove" for m in mutations)
     assert reader.tail() == []
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("  Not enough messages to compact.\n", "Not enough messages to compact."),
+        ("  " + "x" * 501, "x" * 500),
+        (" \n", None),
+        ({"text": "Not enough messages to compact."}, None),
+    ],
+    ids=["trimmed", "capped", "blank", "not-a-string"],
+)
+def test_cleared_compaction_projects_only_nonblank_bounded_string_detail(
+    detail: object, expected: str | None,
+):
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    episode = {"operationId": "cmp-refused", "source": "claude-hook", "trigger": "manual"}
+    _feed(reader, {**event, "streamEventId": "40", "value": {**episode, "phase": "started"}})
+    _feed(
+        reader,
+        {
+            **event,
+            "streamEventId": "41",
+            "value": {**episode, "phase": "cleared", "detail": detail},
+        },
+    )
+
+    state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
+    assert [m["state"] for m in state_mutations] == ["active", "cleared"]
+    clear = state_mutations[1]
+    assert clear["reason"] == "cleared"
+    if expected is None:
+        assert "detail" not in clear
+    else:
+        assert clear["detail"] == expected
 
 
 def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():
@@ -348,6 +446,7 @@ def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():
     state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
     assert state_mutations[-1]["state"] == "active"
     assert state_mutations[-1]["compaction"]["operationId"] == "cmp-resync-2"
+    assert state_mutations[-1]["compactionStartObserved"] is False
 
     # Disconnect clears fail-closed without completion
     reader._clear_live_compaction("disconnect")
@@ -355,6 +454,12 @@ def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():
     assert state_mutations[-1]["state"] == "cleared"
     assert state_mutations[-1]["reason"] == "disconnect"
     assert not any(m.get("state") == "completed" for m in state_mutations)
+
+    mutations.clear()
+    reader._clear_live_compaction("disconnect")
+    assert [(m["op"], m["state"], m["reason"]) for m in mutations] == [
+        ("compaction_state", "cleared", "disconnect")
+    ]
 
 
 def test_suppresses_blank_compaction_reasoning_frames_and_whitespace_during_compaction():

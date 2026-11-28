@@ -241,3 +241,57 @@ attributing who answered. The card offers only Dismiss
 when continuation data is missing or unknown, any field is secret, or the
 composer cannot send. All panes share the offer's in-flight claim and remove
 the card after a send or dismissal.
+
+## Composer command catalog
+
+A plugin conversation can supply `addOns.commands` with a lane-specific
+command catalog. The shared composer opens it for a leading slash or through
+the add menu. Enter submits an exact catalog name with optional trailing
+spaces through the normal composer submission path. While browsing or
+completing a partial name, Enter inserts the highlighted enabled command
+followed by a space. Tab continues to insert the highlighted enabled command.
+Enabled entries can provide a draft hint. Disabled entries expose their reason.
+An entry with `acceptsAttachments: false` sends the full draft to the owning
+conversation's submit or steer handler, including selected attachments, so the
+handler can refuse the command and preserve the draft even after image
+capability changes.
+The owning conversation retains its lane's execution authority.
+
+Nexus `/compact` refuses drafts with attachments and preserves their text and
+attachments. The exact Gateway, agent and runtime session share one held request
+and waiter across panes and remounts. Requested and compacting requests block
+another submit. A new submit can replace a failed request and clears its failure
+line. The request dispatches once on live turn-end evidence newer than the
+baseline captured at submission. Status reads leave that baseline intact. For
+the same native owner, a newer non-idle
+observation from the live stream or a current status read vetoes older idle
+proof. Only live idle at a revision newer than the veto can release the hold.
+Observer loss leaves the request held while the binding remains valid. To
+associate a native episode with the request, Lens requires an explicitly manual
+live start received on that lane after dispatch. Bare requests use the guarded
+compact IPC dispatch as their baseline. Early observations are provisional and
+the lane remains reserved until the request's own reply. A successful reply can
+settle a request using an early completion or refusal. An IPC rejection takes
+precedence, restores the draft, and offers resend with the rejection reason.
+Note requests also require caller-bound prompt admission. The observer processes
+prompt failures and compaction starts in source order within a batch. A failed
+or cancelled prompt before an owned start marks the request failed, including a
+terminal `-32011`. After association, the episode's operation ID and source
+survive observer gaps. Its terminal event can settle the request as the first
+event after recovery on the same lane. A recovered snapshot can re-establish
+its display. An unidentified native start, such as a triggerless Codex start,
+remains a lane observation. The correlated Codex command reply releases the
+composer request. Queue inspection keeps the original prompt identity and its
+delivery evidence.
+
+Keyed `nexus.compaction` events use `started`, `ended` and `cleared`. Lens also
+accepts `unknown`, `cancelled`, `expired` and `retired` as clear phases. A keyed
+clear removes the matching active strip and transcript row. A clear for the
+request's own episode marks it failed when it carries a non-empty `detail`
+string. Lens trims the detail and caps it at 500 characters, uses it as the
+failure reason on hover, and restores the command with a resend control. A clear
+without detail returns the request to idle. Automatic episodes and recovered
+snapshots drive the compaction strip. Nexus suppresses a prompt echo only when
+its text and client message ID match the request dispatched on that lane.
+Saved history also treats a keyed `cleared` as terminal and ignores a later
+`ended` for that operation.

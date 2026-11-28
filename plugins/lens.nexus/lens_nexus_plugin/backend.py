@@ -37,6 +37,7 @@ from lens_nexus.transport.hook_requests import read_hook_response
 from lens_nexus_plugin.hook_rule_commands import RuleGateway, RuleId, RuleList, RuleResult, RuleToggle, apply_offer, management_scope
 from lens_nexus_plugin.hook_watches import HookWatchRegistry
 from lens_nexus.errors import NexusAuthError, NexusError, NexusProtocolError
+from lens_nexus.resources.agents import require_lifecycle_result
 from lens_nexus_plugin.submission_recovery import SubmissionConflict, SubmissionJournal, dismissal_viewer, submission_scope
 from lens_nexus_plugin.channel_history import (
     CHANNEL_HISTORY_LIMIT, ChannelHistoryStore, channel_viewer, encode_cursor, is_after,
@@ -3723,10 +3724,7 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Kill the live process and keep the durable agent record resumable.
         wire: nexus.kill_agent -> DELETE /api/v1/agents/:name?kill=1"""
-        await self._delete_json(
-            f"/api/v1/agents/{quote(body.name, safe='')}", {"kill": "1"}
-        )
-        return NexusOkResult()
+        return await self._agent_lifecycle(body.name, "kill")
 
     async def evict_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -3734,10 +3732,7 @@ class NexusBackend:
         """Evict the agent from runtime/thread seating without purging the
         durable identity.
         wire: nexus.evict_agent -> DELETE /api/v1/agents/:name?evict=1"""
-        await self._delete_json(
-            f"/api/v1/agents/{quote(body.name, safe='')}", {"evict": "1"}
-        )
-        return NexusOkResult()
+        return await self._agent_lifecycle(body.name, "evict")
 
     async def delete_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -3745,9 +3740,20 @@ class NexusBackend:
         """Purge the durable agent identity through the gateway lifecycle
         contract.
         wire: nexus.delete_agent -> DELETE /api/v1/agents/:name?delete=1"""
-        await self._delete_json(
-            f"/api/v1/agents/{quote(body.name, safe='')}", {"delete": "1"}
-        )
+        return await self._agent_lifecycle(body.name, "delete")
+
+    async def _agent_lifecycle(self, name: str, action: str) -> NexusOkResult:
+        try:
+            payload = await self._delete_json(
+                f"/api/v1/agents/{quote(name, safe='')}", {action: "1"}
+            )
+            require_lifecycle_result(payload, action)
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from None
+        except ValueError:
+            raise PluginCommandError(
+                "Nexus Gateway returned an invalid agent lifecycle result", kind="upstream"
+            ) from None
         return NexusOkResult()
 
     # -- observe (live, never poll) ---------------------------------------------

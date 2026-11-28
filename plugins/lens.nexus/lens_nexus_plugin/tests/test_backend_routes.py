@@ -2026,7 +2026,8 @@ def test_agent_lifecycle_uses_delete_agent_route(monkeypatch):
 
     def handler(request):
         seen.append((request.method, request.url.path, request.url.query.decode()))
-        return httpx.Response(200, json={"ok": True})
+        status = {"kill=1": "removed", "evict=1": "evicted", "delete=1": "deleted"}
+        return httpx.Response(200, json={"name": "hugo", "status": status[request.url.query.decode()]})
 
     _mock_async_client(monkeypatch, handler)
     for verb in ("kill_agent", "evict_agent", "delete_agent"):
@@ -2043,6 +2044,29 @@ def test_agent_lifecycle_uses_delete_agent_route(monkeypatch):
         ("DELETE", "/api/v1/agents/hugo", "evict=1"),
         ("DELETE", "/api/v1/agents/hugo", "delete=1"),
     ]
+
+@pytest.mark.parametrize("action", ["kill_agent", "evict_agent", "delete_agent"])
+@pytest.mark.parametrize("payload,kind", [
+    ({"status": "not_found"}, "user"),
+    ({"status": "unknown"}, "upstream"),
+    ({"status": []}, "upstream"),
+    ({"ok": True}, "upstream"),
+    (None, "upstream"),
+])
+def test_agent_lifecycle_refuses_unsuccessful_result_once(monkeypatch, action, payload, kind):
+    backend = _backend(monkeypatch)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=payload)
+
+    _mock_async_client(monkeypatch, handler)
+    with pytest.raises(backend_module.PluginCommandError) as excinfo:
+        _run(getattr(backend, action)(NexusAgentLifecycleArgs(name="a_missing"), object()))
+    assert excinfo.value.kind == kind
+    assert len(requests) == 1
+
 
 
 def test_observe_reader_keeps_message_content_when_lifecycle_events_share_stream_id():

@@ -35,7 +35,7 @@ export type NexusLaneCompactionState = Readonly<{
 export type NexusCompactionKey = Pick<NexusCompactionEpisode, "operationId" | "source">;
 
 export type NexusCompactionObservation =
-  | { kind: "started"; episode: NexusCompactionEpisode; revision: number }
+  | { kind: "started"; episode: NexusCompactionEpisode; revision: number; receiveSequence?: number }
   | { kind: "ended"; episode: NexusCompactionKey }
   | { kind: "cleared"; episode: NexusCompactionKey; detail: string };
 
@@ -223,9 +223,11 @@ export type NexusSessionStreamMutation = {
   row?: NexusStreamRow;
   rowId?: string;
   delta?: string;
-  compaction?: NexusCompactionEpisode | null;
+  compaction?: NexusCompactionEpisode | (NexusCompactionKey & { phase: "cleared" }) | null;
   /** False when the observer recovered an already-active operation from a snapshot. */
   compactionStartObserved?: boolean;
+  /** Local stream ingress order, assigned before mutations are batched. */
+  compactionReceiveSequence?: number;
   reason?: string | null;
   /** Refusal detail on a correlated compaction clear. */
   detail?: string;
@@ -1362,20 +1364,27 @@ export class NexusSessionStreamStore {
         const lostObservation = mutation.reason === "disconnect" ||
           mutation.reason === "resync" || mutation.reason === "reset";
         const evidence = current.nativeTurnEvidence;
-        const { active } = current.compaction;
-        if (!active && !current.compaction.lastCompleted &&
-            !(lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision))) return;
+        const { active, lastCompleted } = current.compaction;
+        const keyed = mutation.compaction;
+        if (keyed && (keyed.phase !== "cleared" ||
+          typeof keyed.operationId !== "string" || !keyed.operationId.trim() ||
+          (keyed.source != null && typeof keyed.source !== "string"))) return;
+        const episode = lostObservation ? null : keyed ?? active;
+        const display = active ?? lastCompleted;
+        const clearDisplay = display && (!keyed || sameCompactionKey(keyed, display));
+        const clearIdleProof = lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision);
+        if (!episode && !clearDisplay && !clearIdleProof) return;
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
-          compaction: EMPTY_COMPACTION_STATE,
+          compaction: clearDisplay ? EMPTY_COMPACTION_STATE : current.compaction,
           turnEndRevision: lostObservation ? 0 : current.turnEndRevision,
           nativeTurnEvidence: lostObservation && evidence
             ? { ...evidence, liveIdleRevision: 0 } : evidence,
         });
-        if (active && !lostObservation) {
+        if (episode) {
           const detail = typeof mutation.detail === "string" ? mutation.detail.trim().slice(0, 500) : "";
-          this.onCompactionObserved?.(mutation.session, { kind: "cleared", episode: active, detail });
+          this.onCompactionObserved?.(mutation.session, { kind: "cleared", episode, detail });
         }
         return;
       }
@@ -1390,14 +1399,19 @@ export class NexusSessionStreamStore {
           compaction: { active: episode, lastCompleted: null },
         });
         if (mutation.compactionStartObserved !== false) {
-          this.onCompactionObserved?.(mutation.session, { kind: "started", episode, revision: current.revision + 1 });
+          this.onCompactionObserved?.(mutation.session, {
+            kind: "started", episode, revision: current.revision + 1,
+            receiveSequence: mutation.compactionReceiveSequence,
+          });
         }
         return;
       }
       if (mutation.state === "completed" && episode.phase === "ended") {
         const active = current.compaction.active;
-        // Strict correlation by (operationId, source): fail closed on mismatch.
-        if (!active || !sameCompactionKey(active, episode)) {
+        if (!active || !sameCompactionKey(episode, active)) {
+          // Across an observation gap the request can still recognize its key.
+          // Leave the display alone unless this ends its active episode.
+          this.onCompactionObserved?.(mutation.session, { kind: "ended", episode });
           return;
         }
         const merged: NexusCompactionEpisode = {
@@ -1407,7 +1421,7 @@ export class NexusSessionStreamStore {
           trigger: episode.trigger ?? active.trigger ?? null,
           vendorVersion: episode.vendorVersion ?? active.vendorVersion ?? null,
           startedAt: episode.startedAt ?? active.startedAt ?? null,
-          observedAtMs: episode.observedAtMs ?? Date.now(),
+          observedAtMs: Date.now(),
         };
         this.commit(mutation.session, {
           ...current,
@@ -2271,12 +2285,6 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
       ? Math.trunc(raw.durationMs)
       : null;
-  const observedAtMs =
-    typeof raw.observedAtMs === "number" &&
-    Number.isFinite(raw.observedAtMs) &&
-    raw.observedAtMs > 0
-      ? Math.trunc(raw.observedAtMs)
-      : null;
   return {
     operationId,
     phase,
@@ -2286,7 +2294,6 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     ...(startedAt !== null ? { startedAt } : {}),
     ...(endedAt !== null ? { endedAt } : {}),
     ...(durationMs !== null ? { durationMs } : {}),
-    ...(observedAtMs !== null ? { observedAtMs } : {}),
   };
 }
 

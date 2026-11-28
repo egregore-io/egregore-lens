@@ -244,16 +244,19 @@ the same native owner, a newer non-idle
 observation from the live stream or a current status read vetoes older idle
 proof. Only live idle at a revision newer than the veto can release the hold.
 Observer loss leaves the request held while the binding remains valid. To
-associate a native episode with the request, Lens requires a live, explicitly
-manual start after dispatch and caller-bound admission on that lane. The
-observer processes prompt failures and compaction starts in source order, even
-within one batch. A failed or cancelled prompt before an owned start marks the
-request failed, including a terminal `-32011`. After association, the episode's
-operation ID and source survive observer gaps and only its terminal event can
-settle the request. A recovered snapshot can re-establish its display. An
-unidentified native start, such as a triggerless Codex start, remains a lane
-observation. The correlated Codex command reply releases the composer request.
-Queue inspection keeps the original prompt identity and its delivery evidence.
+associate a native episode with the request, Lens requires an explicitly manual
+live start received on that lane after dispatch. Bare requests use the guarded
+compact IPC dispatch as their baseline and can settle before its reply. Note
+requests also require caller-bound prompt admission. The observer processes
+prompt failures and compaction starts in source order within a batch. A failed
+or cancelled prompt before an owned start marks the request failed, including a
+terminal `-32011`. After association, the episode's operation ID and source
+survive observer gaps. Its terminal event can settle the request as the first
+event after recovery on the same lane. A recovered snapshot can re-establish
+its display. An unidentified native start, such as a triggerless Codex start,
+remains a lane observation. The correlated Codex command reply releases the
+composer request. Queue inspection keeps the original prompt identity and its
+delivery evidence.
 
 Keyed `nexus.compaction` events use `started`, `ended` and `cleared`. Lens also
 accepts `unknown`, `cancelled`, `expired` and `retired` as clear phases. A keyed

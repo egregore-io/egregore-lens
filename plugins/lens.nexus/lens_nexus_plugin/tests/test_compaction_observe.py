@@ -70,6 +70,66 @@ def _feed(reader: ObserveReader, event: dict) -> None:
     reader._consume_message(json.dumps(event))
 
 
+def test_review_first_terminal_after_gap_for_the_known_episode():
+    mutations = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    key = {"operationId": "known", "source": "claude-hook", "trigger": "manual"}
+    _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
+    reader._clear_live_compaction("disconnect")
+    mutations.clear()
+    _feed(reader, {**event, "streamEventId": "11", "value": {**key, "phase": "cleared", "detail": "Not enough messages"}})
+    assert any(m.get("detail") == "Not enough messages" for m in mutations)
+
+
+def test_recovered_clear_requires_the_same_episode_and_owner():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    key = {"operationId": "known", "source": "claude-hook"}
+    _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
+    reader._clear_live_compaction("disconnect")
+    _feed(reader, {"t": "session.bound", "agentId": "a_paul", "sessionId": "s_paul"})
+    mutations.clear()
+
+    for index, mismatch in enumerate((
+        {"operationId": "unknown"},
+        {"source": "somewhere-else"},
+        {"agentId": "a_other"},
+        {"sessionId": "s_other"},
+    ), start=11):
+        _feed(reader, {
+            **event,
+            "streamEventId": str(index),
+            "value": {**key, **mismatch, "phase": "cleared", "detail": "Refused"},
+        })
+    assert not mutations
+
+    _feed(reader, {**event, "streamEventId": "15", "value": {**key, "phase": "cleared", "detail": "Refused"}})
+    _feed(reader, {**event, "streamEventId": "16", "value": {**key, "phase": "ended"}})
+    assert [(m["state"], m["compaction"], m["detail"]) for m in mutations] == [
+        ("cleared", {**key, "phase": "cleared", "detail": "Refused"}, "Refused")
+    ]
+    assert reader.tail() == []
+
+
+def test_recovered_completion_does_not_retire_an_unrelated_active_episode():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    event = {"type": "CUSTOM", "name": "nexus.compaction"}
+    key = {"operationId": "known", "source": "claude-hook"}
+    other = {"operationId": "unrelated", "source": "claude-hook"}
+    _feed(reader, {**event, "streamEventId": "10", "value": {**key, "phase": "started"}})
+    reader._clear_live_compaction("disconnect")
+    _feed(reader, {**event, "streamEventId": "11", "value": {**other, "phase": "started"}})
+    _feed(reader, {**event, "streamEventId": "12", "value": {**key, "phase": "ended"}})
+
+    assert [row["compaction"] for row in reader.tail()] == [
+        {**other, "phase": "started"},
+        {**key, "phase": "ended"},
+    ]
+
+
 def test_compaction_started_and_correlated_ended_emit_state_and_transcript_row():
     mutations: list[dict] = []
     reader = _reader(mutations)

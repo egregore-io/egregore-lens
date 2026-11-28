@@ -44,9 +44,11 @@ I/O. Internal `nexus.recording.hook.chunk.v1` fragments are not viewport rows.
 The whole source document, empty values and metadata remain available to the
 recording/log readers under a distinct `nexus-hook:v1:` evidence identity.
 This includes read-only `kind: "compaction"` observations in inline and
-Gateway-expanded hook records. In saved-history replay, a keyed `cleared`
-removes the matching compaction marker and prevents a later `ended` for the
-same operation from rendering a success marker.
+Gateway-expanded hook records. Dedicated compaction documents require a
+non-empty string `operationId` and a `phase` of `started`, `ended` or `cleared`.
+Legacy `thinking` records retain their existing replay rules. In saved-history
+replay, a keyed `cleared` removes the matching compaction marker and prevents
+a later `ended` for the same operation from rendering a success marker.
 T-456 excludes raw saved records from the conversation transcript entirely;
 it does not remove or rewrite those records. No tool-success, queue, activity or
 input/control state is inferred. Old source-evidence and processing records

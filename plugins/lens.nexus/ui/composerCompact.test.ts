@@ -108,6 +108,11 @@ describe("compactPhase", () => {
     expect(compactPhase({ request: observedRequest, compaction: ended, now: 9000 })).toBe("idle");
   });
 
+  it("uses only Lens's observation time for the done confirmation", () => {
+    const lastCompleted = episode({ phase: "ended", source: "claude-hook", endedAt: 5100 });
+    expect(compactPhase({ request: observedRequest, compaction: { active: null, lastCompleted }, now: 5500 })).toBe("idle");
+  });
+
   it("an automatic compaction shows compacting with no request, and a failed request shows failed", () => {
     expect(compactPhase({ request: null, compaction: { active: episode({ trigger: "auto" }), lastCompleted: null }, now: 1 })).toBe("compacting");
     expect(compactPhase({ request: { outcome: { kind: "failed", reason: "x" } }, compaction: none, now: 2 })).toBe("failed");

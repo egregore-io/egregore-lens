@@ -5,6 +5,7 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi, type NexusCommandCatalog } from "./runtime";
+import type { NexusSessionStreamMutation } from "./sessionStreamStore";
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
@@ -17,6 +18,62 @@ const selectors = { name: "one", ...ids, expectedGatewayUrl: gateway };
 const note = "/compact keep the release plan";
 const manualEpisode = { operationId: "cmp_one", source: "claude-hook", trigger: "manual" } as const;
 const disposers: Array<() => void> = [];
+
+it("review: completed bare compact before its successful RPC reply does not lock the lane", async () => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((done) => { release = done; });
+  const { calls, send, apply } = await mountLane({ compactAck });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  await act(async () => { release(); await compactAck; });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(2), {timeout: 300});
+});
+
+it("review: a remote clock behind the renderer cannot strand an admitted compact", async () => {
+  const { apply, calls, send } = await mountLane();
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  await act(async () => {});
+  const episode = { ...manualEpisode, startedAt: Date.now() - 5000 };
+  apply({ op: "compaction_state", state: "active", compaction: { ...episode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...episode, phase: "ended" } });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(2), {timeout: 300});
+});
+
+it("does not claim a manual start already buffered when bare compact is dispatched", async () => {
+  const { emit, send, calls } = await mountLane();
+  emit({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  emit({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  send("/compact");
+  expect(calls("compact")).toHaveLength(1);
+  await screen.findByText("Context compacted");
+  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  const own = { ...manualEpisode, operationId: "after-dispatch" };
+  emit({ op: "compaction_state", state: "active", compaction: { ...own, phase: "started" } });
+  emit({ op: "compaction_state", state: "completed", compaction: { ...own, phase: "ended" } });
+  await waitFor(() => expect(screen.queryByText("Compact sent to one")).toBeNull());
+  send("/compact");
+  expect(calls("compact")).toHaveLength(2);
+});
+
+it("restores the draft when a keyed refusal is the first event after disconnect", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal",
+    compaction: { ...manualEpisode, source: "other-source", phase: "cleared" } });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages",
+    compaction: { ...manualEpisode, phase: "cleared" } });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe("Not enough messages");
+  expect(input.value).toBe(note);
+});
 
 it("review: same owned episode recovered after disconnect still reports its keyed refusal", async () => {
   const { apply, calls, send, input } = await mountLane();
@@ -98,7 +155,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mountLane({ harness = "claude", transport = "pty", compactError, lateCatalog = false, acknowledgePrompt = true }: {
+async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, lateCatalog = false, acknowledgePrompt = true }: {
+  compactAck?: Promise<void>;
   harness?: string;
   transport?: string;
   compactError?: string;
@@ -119,6 +177,7 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   });
   let connectedGateway = gateway;
   let compactFailure = compactError;
+  let onStream: ((mutation: NexusSessionStreamMutation) => void) | undefined;
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     switch (verb) {
       case "status": return { configured: true, connected: true, gatewayUrl: connectedGateway, writeAuthenticated: true, recordingMode: "gateway" };
@@ -130,6 +189,7 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
       case "queue_snapshot": return { target: "one", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
       case "commands": return lateCatalog ? deferredCatalog : catalog;
       case "compact": {
+        if (compactAck) await compactAck;
         const error = compactFailure;
         compactFailure = undefined;
         if (error) throw new Error(error);
@@ -149,7 +209,10 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   });
   const ctx = {
     backend: { invoke },
-    events: { on: () => () => {} },
+    events: { on: (stream: string, listener: (mutation: NexusSessionStreamMutation) => void) => {
+      if (stream === "session-stream") onStream = listener;
+      return () => {};
+    } },
     nav: { openSurface: vi.fn() },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(),
@@ -167,6 +230,8 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
   const key = ui.sessionLaneKey("one", authority);
   const apply = (mutation: Omit<Parameters<typeof ui.sessionStream.apply>[0], "session" | "laneKey">) =>
     act(() => ui.sessionStream.apply({ ...mutation, session: "one", laneKey: key }));
+  const emit = (mutation: Omit<NexusSessionStreamMutation, "session" | "laneKey">) =>
+    onStream?.({ ...mutation, session: "one", gateway, agentId: ids.agentId, runtimeSessionId: ids.sessionId });
   const type = (value: string) => fireEvent.change(input, { target: { value } });
   const send = (text: string) => {
     type(text);
@@ -176,7 +241,7 @@ async function mountLane({ harness = "claude", transport = "pty", compactError, 
     connectedGateway = nextGateway;
     await ui.store.refresh();
   });
-  return { input, calls, apply, type, send, releaseCatalog, switchGateway, handle, view };
+  return { input, calls, apply, emit, type, send, releaseCatalog, switchGateway, handle, view };
 }
 
 it("review r2: replacing the pane cannot arm the same lane twice before one turn end", async () => {

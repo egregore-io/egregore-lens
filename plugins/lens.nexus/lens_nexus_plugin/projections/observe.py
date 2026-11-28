@@ -60,6 +60,7 @@ _COMPACTION_ACTIVE_PHASES = frozenset({"started", "pre"})
 _COMPACTION_ENDED_PHASES = frozenset({"ended", "post"})
 _COMPACTION_CLEAR_PHASES = frozenset({"cleared", "unknown", "cancelled", "expired", "retired"})
 _COMPACTION_TRIGGERS = frozenset({"auto", "manual"})
+_COMPACTION_ROW_LIMIT = 64
 
 
 def _compaction_non_neg_int(value: Any) -> int | None:
@@ -155,6 +156,10 @@ def _parse_compaction_value(
 
 def _compaction_row_id(operation_id: str, source: str) -> str:
     return f"compaction:{source}:{operation_id}" if source else f"compaction:{operation_id}"
+
+
+def _compaction_key(episode: dict[str, Any]) -> tuple[str, str]:
+    return episode["operationId"], episode.get("source", "")
 
 
 def _recording_cursor_identity(value: Any) -> tuple[str, int] | None:
@@ -2737,9 +2742,17 @@ class ObserveReader:
                 return
             if active is not None:
                 self._active_compaction = None
-                op_id = str(active.get("operationId") or "")
-                source = str(active.get("source") or "")
-                row_id = _compaction_row_id(op_id, source)
+                key = _compaction_key(active)
+                # Across a gap, an exact reader can still correlate a terminal
+                # with an episode it saw before retiring the display state.
+                if self.expected_agent_id and self.expected_session_id:
+                    interrupted = getattr(self, "_interrupted_compactions", None)
+                    if interrupted is None:
+                        interrupted = self._interrupted_compactions = {}
+                    if key not in interrupted and len(interrupted) >= _COMPACTION_ROW_LIMIT:
+                        interrupted.pop(next(iter(interrupted)))
+                    interrupted[key] = active
+                row_id = _compaction_row_id(*key)
                 compaction_rows = getattr(self, "_compaction_rows", None)
                 existing = compaction_rows.pop(row_id, None) if compaction_rows is not None else None
                 if existing is not None:
@@ -2767,8 +2780,8 @@ class ObserveReader:
         start_observed: bool = True,
     ) -> None:
         canonical, raw_phase, episode = parsed
-        op_id = episode["operationId"]
-        source = str(episode.get("source") or "")
+        key = _compaction_key(episode)
+        op_id, source = key
         row_id = _compaction_row_id(op_id, source)
         when = event.get("timestamp") or event.get("when")
         when_ms = int(when) if isinstance(when, (int, float)) else int(time.time() * 1000)
@@ -2779,18 +2792,23 @@ class ObserveReader:
             if compaction_rows is None:
                 compaction_rows = self._compaction_rows = {}
             active = getattr(self, "_active_compaction", None)
-            if canonical == "started":
-                if (op_id, source) in getattr(self, "_terminated_compactions", set()):
+            active_key = _compaction_key(active) if active is not None else None
+            if key in getattr(self, "_terminated_compactions", ()):
+                return
+            if canonical != "started":
+                interrupted = getattr(self, "_interrupted_compactions", {})
+                known = active if active_key == key else interrupted.get(key)
+                if canonical == "cleared":
+                    self._mark_compaction_terminated_locked(op_id, source)
+                if known is None:
                     return
+                interrupted.pop(key, None)
+                if active_key == key:
+                    self._active_compaction = None
+            if canonical == "started":
                 # Replace any stale unended active compaction without faking completion.
-                if active is not None and (
-                    active.get("operationId"),
-                    str(active.get("source") or ""),
-                ) != (op_id, source):
-                    old_row_id = _compaction_row_id(
-                        str(active.get("operationId") or ""),
-                        str(active.get("source") or ""),
-                    )
+                if active_key is not None and active_key != key:
+                    old_row_id = _compaction_row_id(*active_key)
                     old_row = compaction_rows.pop(old_row_id, None)
                     if old_row is not None:
                         try:
@@ -2818,7 +2836,7 @@ class ObserveReader:
                         "compaction": dict(episode),
                         "sourceSeq": stream_event_id,
                     }
-                    if len(compaction_rows) >= 64:
+                    if len(compaction_rows) >= _COMPACTION_ROW_LIMIT:
                         compaction_rows.pop(next(iter(compaction_rows)), None)
                     compaction_rows[row_id] = row
                     self._append_event_locked(row)
@@ -2841,21 +2859,9 @@ class ObserveReader:
                     }
                 )
             elif canonical == "ended":
-                # Strict correlation by (operationId, source): fail closed on mismatch or terminated op.
-                terminated = getattr(self, "_terminated_compactions", set())
-                if (
-                    (op_id, source) in terminated
-                    or active is None
-                    or (
-                        active.get("operationId"),
-                        str(active.get("source") or ""),
-                    )
-                    != (op_id, source)
-                ):
-                    return
                 started_at = episode.get("startedAt")
                 if started_at is None:
-                    started_at = active.get("startedAt")
+                    started_at = known.get("startedAt")
                 ended_at = episode.get("endedAt")
                 duration_ms = episode.get("durationMs")
                 if (
@@ -2865,8 +2871,8 @@ class ObserveReader:
                     and ended_at >= started_at
                 ):
                     duration_ms = ended_at - started_at
-                trigger = episode.get("trigger") or active.get("trigger")
-                vendor_version = episode.get("vendorVersion") or active.get("vendorVersion")
+                trigger = episode.get("trigger") or known.get("trigger")
+                vendor_version = episode.get("vendorVersion") or known.get("vendorVersion")
                 completed: dict[str, Any] = {
                     "operationId": op_id,
                     "phase": "ended",
@@ -2877,7 +2883,6 @@ class ObserveReader:
                     **({"endedAt": ended_at} if ended_at is not None else {}),
                     **({"durationMs": duration_ms} if duration_ms is not None else {}),
                 }
-                self._active_compaction = None
                 existing_row = compaction_rows.get(row_id)
                 if existing_row is not None:
                     existing_row["compaction"] = dict(completed)
@@ -2897,6 +2902,8 @@ class ObserveReader:
                         "compaction": dict(completed),
                         "sourceSeq": stream_event_id,
                     }
+                    if len(compaction_rows) >= _COMPACTION_ROW_LIMIT:
+                        compaction_rows.pop(next(iter(compaction_rows)), None)
                     compaction_rows[row_id] = row
                     self._append_event_locked(row)
                 mutations.append(
@@ -2917,13 +2924,6 @@ class ObserveReader:
                     }
                 )
             elif canonical == "cleared":
-                self._mark_compaction_terminated_locked(op_id, source)
-                if active is None or (
-                    active.get("operationId"),
-                    str(active.get("source") or ""),
-                ) != (op_id, source):
-                    return
-                self._active_compaction = None
                 existing_row = compaction_rows.pop(row_id, None)
                 if existing_row is not None:
                     try:
@@ -2944,6 +2944,7 @@ class ObserveReader:
                         "op": "compaction_state",
                         "state": "cleared",
                         "reason": raw_phase,
+                        "compaction": dict(episode),
                         **({"detail": detail} if detail else {}),
                         "sourceEventId": event_key,
                         "sourceSeq": stream_event_id,

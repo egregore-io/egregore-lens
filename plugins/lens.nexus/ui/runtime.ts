@@ -247,8 +247,7 @@ type ComposerCompactEntry = {
   request: ComposerCompactRequest;
   sessionId: string;
   viaPrompt: boolean;
-  commandAcknowledged?: boolean;
-  dispatchedAt?: number;
+  dispatchSequence?: number;
   wake?: () => void;
 };
 
@@ -393,6 +392,7 @@ export class NexusUi {
   private blockedSessionBeforeCursors = new Map<string, Set<string>>();
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: number | null = null;
+  private compactionReceiveSequence = 0;
   private sessionSourceEpoch = {};
   /** Every channel's history as Lens holds it, per (Gateway, channel). */
   readonly channelLanes = new ChannelLanes(this.channelLaneIo());
@@ -666,7 +666,9 @@ export class NexusUi {
         if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return;
         const fenced = this.fenceSessionMutation(mutation);
         if (!fenced) return;
-        this.pendingSessionMutations.push(fenced);
+        this.pendingSessionMutations.push(fenced.op === "compaction_state"
+          ? { ...fenced, compactionReceiveSequence: ++this.compactionReceiveSequence }
+          : fenced);
         if (this.sessionMutationFlush !== null) return;
         this.sessionMutationFlush = window.setTimeout(
           () => this.flushSessionMutations(),
@@ -2085,14 +2087,22 @@ export class NexusUi {
         (kind === "thinking" && data.status === "compaction") ||
         kind === "compaction"
       ) {
-        const rawPhase =
-          typeof data.phase === "string" ? data.phase.trim().toLowerCase() : "";
-        const rawOpId =
-          typeof data.operationId === "string" && data.operationId.trim()
-            ? data.operationId.trim()
-            : typeof data.operation_id === "string" && data.operation_id.trim()
-              ? data.operation_id.trim()
-              : null;
+        let rawPhase: string;
+        let rawOpId: string | null;
+        if (kind === "compaction") {
+          if (typeof data.operationId !== "string" || !data.operationId ||
+              (data.phase !== "started" && data.phase !== "ended" && data.phase !== "cleared")) continue;
+          rawPhase = data.phase;
+          rawOpId = data.operationId;
+        } else {
+          rawPhase = typeof data.phase === "string" ? data.phase.trim().toLowerCase() : "";
+          rawOpId =
+            typeof data.operationId === "string" && data.operationId.trim()
+              ? data.operationId.trim()
+              : typeof data.operation_id === "string" && data.operation_id.trim()
+                ? data.operation_id.trim()
+                : null;
+        }
         const source =
           typeof data.source === "string" && data.source.trim()
             ? data.source.trim()
@@ -2123,7 +2133,7 @@ export class NexusUi {
             : typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0
               ? Math.trunc(data.duration_ms)
               : null;
-        const correlationKey = rawOpId ? `${source ?? ""}\x1f${rawOpId}` : null;
+        const correlationKey = rawOpId ? JSON.stringify([source ?? "", rawOpId]) : null;
         const legacySourceKey = source ?? "";
         if (rawPhase === "pre" || rawPhase === "started") {
           if (correlationKey && terminatedCompactionKeys.has(correlationKey)) {
@@ -3748,18 +3758,16 @@ export class NexusUi {
       };
     } else {
       if (observation.kind !== "started" || observation.episode.trigger !== "manual" ||
-          observation.revision <= request.dispatchRevision) return;
-      const { startedAt } = observation.episode;
-      if (startedAt != null && entry.dispatchedAt != null && startedAt < entry.dispatchedAt) return;
-      // The native episode is unkeyed to the dispatch. Require an explicitly
-      // manual live start and a caller-bound admission already seen on this lane.
-      const admitted = entry.viaPrompt
-        ? [...this.sessionStream.getSnapshot(laneKey).queueCommands.values()].some((command) =>
+          observation.revision <= request.dispatchRevision ||
+          (observation.receiveSequence !== undefined && entry.dispatchSequence !== undefined &&
+            observation.receiveSequence <= entry.dispatchSequence)) return;
+      // The bare RPC has already crossed its exact-lane dispatch guard. The
+      // prompt path also needs caller-owned queue admission before a native start.
+      if (entry.viaPrompt &&
+          ![...this.sessionStream.getSnapshot(laneKey).queueCommands.values()].some((command) =>
             command.clientMessageId === request.id && command.sessionId === entry.sessionId &&
             command.correlationOwned === true && (command.sequence ?? 0) > 0 &&
-            ["queued", "claimed", "started", "completed"].includes(command.state))
-        : entry.commandAcknowledged;
-      if (!admitted) return;
+            ["queued", "claimed", "started", "completed"].includes(command.state))) return;
       entry.request = { ...request, episode: { operationId: episode.operationId, source: episode.source } };
     }
     this.notifyComposerCompact();
@@ -3836,7 +3844,7 @@ export class NexusUi {
       }
       if (!isCurrent()) throw new Error("The captured session changed before compaction could start.");
       await send(bound, () => {
-        entry.dispatchedAt = Date.now();
+        entry.dispatchSequence = this.compactionReceiveSequence;
         entry.request = { ...entry.request, dispatchRevision: this.sessionStream.getSnapshot(key).revision };
         this.notifyComposerCompact();
       });
@@ -3844,8 +3852,7 @@ export class NexusUi {
     return requestCompact(command, support, {
       compact: () => deliver(async (bound, dispatched) => {
         await compactLane(this, target, bound, bound.gatewayUrl, dispatched);
-        entry.commandAcknowledged = true;
-        if (support === "no-note" && this.composerCompactRequests.get(key) === entry) {
+        if (support === "no-note" && !entry.request.episode && this.composerCompactRequests.get(key) === entry) {
           // Codex does not identify whether a native episode was manual.
           // Its correlated command reply releases the request, while native
           // episodes continue to drive the strip and the transcript.

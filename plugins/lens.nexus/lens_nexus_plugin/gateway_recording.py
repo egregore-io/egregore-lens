@@ -90,9 +90,11 @@ def _document(value, event: str, *, hook_observation: bool = False) -> dict:
         _require("entries" not in data or type(data["entries"]) is list)
     elif kind == "commands":
         _require(type(data.get("commands")) is list)
+    elif kind == "compaction":
+        _require(hook_observation and type(data.get("operationId")) is str and bool(data["operationId"])
+                 and data.get("phase") in ("started", "ended", "cleared"))
     else:
-        # These documents carry portable, read-only observation data.
-        _require(kind == "turn_end" or (hook_observation and kind == "compaction"))
+        _require(kind == "turn_end")
     return document
 
 

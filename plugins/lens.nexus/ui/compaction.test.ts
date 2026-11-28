@@ -346,6 +346,51 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
     ui.dispose();
   });
 
+  it.each(["inline", "expanded"])("requires native compaction fields in %s saved history", (encoding) => {
+    const ui = new NexusUi(makeFakeCtx());
+    const operationId = " cmp-native ";
+    const events = [
+      { phase: "started" },
+      { operation_id: "alias", phase: "started" },
+      { operationId: "legacy-phase", phase: "pre" },
+      { operationId, phase: "started" },
+      { operationId, phase: " CLEARED " },
+      { operationId, phase: "ended" },
+    ].map((data, index): NexusStreamRow => {
+      const id = `event-${index}`;
+      const event = { document: { kind: "compaction", data } };
+      return {
+        id,
+        occurrenceId: id,
+        role: "evidence",
+        when: index + 1,
+        text: "",
+        evidence: {
+          binding: { agentId: "a_p", gateway: "http://127.0.0.1:4100", sessionId: "s_p" },
+          recordingId: "rec_1",
+          nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: index + 1 },
+          entry: {
+            branch_id: "main",
+            ordinal: 0,
+            revision: index + 1,
+            record: { schema: "nexus.recording.hook.v1", payload: encoding === "inline" ? { event } : {} },
+            ...(encoding === "expanded" ? { hook: event } : {}),
+          },
+          kind: "compaction",
+          label: "agent hook observation",
+        },
+      };
+    });
+    const key = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(key, events, false);
+    ui.sessionStream.setFollowingHistory(key, true);
+
+    expect(ui.sessionConversationRows("paul", "Earl")).toMatchObject([
+      { channel: "compaction", compaction: { operationId, phase: "ended" } },
+    ]);
+    ui.dispose();
+  });
+
   it.each([
     ["cancelled", "thinking"],
     ["cleared", "thinking"],

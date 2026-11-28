@@ -136,7 +136,7 @@ export function compactPhase(input: {
     episode !== null && (!request || Boolean(request.episode && sameCompactionKey(request.episode, episode)));
   if (!request?.settled && belongsToRequest(compaction.active)) return "compacting";
   const done = compaction.lastCompleted;
-  const doneAt = done?.observedAtMs ?? done?.endedAt ?? null;
+  const doneAt = done?.observedAtMs ?? null;
   if (belongsToRequest(done)) {
     return doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS ? "done" : "idle";
   }

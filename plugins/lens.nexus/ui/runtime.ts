@@ -3763,11 +3763,11 @@ export class NexusUi {
         // An unmounted watch cannot provide new evidence for the held request.
         const watching = !observer || (this.sessionObserverRefs.get(key)?.count ?? 0) > 0;
         if (!watching) return false;
-        const live = state.liveTurnObservation;
-        if (baseline?.owner || state.observation?.owner || live) {
-          return live?.observation.state === "verifiedIdle" && live.laneRevision > heldAt && (
-            live.observation.owner !== baseline?.owner ||
-            (live.observation.revision ?? -1) > (baseline?.revision ?? -1)
+        const evidence = state.nativeTurnEvidence;
+        if (baseline?.owner || state.observation?.owner || evidence) {
+          return evidence !== undefined && evidence.liveIdleRevision > heldAt && (
+            evidence.observation.owner !== baseline?.owner ||
+            (evidence.observation.revision ?? -1) > (baseline?.revision ?? -1)
           );
         }
         return state.turnEndRevision > heldAt;

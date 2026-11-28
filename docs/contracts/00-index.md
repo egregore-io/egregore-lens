@@ -2347,7 +2347,8 @@ record-free transcript policy.
   exposes the bound lane's commands to the shared picker. The exact Gateway,
   agent and runtime session share one held compact request across panes.
   Dispatch follows live turn-end evidence newer than the baseline at submission,
-  which status reads leave intact. Automatic compaction and observer loss
-  leave held requests pending. Request progress follows keyed live compaction
-  starts after dispatch. Prompt echo suppression requires matching text and
-  client message ID. Attachment refusal preserves the full draft.
+  which status reads leave intact. Newer same-owner non-idle evidence from a
+  live event or current status read vetoes older idle proof. Automatic compaction
+  and observer loss leave held requests pending. Request progress follows keyed
+  live compaction starts after dispatch. Prompt echo suppression requires
+  matching text and client message ID. Attachment refusal preserves the full draft.

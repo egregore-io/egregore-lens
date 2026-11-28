@@ -146,6 +146,57 @@ it("review r2: an intervening status read cannot swallow the live end of the hel
   expect(calls("compact")).toHaveLength(1);
 });
 
+it.each(["unknown", "unavailable"] as const)("review: a newer %s observation fences prior live idle at release", async (lost) => {
+  const { apply, calls, send } = await mountLane();
+  const observe = (state: "nativeOpen" | "verifiedIdle" | typeof lost, revision: number, read?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: read,
+    observation: { sessionId: ids.sessionId, state, owner: "boot", revision, steerCapability: "none" },
+  });
+  observe("nativeOpen", 1);
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  observe("verifiedIdle", 2);
+  observe(lost, 3, true);
+  apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 2);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 4);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it.each([
+  ["nativeOpen", true, "cancelled"],
+  ["unknown", undefined, "disconnect"],
+] as const)("keeps a %s veto after a later idle read", async (state, read, reason) => {
+  const { apply, calls, send } = await mountLane();
+  const observe = (state: "nativeOpen" | "verifiedIdle" | "unknown", revision: number, current?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: current,
+    observation: { sessionId: ids.sessionId, state, owner: "boot", revision, steerCapability: "none" },
+  });
+  observe("nativeOpen", 1);
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  observe("verifiedIdle", 2);
+  observe(state, 3, read);
+  observe("verifiedIdle", 5, true);
+  observe("unknown", 6, false);
+  apply({ op: "compaction_state", state: "cleared", reason });
+  observe("verifiedIdle", 3);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 4);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
 it("uses the native revision at submission and ignores later status read revisions", async () => {
   const { apply, calls, send } = await mountLane();
   const idle = (revision: number, read?: boolean) => apply({

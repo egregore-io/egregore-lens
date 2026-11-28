@@ -282,8 +282,8 @@ export type NexusInputResult = {
 
 export type NexusSessionStreamState = {
   observation?: NexusTurnObservation;
-  /** Native stream evidence ordered independently of hydrated observations. */
-  liveTurnObservation?: { observation: NexusTurnObservation; laneRevision: number };
+  /** A native revision fence, with the lane revision of any valid live idle proof. */
+  nativeTurnEvidence?: { observation: NexusTurnObservation; liveIdleRevision: number };
   /** Set while the lane draws its saved history (its live stream is stuck behind it). */
   followingHistory?: boolean;
   runtimeSessionId: string | null;
@@ -576,7 +576,7 @@ export class NexusSessionStreamStore {
     this.canonicalContent.clear();
     this.historyGaps.clear();
     for (const [key, current] of this.sessions) {
-      if (!current.rows.size && !current.pactRootId && !current.compaction.active && !current.compaction.lastCompleted && !current.turnEndRevision && !current.liveTurnObservation) continue;
+      if (!current.rows.size && !current.pactRootId && !current.compaction.active && !current.compaction.lastCompleted && !current.turnEndRevision && !current.nativeTurnEvidence) continue;
       this.bumpArtifactRevision(key);
       this.commit(key, {
         ...current, rows: EMPTY.rows, rowRevisions: EMPTY.rowRevisions,
@@ -585,7 +585,7 @@ export class NexusSessionStreamStore {
         pactRootId: null, pactRevision: null, hasBefore: false, hasAfter: false,
         followingHistory: false, loadingBefore: false,
         turnEndRevision: 0,
-        liveTurnObservation: undefined,
+        nativeTurnEvidence: undefined,
         compaction: EMPTY_COMPACTION_STATE,
       });
     }
@@ -594,9 +594,13 @@ export class NexusSessionStreamStore {
   /** Fail-closed clear of live compaction state for one lane (no verified completion). */
   clearCompaction(session: string): void {
     const current = this.currentState(session);
-    if (!current.compaction.active && !current.compaction.lastCompleted && !current.turnEndRevision && !current.liveTurnObservation) return;
+    const evidence = current.nativeTurnEvidence;
+    if (!current.compaction.active && !current.compaction.lastCompleted && !current.turnEndRevision && !evidence?.liveIdleRevision) return;
     this.commit(session, {
-      ...current, compaction: EMPTY_COMPACTION_STATE, turnEndRevision: 0, liveTurnObservation: undefined,
+      ...current,
+      compaction: EMPTY_COMPACTION_STATE,
+      turnEndRevision: 0,
+      nativeTurnEvidence: evidence && { ...evidence, liveIdleRevision: 0 },
     });
   }
 
@@ -632,7 +636,7 @@ export class NexusSessionStreamStore {
       // A new runtime session is not following the old one's saved history.
       followingHistory: false,
       observation: undefined,
-      liveTurnObservation: undefined,
+      nativeTurnEvidence: undefined,
       hasBefore: false,
       hasAfter: false,
       loadingBefore: false,
@@ -1331,14 +1335,16 @@ export class NexusSessionStreamStore {
       if (mutation.state === "cleared") {
         const lostObservation = mutation.reason === "disconnect" ||
           mutation.reason === "resync" || mutation.reason === "reset";
+        const evidence = current.nativeTurnEvidence;
         if (!current.compaction.active && !current.compaction.lastCompleted &&
-            !(lostObservation && (current.turnEndRevision || current.liveTurnObservation))) return;
+            !(lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision))) return;
         this.commit(mutation.session, {
           ...current,
           seenSourceEvents: commitSeen(),
           compaction: EMPTY_COMPACTION_STATE,
           turnEndRevision: lostObservation ? 0 : current.turnEndRevision,
-          liveTurnObservation: lostObservation ? undefined : current.liveTurnObservation,
+          nativeTurnEvidence: lostObservation && evidence
+            ? { ...evidence, liveIdleRevision: 0 } : evidence,
         });
         return;
       }
@@ -1400,7 +1406,7 @@ export class NexusSessionStreamStore {
       const liveTurnEnded = mutation.turnActive === false &&
         mutation.turnEndObserved !== false && !current.observation?.owner;
       const liveTurnBegan = turnActive && mutation.turnEndObserved !== false;
-      const latestLive = current.liveTurnObservation;
+      const evidence = current.nativeTurnEvidence;
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents: commitSeen(),
@@ -1408,8 +1414,8 @@ export class NexusSessionStreamStore {
         turnEndRevision: turnActive ? 0 :
           liveTurnEnded ? current.revision + 1 : current.turnEndRevision,
         // A new live turn retires idle proof but keeps its native replay fence.
-        liveTurnObservation: liveTurnBegan && latestLive?.observation.state === "verifiedIdle"
-          ? { ...latestLive, laneRevision: 0 } : latestLive,
+        nativeTurnEvidence: liveTurnBegan && evidence?.liveIdleRevision
+          ? { ...evidence, liveIdleRevision: 0 } : evidence,
       });
       return;
     }
@@ -1592,18 +1598,27 @@ export class NexusSessionStreamStore {
             : ordering.activityRevision > 0 || !replaceMembership
               ? current.turnActive
               : (mutation.turnActive ?? current.turnActive);
-      const verifiedLiveIdle = observed && observation?.state === "verifiedIdle" &&
-        mutation.observationReadCurrent === undefined &&
+      const fromStream = mutation.observationReadCurrent === undefined;
+      const verifiedLiveIdle = observed && observation?.state === "verifiedIdle" && fromStream &&
         (observation.owner !== current.observation?.owner ||
           (observation.revision ?? -1) > (current.observation?.revision ?? -1));
       const lostObservation = observed &&
         (observation?.state === "unknown" || observation?.state === "unavailable");
-      let liveTurnObservation = current.liveTurnObservation;
-      if (incoming?.owner && mutation.observationReadCurrent === undefined && (
-        incoming.owner !== liveTurnObservation?.observation.owner ||
-        (incoming.revision ?? -1) > (liveTurnObservation.observation.revision ?? -1)
-      )) {
-        liveTurnObservation = { observation: incoming, laneRevision: current.revision + 1 };
+      // Current reads may veto older live idle proof. An idle read cannot
+      // replace that veto or advance the ordering of subsequent live idle.
+      const vetoFromRead =
+        mutation.observationReadCurrent === true && incoming?.state !== "verifiedIdle";
+      let nativeTurnEvidence = current.nativeTurnEvidence;
+      if (
+        incoming?.owner &&
+        (fromStream || vetoFromRead) &&
+        (incoming.owner !== nativeTurnEvidence?.observation.owner ||
+          (incoming.revision ?? -1) > (nativeTurnEvidence.observation.revision ?? -1))
+      ) {
+        nativeTurnEvidence = {
+          observation: incoming,
+          liveIdleRevision: fromStream && incoming.state === "verifiedIdle" ? current.revision + 1 : 0,
+        };
       }
       if (turnActive !== current.turnActive) {
         this.bumpArtifactRevision(mutation.session);
@@ -1618,7 +1633,7 @@ export class NexusSessionStreamStore {
         queueRevision,
         queueSequence,
         observation,
-        liveTurnObservation,
+        nativeTurnEvidence,
         redirectMode: observation
           ? observation.steerCapability
           : replaceMembership

@@ -238,8 +238,11 @@ Nexus `/compact` refuses drafts with attachments and preserves their text and
 attachments. The exact Gateway, agent and runtime session share one held request
 and waiter across panes and remounts. The request dispatches once on live
 turn-end evidence newer than the baseline captured at submission. Status reads
-leave that baseline intact. Observer loss leaves the request held while the
-binding remains valid. An episode can resolve the request only after dispatch
-and a live start on that lane. Automatic episodes and recovered snapshots
+leave that baseline intact. For the same native owner, a newer non-idle
+observation from the live stream or a current status read vetoes older idle
+proof. Only live idle at a revision newer than the veto can release the hold.
+Observer loss leaves the request held while the binding remains valid. An
+episode can resolve the request only after dispatch and a live start on
+that lane. Automatic episodes and recovered snapshots
 drive the compaction strip. Nexus suppresses a prompt echo only when its text
 and client message ID match the request dispatched on that lane.

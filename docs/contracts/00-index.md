@@ -192,6 +192,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-28 — T-502: C32 adds `agent:launch` to the Lens local operator control credential. Gateway checks it at admin tier for `POST /api/v1/agents`. Mint and refresh retain launch authority in the existing control family, with `agent:lifecycle` separate and `admin:*` excluded.
 - 2026-11-28 — T-478: C32 local-operator control credential requests `agent:lifecycle` in addition to the previous seven scopes, so the agent menu's kill, evict and delete (`DELETE /api/v1/agents/:id`) pass the Gateway, which gates that route on `agent:lifecycle` at admin tier instead of `admin:*`. `admin:*` stays absent; against an older Gateway the mint succeeds and delete still returns 403.
 - 2026-11-27 — T-473: C32 background hook-request watches include headed Codex. A live `codex` lane is eligible only when its exact runtime row (same `agentId`, `runtimeId` equal to the member's `sessionId`, active, live) has `transport: "codex-appserver"`; headless `acp` Codex lanes, whose approvals AcpEngine brokers, and missing or mismatched rows get none, so headless peers cannot take the 64 background slots ahead of a headed lane. `agy` and `claude` eligibility and mounted-lane priority are unchanged.
 

@@ -249,9 +249,11 @@ old control authority. Neither token nor refresh secret crosses into renderer
 state, plugin interop results, diagnostic messages or persistent plugin storage.
 
 The requested scopes are `message:read`, `message:send`, `agent:read`,
-`agent:configure`, `agent:lifecycle`, `thread:read`, `thread:write` and
-`search:read`. `agent:lifecycle` covers the agent kill, evict and delete
-route (`DELETE /api/v1/agents/:id`); `admin:*` is never requested. Operations
+`agent:configure`, `agent:lifecycle`, `agent:launch`, `thread:read`,
+`thread:write` and `search:read`. `agent:launch` authorizes
+`POST /api/v1/agents`. The separate `agent:lifecycle` scope covers kill,
+evict and delete through `DELETE /api/v1/agents/:id`. The credential
+excludes `admin:*`. Operations
 requiring other scopes remain subject to Gateway denial; this is not an
 administrative bootstrap. Access lifetime is fifteen minutes, refresh-family
 lifetime one hour, with a separate eight-mints-per-hour process budget.

@@ -99,17 +99,35 @@ describe("compactPhase", () => {
   const episode = (over: Record<string, unknown>) => ({ operationId: "cc-1", phase: "started", ...over }) as never;
 
   it("requested until the lane reports compacting, then done briefly after the verified end", () => {
-    const request = { at: 1000, outcome: { kind: "requested" as const } };
+    const request = { dispatchRevision: 3, outcome: { kind: "requested" as const } };
     expect(compactPhase({ request, compaction: none, now: 1100 })).toBe("requested");
-    expect(compactPhase({ request, compaction: { active: episode({}), lastCompleted: null }, now: 1200 })).toBe("compacting");
-    const ended = { active: null, lastCompleted: episode({ phase: "ended", observedAtMs: 5000 }) };
+    expect(compactPhase({ request, compaction: { active: episode({ startRevision: 4 }), lastCompleted: null }, now: 1200 })).toBe("compacting");
+    const ended = { active: null, lastCompleted: episode({ phase: "ended", startRevision: 4, observedAtMs: 5000 }) };
     expect(compactPhase({ request, compaction: ended, now: 5500 })).toBe("done");
     expect(compactPhase({ request, compaction: ended, now: 9000 })).toBe("idle");
   });
 
   it("an automatic compaction shows compacting with no request, and a failed request shows failed", () => {
     expect(compactPhase({ request: null, compaction: { active: episode({ trigger: "auto" }), lastCompleted: null }, now: 1 })).toBe("compacting");
-    expect(compactPhase({ request: { at: 1, outcome: { kind: "failed", reason: "x" } }, compaction: none, now: 2 })).toBe("failed");
+    expect(compactPhase({ request: { dispatchRevision: null, outcome: { kind: "failed", reason: "x" } }, compaction: none, now: 2 })).toBe("failed");
     expect(compactPhase({ request: null, compaction: none, now: 2 })).toBe("idle");
+  });
+
+  it("requires a live start after dispatch and keeps automatic episodes independent", () => {
+    const request = { dispatchRevision: 3, outcome: { kind: "requested" as const } };
+    for (const compaction of [
+      { active: episode({ startRevision: 4 }), lastCompleted: null },
+      { active: null, lastCompleted: episode({ phase: "ended", startRevision: 4, observedAtMs: 5 }) },
+    ]) {
+      expect(compactPhase({ request: { ...request, dispatchRevision: null }, compaction, now: 6 })).toBe("requested");
+    }
+    for (const lastCompleted of [
+      episode({ phase: "ended", startRevision: 2, observedAtMs: 5 }),
+      episode({ phase: "ended", startRevision: 4, trigger: "auto", observedAtMs: 5 }),
+      episode({ phase: "ended", trigger: "manual", observedAtMs: 5 }),
+    ]) {
+      expect(compactPhase({ request, compaction: { active: null, lastCompleted }, now: 6 })).toBe("requested");
+    }
+    expect(compactPhase({ request, compaction: none, lastNonAutomaticCompactionStartRevision: 4, now: 6 })).toBe("idle");
   });
 });

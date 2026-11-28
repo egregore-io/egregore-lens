@@ -309,7 +309,11 @@ export function ComposerInput({
     ) {
       return;
     }
-    if (outgoingAttachments.length > 0 && !canAttachImages) {
+    const commandName = commandCatalog && text.match(/^\/(\S+)/)?.[1];
+    const textOnlyCommand = !onSubmit && commandCatalog?.items.some(
+      (command) => command.name === commandName && command.acceptsAttachments === false,
+    );
+    if (outgoingAttachments.length > 0 && !canAttachImages && !textOnlyCommand) {
       discardUnsupportedAttachments();
       return;
     }
@@ -349,7 +353,7 @@ export function ComposerInput({
         await onSubmit(text, attachmentsToSend);
       } else {
         const input = {
-          text,
+          text: textOnlyCommand ? submittedDraft : text,
           ...(attachmentsToSend.length > 0
             ? { attachments: attachmentsToSend }
             : {}),

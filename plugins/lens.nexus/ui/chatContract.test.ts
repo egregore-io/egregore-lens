@@ -524,6 +524,39 @@ describe("buildNexusChatContract", () => {
     });
   });
 
+  it("review: a text-only compact cannot silently consume an attached image", async () => {
+    const onCompact = vi.fn(), onSubmit = vi.fn();
+    const contract = buildNexusChatContract({
+      chatPlane, mode: "session", target: "one", operatorName: "test", rows: [],
+      inFlight: false, ...baseOptions(), onSubmit, onCompact,
+    });
+    await expect(contract.core.composer.submit({
+      text: "/compact remember the attached design",
+      attachments: [{ path: "/fixture/design.png", original_path: "/fixture/design.png",
+        thumb_path: "/fixture/thumb.png", media_kind: "image", mime_type: "image/png", label: "design" }],
+    })).rejects.toThrow();
+    expect(onCompact).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("reports an attached compact refusal through explicit steer", async () => {
+    const onCompact = vi.fn();
+    const onCompactRefused = vi.fn();
+    const onSteer = vi.fn();
+    const contract = buildNexusChatContract({
+      chatPlane, mode: "session", target: "one", operatorName: "test", rows: [],
+      inFlight: true, onSubmit: vi.fn(), onCompact, onCompactRefused, onSteer,
+    });
+    const text = "  /compact keep details  ";
+    await expect(contract.core.composer.steer?.({
+      text,
+      attachments: [{ path: "/fixture/design.png", media_kind: "image" }],
+    })).rejects.toThrow("Remove the attachment to compact");
+    expect(onCompactRefused).toHaveBeenCalledWith(text, "Remove the attachment to compact");
+    expect(onCompact).not.toHaveBeenCalled();
+    expect(onSteer).not.toHaveBeenCalled();
+  });
+
   it("converts image attachments into text references before sending", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const prepareSubmit = vi.fn((input) => ({

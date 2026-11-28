@@ -348,6 +348,7 @@ def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():
     state_mutations = [m for m in mutations if m.get("op") == "compaction_state"]
     assert state_mutations[-1]["state"] == "active"
     assert state_mutations[-1]["compaction"]["operationId"] == "cmp-resync-2"
+    assert state_mutations[-1]["compactionStartObserved"] is False
 
     # Disconnect clears fail-closed without completion
     reader._clear_live_compaction("disconnect")
@@ -355,6 +356,12 @@ def test_resync_without_active_compaction_and_disconnect_clear_fail_closed():
     assert state_mutations[-1]["state"] == "cleared"
     assert state_mutations[-1]["reason"] == "disconnect"
     assert not any(m.get("state") == "completed" for m in state_mutations)
+
+    mutations.clear()
+    reader._clear_live_compaction("disconnect")
+    assert [(m["op"], m["state"], m["reason"]) for m in mutations] == [
+        ("compaction_state", "cleared", "disconnect")
+    ]
 
 
 def test_suppresses_blank_compaction_reasoning_frames_and_whitespace_during_compaction():

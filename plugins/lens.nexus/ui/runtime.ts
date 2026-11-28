@@ -9,7 +9,7 @@ import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
-import { compactLane, parseCompactCommand, requestCompact, type CompactCommand, type CompactSupport } from "./composerCompact";
+import { compactLane, requestCompact, type CompactCommand, type CompactSupport } from "./composerCompact";
 import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
@@ -50,6 +50,7 @@ import {
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
+const COMPACT_ECHO_COMPLETION_WINDOW_MS = 2_000;
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Earl, 2026-07-05). */
@@ -233,10 +234,26 @@ export type NexusCommandCatalog = {
   commands: readonly NexusCommandDescriptor[];
 };
 
-function isCompactNote(text: string): boolean {
-  if (!text.startsWith("/compact ")) return false;
-  const note = parseCompactCommand(text)?.note;
-  return Boolean(note) && text === `/compact ${note}`;
+type DispatchedCompactPrompt = {
+  text: string;
+  legacyEchoRowId?: string;
+  rejected?: boolean;
+  stopWatching?: () => void;
+};
+
+function operatorInput(row: NexusStreamRow): { clientMessageId?: string | null; text: string } | null {
+  if (row.evidence) {
+    const document = savedHookDocument(row);
+    if (document?.kind === "user_input" && typeof document.data.text === "string") {
+      const clientMessageId = document.data.clientMessageId;
+      return { text: document.data.text, clientMessageId: typeof clientMessageId === "string" ? clientMessageId : null };
+    }
+    return null;
+  }
+  if (row.role !== "operator") return null;
+  // The observer replaces a generated bracket ID with its occurrence ID.
+  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
+  return { text: row.text, clientMessageId: generated ? null : row.messageId };
 }
 
 export type ComposerRoute =
@@ -370,6 +387,7 @@ export class NexusUi {
   private readonly channelRowCache = new WeakMap<ChannelEntry, HistoryRow>();
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
+  private readonly compactPrompts = new Map<string, Map<string, DispatchedCompactPrompt>>();
   private readonly submissionRecovery = new SubmissionRecoveryLoop();
   private readonly submissionRecoveryWatches = new Map<
     string,
@@ -643,6 +661,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.clearCompactPrompts();
     for (const check of this.compactWaits) check();
     this.reconcileOfflineRetry();
     this.hookRequests.dispose();
@@ -1004,8 +1023,10 @@ export class NexusUi {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        const laneKey = this.sessionLaneKey(pending.target, pending.authority);
+        this.sessionStream.clearCompaction(laneKey);
         // A released lane keeps no follow state: reopened, its grace period starts over.
-        this.stopFollowingSavedHistory(this.sessionLaneKey(pending.target, pending.authority));
+        this.stopFollowingSavedHistory(laneKey);
         this.discardSessionModelBinding(
           pending.target,
           pending.sessionId,
@@ -1504,6 +1525,7 @@ export class NexusUi {
   }
 
   private clearKeptSessions(): void {
+    this.clearCompactPrompts();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
     this.observedTailRevisions.clear();
@@ -1709,6 +1731,7 @@ export class NexusUi {
             laneKey: key,
             op: "turn_active",
             turnActive: observeResult.value.turnActive,
+            turnEndObserved: false,
           });
         }
         if (pactResult.status === "fulfilled") {
@@ -2213,7 +2236,6 @@ export class NexusUi {
         push({ ...base, ...agentFields, body: data.text, tool: null,
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}) });
       } else if (kind === "user_input" && typeof data.text === "string") {
-        if (isCompactNote(data.text)) continue;
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
@@ -2249,8 +2271,19 @@ export class NexusUi {
   ): readonly HistoryRow[] {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
-    const events = [...state.rows.values()].filter((event) =>
-      event.role !== "operator" || !isCompactNote(event.text));
+    const compactPrompts = this.compactPrompts.get(key);
+    const legacyEchoes = new Map<string, string>();
+    for (const prompt of compactPrompts?.values() ?? []) {
+      if (prompt.legacyEchoRowId && !prompt.rejected) legacyEchoes.set(prompt.legacyEchoRowId, prompt.text);
+    }
+    const rows = [...state.rows.values()];
+    const events = compactPrompts?.size ? rows.filter((event) => {
+      const input = operatorInput(event);
+      if (!input) return true;
+      if (!input.clientMessageId) return legacyEchoes.get(rowIdentity(event)) !== input.text;
+      const prompt = compactPrompts.get(input.clientMessageId);
+      return !prompt || prompt.rejected || prompt.text !== input.text;
+    }) : rows;
     // Saved rows after an unread stretch of history: one divider each, drawn
     // between the windows, never a seamless run of old and new rows.
     const breaks = this.sessionStream.historyBreaks(key);
@@ -2378,13 +2411,16 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, authority);
     const state = this.sessionStream.getSnapshot(key);
     const commands = state.queueCommands ?? new Map();
+    const compactPrompts = this.compactPrompts.get(key);
     return {
       messages: [...commands.values()]
         .filter(
           (command) =>
             command.state !== "completed" &&
             command.state !== "cancelled" &&
-            !isCompactNote(command.text) &&
+            !(command.clientMessageId &&
+              this.isCurrentQueueCorrelation(command, command.clientMessageId) &&
+              compactPrompts?.get(command.clientMessageId)?.text === command.text) &&
             !this.sessionStream.isQueueCommandDismissed(
               key,
               command.localProjectionId ?? command.commandId,
@@ -2422,6 +2458,67 @@ export class NexusUi {
       revision: state.queueRevision ?? 0,
       sequence: state.queueSequence ?? 0,
     };
+  }
+
+  private clearCompactPrompts(): void {
+    for (const prompts of this.compactPrompts.values()) {
+      for (const prompt of prompts.values()) prompt.stopWatching?.();
+    }
+    this.compactPrompts.clear();
+  }
+
+  private rememberCompactPrompt(
+    laneKey: string, clientMessageId: string, text: string, isCurrent: () => boolean,
+  ): DispatchedCompactPrompt {
+    const prompts = this.compactPrompts.get(laneKey) ?? new Map<string, DispatchedCompactPrompt>();
+    this.compactPrompts.set(laneKey, prompts);
+    const prompt: DispatchedCompactPrompt = { text };
+    prompts.get(clientMessageId)?.stopWatching?.();
+    prompts.set(clientMessageId, prompt);
+    if (prompts.size > SESSION_STREAM_ROW_LIMIT) {
+      const oldest = prompts.keys().next().value!;
+      prompts.get(oldest)?.stopWatching?.();
+      prompts.delete(oldest);
+    }
+    const dispatched = this.sessionStream.getSnapshot(laneKey);
+    let previous = dispatched;
+    let completedAt: number | undefined;
+    const unsubscribe = this.sessionStream.subscribe(() => {
+      if (!isCurrent() || (completedAt !== undefined &&
+          performance.now() - completedAt > COMPACT_ECHO_COMPLETION_WINDOW_MS)) return prompt.stopWatching?.();
+      const state = this.sessionStream.getSnapshot(laneKey);
+      if (state === previous) return;
+      const rowsChanged = state.rows !== previous.rows || state.openRowIds !== previous.openRowIds;
+      previous = state;
+      const command = [...state.queueCommands.values()].find((candidate) =>
+        this.isCurrentQueueCorrelation(candidate, clientMessageId));
+      if (!command || command.state === "failed" || command.state === "cancelled") return prompt.stopWatching?.();
+      if (command.state === "completed") completedAt ??= performance.now();
+      if (!rowsChanged) return;
+
+      // Native identity takes precedence. Older observers can only supply one
+      // new live row with exact text before or just after prompt completion.
+      let legacyId: string | undefined;
+      for (const [rowId, row] of state.rows) {
+        const input = operatorInput(row);
+        if (input?.text !== text) continue;
+        if (input.clientMessageId === clientMessageId) return prompt.stopWatching?.();
+        if (input.clientMessageId || row.evidence || dispatched.rows.has(rowId) || state.openRowIds.has(rowId) ||
+            this.sessionStream.isCanonicalRow(laneKey, rowId)) continue;
+        if (legacyId) return prompt.stopWatching?.();
+        legacyId = rowId;
+      }
+      if (legacyId && ![...prompts.values()].some((other) => other !== prompt &&
+          other.text === text && (other.stopWatching || other.legacyEchoRowId === legacyId))) {
+        prompt.legacyEchoRowId = legacyId;
+        prompt.stopWatching?.();
+      }
+    });
+    prompt.stopWatching = () => {
+      unsubscribe();
+      prompt.stopWatching = undefined;
+    };
+    return prompt;
   }
 
   markQueueSaving(
@@ -3050,6 +3147,7 @@ export class NexusUi {
             runtimeSessionId: lane.args.sessionId,
             op: "turn_active",
             turnActive: false,
+            turnEndObserved: false,
           });
       }
       throw error;
@@ -3638,9 +3736,9 @@ export class NexusUi {
     command: CompactCommand,
     support: CompactSupport,
     clientMessageId: string | undefined,
-    onDispatch: () => void,
+    onDispatch: (revision: number) => void,
   ) {
-    const deliver = async (send: (authority: NexusSessionLaneAuthority) => Promise<void>) => {
+    const deliver = async (send: (authority: NexusSessionLaneAuthority, dispatched: () => void) => Promise<void>) => {
       const status = this.store.getSnapshot().status;
       if (!status?.writeAuthenticated) throw new Error("Sign in to compact this agent.");
       const lane = this.captureSessionMutation(target, authority);
@@ -3652,14 +3750,22 @@ export class NexusUi {
       const key = this.sessionLaneKey(target, bound);
       const isCurrent = () => !this.disposed && !this.sessionLoginPending &&
         this.store.getSnapshot().status?.writeAuthenticated === true && lane.isCurrent();
-      const isBusy = () => {
+      const initial = this.sessionStream.getSnapshot(key);
+      const isBusy = (state: typeof initial) => state.turnActive || state.compaction.active !== null;
+      const heldAt = isBusy(initial) ? initial.revision : null;
+      const observer = this.sessionObserverRefs.get(key);
+      const canDispatch = () => {
         const state = this.sessionStream.getSnapshot(key);
-        return state.turnActive || state.compaction.active !== null;
+        if (isBusy(state)) return false;
+        if (heldAt === null) return true;
+        // An unmounted watch cannot provide new evidence for the held request.
+        const watching = !observer || (this.sessionObserverRefs.get(key)?.count ?? 0) > 0;
+        return watching && state.turnEndRevision > heldAt;
       };
-      while (isCurrent() && isBusy()) {
+      while (isCurrent() && !canDispatch()) {
         await new Promise<void>((resolve) => {
           const check = () => {
-            if (isCurrent() && isBusy()) return;
+            if (isCurrent() && !canDispatch()) return;
             unsubscribeStream();
             unsubscribeStore();
             this.compactWaits.delete(check);
@@ -3672,15 +3778,15 @@ export class NexusUi {
         });
       }
       if (!isCurrent()) throw new Error("The captured session changed before compaction could start.");
-      onDispatch();
-      await send(bound);
+      await send(bound, () => onDispatch(this.sessionStream.getSnapshot(key).revision));
     };
     return requestCompact(command, support, {
-      compact: () => deliver((bound) => compactLane(this, target, bound, bound.gatewayUrl)),
-      sendPrompt: (text) => deliver((bound) => this.send("session", target, text, {
+      compact: () => deliver((bound, dispatched) => compactLane(this, target, bound, bound.gatewayUrl, dispatched)),
+      sendPrompt: (text) => deliver((bound, dispatched) => this.send("session", target, text, {
         sessionAuthority: bound,
         clientMessageId,
         compactNote: true,
+        onCompactDispatch: dispatched,
       })),
     });
   }
@@ -3858,6 +3964,7 @@ export class NexusUi {
       clientMessageId?: string;
       /** A headed Claude compaction note is sent through the prompt path. */
       compactNote?: boolean;
+      onCompactDispatch?: () => void;
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
       /** The Gateway a thread post or a DM is fenced to (a linked thread, or
@@ -3975,7 +4082,11 @@ export class NexusUi {
           options.sessionAuthority,
         );
       let outcome: unknown;
+      const compactPrompt = options.compactNote
+        ? this.rememberCompactPrompt(originalLaneKey, clientMessageId, body, lane.isCurrent)
+        : undefined;
       try {
+        options.onCompactDispatch?.();
         outcome = await this.ctx.backend.invoke<unknown>("prompt", {
           ...lane.args,
           message: body,
@@ -3987,6 +4098,10 @@ export class NexusUi {
         // The portable prompt raises this only when enqueue itself rejects.
         // Keep receipt recovery for a bridge failure after possible admission.
         if (options.compactNote && reason.includes("Nexus session prompt was rejected:")) {
+          if (compactPrompt) {
+            compactPrompt.rejected = true;
+            compactPrompt.stopWatching?.();
+          }
           if (lane.isCurrent()) this.markQueueFailed(target, body, clientMessageId, new Error(reason), options.sessionAuthority);
           throw error;
         }
@@ -4012,6 +4127,10 @@ export class NexusUi {
         typeof wire.error === "string"
       ) {
         const rejection = new Error(wire.error);
+        if (compactPrompt) {
+          compactPrompt.rejected = true;
+          compactPrompt.stopWatching?.();
+        }
         this.markQueueFailed(
           target,
           body,

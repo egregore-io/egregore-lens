@@ -2345,6 +2345,7 @@ record-free transcript policy.
 
 - 2026-11-28 — T-395/C13: the [composer command catalog](./chat-pane-binding.md#composer-command-catalog)
   exposes the bound lane's commands to the shared picker. Nexus dispatches
-  compaction on that exact session, waits for an active turn to end, and
-  draws progress from keyed compaction events. Compaction notes use the
-  lane's prompt path with their user echo omitted from the transcript.
+  compaction on that exact session after fresh turn-end evidence. Automatic
+  compaction and observer loss leave held requests pending. Request progress
+  follows keyed live compaction starts after dispatch. Only correlated prompt
+  echoes are omitted. Attachment refusal preserves the full draft.

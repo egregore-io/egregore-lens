@@ -50,6 +50,7 @@ export async function compactLane(
   name: string,
   member: Pick<NexusMember, "agentId" | "sessionId"> | null,
   capturedGateway: string | null | undefined,
+  onDispatch?: () => void,
 ): Promise<void> {
   const agentId = member?.agentId;
   const sessionId = member?.sessionId;
@@ -68,6 +69,7 @@ export async function compactLane(
   };
   try {
     requireCapturedBinding();
+    onDispatch?.();
     await ui.ctx.backend.invoke("compact", { name, agentId, sessionId, expectedGatewayUrl: capturedGateway });
     requireCapturedBinding();
   } catch (error) {
@@ -113,21 +115,26 @@ export const COMPACT_DONE_HOLD_MS = 1800;
  * a verified end shows `done` briefly.
  */
 export function compactPhase(input: {
-  request: { at: number; outcome: CompactRequestOutcome; sawActive?: boolean } | null;
+  request: { dispatchRevision: number | null; outcome: CompactRequestOutcome } | null;
   compaction: NexusLaneCompactionState;
+  lastNonAutomaticCompactionStartRevision?: number;
   now: number;
 }): CompactPhase {
   const { request, compaction, now } = input;
   if (request?.outcome.kind === "failed") return "failed";
-  if (compaction.active) return "compacting";
+  const belongsToRequest = (episode: NexusLaneCompactionState["active"]) =>
+    episode !== null && (!request || (
+      request.dispatchRevision !== null && episode.trigger !== "auto" &&
+      (episode.startRevision ?? 0) > request.dispatchRevision
+    ));
+  if (belongsToRequest(compaction.active)) return "compacting";
   const done = compaction.lastCompleted;
   const doneAt = done?.observedAtMs ?? done?.endedAt ?? null;
-  if (done && doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS && (!request || doneAt >= request.at)) {
-    return "done";
+  if (belongsToRequest(done)) {
+    return doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS ? "done" : "idle";
   }
-  // An episode that started and then cleared without an end (Esc, a killed process) is over:
-  // neutral, not failed and not still requested.
-  if (request?.sawActive) return "idle";
-  if (request && (!done || doneAt === null || doneAt < request.at)) return "requested";
-  return "idle";
+  if (!request) return "idle";
+  const ownEpisodeCleared = request.dispatchRevision !== null &&
+    (input.lastNonAutomaticCompactionStartRevision ?? 0) > request.dispatchRevision;
+  return ownEpisodeCleared ? "idle" : "requested";
 }

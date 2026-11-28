@@ -352,6 +352,7 @@ export function buildNexusChatContract(options: {
   prepareSubmit?: (input: ChatInput) => ChatInput;
   commands?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["commands"];
   onCompact?: (text: string, command: CompactCommand) => void;
+  onCompactRefused?: (text: string, reason: string) => void;
   /** `sourceKey`: the text carries answers bound to that source visit. */
   onSubmit: (text: string, clientMessageId?: string, sourceKey?: string) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
@@ -565,6 +566,18 @@ export function buildNexusChatContract(options: {
       },
     });
   }
+  const tryCompact = (text: string, attachments: ChatInput["attachments"]) => {
+    if (!options.onCompact) return false;
+    const command = parseCompactCommand(text);
+    if (!command) return false;
+    if (attachments?.length) {
+      const reason = "Remove the attachment to compact";
+      options.onCompactRefused?.(text, reason);
+      throw new Error(reason);
+    }
+    options.onCompact(text, command);
+    return true;
+  };
   return options.chatPlane.buildConversation({
     identity: {
       ...identity,
@@ -596,13 +609,8 @@ export function buildNexusChatContract(options: {
         ? { prepareSubmit: options.prepareSubmit }
         : {}),
       submit: async (input) => {
-        const text = input.text.trim();
-        const compact = options.onCompact && parseCompactCommand(text);
-        if (compact) {
-          options.onCompact!(text, compact);
-          return;
-        }
-        const body = formatNexusAttachmentBody(text, input.attachments);
+        if (tryCompact(input.text, input.attachments)) return;
+        const body = formatNexusAttachmentBody(input.text.trim(), input.attachments);
         if (body) {
           if (input.sourceKey) {
             // Answers bound to a source visit go only to that source.
@@ -617,13 +625,8 @@ export function buildNexusChatContract(options: {
       ...(options.onSteer
         ? {
             steer: async (input: ChatInput) => {
-              const text = input.text.trim();
-              const compact = options.onCompact && parseCompactCommand(text);
-              if (compact) {
-                options.onCompact!(text, compact);
-                return;
-              }
-              const body = formatNexusAttachmentBody(text, input.attachments);
+              if (tryCompact(input.text, input.attachments)) return;
+              const body = formatNexusAttachmentBody(input.text.trim(), input.attachments);
               if (body) await options.onSteer!(body);
             },
           }

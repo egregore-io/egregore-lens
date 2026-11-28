@@ -165,14 +165,12 @@ function newDraft() {
 type HeldDraft = ReturnType<typeof newDraft>;
 
 type ComposerCompactRequest = {
-  /** The lane reported this compaction as active at least once. */
-  sawActive?: boolean;
   id: string;
   draftKey: number;
   laneKey: string;
   text: string;
   draftRevision: number;
-  at: number;
+  dispatchRevision: number | null;
   outcome: CompactRequestOutcome;
 };
 
@@ -602,6 +600,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       const compact = {
         name: "compact",
         icon: "compact" as const,
+        acceptsAttachments: false as const,
         description: support === "unsupported"
           ? "Not available for this agent"
           : "Swap the conversation so far for a summary",
@@ -627,10 +626,20 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       };
     }, [commandCatalog, displayTarget, harness, mode, support]);
     const [compactRequest, setCompactRequest] = useState<ComposerCompactRequest | null>(null);
+    const [compactRefusal, setCompactRefusal] = useState<{
+      draftKey: number; laneKey: string; text: string; reason: string;
+    } | null>(null);
     const latestCompactRequest = useRef<ComposerCompactRequest | null>(null);
     const request = compactRequest?.draftKey === draft.key && compactRequest.laneKey === sessionLaneKey
       ? compactRequest : null;
-    const phase = compactPhase({ request, compaction: streamSnapshot.compaction, now: Date.now() });
+    const phase = compactPhase({ request, ...streamSnapshot, now: Date.now() });
+    const refusal = compactRefusal?.draftKey === draft.key && compactRefusal.laneKey === sessionLaneKey
+      ? compactRefusal : null;
+    const compactFailure = refusal ?? (request?.outcome.kind === "failed"
+      ? { text: request.text, reason: request.outcome.reason } : null);
+    const refuseCompact = useCallback((text: string, reason: string) => {
+      setCompactRefusal({ draftKey: draft.key, laneKey: sessionLaneKey, text, reason });
+    }, [draft.key, sessionLaneKey]);
     const publishCompactRequest = useCallback((next: ComposerCompactRequest) => {
       latestCompactRequest.current = next;
       setCompactRequest(next);
@@ -646,37 +655,29 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     }, [draft, publishCompactRequest]);
     const submitCompact = useCallback((text: string, parsed: CompactCommand) => {
       const current = latestCompactRequest.current;
-      if (current?.draftKey === draft.key && current.laneKey === sessionLaneKey &&
-          compactPhase({
-            request: current,
-            compaction: ui.sessionStream.getSnapshot(sessionLaneKey).compaction,
-            now: Date.now(),
-          }) === "requested") {
-        throw new Error("A compaction request is already pending for this lane.");
+      if (current?.draftKey === draft.key && current.laneKey === sessionLaneKey) {
+        const currentPhase = compactPhase({
+          request: current, ...ui.sessionStream.getSnapshot(sessionLaneKey), now: Date.now(),
+        });
+        if (currentPhase === "requested" || currentPhase === "compacting") {
+          throw new Error("A compaction request is already pending for this lane.");
+        }
       }
+      setCompactRefusal(null);
       const id = ui.createSessionMessageId(target);
       publishCompactRequest({
         id, draftKey: draft.key, laneKey: sessionLaneKey, text,
         draftRevision: draft.store.getSnapshot().textRevision,
-        at: Infinity, outcome: { kind: "requested" },
+        dispatchRevision: null, outcome: { kind: "requested" },
       });
       const command = harness === "codex" ? {} : parsed;
-      void ui.runComposerCompact(displayTarget, sessionAuthority, command, support, id, () => {
+      void ui.runComposerCompact(displayTarget, sessionAuthority, command, support, id, (dispatchRevision) => {
         const pending = latestCompactRequest.current;
-        if (pending?.id === id) publishCompactRequest({ ...pending, at: Date.now() });
+        if (pending?.id === id) publishCompactRequest({ ...pending, dispatchRevision });
       }).then((outcome) => {
         if (outcome.kind === "failed") failCompact(id, outcome.reason);
       });
     }, [displayTarget, draft, failCompact, harness, publishCompactRequest, sessionAuthority, sessionLaneKey, support, target, ui]);
-    // Once the lane reports the requested compaction as active, a later clear without an end
-    // (Esc, a killed process) returns the composer to neutral rather than "requested".
-    useEffect(() => {
-      const current = latestCompactRequest.current;
-      if (streamSnapshot.compaction.active && current?.outcome.kind === "requested" && !current.sawActive &&
-          current.draftKey === draft.key && current.laneKey === sessionLaneKey) {
-        publishCompactRequest({ ...current, sawActive: true });
-      }
-    }, [draft.key, publishCompactRequest, sessionLaneKey, streamSnapshot.compaction.active]);
     const compactPrompt = request && [...streamSnapshot.queueCommands.values()].find(
       (command) => command.clientMessageId === request.id,
     );
@@ -687,11 +688,24 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
       }
     }, [compactPrompt, failCompact, request]);
     const retryCompact = () => {
-      if (request?.outcome.kind !== "failed") return;
-      const command = parseCompactCommand(request.text);
+      if (!compactFailure) return;
+      const { text } = compactFailure;
+      const command = parseCompactCommand(text);
       if (!command) return;
-      if (draft.store.getSnapshot().text === request.text) draft.store.setText("");
-      submitCompact(request.text, command);
+      const editor = draft.store.getSnapshot();
+      if (editor.submitting) return;
+      if (editor.attachments.length) {
+        refuseCompact(text, "Remove the attachment to compact");
+        return;
+      }
+      const clearText = editor.text === text;
+      if (clearText) draft.store.setText("");
+      try {
+        submitCompact(text, command);
+      } catch (error) {
+        if (clearText) draft.store.setText(text);
+        refuseCompact(text, errorMessage(error));
+      }
     };
     useEffect(() => {
       if (!active || linkedSourceBlocked || !catalogAgentId || !catalogSessionId || !catalogGateway || !runtimeSessionId) return;
@@ -1470,7 +1484,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(composerTelemetry ? { telemetry: composerTelemetry } : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
-          ...(mode === "session" ? { commands, onCompact: submitCompact } : {}),
+          ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
           ...(mode === "session"
             ? {
@@ -1623,6 +1637,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
         composerTelemetry,
         composerWorkingDirectory,
         commands,
+        refuseCompact,
         submitCompact,
         controlRequests,
         sessionModelSnapshot,
@@ -1878,8 +1893,8 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                 <>
                   {/* Any conversation with a composer: an ask-user card can come from a channel or DM too. */}
                   <InteractiveElementDock />
-                  {request?.outcome.kind === "failed" && phase === "failed" ? (
-                    <div className="nx-compact-held-cue nx-compact-request-cue" data-failed role="status" title={request.outcome.reason}>
+                  {compactFailure ? (
+                    <div className="nx-compact-held-cue nx-compact-request-cue" data-failed role="status" title={compactFailure.reason}>
                       <TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />
                       <span>Could not compact</span>
                       <button type="button" onClick={retryCompact} aria-label="Send it again" title="Send it again">
@@ -1888,7 +1903,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
                     </div>
                   ) : request && phase === "requested" ? (
                     <div className="nx-compact-held-cue nx-compact-request-cue" role="status"
-                      title={compactPrompt?.error ?? (request.at === Infinity
+                      title={compactPrompt?.error ?? (request.dispatchRevision === null
                         ? "Waiting · sent when the current turn ends" : "/compact is sent.")}>
                       <Send className="nx-compact-held-cue-icon" aria-hidden="true" />
                       <span>Compact sent to {displayTarget}</span>

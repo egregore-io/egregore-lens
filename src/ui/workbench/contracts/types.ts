@@ -736,6 +736,8 @@ export type ChatComposerCommand = {
   argument?: string;
   inputHint?: string;
   disabledReason?: string;
+  /** The owning conversation rejects attached drafts with a command-specific reason. */
+  acceptsAttachments?: false;
 };
 
 /** Read-only, exact-chat display data. Presence forbids global provider fallback.

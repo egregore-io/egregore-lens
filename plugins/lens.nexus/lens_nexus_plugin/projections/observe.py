@@ -1833,7 +1833,7 @@ class ObserveReader:
                 )
                 if parsed_resync is not None and parsed_resync[0] == "started":
                     self._apply_compaction_parsed(
-                        parsed_resync, event, event_key=None
+                        parsed_resync, event, event_key=None, start_observed=False
                     )
                 else:
                     self._clear_live_compaction("resync")
@@ -1913,7 +1913,9 @@ class ObserveReader:
                         bound_compaction, event_ts=event.get("timestamp")
                     )
                     if parsed_bound is not None and parsed_bound[0] == "started":
-                        self._apply_compaction_parsed(parsed_bound, event, event_key=None)
+                        self._apply_compaction_parsed(
+                            parsed_bound, event, event_key=None, start_observed=False
+                        )
                     else:
                         self._clear_live_compaction("reset")
                 elif getattr(self, "_active_compaction", None) is not None:
@@ -2332,7 +2334,11 @@ class ObserveReader:
                             settle_deferred_timeout = True
                     if settled_inactive_turn:
                         self._emit_mutation(
-                            {"op": "turn_active", "turnActive": False}
+                            {
+                                "op": "turn_active",
+                                "turnActive": False,
+                                "turnEndObserved": False,
+                            }
                         )
                     if defer_timeout:
                         if settle_deferred_timeout:
@@ -2724,20 +2730,21 @@ class ObserveReader:
         mutations: list[dict[str, Any]] = []
         with self._lock:
             active = getattr(self, "_active_compaction", None)
-            if active is None:
+            if active is None and reason != "disconnect":
                 return
-            self._active_compaction = None
-            op_id = str(active.get("operationId") or "")
-            source = str(active.get("source") or "")
-            row_id = _compaction_row_id(op_id, source)
-            compaction_rows = getattr(self, "_compaction_rows", None)
-            existing = compaction_rows.pop(row_id, None) if compaction_rows is not None else None
-            if existing is not None:
-                try:
-                    self._events.remove(existing)
-                except ValueError:
-                    pass
-                mutations.append({"op": "remove", "rowId": row_id})
+            if active is not None:
+                self._active_compaction = None
+                op_id = str(active.get("operationId") or "")
+                source = str(active.get("source") or "")
+                row_id = _compaction_row_id(op_id, source)
+                compaction_rows = getattr(self, "_compaction_rows", None)
+                existing = compaction_rows.pop(row_id, None) if compaction_rows is not None else None
+                if existing is not None:
+                    try:
+                        self._events.remove(existing)
+                    except ValueError:
+                        pass
+                    mutations.append({"op": "remove", "rowId": row_id})
             mutations.append(
                 {
                     "op": "compaction_state",
@@ -2754,6 +2761,7 @@ class ObserveReader:
         event: dict[str, Any],
         *,
         event_key: str | None,
+        start_observed: bool = True,
     ) -> None:
         canonical, raw_phase, episode = parsed
         op_id = episode["operationId"]
@@ -2816,6 +2824,7 @@ class ObserveReader:
                         "op": "compaction_state",
                         "state": "active",
                         "compaction": dict(episode),
+                        **({"compactionStartObserved": False} if not start_observed else {}),
                         "sourceEventId": event_key,
                         "sourceSeq": stream_event_id,
                     }

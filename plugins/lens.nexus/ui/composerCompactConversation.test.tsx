@@ -153,12 +153,55 @@ it("sends a headed Claude note as a prompt without a queue bubble or operator ec
   expect(screen.queryByText(note)).toBeNull();
 });
 
+it("review: a separately observed operator input stays visible even when its text starts /compact", async () => {
+  const { apply, calls } = await mountLane({ harness: "opencode" });
+  apply({ op: "upsert", row: { id: "other-source", messageId: "external_prompt",
+    role: "operator", when: 20, text: note, settled: true } });
+  apply({ op: "upsert", row: { id: "ordinary-witness", messageId: "unrelated_witness",
+    role: "operator", when: 21, text: "ordinary witness", settled: true } });
+  expect(await screen.findByText("ordinary witness")).toBeTruthy();
+  expect(calls("compact")).toHaveLength(0);
+  expect(screen.queryByText(note)).not.toBeNull();
+});
+
+it("keeps equal text with a different client message id visible while compact is pending", async () => {
+  const { apply, calls, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  apply({ op: "upsert", row: { id: "external", messageId: "external_prompt",
+    role: "operator", when: 20, text: note, settled: true } });
+  expect(await screen.findByText(note)).toBeTruthy();
+});
+
+it.each(["queued", "completed"] as const)("matches only one new legacy echo for a %s compact prompt", async (state) => {
+  const { apply, calls, send } = await mountLane();
+  const addOperatorRow = (id: string, when: number, generated = false) => {
+    const occurrenceId = `nexus-occurrence:v1:${id}`;
+    apply({ op: "upsert", row: { id, role: "operator", when, text: note, settled: true,
+      ...(generated ? { messageId: occurrenceId, occurrenceId } : {}) } });
+  };
+  addOperatorRow("before-send", 20);
+  expect(await screen.findByText(note)).toBeTruthy();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  if (state === "completed") {
+    apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+      command: { commandId: "c_prompt", clientMessageId: calls("prompt")[0]?.clientMessageId as string,
+        sessionId: ids.sessionId, text: note, state, createdAt: 1, revision: 2, sequence: 2, correlationOwned: true } });
+  }
+  addOperatorRow("compact-echo", 21, state === "completed");
+  expect(screen.getAllByText(note)).toHaveLength(1);
+  addOperatorRow("later-operator-input", 22);
+  expect(screen.getAllByText(note)).toHaveLength(2);
+});
+
 it("shows the rejection on hover, restores the command and resends it", async () => {
   const reason = "The gateway refused compaction.";
+  const draft = "  /compact  ";
   const { calls, input, send } = await mountLane({ compactError: reason });
-  send("/compact");
+  send(draft);
   expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
-  expect(input.value).toBe("/compact");
+  expect(input.value).toBe(draft);
   fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
   await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
   expect(input.value).toBe("");
@@ -227,6 +270,37 @@ it("holds the command during its turn and dispatches it once the lane goes idle"
   });
   expect(screen.getByTestId("nexus-compacting-strip").closest(".lens-chat-panel-header")).toBeTruthy();
   expect(screen.queryByText("Compact sent to one")).toBeNull();
+});
+
+it("review: independent automatic compaction cannot consume an undispatched request's guard", async () => {
+  const { calls, apply, send } = await mountLane();
+  apply({ op: "turn_active", turnActive: true });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
+  expect(calls("compact")).toHaveLength(0);
+  send("/compact");
+  apply({ op: "turn_active", turnActive: false });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("review: losing the compaction observer is not proof a held request can be dispatched", async () => {
+  const { calls, apply, send } = await mountLane();
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  // observe.py emits this on session-stream disconnect; fleet and write auth are still current.
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "turn_active", turnActive: false });
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
 });
 
 it("does not dispatch a held compaction after its Gateway visit is replaced", async () => {

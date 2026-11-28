@@ -2342,3 +2342,34 @@ record-free transcript policy.
 - 2026-11-27 — T-457/C32: a shared Nexus topic-stream loss requests an exact
   Gateway status confirmation even while idle. Reader/auth generations fence
   stale signals; existing offline retention/retry preserves unsent drafts.
+
+- 2026-11-28 — T-395/C13: the [composer command catalog](./chat-pane-binding.md#composer-command-catalog)
+  exposes the bound lane's commands to the shared picker. The exact Gateway,
+  agent and runtime session share one held compact request across panes.
+  Dispatch follows live turn-end evidence newer than the baseline at submission,
+  which status reads leave intact. Newer same-owner non-idle evidence from a
+  live event or current status read vetoes older idle proof. Automatic compaction
+  and observer loss leave held requests pending. Request progress follows live
+  manual starts after caller-bound dispatch admission. Prompt echo suppression requires
+  matching text and client message ID. Attachment refusal preserves the full draft.
+
+- 2026-11-28 — T-395/C13: keyed [composer compaction](./chat-pane-binding.md#composer-command-catalog)
+  consumes prompt failures and compaction starts in source order and preserves
+  the owned operation ID and source across observer gaps. The request's own
+  episode takes precedence over later prompt failures or cancellations. A clear
+  with a bounded refusal detail restores the command with a resend control. A
+  clear without detail returns to idle. Failed requests release the lane for
+  another submit. C32 accepts inline and expanded Gateway hook compaction
+  documents. Saved replay treats a keyed `cleared` as terminal.
+
+- 2026-11-28 — T-395/C13 and C32: bare composer compaction stays reserved
+  until its own IPC reply. Live observations after exact-lane dispatch stay
+  provisional until success. An IPC rejection takes precedence and restores
+  the draft with a resend control. A known
+  episode's keyed terminal can settle its request as the first event after
+  observer recovery. Dedicated inline and expanded Gateway compaction records
+  require the native `operationId` and `phase`.
+
+- 2026-11-28 — T-395/C13: Enter submits an exact composer command name with
+  optional trailing spaces. Enter still completes partial names in the picker,
+  and Tab still inserts the highlighted enabled command.

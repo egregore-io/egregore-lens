@@ -729,6 +729,17 @@ export type ChatReasoningAddOnCapability = {
   setReasoningEffort?(effort: ReasoningEffort): Promise<void> | void;
 };
 
+export type ChatComposerCommand = {
+  name: string;
+  description: string;
+  icon?: "compact" | "model" | "clear";
+  argument?: string;
+  inputHint?: string;
+  disabledReason?: string;
+  /** The owning conversation rejects attached drafts with a command-specific reason. */
+  acceptsAttachments?: false;
+};
+
 /** Read-only, exact-chat display data. Presence forbids global provider fallback.
  * Percentages are source-supplied display values, not inferred token budgets. */
 export type ChatTelemetryAddOnCapability = {
@@ -755,6 +766,8 @@ export type ChatTelemetryAddOnCapability = {
 };
 
 export type ChatAddOnsContract = {
+  /** Lane-owned catalog for inserting text into the shared composer. */
+  commands?: { label?: string; items: readonly ChatComposerCommand[] };
   telemetry?: ChatTelemetryAddOnCapability;
   profile: Capability<ChatProfileAddOnCapability>;
   context: Capability<ChatContextAddOnCapability>;

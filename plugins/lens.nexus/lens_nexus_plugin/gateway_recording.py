@@ -70,7 +70,7 @@ def _same_json(left, right) -> bool:
     return left == right
 
 
-def _document(value, event: str) -> dict:
+def _document(value, event: str, *, hook_observation: bool = False) -> dict:
     document = _object(value, ("kind", "data"), ("purpose",))
     kind, data = document["kind"], document["data"]
     _require(type(data) is dict)
@@ -90,8 +90,10 @@ def _document(value, event: str) -> dict:
         _require("entries" not in data or type(data["entries"]) is list)
     elif kind == "commands":
         _require(type(data.get("commands")) is list)
+    elif kind == "compaction":
+        _require(hook_observation and type(data.get("operationId")) is str and bool(data["operationId"])
+                 and data.get("phase") in ("started", "ended", "cleared"))
     else:
-        # Turn-end data is already portable-validated, entirely readonly evidence.
         _require(kind == "turn_end")
     return document
 
@@ -177,7 +179,7 @@ def _hook_event(value, page_binding: dict) -> dict:
     for identity in lane.values():
         _token(identity)
     _require(lane["agentId"] == page_binding["agentId"] and lane["sessionId"] == page_binding["sessionId"])
-    _document(event["document"], "agent.output")
+    _document(event["document"], "agent.output", hook_observation=True)
     return event
 
 

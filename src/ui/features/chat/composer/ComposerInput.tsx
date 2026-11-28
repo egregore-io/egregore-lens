@@ -3,6 +3,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -12,8 +13,12 @@ import {
 import {
   AtSign,
   ArrowUp,
+  Ban,
+  Box,
   Brain,
   ChevronDown,
+  ChevronsDownUp,
+  Eraser,
   Glasses,
   Hash,
   Image as ImageIcon,
@@ -57,7 +62,7 @@ import {
 } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
-import type { ChatContract } from "@/ui/workbench/contracts";
+import type { ChatComposerCommand, ChatContract } from "@/ui/workbench/contracts";
 import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import type { ReasoningEffort } from "@/ports";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
@@ -78,6 +83,7 @@ import {
 
 const noDraft = () => null;
 const noSubscription = () => () => {};
+const commandIcons = { compact: ChevronsDownUp, model: Box, clear: Eraser };
 
 export function ComposerInput({
   autoFocus = false,
@@ -179,6 +185,24 @@ export function ComposerInput({
   // House submit callbacks own their readiness independently of the chat lane.
   const submissionUnavailable =
     disabled || (!onSubmit && (!ready || contract.core.composer.readonly));
+  const commandCatalog = contract.addOns.commands;
+  const commandMenuId = useId();
+  const commandHintId = `${commandMenuId}-hint`;
+  const [commandMenuMode, setCommandMenuMode] = useState<"typing" | "menu" | null>(null);
+  const [selectedCommandName, setSelectedCommandName] = useState<string>();
+  const query = commandMenuMode === "menu" ? "" : draft.match(/^\/(\S*)$/)?.[1];
+  const matchingCommands = commandMenuMode && !submissionUnavailable && query !== undefined
+    ? commandCatalog?.items.filter((command) =>
+        command.name.toLowerCase().startsWith(query.toLowerCase()),
+      ) ?? []
+    : [];
+  const enabledCommands = matchingCommands.filter((command) => !command.disabledReason);
+  const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
+  const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;
+  const draftCommandName = draft.match(/^\/(\S+)[ \t]*$/)?.[1];
+  const inputHint = commandCatalog?.items.find((command) =>
+    command.name === draftCommandName && !command.disabledReason,
+  )?.inputHint;
   const setDraft = useCallback(
     (next: string) => {
       draftRevisionRef.current += 1;
@@ -189,6 +213,25 @@ export function ComposerInput({
     },
     [controlled, draftStore, onChange],
   );
+
+  const editDraft = (next: string) => {
+    setDraft(next);
+    setSelectedCommandName(undefined);
+    setCommandMenuMode(commandCatalog && /^\/\S*$/.test(next) ? "typing" : null);
+  };
+
+  const pickCommand = (command: ChatComposerCommand) => {
+    if (command.disabledReason) return;
+    setCommandMenuMode(null);
+    setDraft(`/${command.name} `);
+    textareaRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (activeCommandId) {
+      document.getElementById(activeCommandId)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [activeCommandId]);
 
   useEffect(() => {
     if (draftRef.current !== draft) draftRevisionRef.current += 1;
@@ -266,7 +309,11 @@ export function ComposerInput({
     ) {
       return;
     }
-    if (outgoingAttachments.length > 0 && !canAttachImages) {
+    const commandName = commandCatalog && text.match(/^\/(\S+)/)?.[1];
+    const textOnlyCommand = !onSubmit && commandCatalog?.items.some(
+      (command) => command.name === commandName && command.acceptsAttachments === false,
+    );
+    if (outgoingAttachments.length > 0 && !canAttachImages && !textOnlyCommand) {
       discardUnsupportedAttachments();
       return;
     }
@@ -294,6 +341,7 @@ export function ComposerInput({
     }
 
     submitInFlightRef.current = true;
+    setCommandMenuMode(null);
     draftStore?.setSubmitting(true);
     setSubmitting(true);
     const submittedDraft = draft;
@@ -305,7 +353,7 @@ export function ComposerInput({
         await onSubmit(text, attachmentsToSend);
       } else {
         const input = {
-          text,
+          text: textOnlyCommand ? submittedDraft : text,
           ...(attachmentsToSend.length > 0
             ? { attachments: attachmentsToSend }
             : {}),
@@ -374,6 +422,36 @@ export function ComposerInput({
     if (e.key === "Enter" && (e.nativeEvent.isComposing || e.keyCode === 229)) {
       return;
     }
+    if (matchingCommands.length > 0 && !e.nativeEvent.isComposing) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setCommandMenuMode(null);
+        return;
+      }
+      if (activeCommand && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        const index = enabledCommands.indexOf(activeCommand);
+        const direction = e.key === "ArrowDown" ? 1 : -1;
+        const next = (index + direction + enabledCommands.length) % enabledCommands.length;
+        setSelectedCommandName(enabledCommands[next].name);
+        return;
+      }
+      if (!e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        const hasExactCommand = matchingCommands.some((command) => command.name === draftCommandName);
+        if (activeCommand && (e.key === "Tab" || (e.key === "Enter" && !hasExactCommand))) {
+          e.preventDefault();
+          pickCommand(activeCommand);
+          return;
+        }
+        // A fully typed command still follows the lane's submission path,
+        // which can explain why it is unsupported.
+        if (e.key === "Enter" && !hasExactCommand) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
     if (
       e.key === "Enter" &&
       e.shiftKey &&
@@ -413,9 +491,77 @@ export function ComposerInput({
     <AttachmentMenu
       unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
+      onOpenCommands={commandCatalog?.items.length && !submissionUnavailable ? () => {
+        setSelectedCommandName(undefined);
+        setCommandMenuMode("menu");
+        textareaRef.current?.focus();
+      } : undefined}
       title={attachTitle}
     />
   );
+
+  const textarea = (
+    <Textarea
+      ref={textareaRef}
+      rows={slim ? 1 : 2}
+      value={draft}
+      onChange={(e) => editDraft(e.target.value)}
+      onBlur={() => setCommandMenuMode(null)}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+      onKeyDown={onKey}
+      onPaste={handlePaste}
+      placeholder={commandCatalog?.items.length ? `${ph} · / for commands` : ph}
+      disabled={disabled}
+      aria-autocomplete={commandCatalog ? "list" : undefined}
+      aria-controls={matchingCommands.length ? commandMenuId : undefined}
+      aria-activedescendant={activeCommandId}
+      aria-describedby={inputHint ? commandHintId : undefined}
+      className={slim ? "lens-composer-slim-input" : "lens-composer-input"}
+    />
+  );
+  const composerInput = commandCatalog ? (
+    <div className="lens-composer-command-input" data-slim={slim}>
+      {textarea}
+      {inputHint ? (
+        <span className="lens-composer-command-hint" id={commandHintId}>
+          <span aria-hidden="true">{draft}</span>{inputHint}
+        </span>
+      ) : null}
+      {matchingCommands.length > 0 ? (
+        <div className="lens-menu-content lens-composer-command-menu">
+          <div className="lens-menu-label">{commandCatalog.label ?? "Commands"}</div>
+          <div role="listbox" aria-label={commandCatalog.label ?? "Commands"} id={commandMenuId}>
+            {matchingCommands.map((command) => {
+              const Icon = command.disabledReason ? Ban : (command.icon && commandIcons[command.icon]) || Slash;
+              return (
+                <button
+                  key={command.name}
+                  id={`${commandMenuId}-${command.name}`}
+                  className="lens-menu-item lens-composer-command-option"
+                  role="option"
+                  type="button"
+                  tabIndex={-1}
+                  aria-selected={command === activeCommand}
+                  aria-disabled={Boolean(command.disabledReason)}
+                  title={command.disabledReason}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => pickCommand(command)}
+                >
+                  <Icon className="lens-composer-menu-icon" aria-hidden="true" />
+                  <span className="lens-composer-menu-copy">
+                    <span>/{command.name}</span>
+                    <span>{command.description}</span>
+                  </span>
+                  {command.argument ? <code>{command.argument}</code> : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  ) : textarea;
 
   const imageFileInput = (
     <input
@@ -497,19 +643,7 @@ export function ComposerInput({
         {attachmentErrorRow}
         <div className="lens-composer-slim-row u-row">
           {attachMenu}
-          <Textarea
-            ref={textareaRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onDragOver={handleDragOver}
-            onDrop={handleDrop}
-            onKeyDown={onKey}
-            onPaste={handlePaste}
-            placeholder={ph}
-            disabled={disabled}
-            className="lens-composer-slim-input"
-          />
+          {composerInput}
           <ModelChip />
           {contract.addOns.telemetry ? <UsageRing /> : null}
           {!chatScopedModelCatalog ? <ReasoningEffortSelect /> : null}
@@ -528,19 +662,7 @@ export function ComposerInput({
   return (
     <>
       {imageFileInput}
-      <Textarea
-        ref={textareaRef}
-        rows={2}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onDragOver={handleDragOver}
-        onDrop={handleDrop}
-        onKeyDown={onKey}
-        onPaste={handlePaste}
-        placeholder={ph}
-        disabled={disabled}
-        className="lens-composer-input"
-      />
+      {composerInput}
       {attachmentPreview}
       {attachmentErrorRow}
       <div className="lens-composer-chrome u-row">
@@ -615,12 +737,15 @@ function ChromeChip({
 function AttachmentMenu({
   unavailableReason,
   onPickImage,
+  onOpenCommands,
   title,
 }: {
   unavailableReason?: string | null;
   onPickImage: () => void | Promise<void>;
+  onOpenCommands?: () => void;
   title: string;
 }) {
+  const selectedCommands = useRef(false);
   const attachmentNote = unavailableReason ?? "PNG, JPEG, WebP, or GIF";
   const attachmentTitle = unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP;
 
@@ -639,7 +764,16 @@ function AttachmentMenu({
           <Plus className="lens-composer-icon" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="lens-composer-attach-menu">
+      <DropdownMenuContent
+        align="start"
+        className="lens-composer-attach-menu"
+        onCloseAutoFocus={(event) => {
+          if (!selectedCommands.current) return;
+          selectedCommands.current = false;
+          event.preventDefault();
+          onOpenCommands?.();
+        }}
+      >
         <DropdownMenuLabel>Insert into message</DropdownMenuLabel>
         <DropdownMenuItem
           aria-label="Add attachment"
@@ -668,11 +802,14 @@ function AttachmentMenu({
             <span>Coming soon</span>
           </span>
         </DropdownMenuItem>
-        <DropdownMenuItem disabled>
+        <DropdownMenuItem
+          disabled={!onOpenCommands}
+          onSelect={() => { selectedCommands.current = true; }}
+        >
           <Slash className="lens-composer-menu-icon" />
           <span className="lens-composer-menu-copy">
             <span>Insert / command</span>
-            <span>Coming soon</span>
+            <span>{onOpenCommands ? "Browse commands" : "Coming soon"}</span>
           </span>
         </DropdownMenuItem>
       </DropdownMenuContent>

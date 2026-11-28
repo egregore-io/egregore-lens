@@ -1,0 +1,698 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { makeConversation } from "./components/Conversation";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi, type NexusCommandCatalog } from "./runtime";
+import type { NexusSessionStreamMutation } from "./sessionStreamStore";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+const gateway = "http://127.0.0.1:7777";
+const ids = { agentId: "a_one", sessionId: "s_one" };
+const authority = { ...ids, gatewayUrl: gateway };
+const selectors = { name: "one", ...ids, expectedGatewayUrl: gateway };
+const note = "/compact keep the release plan";
+const manualEpisode = { operationId: "cmp_one", source: "claude-hook", trigger: "manual" } as const;
+const disposers: Array<() => void> = [];
+
+it.each(["refusal", "duplicate"] as const)("review: early manual episode is provisional pending own bare RPC (%s)", async (scenario) => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((done) => { release = done; });
+  const reason = "unauthorized: command rejected before execution";
+  const { apply, send, calls, input } = await mountLane({
+    compactAck, compactError: scenario === "refusal" ? reason : undefined,
+  });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  if (scenario === "duplicate") {
+    send("/compact");
+    await act(async () => {});
+    const beforeReply = calls("compact").length;
+    await act(async () => { release(); await compactAck; });
+    expect(beforeReply).toBe(1);
+  } else {
+    await act(async () => { release(); await compactAck; });
+    expect(screen.queryByText("Could not compact")?.closest("[title]")?.getAttribute("title")).toBe(reason);
+    expect(input.value).toBe("/compact");
+  }
+});
+
+it("review: completed bare compact before its successful RPC reply does not lock the lane", async () => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((done) => { release = done; });
+  const { calls, send, apply } = await mountLane({ compactAck });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  await act(async () => { release(); await compactAck; });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(2), {timeout: 300});
+});
+
+it.each([undefined, "Command rejected before execution"])("settles an early bare episode refusal after the RPC reply (%s)", async (compactError) => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((done) => { release = done; });
+  const detail = "Not enough messages to compact.";
+  const { apply, send, calls, input } = await mountLane({ compactAck, compactError });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail,
+    compaction: { ...manualEpisode, phase: "cleared" } });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+
+  await act(async () => { release(); await compactAck; });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe(compactError ?? detail);
+  expect(input.value).toBe("/compact");
+  fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
+  await waitFor(() => expect(calls("compact")).toHaveLength(2));
+});
+
+it("review: a remote clock behind the renderer cannot strand an admitted compact", async () => {
+  const { apply, calls, send } = await mountLane();
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  await act(async () => {});
+  const episode = { ...manualEpisode, startedAt: Date.now() - 5000 };
+  apply({ op: "compaction_state", state: "active", compaction: { ...episode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...episode, phase: "ended" } });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(2), {timeout: 300});
+});
+
+it("does not claim a manual start already buffered when bare compact is dispatched", async () => {
+  const { emit, send, calls } = await mountLane();
+  emit({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  emit({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  send("/compact");
+  expect(calls("compact")).toHaveLength(1);
+  await screen.findByText("Context compacted");
+  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  const own = { ...manualEpisode, operationId: "after-dispatch" };
+  emit({ op: "compaction_state", state: "active", compaction: { ...own, phase: "started" } });
+  emit({ op: "compaction_state", state: "completed", compaction: { ...own, phase: "ended" } });
+  await waitFor(() => expect(screen.queryByText("Compact sent to one")).toBeNull());
+  send("/compact");
+  expect(calls("compact")).toHaveLength(2);
+});
+
+it("restores the draft when a keyed refusal is the first event after disconnect", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal",
+    compaction: { ...manualEpisode, source: "other-source", phase: "cleared" } });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages",
+    compaction: { ...manualEpisode, phase: "cleared" } });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe("Not enough messages");
+  expect(input.value).toBe(note);
+});
+
+it("review: same owned episode recovered after disconnect still reports its keyed refusal", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const compaction = { ...manualEpisode, phase: "started" as const };
+  apply({ op: "compaction_state", state: "active", compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  apply({ op: "compaction_state", state: "active", compactionStartObserved: false, compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages" });
+  expect(screen.queryByText("Could not compact")).toBeTruthy();
+  expect(input.value).toBe(note);
+});
+
+it("review: terminal refusal preceding separate manual start survives one React batch", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  act(() => {
+    apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+      command: { commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+        state: "failed", error: "Native refused before compaction", createdAt: 1, revision: 2,
+        sequence: 2, correlationOwned: true } });
+    apply({ op: "compaction_state", state: "active",
+      compaction: { ...manualEpisode, operationId: "separate-terminal-operation", phase: "started" } });
+  });
+  expect(screen.queryByText("Could not compact")).toBeTruthy();
+  expect(input.value).toBe(note);
+});
+
+it.each([
+  { acknowledged: false, trigger: "manual", recovered: false, description: "a manual start without an admitted prompt" },
+  { acknowledged: true, trigger: undefined, recovered: false, description: "a triggerless start" },
+  { acknowledged: true, trigger: "manual", recovered: true, description: "an unknown recovered operation" },
+] as const)("leaves $description independent of the request", async ({ acknowledged, trigger, recovered }) => {
+  const { apply, calls, send, input } = await mountLane({ acknowledgePrompt: acknowledged });
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  const compaction = { ...manualEpisode, trigger, phase: "started" as const };
+  apply({ op: "compaction_state", state: "active", compaction,
+    compactionStartObserved: !recovered });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...compaction, phase: "ended" } });
+  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+    command: { commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+      state: "failed", error: "Native refused the prompt", createdAt: 1, revision: 2,
+      sequence: 2, correlationOwned: true } });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe("Native refused the prompt");
+  expect(input.value).toBe(note);
+});
+
+it("retains an owned episode across a gap and ignores a recovered episode from a different source", async () => {
+  const { apply, calls, send, input } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const compaction = { ...manualEpisode, phase: "started" as const };
+  apply({ op: "compaction_state", state: "active", compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  apply({ op: "compaction_state", state: "active", compactionStartObserved: false,
+    compaction: { ...compaction, source: "other-source" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal" });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+  apply({ op: "compaction_state", state: "active", compactionStartObserved: false, compaction });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Own refusal" });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe("Own refusal");
+  expect(input.value).toBe(note);
+});
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.unstubAllGlobals();
+});
+
+async function mountLane({ harness = "claude", transport = "pty", compactError, compactAck, lateCatalog = false, acknowledgePrompt = true }: {
+  compactAck?: Promise<void>;
+  harness?: string;
+  transport?: string;
+  compactError?: string;
+  lateCatalog?: boolean;
+  acknowledgePrompt?: boolean;
+} = {}) {
+  const catalog: NexusCommandCatalog = {
+    harness,
+    catalogVersion: "test-v1",
+    commands: [
+      { name: "compact", class: "harness", invocation: "structured", args: [{ name: "note", type: "string" }] },
+      { name: "clear", class: "harness", invocation: "structured", args: [] },
+    ],
+  };
+  let releaseCatalog = () => {};
+  const deferredCatalog = new Promise<NexusCommandCatalog>((resolve) => {
+    releaseCatalog = () => resolve(catalog);
+  });
+  let connectedGateway = gateway;
+  let compactFailure = compactError;
+  let onStream: ((mutation: NexusSessionStreamMutation) => void) | undefined;
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+    switch (verb) {
+      case "status": return { configured: true, connected: true, gatewayUrl: connectedGateway, writeAuthenticated: true, recordingMode: "gateway" };
+      case "members": return { members: [{ name: "one", ...ids, agent: harness, presence: "online" }] };
+      case "runtimes": return { runtimes: [{ agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness, transport, presence: "online" }] };
+      case "threads": return { threads: [] };
+      case "observe_tail": return { events: [], turnActive: false };
+      case "session_transcript": return { events: [] };
+      case "queue_snapshot": return { target: "one", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
+      case "commands": return lateCatalog ? deferredCatalog : catalog;
+      case "compact": {
+        if (compactAck) await compactAck;
+        const error = compactFailure;
+        compactFailure = undefined;
+        if (error) throw new Error(error);
+        return { ok: true };
+      }
+      case "prompt": return {
+        disposition: acknowledgePrompt ? "acknowledged" : "ack_pending_uncertain",
+        sessionId: ids.sessionId,
+        clientMessageId: args?.clientMessageId,
+        ...(acknowledgePrompt ? { receipt: {
+          commandId: "c_prompt", clientMessageId: args?.clientMessageId, sessionId: ids.sessionId,
+          state: "queued", seq: 1, revision: 1,
+        } } : {}),
+      };
+      default: return {};
+    }
+  });
+  const ctx = {
+    backend: { invoke },
+    events: { on: (stream: string, listener: (mutation: NexusSessionStreamMutation) => void) => {
+      if (stream === "session-stream") onStream = listener;
+      return () => {};
+    } },
+    nav: { openSurface: vi.fn() },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  disposers.push(() => ui.dispose());
+  await ui.store.refresh();
+  const Conversation = makeConversation(ui);
+  const view = () => render(<Conversation active params={{ mode: "session", target: "one", ...authority }} updateParams={() => {}} />);
+  const handle = view();
+  await act(async () => {});
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+  const calls = (verb: string) => invoke.mock.calls.filter(([name]) => name === verb).map(([, args]) => args);
+  const key = ui.sessionLaneKey("one", authority);
+  const apply = (mutation: Omit<Parameters<typeof ui.sessionStream.apply>[0], "session" | "laneKey">) =>
+    act(() => ui.sessionStream.apply({ ...mutation, session: "one", laneKey: key }));
+  const emit = (mutation: Omit<NexusSessionStreamMutation, "session" | "laneKey">) =>
+    onStream?.({ ...mutation, session: "one", gateway, agentId: ids.agentId, runtimeSessionId: ids.sessionId });
+  const type = (value: string) => fireEvent.change(input, { target: { value } });
+  const send = (text: string) => {
+    type(text);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  };
+  const switchGateway = (nextGateway: string) => act(async () => {
+    connectedGateway = nextGateway;
+    await ui.store.refresh();
+  });
+  return { input, calls, apply, emit, type, send, releaseCatalog, switchGateway, handle, view };
+}
+
+it("review r2: replacing the pane cannot arm the same lane twice before one turn end", async () => {
+  const { apply, calls, send, handle, view } = await mountLane();
+  apply({ op: "turn_active", turnActive: true });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  handle.unmount();
+  await act(async () => {});
+  view();
+  await act(async () => {});
+  // If the new pane read a tail corrected to idle, reassert the same ongoing turn.
+  apply({ op: "turn_active", turnActive: true });
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "/compact" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(calls("compact")).toHaveLength(0);
+  apply({ op: "turn_active", turnActive: false, turnEndObserved: true });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("review r2: an intervening status read cannot swallow the live end of the held native turn", async () => {
+  const { apply, calls, send } = await mountLane();
+  const observe = (state: "nativeOpen" | "verifiedIdle", revision: number, read?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: read,
+    observation: { sessionId: ids.sessionId, state, owner: "boot", revision, steerCapability: "none" },
+  });
+  observe("nativeOpen", 1);
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  observe("verifiedIdle", 2, true);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 2);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+  observe("verifiedIdle", 2);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it.each(["unknown", "unavailable"] as const)("review: a newer %s observation fences prior live idle at release", async (lost) => {
+  const { apply, calls, send } = await mountLane();
+  const observe = (state: "nativeOpen" | "verifiedIdle" | typeof lost, revision: number, read?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: read,
+    observation: { sessionId: ids.sessionId, state, owner: "boot", revision, steerCapability: "none" },
+  });
+  observe("nativeOpen", 1);
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  observe("verifiedIdle", 2);
+  observe(lost, 3, true);
+  apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 2);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 4);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it.each([
+  ["nativeOpen", true, "cancelled"],
+  ["unknown", undefined, "disconnect"],
+] as const)("keeps a %s veto after a later idle read", async (state, read, reason) => {
+  const { apply, calls, send } = await mountLane();
+  const observe = (state: "nativeOpen" | "verifiedIdle" | "unknown", revision: number, current?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: current,
+    observation: { sessionId: ids.sessionId, state, owner: "boot", revision, steerCapability: "none" },
+  });
+  observe("nativeOpen", 1);
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  observe("verifiedIdle", 2);
+  observe(state, 3, read);
+  observe("verifiedIdle", 5, true);
+  observe("unknown", 6, false);
+  apply({ op: "compaction_state", state: "cleared", reason });
+  observe("verifiedIdle", 3);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  observe("verifiedIdle", 4);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("uses the native revision at submission and ignores later status read revisions", async () => {
+  const { apply, calls, send } = await mountLane();
+  const idle = (revision: number, read?: boolean) => apply({
+    op: "queue_snapshot", runtimeSessionId: ids.sessionId, observationReadCurrent: read,
+    observation: { sessionId: ids.sessionId, state: "verifiedIdle", owner: "boot", revision, steerCapability: "none" },
+  });
+  idle(2, true);
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
+  idle(2);
+  idle(4, true);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  idle(3);
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("review r2: an identified own echo leaves the separate unkeyed same-text operator row visible", async () => {
+  const { apply, calls, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  apply({ op: "upsert", row: { id: "independent-terminal-input", role: "operator", when: 20, text: note, settled: true } });
+  apply({ op: "upsert", row: { id: "actual-sent-echo", messageId: clientMessageId, role: "operator", when: 21, text: note, settled: true } });
+  await act(async () => {});
+  expect(screen.queryAllByText(note)).toHaveLength(1);
+});
+
+it("updates an open picker when the lane catalog arrives and routes other commands as before", async () => {
+  const { calls, input, type, send, releaseCatalog } = await mountLane({ lateCatalog: true });
+  type("/");
+  expect(screen.getByRole("option", { name: /\/compact/ })).toBeTruthy();
+  expect(calls("commands")).toEqual([{ ...selectors, gateway }]);
+  await act(async () => releaseCatalog());
+  expect(await screen.findByRole("option", { name: /\/clear/ })).toBeTruthy();
+  type("/cle");
+  fireEvent.keyDown(input, { key: "Tab" });
+  expect(input.value).toBe("/clear ");
+  send(input.value);
+  await waitFor(() => expect(calls("command")).toEqual([expect.objectContaining({ ...selectors, command: "clear" })]));
+  expect(calls("prompt")).toEqual([]);
+});
+
+it.each([
+  ["claude", "/compact "],
+  ["codex", note],
+])("sends %s's bare compact through the exact binding", async (harness, text) => {
+  const { calls, send } = await mountLane({ harness });
+  send(text);
+  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  expect(calls("prompt")).toEqual([]);
+  expect(calls("command")).toEqual([]);
+});
+
+it("releases a Codex request on its command reply and leaves triggerless episodes independent", async () => {
+  const { calls, apply, send, input } = await mountLane({ harness: "codex" });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "codex-item", source: "codex", phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal" });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(input.value).toBe("");
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+});
+
+it("sends a headed Claude note as a prompt without a queue bubble or operator echo", async () => {
+  const { calls, apply, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toEqual([expect.objectContaining({ ...selectors, message: note })]));
+  expect(calls("compact")).toEqual([]);
+  expect(calls("command")).toEqual([]);
+  expect(screen.queryByText(note)).toBeNull();
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  apply({
+    op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+    command: {
+      commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+      state: "completed", createdAt: 1, revision: 2, sequence: 2, correlationOwned: true,
+    },
+  });
+  apply({ op: "upsert", row: { id: "echo", messageId: clientMessageId, role: "operator", when: 2, text: note, settled: true } });
+  apply({ op: "upsert", row: { id: "ordinary", role: "operator", when: 3, text: `Please type ${note}`, settled: true } });
+  expect(await screen.findByText(`Please type ${note}`)).toBeTruthy();
+  expect(screen.queryByText(note)).toBeNull();
+});
+
+it("review: a separately observed operator input stays visible even when its text starts /compact", async () => {
+  const { apply, calls } = await mountLane({ harness: "opencode" });
+  apply({ op: "upsert", row: { id: "other-source", messageId: "external_prompt",
+    role: "operator", when: 20, text: note, settled: true } });
+  apply({ op: "upsert", row: { id: "ordinary-witness", messageId: "unrelated_witness",
+    role: "operator", when: 21, text: "ordinary witness", settled: true } });
+  expect(await screen.findByText("ordinary witness")).toBeTruthy();
+  expect(calls("compact")).toHaveLength(0);
+  expect(screen.queryByText(note)).not.toBeNull();
+});
+
+it("keeps equal text with a different client message id visible while compact is pending", async () => {
+  const { apply, calls, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  apply({ op: "upsert", row: { id: "external", messageId: "external_prompt",
+    role: "operator", when: 20, text: note, settled: true } });
+  expect(await screen.findByText(note)).toBeTruthy();
+});
+
+it.each(["queued", "completed"] as const)("keeps same-text inputs without client identity visible for a %s compact prompt", async (state) => {
+  const { apply, calls, send } = await mountLane();
+  const addOperatorRow = (id: string, when: number, generated = false) => {
+    const occurrenceId = `nexus-occurrence:v1:${id}`;
+    apply({ op: "upsert", row: { id, role: "operator", when, text: note, settled: true,
+      ...(generated ? { messageId: occurrenceId, occurrenceId } : {}) } });
+  };
+  addOperatorRow("before-send", 20);
+  expect(await screen.findByText(note)).toBeTruthy();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  if (state === "completed") {
+    apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+      command: { commandId: "c_prompt", clientMessageId: calls("prompt")[0]?.clientMessageId as string,
+        sessionId: ids.sessionId, text: note, state, createdAt: 1, revision: 2, sequence: 2, correlationOwned: true } });
+  }
+  addOperatorRow("independent-input", 21, state === "completed");
+  expect(screen.getAllByText(note)).toHaveLength(2);
+  apply({ op: "upsert", row: { id: "compact-echo", messageId: calls("prompt")[0]?.clientMessageId as string,
+    role: "operator", when: 22, text: note, settled: true } });
+  expect(screen.getAllByText(note)).toHaveLength(2);
+});
+
+it("shows the rejection on hover, restores the command and resends it", async () => {
+  const reason = "The gateway refused compaction.";
+  const draft = "  /compact  ";
+  const { calls, input, send } = await mountLane({ compactError: reason });
+  send(draft);
+  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
+  expect(input.value).toBe(draft);
+  fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
+  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+  expect(input.value).toBe("");
+  expect(screen.queryByText("Could not compact")).toBeNull();
+});
+
+it.each([undefined, -32011])("shows a headed note's terminal failure (%s) before any episode", async (errorCode) => {
+  const reason = "Claude rejected the compaction note.";
+  const { calls, apply, input, send } = await mountLane();
+  send(note);
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  apply({
+    op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+    command: {
+      commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+      state: "failed", error: reason, errorCode, createdAt: 1, revision: 2, sequence: 2, correlationOwned: true,
+    },
+  });
+  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
+  expect(input.value).toBe(note);
+  expect(screen.queryAllByText(note).filter((element) => element !== input)).toEqual([]);
+});
+
+it.each([
+  { phase: "started", state: "failed", outcome: "fails" },
+  { phase: "ended", state: "failed", outcome: "fails" },
+  { phase: "cleared", state: "cancelled", outcome: "is cancelled" },
+  { phase: "ended", state: "failed", outcome: "reports delivery unknown", errorCode: -32011 },
+] as const)("keeps the observed $phase episode when its prompt later $outcome", async ({ phase, state, errorCode }) => {
+  const { apply, calls, input, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("active");
+  if (phase === "ended") {
+    apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+    expect(screen.getByTestId("nexus-compacting-strip").getAttribute("data-state")).toBe("done");
+  } else if (phase === "cleared") {
+    apply({ op: "compaction_state", state: "cleared", reason: "cleared" });
+    expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  }
+  apply({
+    op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
+    command: {
+      commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
+      state, errorCode, error: "Delivery outcome is unknown; the agent may have received this message.",
+      createdAt: 1, revision: 2, sequence: 2, correlationOwned: true,
+    },
+  });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(input.value).toBe("");
+});
+
+it.each(["Send", "Send it again"])("shows the refused episode, then accepts %s", async (button) => {
+  const detail = "Not enough messages to compact.";
+  const { apply, calls, input, send } = await mountLane();
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail });
+  expect(screen.queryByTestId("nexus-compacting-strip")).toBeNull();
+  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(detail);
+  expect(input.value).toBe("/compact");
+  fireEvent.click(screen.getByRole("button", { name: button }));
+  await waitFor(() => expect(calls("compact")).toEqual([selectors, selectors]));
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+});
+
+it("does not apply a later manual episode's refusal to the completed compact", async () => {
+  const { apply, calls, input, send } = await mountLane();
+  send(note);
+  await waitFor(() => expect(calls("prompt")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  apply({ op: "compaction_state", state: "active",
+    compaction: { ...manualEpisode, operationId: "later-manual-compact", phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages to compact." });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(input.value).toBe("");
+});
+
+it("shows the unsupported reason for a manually typed command on a harness that cannot compact", async () => {
+  const { calls, input, send } = await mountLane({ harness: "opencode" });
+  send(note);
+  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe("This agent can't compact from Lens.");
+  expect(input.value).toBe(note);
+  expect(calls("compact")).toEqual([]);
+  expect(calls("prompt")).toEqual([]);
+});
+
+it("agy compacts too: a message after /compact goes verbatim, for agy to answer after compacting", async () => {
+  const { calls, send } = await mountLane({ harness: "agy" });
+  send("/compact what changed?");
+  await waitFor(() => expect(calls("prompt").length).toBe(1));
+  expect(JSON.stringify(calls("prompt")[0])).toContain("/compact what changed?");
+  expect(calls("compact")).toEqual([]);
+});
+
+it("shows the headless Claude refusal", async () => {
+  const reason = "Headless Claude does not support slash commands.";
+  const { calls, input, send } = await mountLane({ transport: "headless", compactError: reason });
+  send("/compact");
+  expect((await screen.findByText("Could not compact")).closest("[title]")?.getAttribute("title")).toBe(reason);
+  expect(input.value).toBe("/compact");
+  expect(calls("compact")).toEqual([selectors]);
+  expect(calls("prompt")).toEqual([]);
+});
+
+it("holds the command during its turn and dispatches it once the lane goes idle", async () => {
+  const { calls, apply, send } = await mountLane();
+  apply({ op: "turn_active", turnActive: true });
+  send("/compact ");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(calls("compact")).toEqual([]);
+  apply({ op: "turn_active", turnActive: false });
+  await waitFor(() => expect(calls("compact")).toEqual([selectors]));
+  apply({ op: "turn_active", turnActive: false });
+  expect(calls("compact")).toEqual([selectors]);
+  apply({
+    op: "compaction_state", state: "active",
+    compaction: { operationId: "cmp_one", phase: "started", source: "claude", trigger: "manual" },
+  });
+  expect(screen.getByTestId("nexus-compacting-strip").closest(".lens-chat-panel-header")).toBeTruthy();
+  expect(screen.queryByText("Compact sent to one")).toBeNull();
+});
+
+it("review: independent automatic compaction cannot consume an undispatched request's guard", async () => {
+  const { calls, apply, send } = await mountLane();
+  apply({ op: "turn_active", turnActive: true });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
+  expect(calls("compact")).toHaveLength(0);
+  send("/compact");
+  apply({ op: "turn_active", turnActive: false });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(1);
+});
+
+it("review: losing the compaction observer is not proof a held request can be dispatched", async () => {
+  const { calls, apply, send } = await mountLane();
+  apply({ op: "compaction_state", state: "active",
+    compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
+  send("/compact");
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  // observe.py emits this on session-stream disconnect; fleet and write auth are still current.
+  apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
+  await act(async () => {});
+  expect(calls("compact")).toHaveLength(0);
+  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  apply({ op: "turn_active", turnActive: false });
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+});
+
+it("does not dispatch a held compaction after its Gateway visit is replaced", async () => {
+  const { calls, apply, send, switchGateway } = await mountLane();
+  apply({ op: "turn_active", turnActive: true });
+  send("/compact");
+  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  await switchGateway("http://127.0.0.1:8888");
+  expect(screen.getByTestId("nexus-linked-source-unavailable")).toBeTruthy();
+  await switchGateway(gateway);
+  await act(async () => apply({ op: "turn_active", turnActive: false }));
+  expect(calls("compact")).toEqual([]);
+});

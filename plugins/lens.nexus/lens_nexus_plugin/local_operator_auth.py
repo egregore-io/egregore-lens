@@ -4,8 +4,10 @@ from collections import deque
 from lens_nexus_plugin.recording_auth import AuthHTTPError, LocalOperatorUnavailable, ScopedAuth
 
 
+# agent:lifecycle covers the agent menu's kill, evict and delete
+# (DELETE /api/v1/agents/:id); it is not admin:*, which stays absent.
 CONTROL_SCOPES = ("message:read", "message:send", "agent:read", "agent:configure",
-                  "thread:read", "thread:write", "search:read")
+                  "agent:lifecycle", "thread:read", "thread:write", "search:read")
 _CONTROL_MINT_ATTEMPTS = deque()
 
 

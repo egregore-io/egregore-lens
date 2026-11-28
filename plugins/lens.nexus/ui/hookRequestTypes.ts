@@ -1,5 +1,6 @@
 // Volatile, source-bound projection of the Gateway's T-118 ACP requests.
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
+import { lateAnswerForm } from "./requestFormSchema";
 
 export type PermissionOption = {
   optionId: string;
@@ -32,6 +33,7 @@ type Elicitation = {
   mode: "form" | "url";
   message: string;
   requestedSchema?: Record<string, unknown>;
+  lateAnswer?: ReturnType<typeof lateAnswerForm>;
   url?: string;
   elicitationId?: string;
 };
@@ -66,6 +68,13 @@ export type LaneHookRequest = ExactAgentIdentity &
     approvalRuleId?: string;
     submitting: boolean;
   };
+export type FormElicitation = Extract<LaneHookRequest, { method: "elicitation/create" }> & { mode: "form" };
+
+export function codexGaveUp(row: LaneHookRequest): row is FormElicitation {
+  return row.harness === "codex" && row.method === "elicitation/create" && row.mode === "form" &&
+    row.state === "expired" && row.resolvedBy === "timeout";
+}
+
 export type HookRequestAnswer =
   | { outcome: { outcome: "selected"; optionId: string } | { outcome: "cancelled" } }
   | { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
@@ -207,7 +216,7 @@ export function readSettlement(v: unknown): HookSettlement | null {
   };
 }
 
-/** The outcome survives the live card; commands, form schema, URLs and answers do not. */
+/** Scrub the live body. A Codex timeout can keep only its late card's display fields. */
 export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHookRequest {
   const status = {
     state: receipt.state,
@@ -217,20 +226,22 @@ export function retired(row: LaneHookRequest, receipt: HookSettlement): LaneHook
     error: receipt.error,
     submitting: false,
   };
-  return row.method === "session/request_permission"
-    ? {
-        ...row,
-        ...status,
-        toolCall: { toolCallId: row.toolCall.toolCallId, title: "Tool approval" },
-        options: [],
-        ruleOffer: undefined,
-      }
-    : {
-        ...row,
-        ...status,
-        message: "Request",
-        url: undefined,
-        requestedSchema: undefined,
-        elicitationId: undefined,
-      };
+  const settled = { ...row, ...status };
+  if (settled.method === "session/request_permission") {
+    return {
+      ...settled,
+      toolCall: { toolCallId: settled.toolCall.toolCallId, title: "Tool approval" },
+      options: [],
+      ruleOffer: undefined,
+    };
+  }
+  const gaveUp = codexGaveUp(settled);
+  return {
+    ...settled,
+    message: gaveUp ? settled.message : "Request",
+    lateAnswer: gaveUp ? lateAnswerForm(settled.requestedSchema) : undefined,
+    url: undefined,
+    requestedSchema: undefined,
+    elicitationId: undefined,
+  };
 }

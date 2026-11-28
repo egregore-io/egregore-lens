@@ -8,23 +8,35 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "@/ui/features/chat/chatContractContext";
 import { AuxiliaryChatBar } from "@/ui/features/chat/composer/AuxiliaryChatBar";
 import { lateAnswerText, usePermissionControls } from "./permissionControls";
-import type { LaneHookRequest } from "./hookRequestTypes";
+import { retired, type HookSettlement, type LaneHookRequest } from "./hookRequestTypes";
 
 afterEach(cleanup);
 const lane = { gatewayUrl: "http://example.invalid", sessionId: "s", agentId: "a" };
 
-function gaveUpRow(opts: { harness?: string; secret?: boolean; state?: "expired" | "dismissed"; resolvedBy?: string } = {}) {
-  return {
+function gaveUpRow(opts: {
+  harness?: string;
+  secret?: boolean;
+  state?: "expired" | "dismissed";
+  resolvedBy?: HookSettlement["resolvedBy"];
+  schema?: Record<string, unknown>;
+} = {}) {
+  const row: LaneHookRequest = {
     ...lane, runtimeId: "s", harness: opts.harness ?? "codex", streamIncarnation: "inc", offerSeq: 1,
     requestId: "codex-q:s:7:1", method: "elicitation/create", mode: "form", message: "Deploy target",
-    state: opts.state ?? "expired", resolvedBy: opts.resolvedBy ?? "timeout", settledAtMs: 5, submitting: false,
+    state: "pending", submitting: false,
     createdAtMs: 1, deadlineMs: 300000, deadlineAtMs: 300001,
-    requestedSchema: { type: "object", properties: {
+    requestedSchema: opts.schema ?? { type: "object", properties: {
       question_0: { type: "string", title: "Target", oneOf: [{ const: "staging", title: "staging" }, { const: "production", title: "production" }],
         ...(opts.secret ? { _meta: { isSecret: true } } : {}) },
       question_0_other: { type: "string", title: "Target (Other)" },
     } },
-  } as unknown as LaneHookRequest;
+  };
+  return retired(row, {
+    requestId: row.requestId,
+    state: opts.state ?? "expired",
+    resolvedBy: opts.resolvedBy ?? "timeout",
+    settledAtMs: 5,
+  });
 }
 
 function mount(row: LaneHookRequest, sendLateAnswer?: (text: string) => Promise<void>) {
@@ -70,6 +82,42 @@ it("without a way to send, the card still says so and points to the terminal", (
   mount(gaveUpRow());
   expect(screen.getByText("Codex gave up waiting · answer in the terminal")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Send late answer" })).toBeNull();
+});
+
+it.each([
+  {},
+  { properties: { target: { $ref: "#/$defs/target" } } },
+  { properties: { target: { type: "string", _meta: { isSecret: "unknown" } } } },
+  { properties: { target: { type: "object" } } },
+])("renders Dismiss only when the continuation schema is unknown (%j)", (schema) => {
+  const send = vi.fn();
+  mount(gaveUpRow({ schema }), send);
+  expect(screen.queryByRole("button", { name: "Send late answer" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("retains the late question and field labels and options while scrubbing the live schema", () => {
+  const row = gaveUpRow({ schema: { type: "object", properties: {
+    target: {
+      type: "string",
+      title: "Target",
+      description: "provider-only field description",
+      default: "provider-supplied default",
+      oneOf: [{ const: "staging", title: "Stage", description: "provider-only option description" }],
+    },
+    target_other: { type: "string", title: "Alternate target", default: "provider-supplied write-in" },
+  } } });
+  expect(row).toMatchObject({
+    message: "Deploy target",
+    requestedSchema: undefined,
+    lateAnswer: { fields: [{
+      id: "target", label: "Target", secret: false,
+      options: [{ value: "staging", label: "Stage" }],
+      otherField: { id: "target_other", label: "Alternate target", secret: false },
+    }] },
+  });
+  expect(JSON.stringify(row)).not.toMatch(/provider-only|provider-supplied|initialValues/);
 });
 
 it("other expiries and terminal answers stay ordinary settled notices", () => {

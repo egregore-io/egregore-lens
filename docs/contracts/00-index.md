@@ -2343,3 +2343,7 @@ record-free transcript policy.
 - 2026-11-27 — T-457/C32: a shared Nexus topic-stream loss requests an exact
   Gateway status confirmation even while idle. Reader/auth generations fence
   stale signals; existing offline retention/retry preserves unsent drafts.
+
+- 2026-11-28 — T-465/C13/C32: Codex timeout cards keep a scrubbed in-memory
+  form projection. Late sends require the current exact offer and a writable
+  matching composer. All panes share the send claim and dismissal.

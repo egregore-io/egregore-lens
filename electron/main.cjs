@@ -4,6 +4,17 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
+
+// Isolate Chromium state without changing the desktop environment inherited by
+// shell.openExternal, file openers, or the Python bridge. This must precede any
+// session/host setup, not merely the first window's creation.
+if (process.env.LENS_ELECTRON_USER_DATA_DIR) {
+  const userDataDir = path.resolve(process.env.LENS_ELECTRON_USER_DATA_DIR);
+  fs.mkdirSync(userDataDir, { recursive: true });
+  app.setPath("userData", userDataDir);
+  app.setPath("sessionData", userDataDir);
+}
+
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const {
   readImageDataUrl,

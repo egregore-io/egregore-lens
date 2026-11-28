@@ -9,12 +9,12 @@ import pytest
 
 from lens_nexus_plugin import backend as backend_module, recording_auth
 from lens_nexus_plugin import local_operator_auth
-from lens_nexus_plugin.bridge_models import NexusCommandArgs, NexusEmptyArgs, NexusPostArgs
+from lens_nexus_plugin.bridge_models import NexusAgentLaunchArgs, NexusCommandArgs, NexusEmptyArgs, NexusPostArgs
 
 
 GATEWAY = "http://localhost:19999"
 SCOPES = ["message:read", "message:send", "agent:read", "agent:configure",
-          "agent:lifecycle", "thread:read", "thread:write", "search:read"]
+          "agent:lifecycle", "agent:launch", "thread:read", "thread:write", "search:read"]
 LOGIN = {"name": "Test Operator", "project": "test-project", "mode": "local-operator"}
 WHOAMI = {"name": "Test Operator", "project": "test-project", "sessionId": "local-operator",
           "kind": "human", "locality": "local", "tier": "admin"}
@@ -77,6 +77,45 @@ def test_fresh_local_status_and_actual_post_use_separate_control_token(setup):
     mutation = next(r for r in setup.requests if r.url.path == "/api/v1/messages")
     assert mutation.headers["authorization"] == "Bearer control-access"
     assert not setup.values
+
+
+def test_agent_launch_uses_minted_and_rotated_control_bearers(setup):
+    clock = [1_000_000]
+    setup.backend._control_auth._now_ms = lambda: clock[0]
+
+    def handler(request):
+        response = setup.handler(request)
+        if request.url.path == "/api/v1/auth/operator-token":
+            return httpx.Response(201, json=token(clock[0]))
+        if request.url.path == "/api/v1/auth/tokens/refresh":
+            assert json.loads(request.content) == {"refreshToken": "control-refresh"}
+            return httpx.Response(201, json=token(
+                clock[0], accessToken="rotated-access", tokenId="rotated-id",
+                refreshToken="rotated-refresh", refreshExpiresAt=4_600_000,
+            ))
+        if request.url.path == "/api/v1/agents":
+            assert request.method == "POST"
+            assert json.loads(request.content) == {
+                "kind": "claude", "name": "fixture-launch", "headless": False,
+            }
+            return httpx.Response(200, json={"sessionId": "s_fixture"})
+        return response
+
+    setup.install(handler)
+
+    async def exercise():
+        args = NexusAgentLaunchArgs(kind="claude", name="fixture-launch")
+        first = await setup.backend.agent_launch(args, None)
+        assert first.session_id == "s_fixture"
+        clock[0] += 880_000
+        await setup.backend.agent_launch(args, None)
+
+    asyncio.run(exercise())
+    launches = [r for r in setup.requests if r.url.path == "/api/v1/agents"]
+    assert [r.headers["authorization"] for r in launches] == [
+        "Bearer control-access", "Bearer rotated-access",
+    ]
+    assert "admin:*" not in SCOPES
 
 
 def test_parallel_backend_acquisition_has_one_mint(setup):

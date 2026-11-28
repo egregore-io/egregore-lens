@@ -25,7 +25,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from lens.json_safety import to_jsonable
+from lens.json_safety import to_jsonable, transport_truncation_marker
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,12 @@ MAX_BRIDGE_STRING_CHARS = int(os.getenv("LENS_BRIDGE_MAX_STRING_CHARS", "500000"
 MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
 MAX_BRIDGE_LIST_ITEMS = int(os.getenv("LENS_BRIDGE_MAX_LIST_ITEMS", "2000"))
 MAX_BRIDGE_DEPTH = int(os.getenv("LENS_BRIDGE_MAX_DEPTH", "24"))
+# Results that declare ``lens_transport`` (a workspace file read, an edit's
+# baseline) carry strings whole up to this many characters: the 2 MiB file
+# preview and edit ceiling. Shortening those silently cut a saved file (T-517).
+MAX_BRIDGE_WHOLE_TEXT_CHARS = int(os.getenv("LENS_BRIDGE_MAX_WHOLE_TEXT_CHARS", str(2 * 1024 * 1024)))
+# Private key on a response dict naming its result's transport policy; never sent.
+_TRANSPORT_KEY = "__lens_transport__"
 
 # Events can originate on plugin threads while invokes finish on the main
 # loop. Large pipe writes release the GIL; serialize the entire JSON line.
@@ -86,12 +92,16 @@ async def _invoke_response(
     args = message.get("args") or {}
     try:
         result = await dispatch(command, args, app_handle)
-        return {
+        response: dict[str, Any] = {
             "type": "response",
             "id": request_id,
             "ok": True,
             "result": serialize(result),
         }
+        policy = getattr(type(result), "lens_transport", None) if isinstance(result, BaseModel) else None
+        if policy:
+            response[_TRANSPORT_KEY] = policy
+        return response
     except Exception as exc:
         logger.exception("Electron bridge command failed: %s", command)
         return _error_response(message, str(exc))
@@ -326,7 +336,55 @@ async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
 # Transport: stdout line encoding + UI-payload bounding (Electron-specific)
 # ---------------------------------------------------------------------------
 
+def _fits_whole(value: Any, max_chars: int) -> bool:
+    """Every string in ``value`` is at most ``max_chars`` long."""
+    if isinstance(value, str):
+        return len(value) <= max_chars
+    if isinstance(value, dict):
+        return all(_fits_whole(item, max_chars) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return all(_fits_whole(item, max_chars) for item in value)
+    return True
+
+
+def _encode_whole(payload: dict[str, Any], policy: str) -> str | None:
+    """A response whose result must not be shortened silently: its line, whole,
+    or None when it cannot be sent whole (the caller applies ``policy``)."""
+    result = payload.get("result")
+    if not _fits_whole(result, MAX_BRIDGE_WHOLE_TEXT_CHARS):
+        return None
+    encoded = json.dumps(payload, separators=(",", ":"))
+    return encoded if len(encoded) <= MAX_BRIDGE_LINE_CHARS else None
+
+
 def write_line(payload: dict[str, Any]) -> None:
+    policy = payload.get(_TRANSPORT_KEY)
+    if policy is not None:
+        payload = {key: value for key, value in payload.items() if key != _TRANSPORT_KEY}
+    encoded: str | None = None
+    if policy is not None and payload.get("type") == "response" and payload.get("ok") is True:
+        encoded = _encode_whole(payload, policy)
+        if encoded is None and policy == "whole_or_refused":
+            logger.error(
+                "Electron bridge refusing a result it cannot send whole: id=%s", payload.get("id"),
+            )
+            encoded = json.dumps({
+                "type": "response", "id": payload.get("id"), "ok": False,
+                "error": (
+                    "Lens could not send the whole file to the editor, so it was not opened "
+                    "for editing. Use an external editor for this file."
+                ),
+            }, separators=(",", ":"))
+    if encoded is None:
+        # Everything else, and "whole_or_marked" that could not go whole: bounded
+        # here, and a shortened result is marked truncated (compact_for_bridge).
+        encoded = _encode_compacted(payload)
+    with _STDOUT_LOCK:
+        sys.stdout.write(encoded + "\n")
+        sys.stdout.flush()
+
+
+def _encode_compacted(payload: dict[str, Any]) -> str:
     compacted = compact_for_bridge(payload)
     encoded = json.dumps(compacted, separators=(",", ":"))
     if len(encoded) > MAX_BRIDGE_LINE_CHARS:
@@ -352,9 +410,7 @@ def write_line(payload: dict[str, Any]) -> None:
                 "payload": {"lens_truncated": True, "reason": "electron_bridge_payload_too_large"},
             }
         encoded = json.dumps(fallback, separators=(",", ":"))
-    with _STDOUT_LOCK:
-        sys.stdout.write(encoded + "\n")
-        sys.stdout.flush()
+    return encoded
 
 
 def compact_for_bridge(
@@ -365,7 +421,11 @@ def compact_for_bridge(
     depth: int = 0,
 ) -> Any:
     """Bound UI transport payloads before they enter Electron's V8 heap (display guard
-    only — never mutates backend state)."""
+    only — never mutates backend state).
+
+    A dict that carries its own ``truncated: false`` and has a string field
+    shortened here is marked ``truncated: true`` (and its ``content_hash``, if
+    any, dropped): a shortened text must never pass for the whole one (T-517)."""
     if depth > MAX_BRIDGE_DEPTH:
         return {"lens_truncated": True, "reason": "max_bridge_depth"}
     if isinstance(value, BaseModel):
@@ -374,7 +434,7 @@ def compact_for_bridge(
         if len(value) <= max_string_chars:
             return value
         head = value[:max_string_chars]
-        return f"{head}\n...[truncated {len(value) - max_string_chars:,} chars for Electron UI transport; backend data unchanged]"
+        return f"{head}{transport_truncation_marker(len(value) - max_string_chars)}"
     if isinstance(value, list):
         out = [compact_for_bridge(item, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for item in value[:max_list_items]]
         if len(value) > max_list_items:
@@ -383,7 +443,14 @@ def compact_for_bridge(
     if isinstance(value, (tuple, set)):
         return compact_for_bridge(list(value), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)
     if isinstance(value, dict):
-        return {str(k): compact_for_bridge(v, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for k, v in value.items()}
+        out = {str(k): compact_for_bridge(v, max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1) for k, v in value.items()}
+        if out.get("truncated") is False and any(
+            isinstance(v, str) and len(v) > max_string_chars for v in value.values()
+        ):
+            out["truncated"] = True
+            if "content_hash" in out:
+                out["content_hash"] = None
+        return out
     if hasattr(value, "model_dump"):
         try:
             return compact_for_bridge(value.model_dump(), max_string_chars=max_string_chars, max_list_items=max_list_items, depth=depth + 1)

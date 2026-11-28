@@ -226,6 +226,23 @@ its exact bytes already on disk). The same request again (same grant, path
 and text) returns that receipt, marked `replayed`. Any other request with the
 same `action_id` is refused (`action_reused`).
 
+### Whole text across the transport (T-517)
+
+The Files preview and the edit baseline share the 2 MiB ceiling, and both
+cross the Electron bridge whole up to it, never shortened to the bridge's
+500,000-character display cap. The result types declare it
+(`lens_transport`): a workspace file read is sent whole or, when it cannot
+be, shortened with `truncated: true` and no `content_hash` (Files then shows
+its read-only truncated hint and disables Edit); a Begin result is sent whole
+or replaced by an error, so Edit does not open. Any payload whose own
+`truncated: false` flag survives a shortened string field is marked
+truncated. The renderer accepts a Begin baseline only when its UTF-8 bytes
+(with the BOM) match the size and SHA-256 the door measured; otherwise Edit
+is refused. Defence in depth: the renderer refuses to send, and the door
+refuses (`incomplete`) to save, a text that carries more Electron transport
+truncation notes than the opened file did; the session writer also refuses
+a preview that carries one at all.
+
 ### Lifecycle and fencing
 
 Entering edit mode emits `file.edit` intent. Typing remains local. Cancelling

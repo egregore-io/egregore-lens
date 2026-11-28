@@ -28,6 +28,7 @@ import type {
   RecordLayoutMeasurementInput,
   RecordLayoutResult,
 } from "@/stores/session/sessions/displayShape/types";
+import { editBaselineIsWhole } from "@/lib/transportTruncation";
 import { devJsonFallback } from "../transports/devFallback";
 import {
   invokeBackend,
@@ -776,6 +777,7 @@ export const WORKSPACE_FILE_EDIT_REFUSALS = [
   "metadata",
   "unencodable",
   "action_reused",
+  "incomplete",
 ] as const;
 
 export type WorkspaceFileEditRefusal = (typeof WORKSPACE_FILE_EDIT_REFUSALS)[number];
@@ -795,16 +797,26 @@ export interface WorkspaceFileEditSaveResult {
   size_bytes: number | null;
 }
 
-/** `path` is the path the user selected in Files, not the resolved preview. */
+export const EDIT_BASELINE_INCOMPLETE =
+  "Lens received only part of this file, so it cannot be edited here. Use an external editor for this file.";
+
+/**
+ * `path` is the path the user selected in Files, not the resolved preview.
+ * The baseline becomes the editor's buffer and, saved, the whole file: it is
+ * accepted only when its bytes match the size and SHA-256 the door measured,
+ * so a transport-shortened text can never be edited and saved (T-517).
+ */
 export async function beginWorkspaceFileEdit(
   path: string,
   visitId: string | null,
 ): Promise<WorkspaceFileEditBeginResult> {
-  return invokeBackend<WorkspaceFileEditBeginResult>("workspace.begin_file_edit", {
+  const opened = await invokeBackend<WorkspaceFileEditBeginResult>("workspace.begin_file_edit", {
     path,
     cwd: null,
     visit_id: visitId,
   });
+  if (!opened.editable || (await editBaselineIsWhole(opened))) return opened;
+  return { ...opened, editable: false, grant_id: null, text: null, reason: EDIT_BASELINE_INCOMPLETE };
 }
 
 /** The session-independent workspace writer: one confirmed save of one grant. */

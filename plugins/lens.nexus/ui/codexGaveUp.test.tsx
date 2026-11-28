@@ -128,6 +128,19 @@ it("other expiries and terminal answers stay ordinary settled notices", () => {
   }
 });
 
+it("review: a choice-less Codex write-in supersedes the base answer in the ordinary message", async () => {
+  const send = vi.fn().mockResolvedValue(undefined);
+  mount(gaveUpRow({schema: {type: "object", properties: {
+    question_0: {type: "string", title: "Target"},
+    question_0_other: {type: "string", title: "Target (Other)"},
+  }}}), send);
+  const [base, other] = screen.getAllByRole("textbox");
+  fireEvent.change(base, {target: {value: "staging"}});
+  fireEvent.change(other, {target: {value: "production"}});
+  fireEvent.click(screen.getByRole("button", {name: "Send late answer"}));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0][0]).toBe('Your question "Deploy target" timed out before I answered. My answer: Target: production');
+});
 it("a typed Other answer wins over the choice in the late message", () => {
   const row = gaveUpRow() as unknown as Parameters<typeof lateAnswerText>[0];
   expect(lateAnswerText(row, { question_0: "staging", question_0_other: "canary" })).toBe(

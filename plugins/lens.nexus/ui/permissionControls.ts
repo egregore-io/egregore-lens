@@ -262,8 +262,14 @@ function formElicitationControl(
 /** The message a late answer sends: the question's headings and the answers, as plain text. */
 export function lateAnswerText(request: FormElicitation, content: Record<string, unknown>): string {
   const parts: string[] = [];
-  for (const field of request.lateAnswer?.fields ?? []) {
-    const other = field.otherField ? content[field.otherField.id] : undefined;
+  const fields = request.lateAnswer?.fields ?? [];
+  const writeIns = new Set(fields.filter((field) => field.writeIn).map((field) => field.id));
+  for (const field of fields) {
+    // A write-in is reported under its question: Codex takes the Other answer over the base one,
+    // also when the base is free text.
+    if (field.writeIn) continue;
+    const otherId = field.otherField?.id ?? (writeIns.has(`${field.id}_other`) ? `${field.id}_other` : undefined);
+    const other = otherId ? content[otherId] : undefined;
     const value = typeof other === "string" && other.trim() ? other : content[field.id];
     if (value === undefined || value === null || value === "") continue;
     const text = Array.isArray(value) ? value.map(String).join(", ") : String(value);

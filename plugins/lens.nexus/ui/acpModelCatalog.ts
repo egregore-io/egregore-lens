@@ -16,6 +16,10 @@ export type NativeConfigOption = {
   values: NativeValue[];
   /** The exact session offers session/set_config_option for it. */
   writable: boolean;
+  /** Opaque identity of this displayed offer: Gateway, exact agent/session,
+   * native runtime, catalog revision, option and its values. A control
+   * rendered for one runtime cannot write to a replacement. */
+  offerKey: string;
 };
 
 export type AcpModelCatalog = {
@@ -194,6 +198,8 @@ export function parseAcpModelCatalog(
       current: displayed(option.currentValue, offered),
       values: offered,
       writable: canConfigure,
+      offerKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId,
+        payload.revision, option.id, offered.map(value => value.id)]),
     }];
   }).sort((left, right) => Number(right.role === "reasoning") - Number(left.role === "reasoning"));
   return {

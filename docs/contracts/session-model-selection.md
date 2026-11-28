@@ -270,6 +270,44 @@ agy switching stays unapproved until an operator-approved authenticated
 private fixture verifies its native behavior. Unit fixtures are not that
 verification.
 
+### Native session options (non-model door)
+
+The model picker carries a separate door for the current model's other
+native options, shown beside the model list: reasoning levels first, then
+any other non-model select such as an ACP mode. Model writability and option
+writability are independent. A read-only model list (no offered model
+choices, an unverified switch, a pending switch) never disables a writable
+option, and a writable option never enables model switching. When the model
+is read-only and at least one option is writable, the picker opens with the
+model rows disabled and its read-only reason shown as text; with no writable
+option the chip stays a closed label.
+
+- Headed catalogs (Codex app-server) offer per-model `efforts`; a level is
+  sent through the existing native model door with that model's own offer.
+  Claude's headed catalog reports no efforts, so the column says effort
+  cannot be set from Lens.
+- ACP catalogs offer each non-model `select` config option (for example
+  `thought_level`, `mode`). Model selectors and booleans are excluded.
+  `nexus.configure_option` captures Gateway, agent, session, runtime and
+  catalog revision; the portable `BoundSession.configure_option` refreshes
+  the catalog, requires backend `acp`, the advertised
+  `session/set_config_option`, exactly one matching non-model select and an
+  offered value, then makes one JSON-RPC call. Results classify as for model
+  configuration; unknown outcomes are never retried.
+
+Every displayed option carries an opaque offer identity: Gateway, exact
+agent/session, native runtime, catalog revision, option ID and offered
+values. The rendered control passes that offer with the pick, and admission
+rechecks it against the current catalog. A control displayed for an earlier
+runtime or revision cannot write to a replacement that reuses the same IDs;
+it is refused with no IPC, and the current control issues at most one call.
+A pending native model switch locks the options with that reason.
+
+The closed chip names the current reasoning level after the model. A
+consequence of choosing, such as Claude's `/model` global-default risk, is
+shown as text at the point of choice in the open menu (`choiceNote`), not as
+a bare chip icon; status warnings keep the chip icon.
+
 ### Unversioned configured-prompt catalog
 
 Lens continues to accept the July shape with its top-level binding, adapter

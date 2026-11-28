@@ -6220,7 +6220,8 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
-      const run = ui.configureSessionOption("hugo", "thought_level", "low", lane);
+      const offer = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.options[0]!;
+      const run = ui.configureSessionOption("hugo", offer, "low", lane);
       if (error) await expect(run).rejects.toThrow(error); else await run;
       const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
       expect(sent).toHaveLength(1);
@@ -6234,8 +6235,42 @@ describe("exact native model configuration", () => {
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
-      await expect(ui.configureSessionOption("hugo", "thought_level", "max", lane)).rejects.toThrow(/no longer offered/);
+      const offer = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.options[0]!;
+      await expect(ui.configureSessionOption("hugo", offer, "max", lane)).rejects.toThrow(/no longer offered/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
+  it.each([
+    ["a replacement runtime", { binding: { ...acpOptions.binding, runtimeId: "replacement-native" }, revision: 4 }],
+    ["a newer revision of the same runtime", { revision: 4 }],
+  ])("never sends an option control rendered earlier to %s", async (_name, change) => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const snapshot = () => ui.sessionModelSnapshot("hugo", lane);
+      const profile = createNexusSessionModelProfile({
+        snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+        configureOption: (offer, value) => ui.configureSessionOption("hugo", offer, value, lane),
+      });
+      const oldControl = profile.modelOptions!.controls[0]!;
+      responses.models = { ...acpOptions, ...change };
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      await expect(Promise.resolve().then(() => oldControl.select("low"))).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+      // The control rendered for the current catalog still sends exactly once.
+      const fresh = createNexusSessionModelProfile({
+        snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+        configureOption: (offer, value) => ui.configureSessionOption("hugo", offer, value, lane),
+      });
+      await fresh.modelOptions!.controls[0]!.select("low");
+      const sent = invoke.mock.calls.filter(([verb]) => verb === "configure_option");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ runtimeId: snapshot().acpCatalog!.runtimeId, revision: 4 });
     } finally { ui.dispose(); }
   });
 

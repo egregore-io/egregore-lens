@@ -650,6 +650,10 @@ export type ChatProfileAddOnCapability = {
     /** A consequence of choosing here, shown as text at the point of choice
      * in the open picker (never as a bare icon on the closed chip). */
     choiceNote?: string;
+    /** Why the model list is read-only. Model writability is separate from
+     * option writability: a read-only model can still carry writable
+     * `modelOptions`, which the picker then offers on their own. */
+    readOnlyReason?: string;
   };
   /** Options of the current model shown beside the model list: reasoning
    * levels first, then other agent options such as a mode. */

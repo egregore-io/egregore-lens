@@ -99,8 +99,64 @@ describe("composer model options column", () => {
   });
 });
 
+describe("read-only model with writable options", () => {
+  afterEach(cleanup);
+
+  it("opens the picker for writable effort while keeping the model list locked", async () => {
+    const setModel = vi.fn();
+    const select = vi.fn();
+    composer({
+      setModel,
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: true,
+        readOnlyReason: "Switching models from Lens is not wired for this agent yet" },
+      modelOptions: levels(select),
+    });
+    openMenu();
+    await screen.findByTestId("composer-model-options");
+    expect(screen.getByTestId("composer-model-readonly").textContent)
+      .toBe("Switching models from Lens is not wired for this agent yet");
+    const row = await screen.findByRole("menuitemcheckbox", { name: /GPT-5.5/ });
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(row);
+    expect(setModel).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "High" }));
+    await waitFor(() => expect(select).toHaveBeenCalledWith("high"));
+  });
+
+  it("stays a plain label when the model is read-only and no option is writable", () => {
+    const options = levels();
+    composer({
+      presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: true },
+      modelOptions: { ...options, controls: options.controls.map((control) => ({ ...control, disabledReason: "Locked." })) },
+    });
+    expect(screen.queryByRole("button", { name: /GPT-5.5/ })).toBeNull();
+    expect(screen.getByRole("group", { name: "Configured GPT-5.5." })).toBeTruthy();
+  });
+});
+
 describe("slash command list (T-522)", () => {
   afterEach(cleanup);
+
+  it("keeps the list inside the window for a narrow input at the right edge", () => {
+    const width = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("lens-composer-command-input")
+        ? ({ left: 620, top: 500, bottom: 560, right: 785, width: 165, height: 60, x: 620, y: 500 } as DOMRect)
+        : ({ left: 0, top: 0, bottom: 0, right: 0, width: 0, height: 0, x: 0, y: 0 } as DOMRect);
+    });
+    try {
+      composer({});
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+      const list = screen.getByTestId("composer-command-menu");
+      const left = parseFloat(list.style.left);
+      expect(left + parseFloat(list.style.width)).toBeLessThanOrEqual(800);
+      expect(left).toBeGreaterThanOrEqual(0);
+    } finally {
+      rect.mockRestore();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    }
+  });
 
   it("draws the list on the document, outside the clipping composer frame", () => {
     composer({});

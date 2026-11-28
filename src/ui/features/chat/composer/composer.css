@@ -319,12 +319,10 @@
   }
 
   /* Drawn on document.body (T-522): the composer frame clips its overflow.
-     ComposerInput sets left/bottom from the input; the gap keeps the old
-     space-4 offset above it. */
+     ComposerInput places it (commandMenuPlacement.ts): inside the window,
+     above the input or flipped below, width and height capped to the room. */
   .lens-composer-command-menu {
     position: fixed;
-    margin-block-end: var(--lens-space-4);
-    width: 24rem;
     min-width: 0;
     max-height: min(16rem, 35vh);
     padding: var(--lens-space-1);

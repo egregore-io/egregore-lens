@@ -416,7 +416,19 @@ describe("composer model options (T3-style effort column)", () => {
     expect(reasoning.choices.map(choice => choice.label)).toEqual(["Low", "High", "Extra"]);
     expect(mode).toMatchObject({ id: "mode", current: "default" });
     await reasoning.select("xhigh");
-    expect(configureOption).toHaveBeenCalledWith("thought_level", "xhigh");
+    expect(configureOption).toHaveBeenCalledWith(expect.objectContaining({
+      configId: "thought_level", offerKey: expect.stringContaining('"r_target",1,"thought_level"') }), "xhigh");
+  });
+
+  it("keeps writable ACP options when the model itself is read-only", () => {
+    // No model selector: model switching is read-only, thought level is not.
+    const { profile } = profileFor({ ...agy, selectors: [], configured: [],
+      configOptions: agy.configOptions.slice(1) }, { configureOption: vi.fn() });
+    expect(profile.presentation?.readOnly).toBe(true);
+    expect(profile.presentation?.readOnlyReason).toBe("Switching models from Lens is not wired for this agent yet");
+    const reasoning = profile.modelOptions!.controls[0];
+    expect(reasoning).toMatchObject({ id: "thought_level", role: "reasoning" });
+    expect(reasoning.disabledReason).toBeUndefined();
   });
 
   it("disables ACP options with a reason when the session offers no setter", () => {

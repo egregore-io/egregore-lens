@@ -54,7 +54,7 @@ import {
   type SessionModelSnapshot,
 } from "./sessionModelState";
 
-import type { NativeChoice } from "./acpModelCatalog";
+import type { NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -4069,17 +4069,22 @@ export class NexusUi {
 
   /** One non-model session option (ACP thought level, mode). One RPC, never retried. */
   async configureSessionOption(
-    target: string, configId: string, value: string, authority?: NexusSessionLaneAuthority,
+    target: string, offer: Pick<NativeConfigOption, "configId" | "offerKey">, value: string,
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
+    const configId = offer.configId;
     if (!this.laneSourceCurrent(authority)) throw new Error("This conversation is linked on another Gateway");
     const binding = this.reconcileSessionModelBinding(target, undefined, authority);
     const args = binding ? this.sessionReadArgs(target, authority) : null;
     if (!binding || !args) throw new Error("Changing this option requires the connected exact session");
     const snapshot = this.sessionModels.getSnapshot(binding);
     const catalog = snapshot.acpCatalog;
-    const option = catalog?.options.find(candidate => candidate.configId === configId);
+    // Admission rechecks the displayed offer itself: a control rendered for an
+    // earlier runtime, revision or value set never writes to the current one.
+    const option = catalog?.options.find(candidate =>
+      candidate.offerKey === offer.offerKey && candidate.configId === configId);
     if (!catalog || !option?.writable || !option.values.some(candidate => candidate.id === value)) {
-      throw new Error("This option is no longer offered by the exact session");
+      throw new Error("This option is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
     if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected") {
       throw new Error("Wait for the model change to finish");

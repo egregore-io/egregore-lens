@@ -68,6 +68,7 @@ import {
   prioritizeProviderGroups,
   selectModels,
 } from "./modelPickerFilter";
+import { placeCommandMenu, type CommandMenuPlacement } from "./commandMenuPlacement";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
 import type {
@@ -214,25 +215,45 @@ export function ComposerInput({
   // list drawn above the input inside it was cut away. It now sits on the
   // document, placed over the input the way the model menu's portal is.
   const commandInputRef = useRef<HTMLDivElement>(null);
+  const commandMenuRef = useRef<HTMLDivElement>(null);
   const showCommandMenu = matchingCommands.length > 0;
-  const [commandMenuBox, setCommandMenuBox] = useState<{ left: number; bottom: number; width: number } | null>(null);
+  const [commandMenuBox, setCommandMenuBox] = useState<CommandMenuPlacement | null>(null);
   useLayoutEffect(() => {
     if (!showCommandMenu) {
       setCommandMenuBox(null);
       return;
     }
     const place = () => {
-      const box = commandInputRef.current?.getBoundingClientRect();
-      if (box) setCommandMenuBox({ left: box.left, bottom: window.innerHeight - box.top, width: box.width });
+      const input = commandInputRef.current;
+      if (!input) return;
+      const box = input.getBoundingClientRect();
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const cap = Math.min(16 * rem, window.innerHeight * 0.35);
+      const next = placeCommandMenu(box, { width: window.innerWidth, height: window.innerHeight }, {
+        preferredWidth: 24 * rem,
+        maxHeight: cap,
+        desiredHeight: commandMenuRef.current?.scrollHeight || cap,
+        gap: rem,
+        margin: rem / 2,
+      });
+      setCommandMenuBox((previous) =>
+        previous && JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     };
     place();
+    // Pane resizes, layout shifts and an autosizing input move the anchor
+    // without a window event, so observe the input and the menu too.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    if (commandInputRef.current) observer?.observe(commandInputRef.current);
+    if (commandMenuRef.current) observer?.observe(commandMenuRef.current);
+    observer?.observe(document.documentElement);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [showCommandMenu]);
+  }, [showCommandMenu, matchingCommands.length]);
   const activeCommand = enabledCommands.find((command) => command.name === selectedCommandName) ?? enabledCommands[0];
   const activeCommandId = activeCommand && `${commandMenuId}-${activeCommand.name}`;
   const draftCommandName = draft.match(/^\/(\S+)[ \t]*$/)?.[1];
@@ -566,12 +587,16 @@ export function ComposerInput({
       ) : null}
       {showCommandMenu && typeof document !== "undefined" ? createPortal(
         <div
+          ref={commandMenuRef}
           className="lens-menu-content lens-composer-command-menu"
           data-testid="composer-command-menu"
+          data-side={commandMenuBox?.side}
           style={commandMenuBox ? {
             left: commandMenuBox.left,
-            bottom: commandMenuBox.bottom,
-            maxWidth: Math.max(commandMenuBox.width, 240),
+            width: commandMenuBox.width,
+            maxWidth: commandMenuBox.width,
+            maxHeight: commandMenuBox.maxHeight,
+            ...(commandMenuBox.side === "above" ? { bottom: commandMenuBox.bottom } : { top: commandMenuBox.top }),
           } : { visibility: "hidden" }}
         >
           <div className="lens-menu-label">{commandCatalog.label ?? "Commands"}</div>
@@ -1023,7 +1048,13 @@ function ModelChip() {
     (note): note is string => Boolean(note),
   );
 
-  if (presentation?.readOnly) {
+  // Option writability is separate from model writability: a read-only model
+  // with writable effort or mode still opens the picker, its list locked.
+  const optionsWritable = Boolean(modelOptions?.controls.some(
+    (control) => !control.disabledReason && control.choices.some((choice) => !choice.disabledReason),
+  ));
+  const modelListReadOnly = Boolean(presentation?.readOnly);
+  if (presentation?.readOnly && !optionsWritable) {
     return (
       <span className="lens-composer-chip" role="group" aria-label={presentation.title} title={presentation.title}>
         {modelLabel}
@@ -1072,6 +1103,8 @@ function ModelChip() {
       >
         <div className="lens-composer-model-panes">
         <div className="lens-composer-model-pane">
+        {/* A locked list with nothing listed has nothing to search. */}
+        {modelListReadOnly && !loading && !hasModels ? null : (
         <div
           className="lens-composer-model-search u-relative"
           onKeyDown={(event) => {
@@ -1102,6 +1135,12 @@ function ModelChip() {
             </IconButton>
           )}
         </div>
+        )}
+        {modelListReadOnly ? (
+          <div className="lens-composer-model-options-reason" role="note" data-testid="composer-model-readonly">
+            {presentation?.readOnlyReason ?? "Model selection is read-only here."}
+          </div>
+        ) : null}
         {menuNotes.map((note) => (
           // Said where the choice is made, not as a bare icon on the chip.
           <div key={note} className="lens-composer-model-note" role="note" data-testid="composer-model-note">
@@ -1115,7 +1154,7 @@ function ModelChip() {
         {!loading && catalogError && (
           <DropdownMenuItem disabled>Could not load model choices</DropdownMenuItem>
         )}
-        {!loading && !catalogError && !hasModels && (
+        {!loading && !catalogError && !hasModels && !modelListReadOnly && (
           <DropdownMenuItem disabled>No models available</DropdownMenuItem>
         )}
         {!loading && hasModels && !hasMatchingModels && (
@@ -1143,10 +1182,10 @@ function ModelChip() {
                         key={model.id}
                         checked={model.id === provider}
                         disabled={
-                          !group.available || (inFlight && !chatScopedCatalog)
+                          modelListReadOnly || !group.available || (inFlight && !chatScopedCatalog)
                         }
                         onCheckedChange={() => {
-                          if (model.id !== provider) {
+                          if (!modelListReadOnly && model.id !== provider) {
                             fireUserAction(
                               () =>
                                 profile.available

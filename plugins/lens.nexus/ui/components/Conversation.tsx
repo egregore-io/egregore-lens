@@ -739,7 +739,7 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
               configureNative: (choice, effort) => ui.configureSessionModel(target, choice, effort, sessionAuthority),
-              configureOption: (configId, value) => ui.configureSessionOption(target, configId, value, sessionAuthority),
+              configureOption: (offer, value) => ui.configureSessionOption(target, offer, value, sessionAuthority),
               ...(programLabel(harness) ? { programLabel: programLabel(harness) } : {}),
             })
           : undefined,

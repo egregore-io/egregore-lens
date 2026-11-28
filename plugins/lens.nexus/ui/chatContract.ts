@@ -32,7 +32,7 @@ import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { ChatControlRequestsAddOnCapability } from "@/ui/workbench/contracts/types";
 import { parseCompactCommand, type CompactCommand } from "./composerCompact";
-import type { AcpModelCatalog, NativeChoice } from "./acpModelCatalog";
+import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 import type { NexusComposerWorkingDirectory } from "./composerWorkingDirectory";
 import { NEXUS_SIGNAL_KIND } from "./signalTile";
 import { NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
@@ -672,8 +672,10 @@ export function createNexusSessionModelProfile(options: {
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
   configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
-  /** Set a non-model session option such as an ACP thought level or mode. */
-  configureOption?(configId: string, value: string): Promise<void>;
+  /** Set a non-model session option such as an ACP thought level or mode.
+   * The rendered offer travels with the pick so admission can refuse it
+   * once the runtime, revision or offered values have changed. */
+  configureOption?(offer: NativeConfigOption, value: string): Promise<void>;
   /** Display name of the agent program, such as "Claude Code". */
   programLabel?: string;
 }): NexusSessionModelProfile {
@@ -769,6 +771,10 @@ export function createNexusSessionModelProfile(options: {
       readOnly,
       ...(catalogWarning && { catalogWarning }),
       ...(choiceNote && { choiceNote }),
+      ...(readOnly && {
+        readOnlyReason: nativeBusy ? "Wait for the model change to finish."
+          : catalog?.readOnlyReason ?? "Model selection is read-only in Lens.",
+      }),
     },
     ...(catalog && catalogRuntimeCurrent(catalog.runtimeId, options.runtimeSnapshot) && !catalogError ? {
       modelOptions: sessionModelOptions({
@@ -859,7 +865,7 @@ export function sessionModelOptions(input: {
   modelId: string | null;
   busyReason?: string;
   configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
-  configureOption?(configId: string, value: string): Promise<void>;
+  configureOption?(offer: NativeConfigOption, value: string): Promise<void>;
   programLabel?: string;
 }): ChatModelOptions {
   const { catalog, modelId, busyReason } = input;
@@ -908,7 +914,7 @@ export function sessionModelOptions(input: {
         ...(disabledReason ? { disabledReason } : {}),
         select: (value) => {
           if (!configureOption) throw new Error("This agent doesn't let Lens change it.");
-          return configureOption(option.configId, value);
+          return configureOption(option, value);
         },
       });
     }

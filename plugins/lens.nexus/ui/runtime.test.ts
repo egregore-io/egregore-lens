@@ -6270,6 +6270,59 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
+  it("retires a same-Gateway operator A's option at the switch to B, before any catalog re-read", async () => {
+    const { createNexusSessionModelProfile } = await import("./chatContract");
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions,
+      configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    const snapshot = () => ui.sessionModelSnapshot("hugo", lane);
+    const pick = () => createNexusSessionModelProfile({
+      snapshot: snapshot(), readSnapshot: snapshot, refreshCatalog: async () => snapshot(), setDesired: () => false,
+      configureOption: (offer, value) => ui.configureSessionOption("hugo", offer, value, lane),
+    }).modelOptions!.controls[0]!;
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const old = pick();
+      const before = ui.store.getSnapshot().sourceEpoch!;
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh();
+      expect(ui.store.getSnapshot().sourceEpoch!).toBeGreaterThan(before);
+      // Only A's catalog read has happened; A's control must send nothing.
+      expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(1);
+      await expect(Promise.resolve().then(() => old.select("low"))).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toEqual([]);
+      // A fresh read under B gives a control that sends exactly once.
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      await pick().select("low");
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_option")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("never publishes an option result after the viewer changed while it was sending", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    let finish!: (value: unknown) => void;
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: acpOptions,
+      configure_option: () => new Promise((resolve) => { finish = resolve; }) };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const before = ui.sessionModelSnapshot("hugo", lane).acpCatalog!;
+      const sending = ui.configureSessionOption("hugo", before.options[0]!, "low", lane);
+      await Promise.resolve();
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh();
+      finish({ status: "acknowledged", method: "session/set_config_option", errorCode: null,
+        catalog: { ...acpOptions, revision: 9 } });
+      await expect(sending).rejects.toThrow(/unknown/);
+      expect(ui.sessionModelSnapshot("hugo", lane).acpCatalog!.revision).toBe(3);
+    } finally { ui.dispose(); }
+  });
+
   it("refuses a control from an earlier load of an identical catalog", async () => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: acpOptions,
       configure_option: { status: "acknowledged", method: "session/set_config_option", errorCode: null, catalog: null } });

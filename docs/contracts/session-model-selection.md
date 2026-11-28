@@ -303,7 +303,14 @@ Every displayed option carries an opaque offer identity: a catalog load
 number that never repeats in the page, Gateway, exact agent/session, native
 runtime, catalog revision, option ID and offered values. The load number
 retires a rendered control across source changes that return to the same
-wire tuple (Gateway A, B, then A again) and across ordinary reloads. The rendered control passes that offer with the pick, and admission
+wire tuple (Gateway A, B, then A again) and across ordinary reloads. Each
+published catalog is also bound to the store source epoch it was read under:
+an option is admitted only while that epoch is still the proven one
+(connected, no pending replacement authority, roster read under it). A
+same-Gateway operator or auth change therefore retires cached offers at the
+switch itself, before any catalog re-read. A catalog read, or an option
+result, that completes after the viewer changed is never published; the
+mutation's outcome is reported as unknown and not retried. The rendered control passes that offer with the pick, and admission
 rechecks it against the current catalog. A control displayed for an earlier
 runtime or revision cannot write to a replacement that reuses the same IDs;
 it is refused with no IPC, and the current control issues at most one call.

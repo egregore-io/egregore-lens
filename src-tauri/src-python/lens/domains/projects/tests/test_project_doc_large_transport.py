@@ -18,7 +18,6 @@ from lens import electron_bridge
 from lens.domains.projects.docs import _project_doc_path
 from lens.domains.projects.service import ProjectsService
 from lens.json_safety import count_transport_truncation_markers, transport_truncation_marker
-from lens.runtime.egregore_adapter.scaffolds import _refuse_shortened_text
 
 TAIL = "END-OF-PLAN-T517\n"
 
@@ -120,21 +119,3 @@ def test_the_docs_writer_still_saves_a_plan_that_quotes_the_note(plan) -> None:
     saved = _write(project_id, quoting + "more\n")
     assert saved["ok"] is True, saved
     assert path.read_text(encoding="utf-8") == quoting + "more\n"
-
-
-def test_file_manager_ui_writes_refuse_a_shortened_text(tmp_path) -> None:
-    target = tmp_path / "plan.md"
-    original = _plan_text()
-    target.write_text(original, encoding="utf-8")
-    shortened = original[:500_000] + transport_truncation_marker(len(original) - 500_000)
-
-    with pytest.raises(RuntimeError, match="shortened preview"):
-        _refuse_shortened_text("write", {"path": str(target), "content": shortened})
-    with pytest.raises(RuntimeError, match="shortened preview"):
-        _refuse_shortened_text("write", {"path": "relative/plan.md", "content": shortened})
-    # The whole text, and a file that already quotes the note, still write.
-    _refuse_shortened_text("write", {"path": str(target), "content": original + "x"})
-    quoting = tmp_path / "log.md"
-    quoting.write_text("a" + transport_truncation_marker(3), encoding="utf-8")
-    _refuse_shortened_text("write", {"path": str(quoting), "content": "a" + transport_truncation_marker(3) + "b"})
-    _refuse_shortened_text("read", {"path": str(target), "content": shortened})

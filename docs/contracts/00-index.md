@@ -192,6 +192,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-11-28 — T-517 second follow-up (Bob held 68a604e9): the UI `file_manager` truncation-note guard reads only the text (no renderer path is opened) and runs inside the session filesystem seam, only for an executing action; a committed replay returns its receipt.
 - 2026-11-28 — T-517 follow-up (Bob held c21db3c3): Coding Mode plans cross the bridge whole or are refused (`ProjectDoc` declares it), and the plan and file save paths, `projects.project_doc_write` and UI `file_manager` writes refuse a shortened text. The edit-baseline digest fails closed without Web Crypto. Only results that declare a transport policy get `truncated` marked.
 - 2026-11-28 — T-517: C30 file editor. Files reads and edit baselines cross the Electron bridge whole up to the 2 MiB ceiling (they had been shortened to 500,000 characters while still claiming to be complete, so a 676,908-byte file saved as its preview and lost its tail). A read that cannot go whole arrives `truncated` with no `content_hash`; a Begin that cannot go whole is refused. The renderer checks the baseline's size and SHA-256 before Edit, and the renderer and the door (`incomplete`) refuse a save that adds a transport truncation note.
 - 2026-11-28 — T-502: C32 adds `agent:launch` to the Lens local operator control credential. Gateway checks it at admin tier for `POST /api/v1/agents`. Mint and refresh retain launch authority in the existing control family, with `agent:lifecycle` separate and `admin:*` excluded.

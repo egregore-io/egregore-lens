@@ -9,7 +9,6 @@ appspace state manager). The ``get_scaffold_state`` / ``invoke_scaffold`` comman
 from __future__ import annotations
 
 import inspect
-import os
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -67,7 +66,6 @@ class Scaffolds:
             "rename",
         }
         if affects_filesystem:
-            _refuse_shortened_text(operation, params)
             if not callable(filesystem_action):
                 raise RuntimeError(
                     "filesystem mutation requires the session PACT action seam"
@@ -80,6 +78,9 @@ class Scaffolds:
                     scaffold_key=scaffold_type,
                 ) as lease:
                     if getattr(lease, "execute", True):
+                        # Execution only, inside the authorised seam: a committed
+                        # replay is answered by its receipt and never re-checked.
+                        _refuse_shortened_text(operation, params)
                         result = await _invoke(method, params)
                         _raise_failed_result(result)
                     else:
@@ -102,31 +103,17 @@ class Scaffolds:
         return {"ok": True, "result": str(result) if result is not None else None}
 
 
-# A UI write is refused when its text carries more Electron transport truncation
-# notes than the file it replaces (T-517): that text is a shortened preview, and
-# writing it would cut the file's tail. A file Lens cannot read counts as none.
-_SHORTENED_TEXT_CEILING = 16 * 1024 * 1024
-
-
+# A UI write whose text carries the Electron bridge's transport truncation note
+# is refused (T-517): that text is a shortened preview, and writing it would cut
+# the file's tail. Text only: this check opens nothing. The authorised scaffold
+# resolves the target; Lens never reads a renderer-supplied path to compare.
+# A file that really contains the note is saved through the workspace door or
+# an external editor instead.
 def _refuse_shortened_text(operation: str, params: dict[str, Any]) -> None:
     if operation not in {"write", "create", "edit", "edit_exact"}:
         return
     text = params.get("content")
-    if not isinstance(text, str):
-        return
-    added = count_transport_truncation_markers(text)
-    if not added:
-        return
-    current = ""
-    path = params.get("path")
-    if isinstance(path, str) and os.path.isabs(path):
-        try:
-            if os.path.isfile(path) and os.path.getsize(path) <= _SHORTENED_TEXT_CEILING:
-                with open(path, encoding="utf-8", errors="replace") as stream:
-                    current = stream.read()
-        except OSError:
-            current = ""
-    if added > count_transport_truncation_markers(current):
+    if isinstance(text, str) and count_transport_truncation_markers(text):
         raise RuntimeError(
             "This text is a shortened preview, not the whole file, so it was not saved."
         )

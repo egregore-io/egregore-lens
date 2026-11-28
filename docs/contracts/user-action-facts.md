@@ -244,8 +244,11 @@ renderer refuses to send, and the door refuses (`incomplete`) to save, a text
 that carries more Electron transport truncation notes than the opened file
 did. The session writer and Coding Mode (plan and file tabs, whose baselines
 no door verifies) refuse any buffer whose baseline carries a note. Behind
-them, `projects.project_doc_write` and UI `file_manager` writes refuse a text
-carrying more notes than the file on disk.
+them, `projects.project_doc_write` refuses a text carrying more notes than
+the document on disk, and a UI `file_manager` write refuses a text carrying
+any note. That check reads the text only, never a path, and runs only once
+the session's filesystem seam has admitted the action for execution, so a
+committed replay returns its receipt unchecked.
 
 ### Lifecycle and fencing
 

@@ -228,13 +228,16 @@ A Codex form displays “Codex gave up waiting” only for `expired` with
 `resolvedBy: "timeout"`. A dismissal with `resolvedBy: "native"` displays the
 neutral “Resolved in Codex.” An unrecognized resolution source also receives
 neutral wording. Valid `nativeEvidence` is shown in plain language through
-hover or details only. The card's label and tone follow the settlement.
+hover or details only. The card's label and tone follow the settlement. Other
+forms and permissions resolved by a native or unrecognized source show a
+neutral settled notice with no actions.
 
 The timeout and neutral resolution cards share the late-answer path. A late
 answer uses the ordinary message composer after verifying that the exact
 offer is still present and the composer can send to its Gateway, agent,
-session and runtime. The message describes the question as timed out or
-resolved in Codex according to the settlement. The card offers only Dismiss
+session and runtime. The message mentions a timeout only for an `expired` /
+`timeout` settlement. A neutral resolution sends a follow-up without
+attributing who answered. The card offers only Dismiss
 when continuation data is missing or unknown, any field is secret, or the
 composer cannot send. All panes share the offer's in-flight claim and remove
 the card after a send or dismissal.

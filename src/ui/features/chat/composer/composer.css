@@ -1115,7 +1115,8 @@
     color: var(--lens-good);
   }
 
-  .lens-composer-auxbar-settled-icon[data-state="tui"] {
+  .lens-composer-auxbar-settled-icon[data-state="tui"],
+  .lens-composer-auxbar-settled-icon[data-state="neutral"] {
     color: var(--lens-text-muted);
   }
 

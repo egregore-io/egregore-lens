@@ -105,8 +105,14 @@ function buildSettledNotice(rows: readonly LaneHookRequest[]): ControlRequestSet
         settledAtMs: row.settledAtMs,
       };
     }
+    if (isCodexNeutralResolution(row)) continue;
     if (row.resolvedBy === "native" || isUnknownHookResolver(row.resolvedBy)) {
-      continue;
+      return {
+        key,
+        state: "neutral",
+        summary: "Request resolved",
+        settledAtMs: row.settledAtMs,
+      };
     }
     if (row.state === "expired") {
       return {
@@ -285,10 +291,10 @@ export function lateAnswerText(request: FormElicitation, content: Record<string,
     parts.push(`${field.label}: ${text}`);
   }
   const answer = parts.length > 0 ? parts.join("; ") : "(no answer)";
-  const outcome = isCodexNeutralResolution(request)
-    ? "was resolved in Codex before I answered"
-    : "timed out before I answered";
-  return `Your question "${request.message}" ${outcome}. My answer: ${answer}`;
+  const question = `"${request.message}"`;
+  return codexGaveUp(request)
+    ? `Your question ${question} timed out before I answered. My answer: ${answer}`
+    : `Following up on your question ${question}. My answer: ${answer}`;
 }
 
 const evidenceSeconds = new Intl.NumberFormat("en", {

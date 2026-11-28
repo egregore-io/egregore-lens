@@ -216,7 +216,10 @@ export function readHookRequest(
 
 function readNativeEvidence(value: unknown): NativeEvidence | undefined {
   if (!object(value)) return undefined;
-  const { trackerContinuous, keyInputAfterAsk, emptyAnswers, elapsedMs } = value;
+  const { trackerContinuous, elapsedMs } = value;
+  // The daemon omits unknown values; absent and null both mean unknown.
+  const keyInputAfterAsk = value.keyInputAfterAsk === undefined ? null : value.keyInputAfterAsk;
+  const emptyAnswers = value.emptyAnswers === undefined ? null : value.emptyAnswers;
   if (typeof trackerContinuous !== "boolean" ||
       (typeof keyInputAfterAsk !== "boolean" && keyInputAfterAsk !== null) ||
       (typeof emptyAnswers !== "boolean" && emptyAnswers !== null) ||

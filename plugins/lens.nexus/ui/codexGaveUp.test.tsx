@@ -11,6 +11,46 @@ import { lateAnswerText, usePermissionControls } from "./permissionControls";
 import { readSettlement, retired, type HookSettlement, type LaneHookRequest } from "./hookRequestTypes";
 
 afterEach(cleanup);
+it("review: a native follow-up does not assert the operator never answered", async () => {
+  const send=vi.fn().mockResolvedValue(undefined);
+  const {reply}=mount(gaveUpRow({state:"dismissed",resolvedBy:"native", nativeEvidence:{
+    trackerContinuous:true,keyInputAfterAsk:true,emptyAnswers:false,elapsedMs:4000
+  }}),send);
+  fireEvent.click(screen.getByLabelText("production"));
+  fireEvent.click(screen.getByRole("button",{name:"Send late answer"}));
+  await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  expect(reply).not.toHaveBeenCalled();
+  expect(send.mock.calls[0][0]).not.toMatch(/before I answered|timed out/i);
+});
+it("review: neutral native dismissal uses a non-danger action", () => {
+  mount(gaveUpRow({state:"dismissed", resolvedBy:"native"}));
+  expect(screen.getByRole("button",{name:"Dismiss"}).classList.contains("lens-composer-auxbar-control-btn-danger")).toBe(false);
+});
+it("review: unknown resolution on a Claude form remains visible as a neutral notice", () => {
+  const row=gaveUpRow({harness:"claude",state:"dismissed",resolvedBy:"future-resolver"});
+  row.settledAtMs=Date.now();
+  const {view}=mount(row);
+  expect(view.container.textContent?.trim()).not.toBe("");
+  expect(view.container.textContent).not.toMatch(/Answered in Lens|gave up|allowed by/i);
+});
+
+it.each(["native", "future-resolver"])("shows a neutral, non-actionable notice for a permission resolved by %s", (resolvedBy) => {
+  const send = vi.fn();
+  const row: LaneHookRequest = {
+    ...lane, runtimeId: "s", harness: "codex", streamIncarnation: "inc", offerSeq: 1,
+    requestId: "permission", method: "session/request_permission",
+    toolCall: { toolCallId: "call", title: "Deploy target" },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    state: "pending", submitting: false, createdAtMs: 1,
+  };
+  const { view } = mount(retired(row, {
+    requestId: row.requestId, state: "dismissed", resolvedBy, settledAtMs: Date.now(),
+  }), send);
+  expect(screen.getByRole("status").textContent).toBe("Request resolved");
+  expect(view.container.querySelector("[data-settled-state='neutral']")).toBeTruthy();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
 const lane = { gatewayUrl: "http://example.invalid", sessionId: "s", agentId: "a" };
 
 function gaveUpRow(opts: {
@@ -118,7 +158,7 @@ it("sends a late answer after a native resolution through the ordinary composer"
   fireEvent.click(screen.getByLabelText("production"));
   fireEvent.click(screen.getByRole("button", { name: "Send late answer" }));
   await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-  expect(send.mock.calls[0][0]).toBe('Your question "Deploy target" was resolved in Codex before I answered. My answer: Target: production');
+  expect(send.mock.calls[0][0]).toBe('Following up on your question "Deploy target". My answer: Target: production');
   expect(reply).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.queryByText("Resolved in Codex")).toBeNull());
 });
@@ -201,4 +241,17 @@ it("a typed Other answer wins over the choice in the late message", () => {
   expect(lateAnswerText(row, { question_0: "staging", question_0_other: "canary" })).toBe(
     'Your question "Deploy target" timed out before I answered. My answer: Target: canary',
   );
+});
+
+
+it("reads omitted unknown evidence as not checked / not reported", () => {
+  const { view } = mount(gaveUpRow({
+    state: "dismissed",
+    resolvedBy: "native",
+    nativeEvidence: { trackerContinuous: false, elapsedMs: 1240 },
+  }));
+  fireEvent.click(screen.getByRole("button", { name: "Expand details" }));
+  const details = view.container.querySelector(".lens-composer-auxbar-details[data-open='true']");
+  expect(details?.textContent).toContain("Typing could not be checked");
+  expect(details?.textContent).toContain("Answers were not reported");
 });

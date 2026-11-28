@@ -242,11 +242,9 @@ def test_native_settlement_projects_only_documented_evidence_fields(key_input):
 
 @pytest.mark.parametrize("bad_evidence", [
     [],
-    {"trackerContinuous": True, "emptyAnswers": False, "elapsedMs": 50},
     {**NATIVE_EVIDENCE, "trackerContinuous": "false"},
     {**NATIVE_EVIDENCE, "keyInputAfterAsk": 0},
     {**NATIVE_EVIDENCE, "emptyAnswers": 1},
-    {key: value for key, value in NATIVE_EVIDENCE.items() if key != "emptyAnswers"},
     {**NATIVE_EVIDENCE, "elapsedMs": True},
     {**NATIVE_EVIDENCE, "elapsedMs": -1},
     {**NATIVE_EVIDENCE, "elapsedMs": float("inf")},
@@ -908,3 +906,14 @@ def test_native_settlement_accepts_reported_or_unreported_answers(empty_answers)
         **RECEIPT, "state": "dismissed", "resolvedBy": "native", "nativeEvidence": evidence,
     }
     assert parse_frame(raw, "a_test", "s_test") == raw
+
+
+def test_native_settlement_reads_omitted_unknown_evidence_as_null():
+    evidence = {"trackerContinuous": False, "elapsedMs": 50.5}
+    raw = {
+        **SCOPE, "t": "acp.request.settled", "streamIncarnation": "inc", "seq": 1,
+        **RECEIPT, "state": "dismissed", "resolvedBy": "native", "nativeEvidence": evidence,
+    }
+    assert parse_frame(raw, "a_test", "s_test")["nativeEvidence"] == {
+        **evidence, "keyInputAfterAsk": None, "emptyAnswers": None,
+    }

@@ -872,6 +872,7 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
 
   const accept = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
   expect(accept.disabled).toBe(true);
+  expect(accept.classList.contains("lens-composer-auxbar-control-btn-primary")).toBe(true);
 
   // Single-select chip and _other are mutually exclusive: typing _other clears chip, clicking chip clears _other.
   const pgRadio = screen.getByRole("radio", { name: "PostgreSQL" });
@@ -908,7 +909,9 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   });
 
   // Decline sends action without content.
-  fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+  const decline = screen.getByRole("button", { name: "Decline" });
+  expect(decline.classList.contains("lens-composer-auxbar-control-btn-danger")).toBe(true);
+  fireEvent.click(decline);
   expect(respond).toHaveBeenLastCalledWith("decline");
   view.unmount();
 });

@@ -399,13 +399,17 @@ the same tracker to cover the full interval from ask to settlement with no
 meaningful key input. When the question resolves in Codex and the cause is
 unknown, the Gateway emits `dismissed` with `resolvedBy: "native"`. Consumers
 accept unrecognized resolution source strings and present them neutrally.
+Other forms and permissions with native or unrecognized sources get a
+non-actionable settled notice.
 
-A settlement can include `nativeEvidence` with boolean `trackerContinuous`
-and `emptyAnswers`, `keyInputAfterAsk` as a boolean or `null`, and finite,
-nonnegative `elapsedMs`. A `null` key observation means typing evidence was
-unavailable. Focus, mouse and terminal protocol replies do not count as key
-input. Consumers ignore a malformed evidence object and retain the settlement.
-Evidence is diagnostic and never changes the settlement or authorizes a reply.
+A settlement can include `nativeEvidence` with boolean `trackerContinuous`,
+nullable booleans `keyInputAfterAsk` and `emptyAnswers`, and finite, nonnegative
+`elapsedMs`. A `null` key observation means typing evidence was unavailable.
+`emptyAnswers: null` means answers were not reported. `emptyAnswers: true`
+means the reported answers were empty. Focus, mouse and terminal protocol
+replies do not count as key input. Consumers ignore a malformed evidence object
+and retain the settlement. Evidence is diagnostic and never changes the
+settlement or authorizes a reply.
 
 A timed-out or neutrally resolved Codex form can keep its displayed question
 heading and a bounded in-memory form projection for the

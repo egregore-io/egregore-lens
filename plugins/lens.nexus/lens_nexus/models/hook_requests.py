@@ -228,8 +228,9 @@ HookDeliveryError = Literal["persistence_failed", "request_detached"]
 
 class _NativeEvidence(HookWire):
     tracker_continuous: StrictBool
-    key_input_after_ask: StrictBool | None
-    empty_answers: StrictBool | None
+    # The daemon omits unknown values; absent and null both mean unknown.
+    key_input_after_ask: StrictBool | None = None
+    empty_answers: StrictBool | None = None
     elapsed_ms: Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
 
     @model_serializer(mode="wrap")

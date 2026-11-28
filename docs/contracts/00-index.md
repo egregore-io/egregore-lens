@@ -2351,4 +2351,6 @@ record-free transcript policy.
 - 2026-11-28 — T-465/C13/C32: [Codex question cards](./chat-pane-binding.md#lane-control-requests)
   show “Resolved in Codex” for a native dismissal and use neutral wording for
   an unrecognized resolution source. [Settlement evidence](./nexus-python-client-boundary.md#terminal-control-requests)
-  stays in hover or details. Neutral cards share the ordinary late-answer path.
+  stays in hover or details. Late answers to neutral cards use follow-up
+  wording, and other forms and permissions with unsupported sources show a
+  neutral settled notice.

@@ -976,7 +976,7 @@ export type ControlRequestFormPrompt = {
 
 export type ControlRequestSettledNotice = {
   key: string;
-  state: "lens" | "tui" | "expired" | "unknown";
+  state: "lens" | "tui" | "expired" | "unknown" | "neutral";
   summary: string;
   detail?: string;
   settledAtMs: number;

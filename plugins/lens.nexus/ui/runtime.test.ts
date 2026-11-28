@@ -6402,6 +6402,41 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); }
   });
 
+  it("a fresh identical catalog read under B does not reauthorize a model choice rendered under A", async () => {
+    const operatorA = { ...CONNECTED.status, writeAuthenticated: true,
+      localOperatorName: "Operator A", localOperatorProject: "default" };
+    const responses: Record<string, unknown> = { ...CONNECTED, status: operatorA, models: catalog,
+      configure_model: { status: "rejected", method: "_nexus/session/queue_model_switch" } };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const old = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
+      responses.status = { ...operatorA, localOperatorName: "Operator B" };
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const fresh = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
+      expect(fresh.offerKey).not.toBe(old.offerKey);
+      await expect(ui.configureSessionModel("hugo", old, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
+      await ui.configureSessionModel("hugo", fresh, undefined, lane).catch(() => {});
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(1);
+    } finally { ui.dispose(); }
+  });
+
+  it("an identical re-read under the same viewer also retires the earlier model choice", async () => {
+    const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
+      configure_model: { status: "rejected", method: "_nexus/session/queue_model_switch" } });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh(); await ui.refreshSessionModelCatalog("hugo", lane);
+      const first = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
+      await ui.refreshSessionModelCatalog("hugo", lane);
+      await expect(ui.configureSessionModel("hugo", first, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      await expect(ui.configureSessionModel("hugo", { ...first, offerKey: undefined }, undefined, lane)).rejects.toThrow(/Reopen the menu/);
+      expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toHaveLength(0);
+    } finally { ui.dispose(); }
+  });
+
   describe("one admission rule: positive, equal source proof", () => {
     it("null never matches null: a read across two pending authority changes publishes nothing", async () => {
       const responses: Record<string, unknown> = { ...CONNECTED, models: acpOptions };

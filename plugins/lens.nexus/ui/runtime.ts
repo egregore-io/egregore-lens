@@ -54,7 +54,7 @@ import {
   type SessionModelSnapshot,
 } from "./sessionModelState";
 
-import type { NativeChoice, NativeConfigOption } from "./acpModelCatalog";
+import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -4034,10 +4034,11 @@ export class NexusUi {
     const args = binding ? this.sessionReadArgs(target, authority) : null;
     if (!binding || !args) throw new Error("Model switching requires the connected exact session");
     const modelSourceEpoch = this.provenSourceEpoch();
-    // Admission: the choice must come from a catalog read under the current,
-    // proven viewer (a retained offer from A never dispatches under B).
+    // Admission: the clicked choice's own offer (load stamp, binding, runtime,
+    // revision, model, config, efforts) must be in the current catalog, and
+    // that catalog must have been read under the current, proven viewer.
     const offeredBy = this.sessionModels.getSnapshot(binding).acpCatalog;
-    if (!offeredBy || !this.admit(this.catalogSourceEpochs.get(offeredBy), modelSourceEpoch)) {
+    if (!this.admitOffer(choice, offeredBy, offeredBy?.choices.filter(value => value.id === choice.id), modelSourceEpoch)) {
       throw new Error("This model is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
     const request = this.sessionModels.beginNativeSwitch(binding, choice, effort);
@@ -4112,8 +4113,9 @@ export class NexusUi {
     // The offer must also come from a catalog read under the current, proven
     // viewer: a pending authority, stale roster or retired operator refuses.
     const sourceEpoch = this.provenSourceEpoch();
-    if (!catalog || !option?.writable || !option.values.some(candidate => candidate.id === value)
-      || !this.admit(this.catalogSourceEpochs.get(catalog), sourceEpoch)) {
+    if (!option?.writable || !option.values.some(candidate => candidate.id === value)
+      || !this.admitOffer(offer, catalog, catalog?.options.filter(candidate => candidate.configId === configId), sourceEpoch)
+      || !catalog) {
       throw new Error("This option is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
     // Only a switch begun under this viewer locks the options.
@@ -4178,6 +4180,22 @@ export class NexusUi {
    * even another missing proof: absent proof fails closed. */
   private admit(captured: number | null | undefined, current: number | null = this.provenSourceEpoch()): boolean {
     return typeof captured === "number" && typeof current === "number" && captured === current;
+  }
+
+  /** admit() for a clicked model or option offer: its full opaque identity
+   * (load stamp, Gateway, agent/session, runtime, revision and offered
+   * values) must match a candidate of the current catalog, and that catalog's
+   * read epoch must pass admit(). A missing key never matches. */
+  private admitOffer(
+    offer: { offerKey?: string } | null | undefined,
+    catalog: AcpModelCatalog | null | undefined,
+    candidates: readonly { offerKey?: string }[] | undefined,
+    current: number | null,
+  ): boolean {
+    const key = offer?.offerKey;
+    return typeof key === "string" && key.length > 0 && Boolean(catalog)
+      && Boolean(candidates?.some(candidate => candidate.offerKey === key))
+      && this.admit(catalog ? this.catalogSourceEpochs.get(catalog) : undefined, current);
   }
 
   /** Every write of a native catalog (or its load error) goes through here:

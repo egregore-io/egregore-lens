@@ -328,7 +328,12 @@ model offer before dispatch, model reply (success, rejection, transport
 failure) and its catalog, option offer before dispatch, the in-flight switch
 lock on options, and option reply and its catalog. Nothing dispatches and
 nothing publishes while proof is pending; a model choice retained from an
-earlier viewer's catalog is refused before any RPC, like an option. The rendered control passes that offer with the pick, and admission
+earlier viewer's catalog is refused before any RPC, like an option. Model
+choice offers carry the same full identity as option offers, including the
+per-read load stamp, and both are admitted by `admitOffer`, which requires
+the clicked offer's own key in the current catalog and that catalog's read
+epoch to pass `admit`. An identical re-read, under the same or another
+viewer, therefore retires every earlier model and option control. The rendered control passes that offer with the pick, and admission
 rechecks it against the current catalog. A control displayed for an earlier
 runtime or revision cannot write to a replacement that reuses the same IDs;
 it is refused with no IPC, and the current control issues at most one call.

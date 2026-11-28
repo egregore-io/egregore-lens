@@ -94,9 +94,10 @@ function displayed(id: unknown, options: NativeValue[]): NativeValue | null {
   return text(id) ? options.find(option => option.id === id) ?? { id, label: id } : null;
 }
 
-// Each parse mints a load number that never repeats in this page. An option
-// offer carries it, so a control rendered from an earlier load is refused even
-// when a later load has the same wire tuple (A -> B -> A source retirement).
+// Each parse mints a load number that never repeats in this page. Every model
+// and option offer carries it, so a control rendered from an earlier load is
+// refused even when a later load has the same wire tuple (A -> B -> A source
+// retirement, or an identical re-read under another viewer).
 let catalogLoads = 0;
 
 /** Gateway reason that gates native model switching only; other advertised
@@ -184,7 +185,8 @@ export function parseAcpModelCatalog(
   const choiceCounts = new Map<string, number>();
   for (const choice of choices) choiceCounts.set(choice.id, (choiceCounts.get(choice.id) ?? 0) + 1);
   const uniqueChoices = choices.filter(choice => choiceCounts.get(choice.id) === 1).map(choice => ({ ...choice,
-    offerKey: JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, payload.revision,
+    // Same full identity as option offers, including this read's load stamp.
+    offerKey: JSON.stringify([load, binding.gateway, binding.agentId, binding.sessionId, source.runtimeId, payload.revision,
       choice.id, choice.configId ?? null, choice.efforts ?? [], nativeBindingId ?? null]),
   }));
   const displayModels = Array.from(names).flatMap(([id, label]) => label === null ? [] : [{ id, label }]);

@@ -1,0 +1,86 @@
+/**
+ * T-395: `/compact [note]` typed in the composer compacts the agent's context instead of being
+ * sent as a chat message. These helpers carry no UI: they recognise the command, decide how a
+ * lane can compact, route the request, and derive the state the composer shows.
+ */
+import type { NexusLaneCompactionState } from "./sessionStreamStore";
+
+/** `/compact`, or `/compact <note>`: what to keep when summarising. */
+export type CompactCommand = { note?: string };
+
+export function parseCompactCommand(text: string): CompactCommand | null {
+  const match = /^\/compact(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return null;
+  const note = match[1]?.trim();
+  return note ? { note } : {};
+}
+
+/**
+ * How a lane can compact:
+ * - `full`: headed Claude (the note reaches Claude as `/compact <note>`);
+ * - `no-note`: Codex, or Claude without a headed terminal (compaction only; no note);
+ * - `unsupported`: agy and other harnesses (no compaction command Nexus can send).
+ */
+export type CompactSupport = "full" | "no-note" | "unsupported";
+
+export function compactSupport(harness: string | null | undefined, transport?: string | null): CompactSupport {
+  if (harness === "claude") return transport === "pty" ? "full" : "no-note";
+  if (harness === "codex") return "no-note";
+  return "unsupported";
+}
+
+export type CompactRequestOutcome =
+  | { kind: "requested" }
+  | { kind: "failed"; reason: string };
+
+/**
+ * Send one compaction request. A note on a `full` lane goes through the lane's ordinary prompt
+ * path (Nexus types `/compact <note>` into Claude); otherwise the plugin's compact call. A note a
+ * lane cannot carry, or an unsupported lane, fails with a reason instead of silently.
+ */
+export async function requestCompact(
+  command: CompactCommand,
+  support: CompactSupport,
+  io: { compact: () => Promise<void>; sendPrompt: (text: string) => Promise<void> },
+): Promise<CompactRequestOutcome> {
+  if (support === "unsupported") {
+    return { kind: "failed", reason: "This agent can't compact from Lens." };
+  }
+  if (command.note && support !== "full") {
+    return { kind: "failed", reason: "This agent can't take a note with /compact. Send /compact on its own." };
+  }
+  try {
+    if (command.note) await io.sendPrompt(`/compact ${command.note}`);
+    else await io.compact();
+    return { kind: "requested" };
+  } catch (error) {
+    return { kind: "failed", reason: error instanceof Error && error.message ? error.message : "Could not compact." };
+  }
+}
+
+export type CompactPhase = "idle" | "requested" | "compacting" | "done" | "failed";
+
+/** How long "done" stays after a verified end (the strip's own confirmation hold). */
+export const COMPACT_DONE_HOLD_MS = 1800;
+
+/**
+ * The composer's compaction state from the local request and the lane's keyed episodes:
+ * a local request shows `requested` until the lane reports `compacting` (or the request fails);
+ * a verified end shows `done` briefly.
+ */
+export function compactPhase(input: {
+  request: { at: number; outcome: CompactRequestOutcome } | null;
+  compaction: NexusLaneCompactionState;
+  now: number;
+}): CompactPhase {
+  const { request, compaction, now } = input;
+  if (request?.outcome.kind === "failed") return "failed";
+  if (compaction.active) return "compacting";
+  const done = compaction.lastCompleted;
+  const doneAt = done?.observedAtMs ?? done?.endedAt ?? null;
+  if (done && doneAt !== null && now - doneAt < COMPACT_DONE_HOLD_MS && (!request || doneAt >= request.at)) {
+    return "done";
+  }
+  if (request && (!done || doneAt === null || doneAt < request.at)) return "requested";
+  return "idle";
+}

@@ -23,6 +23,7 @@ import {
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
@@ -114,6 +115,7 @@ export function FileViewer({
   onOpenFileEdit,
   onOpenWorkspaceFileEdit,
   onSaveFile,
+  onRefreshCleanPreview,
   leaveGuardRef,
   fileComments,
   renderReview,
@@ -168,6 +170,7 @@ export function FileViewer({
   /** The workspace route only, for the explicit "save on disk instead" choice. */
   onOpenWorkspaceFileEdit?: OpenFileEdit;
   onSaveFile?: SaveFileEdit;
+  onRefreshCleanPreview?: RefreshCleanPreview;
   /** Optional ref allowing host surfaces (e.g. file tree) to honor the unsaved-changes guard. */
   leaveGuardRef?: MutableRefObject<FileViewerLeaveGuard | null>;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
@@ -209,6 +212,12 @@ export function FileViewer({
   const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !fileEditing.editing);
   const reviewing = Boolean(
     displayedFile && reviewOpenByPath[displayedFile.path] && reviewAvailable,
+  );
+  useCleanFilePreviewRefresh(
+    file,
+    onRefreshCleanPreview,
+    !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
+      !fileEditing.hasPendingEdit && !fileEditing.opening && !fileEditing.savePending,
   );
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
     const targetPath = displayedFile?.path;

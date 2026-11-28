@@ -18,6 +18,7 @@ export function useExplorerPortImpl(): ExplorerPort {
           options.cwd ?? null,
           options.maxBytes ?? null,
           options.visitId ?? null,
+          options.expectedPath ?? null,
         ),
       listFileVersions: (sessionId, path, options = {}) =>
         runtime.sessions.listFileVersions(sessionId, path, options),

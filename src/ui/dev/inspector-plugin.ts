@@ -367,6 +367,9 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
   const max = rawMax === null ? DEV_FILE_MAX_BYTES : Number(rawMax);
   if (!Number.isSafeInteger(max) || max < 0) throw new Error("Invalid file preview size");
   const automatic = projectId !== null && devAutomaticPreview(projectId, rawPath, resolved);
+  const stampOf = (metadata: fs.Stats) =>
+    [metadata.dev, metadata.ino, metadata.size, metadata.mtimeMs, metadata.ctimeMs].join(":");
+  let stamp = projectId === null ? stampOf(stat) : null;
   const limit = projectId !== null && !automatic ? 0 : Math.min(max, DEV_FILE_MAX_BYTES);
   let slice: Buffer = Buffer.alloc(0);
   if (limit > 0) {
@@ -380,6 +383,7 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
       }
       const buffer = Buffer.alloc(Math.min(limit + 1, Math.max(4096, stat.size + 1)));
       const count = fs.readSync(fd, buffer);
+      if (stamp !== null && (stampOf(actual) !== stamp || stampOf(fs.fstatSync(fd)) !== stamp)) stamp = null;
       slice = buffer.subarray(0, count);
     } finally {
       fs.closeSync(fd);
@@ -392,7 +396,8 @@ function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null, raw
   return {
     path: resolved,
     automatic_preview: automatic,
-    content_hash: limit > 0 && !truncated && !binary && slice.length === stat.size && projectId === null && expectedPath === null
+    file_stamp: stamp,
+    content_hash: limit > 0 && !truncated && !binary && slice.length === stat.size && stamp !== null
       ? "sha256:" + createHash("sha256").update(slice).digest("hex") : null,
     contents,
     lines: contents.length === 0 ? 0 : contents.split(/\r\n|\r|\n/).length,

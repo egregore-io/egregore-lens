@@ -143,6 +143,29 @@ def test_metadata_request_cannot_admit_a_workspace_edit(tmp_path, monkeypatch):
     asyncio.run(WorkspaceService().read_workspace_file(args, _FakeHandle()))
 
 
+def test_read_preview_stamp_tracks_same_size_atomic_replacement(tmp_path, monkeypatch):
+    target = tmp_path / "document.txt"
+    target.write_text("old", encoding="utf-8")
+    before = read_workspace_file(str(target))
+    assert before.file_stamp
+    assert read_workspace_file(str(target), max_bytes=0).file_stamp == before.file_stamp
+    replacement = tmp_path / "replacement.txt"
+    replacement.write_text("new", encoding="utf-8")
+    os.utime(replacement, ns=(target.stat().st_atime_ns, target.stat().st_mtime_ns))
+    replacement.replace(target)
+    assert read_workspace_file(str(target), max_bytes=0).file_stamp != before.file_stamp
+
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.file_edit.record_visit_read",
+        lambda *args, **kwargs: pytest.fail("an exact-path presentation refresh cannot admit an edit"),
+    )
+    args = ReadWorkspaceFileArgs(path=str(target), expected_path=str(target), visit_id="test")
+    refreshed = asyncio.run(WorkspaceService().read_workspace_file(args, _FakeHandle()))
+    assert refreshed.contents == "new"
+    assert refreshed.file_stamp == read_workspace_file(str(target), max_bytes=0).file_stamp
+    assert refreshed.content_hash and refreshed.content_hash != before.content_hash
+
+
 @pytest.mark.parametrize("limit", [0, 8192])
 def test_file_reader_rejects_nonregular_files_without_opening_them(tmp_path, monkeypatch, limit):
     fifo = tmp_path / "named-pipe"

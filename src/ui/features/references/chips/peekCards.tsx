@@ -9,7 +9,7 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { Check } from "lucide-react";
+import { Check, MessageSquareWarning } from "lucide-react";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -55,7 +55,7 @@ export default function PeekCard(props: CardProps) {
   if (target.kind === "ticket") return <TicketPeek {...props} alias={target.alias} />;
   if (target.kind === "decision") return <DecisionPeek {...props} alias={target.alias} />;
   if (target.kind === "file") return <FilePeekCard key={JSON.stringify([target.path, target.line, target.projectId])} {...props} path={target.path} line={target.line} projectId={target.projectId ?? null} />;
-  if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} />;
+  if (target.kind === "person") return <PersonPeek {...props} name={target.name} role={target.role} state={target.state} />;
   return <ScopedPeek {...props} />;
 }
 
@@ -464,6 +464,15 @@ const PRESENCE: Record<string, { label: string; tone: string }> = {
   offline: { label: "Offline", tone: "lens-peek-st-cancel" },
 };
 
+function AgentPresence({ state }: { state?: string | null }) {
+  if (!state) return null;
+  const presence = PRESENCE[state.toLowerCase()] ?? { label: state, tone: "lens-peek-st-todo" };
+  return <span className={`lens-peek-state ${presence.tone}`}>
+    {presence.label === "Waiting on you" && <MessageSquareWarning aria-hidden="true" />}
+    {presence.label}
+  </span>;
+}
+
 function ScopedPeek(props: CardProps) {
   const target = props.target as Extract<PeekTarget, { kind: "scoped" }>;
   const currentKey = () => scopedPeekKey(target.reference.kind, target.entry);
@@ -481,16 +490,17 @@ function ScopedPeek(props: CardProps) {
   if (state.status !== "ready") return <Plain {...props} open={target.style === "agent" ? props.actions.open : undefined} lead={lead} title={target.style === "link" ? target.entry.label : name} />;
   const data = state.data;
   if (data.type === "agent") {
-    const presence = data.state ? PRESENCE[data.state.toLowerCase()] ?? { label: data.state, tone: "lens-peek-st-todo" } : null;
+    const presence = target.state ?? data.state;
+    const waiting = presence?.toLowerCase() === "waiting on you";
     return (
       <>
         <div className="lens-peek-row">
-          <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" aria-label={`Open ${name}’s lane`} onClick={props.actions.open}><Identicon seed={data.name} /></button>
+          <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" data-waiting={waiting || undefined} aria-label={`Open ${name}’s lane`} onClick={props.actions.open}><Identicon seed={data.name} /></button>
           <div className="lens-peek-main">
             <div className="lens-peek-l1">
               <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={props.actions.open}>{data.name}</button>
               {data.harness ? <span className="lens-peek-scope">{data.harness}</span> : null}
-              {presence ? <span className={`lens-peek-state ${presence.tone}`}>{presence.label}</span> : null}
+              <AgentPresence state={presence} />
             </div>
             {data.work ? (
               <div className="lens-peek-meta"><span className="lens-peek-text"><ReferenceText text={props.expanded ? data.work : firstLines(data.work)} /></span></div>
@@ -545,19 +555,21 @@ function ScopedPeek(props: CardProps) {
 /**
  * Show the stored identity and role when there is no confirmed lane.
  */
-function PersonPeek({ name, role, ...props }: CardProps & { name: string; role?: string }) {
+function PersonPeek({ name, role, state, ...props }: CardProps & { name: string; role?: string; state?: string }) {
   const open = props.actions.open;
   const avatar = <Identicon seed={name} />;
+  const waiting = state?.toLowerCase() === "waiting on you";
   return (
     <>
       <div className="lens-peek-row">
         {open
-          ? <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" aria-label={`Open ${name}’s lane`} onClick={open}>{avatar}</button>
-          : <span className="lens-peek-lead" data-lead="avatar">{avatar}</span>}
+          ? <button type="button" className="lens-peek-lead lens-agent-lane-trigger" data-lead="avatar" data-waiting={waiting || undefined} aria-label={`Open ${name}’s lane`} onClick={open}>{avatar}</button>
+          : <span className="lens-peek-lead" data-lead="avatar" data-waiting={waiting || undefined}>{avatar}</span>}
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
             {open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={open}>{name}</button>
               : <span className="lens-peek-who">{name}</span>}
+            {waiting && <AgentPresence state={state} />}
           </div>
           {role ? <div className="lens-peek-snip">{role}</div> : null}
         </div>

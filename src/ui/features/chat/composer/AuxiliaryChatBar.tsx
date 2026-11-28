@@ -53,6 +53,7 @@ import {
 } from "../controlRequestFormat";
 import { ProjectScopeBar } from "./ProjectScopeBar";
 import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
+import "./composer.css";
 
 /** T-479: the write-in box on every question card, in place of the harness description. */
 const WRITE_IN_PROMPT = "Type your own answer...";
@@ -1178,7 +1179,7 @@ function ControlRequestRow({
     const allow = approved?.allow === action;
     const deny = approved?.deny === action;
     const label = customLabel ?? (allow ? "Allow once" : deny ? "Deny" : fmt.label);
-    const tone = fmt.tone ?? defaultTone;
+    const tone = fmt.tone ?? (allow ? "primary" : deny ? "danger" : defaultTone);
     const shortcut = waitingView ? undefined : fmt.shortcut;
     return (
       <Button
@@ -1215,7 +1216,7 @@ function ControlRequestRow({
     const actions = [waitingView.quickActions.allow, waitingView.quickActions.deny].filter(
       (action): action is string => action !== undefined && entry.allowedActions.includes(action),
     );
-    return <div className="lens-waiting-inline-actions">{renderActionButtons(actions)}</div>;
+    return <div className="lens-waiting-inline-actions lens-composer-auxbar-answer-actions">{renderActionButtons(actions)}</div>;
   }
 
   if (!isPermissionBar) {
@@ -1334,6 +1335,17 @@ function ControlRequestRow({
     : 0;
   const renderedSubmitLabel = submitLabel && selectedChoices > 0 ? `${submitLabel} ${selectedChoices}` : submitLabel;
   const SubmitIcon = submitLabel === "Send" ? Send : Check;
+  const canAccept = userMayAnswer && entry.allowedActions.includes("accept");
+  const inlineAnswer = Boolean(canAccept && waitingView?.answerSingleChoice &&
+    formFields.length === 1 && formFields[0].otherField);
+  const formAccept = canAccept && renderActionButton("accept", {
+    onConfirm: submitFormAccept,
+    disabled: formMissingRequired,
+    defaultTone: "primary",
+    label: renderedSubmitLabel,
+    icon: <SubmitIcon aria-hidden="true" />,
+  });
+  const formLayout = waitingView?.answerSingleChoice === false;
 
   return (
     <div
@@ -1489,12 +1501,14 @@ function ControlRequestRow({
       {kind === "sign-in" ? (
         <div className="lens-composer-auxbar-sign-in">
           {signInUrl && (
-            <>
-              <span className="lens-composer-auxbar-sign-in-host">
-                <ExternalLink aria-hidden="true" />
-                {signInUrl.host}
-              </span>
-              {openedSignIn ? (
+            <span className="lens-composer-auxbar-sign-in-host">
+              <ExternalLink aria-hidden="true" />
+              {signInUrl.host}
+            </span>
+          )}
+          <div className="lens-composer-auxbar-answer-actions">
+            {signInUrl && (
+              openedSignIn ? (
                 <span className="lens-composer-auxbar-sign-in-opened">
                   <Check aria-hidden="true" />
                   opened in your browser
@@ -1521,14 +1535,23 @@ function ControlRequestRow({
                   <ExternalLink aria-hidden="true" />
                   Open sign-in
                 </Button>
-              ) : null}
-            </>
-          )}
-          {renderActionButtons(entry.allowedActions.filter((action) => action !== "accept" || (signInUrl && openedSignIn)))}
+              ) : null
+            )}
+            {userMayAnswer ? (
+              <>
+                {signInUrl && openedSignIn && entry.allowedActions.includes("accept") &&
+                  renderActionButton("accept", { icon: <Check aria-hidden="true" /> })}
+                <span className="lens-composer-auxbar-perm-spacer" />
+                {entry.allowedActions.filter((action) => action !== "accept").map((action) =>
+                  renderActionButton(action, { icon: action === "decline" ? <X aria-hidden="true" /> : undefined }),
+                )}
+              </>
+            ) : renderActionButtons()}
+          </div>
         </div>
       ) : kind === "form" ? (
         <>
-          <div className="lens-composer-auxbar-fields">
+          <div className="lens-composer-auxbar-fields" data-layout={formLayout ? "form" : "questions"}>
             {formFields.map((field, fieldIndex) => {
               const value = formValues[field.id];
               const otherField = field.otherField;
@@ -1539,181 +1562,142 @@ function ControlRequestRow({
                   <div className="lens-composer-auxbar-field-head">
                     <span className="lens-composer-auxbar-field-label">
                       {field.label}
-                      {field.required ? " *" : ""}
+                      {field.required && <> <span className="lens-composer-auxbar-field-required">*</span></>}
                     </span>
                     {showDesc && (
                       <span className="lens-composer-auxbar-field-desc">{field.description}</span>
                     )}
                   </div>
-                  {field.type === "single" && field.options ? (
+                  {(field.type === "single" || field.type === "multi") && field.options ? (
                     <div className="lens-composer-auxbar-field-control">
                       <div
                         className="lens-composer-auxbar-field-chips"
-                        role="radiogroup"
+                        data-layout={formLayout && field.type === "single" ? "segments" : "cards"}
+                        role={field.type === "single" ? "radiogroup" : "group"}
                         aria-label={field.label}
                       >
-                        {field.options.map((opt, optIndex) => {
-                          const checked = value === opt.value;
-                          const descId = opt.description
-                            ? `${idPrefix}-f${fieldIndex}-o${optIndex}-desc`
+                        {field.options.map((option, optionIndex) => {
+                          const multi = field.type === "multi";
+                          const checked = multi ? Array.isArray(value) && value.includes(option.value) : value === option.value;
+                          const descriptionId = option.description
+                            ? `${idPrefix}-f${fieldIndex}-o${optionIndex}-desc`
                             : undefined;
+                          const select = () => updateFormValues((previous) => {
+                            if (multi) {
+                              const current = previous[field.id];
+                              const selected = Array.isArray(current) ? current : [];
+                              const next = selected.includes(option.value)
+                                ? selected.filter((item) => item !== option.value)
+                                : [...selected, option.value];
+                              return { ...previous, [field.id]: next };
+                            }
+                            return {
+                              ...previous,
+                              [field.id]: option.value,
+                              ...(otherField ? { [otherField.id]: "" } : {}),
+                            };
+                          });
                           return (
                             <button
-                              key={`${entry.key}:${field.id}:${opt.value}`}
+                              key={`${entry.key}:${field.id}:${option.value}`}
                               type="button"
-                              role="radio"
+                              role={multi ? "checkbox" : "radio"}
                               aria-checked={checked}
-                              aria-label={opt.label}
-                              aria-describedby={descId}
+                              aria-label={option.label}
+                              aria-describedby={descriptionId}
                               disabled={entry.answering}
-                              title={opt.description}
+                              title={option.description}
                               className="lens-composer-auxbar-chip-choice"
-                              {...guardedButtonProps(`option:${field.id}:${opt.value}`, () => {
+                              {...(multi ? { onClick: select } : guardedButtonProps(`option:${field.id}:${option.value}`, () => {
                                 if (waitingView?.answerSingleChoice && formFields.length === 1) {
-                                  triggerAction("accept", { [field.id]: opt.value });
+                                  triggerAction("accept", { [field.id]: option.value });
                                   return;
                                 }
-                                updateFormValues((prev) => ({
-                                  ...prev,
-                                  [field.id]: opt.value,
-                                  ...(otherField ? { [otherField.id]: "" } : {}),
-                                }));
-                              })}
+                                select();
+                              }))}
                             >
-                              <span className="lens-composer-auxbar-chip-main">
-                                {checked && (
-                                  <Check
-                                    className="lens-composer-auxbar-chip-check"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span className="lens-composer-auxbar-chip-label">{opt.label}</span>
+                              <span className="lens-composer-auxbar-choice-mark" aria-hidden="true">
+                                {multi
+                                  ? <Check className="lens-composer-auxbar-chip-check" />
+                                  : optionIndex < 26 ? String.fromCharCode(97 + optionIndex) : optionIndex + 1}
                               </span>
-                              {opt.description && (
-                                <span id={descId} className="lens-composer-auxbar-chip-desc">
-                                  {opt.description}
-                                </span>
-                              )}
+                              <span className="lens-composer-auxbar-choice-copy">
+                                <span className="lens-composer-auxbar-chip-label">{option.label}</span>
+                                {option.description && (
+                                  <small id={descriptionId} className="lens-composer-auxbar-chip-desc">
+                                    {option.description}
+                                  </small>
+                                )}
+                              </span>
                             </button>
                           );
                         })}
                       </div>
                       {otherField && (
-                        <Input
-                          key={`${entry.key}:${otherField.id}`}
-                          type={otherField.secret ? "password" : "text"}
-                          autoComplete={otherField.secret ? "off" : undefined}
-                          aria-label={otherField.label}
-                          disabled={entry.answering}
-                          placeholder={waitingView?.answerSingleChoice ? "Or write an answer" : WRITE_IN_PROMPT}
-                          className="lens-composer-auxbar-field-input"
-                          value={typeof otherValue === "string" ? otherValue : ""}
-                          onChange={(event) => {
-                            const raw = event.target.value;
-                            updateFormValues((prev) => ({
-                              ...prev,
-                              [otherField.id]: raw,
-                              ...(raw.trim().length > 0 ? { [field.id]: undefined } : {}),
-                            }));
-                          }}
-                          onKeyDown={(event) => {
-                            if (
-                              event.key === "Enter" &&
-                              !event.repeat &&
-                              !event.nativeEvent.isComposing &&
-                              !formMissingRequired
-                            ) {
-                              event.preventDefault();
-                              submitFormAccept();
-                            }
-                          }}
-                        />
-                      )}
-                    </div>
-                  ) : field.type === "multi" && field.options ? (
-                    <div className="lens-composer-auxbar-field-control">
-                      <div
-                        className="lens-composer-auxbar-field-chips"
-                        role="group"
-                        aria-label={field.label}
-                      >
-                        {field.options.map((opt, optIndex) => {
-                          const selected = Array.isArray(value) && value.includes(opt.value);
-                          const descId = opt.description
-                            ? `${idPrefix}-f${fieldIndex}-o${optIndex}-desc`
-                            : undefined;
-                          return (
-                            <button
-                              key={`${entry.key}:${field.id}:${opt.value}`}
-                              type="button"
-                              role="checkbox"
-                              aria-checked={selected}
-                              aria-label={opt.label}
-                              aria-describedby={descId}
+                        <div className="lens-composer-auxbar-write-in-actions">
+                          <div className="lens-composer-auxbar-write-in">
+                            <Input
+                              key={`${entry.key}:${otherField.id}`}
+                              type={otherField.secret ? "password" : "text"}
+                              autoComplete={otherField.secret ? "off" : undefined}
+                              aria-label={otherField.label}
                               disabled={entry.answering}
-                              title={opt.description}
-                              className="lens-composer-auxbar-chip-choice"
-                              onClick={() =>
-                                updateFormValues((prev) => {
-                                  const current = Array.isArray(prev[field.id])
-                                    ? [...(prev[field.id] as string[])]
-                                    : [];
-                                  const next = current.includes(opt.value)
-                                    ? current.filter((item) => item !== opt.value)
-                                    : [...current, opt.value];
-                                  return { ...prev, [field.id]: next };
-                                })
-                              }
-                            >
-                              <span className="lens-composer-auxbar-chip-main">
-                                {selected && (
-                                  <Check
-                                    className="lens-composer-auxbar-chip-check"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                <span className="lens-composer-auxbar-chip-label">{opt.label}</span>
-                              </span>
-                              {opt.description && (
-                                <span id={descId} className="lens-composer-auxbar-chip-desc">
-                                  {opt.description}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {otherField && (
-                        <Input
-                          key={`${entry.key}:${otherField.id}`}
-                          type={otherField.secret ? "password" : "text"}
-                          autoComplete={otherField.secret ? "off" : undefined}
-                          aria-label={otherField.label}
-                          disabled={entry.answering}
-                          placeholder={waitingView?.answerSingleChoice ? "Add your own" : WRITE_IN_PROMPT}
-                          className="lens-composer-auxbar-field-input"
-                          value={typeof otherValue === "string" ? otherValue : ""}
-                          onChange={(event) => {
-                            const raw = event.target.value;
-                            updateFormValues((prev) => ({ ...prev, [otherField.id]: raw }));
-                          }}
-                          onKeyDown={(event) => {
-                            if (
-                              event.key === "Enter" &&
-                              !event.repeat &&
-                              !event.nativeEvent.isComposing &&
-                              !formMissingRequired
-                            ) {
-                              event.preventDefault();
-                              submitFormAccept();
-                            }
-                          }}
-                        />
+                              placeholder={WRITE_IN_PROMPT}
+                              className="lens-composer-auxbar-field-input"
+                              value={typeof otherValue === "string" ? otherValue : ""}
+                              onChange={(event) => {
+                                const raw = event.target.value;
+                                updateFormValues((previous) => ({
+                                  ...previous,
+                                  [otherField.id]: raw,
+                                  ...(field.type === "single" && raw.trim() ? { [field.id]: undefined } : {}),
+                                }));
+                              }}
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === "Enter" &&
+                                  !event.repeat &&
+                                  !event.nativeEvent.isComposing &&
+                                  !formMissingRequired
+                                ) {
+                                  event.preventDefault();
+                                  submitFormAccept();
+                                }
+                              }}
+                            />
+                            {inlineAnswer && field.type === "single" && (
+                              <IconButton
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label="Send"
+                                title="Send"
+                                disabled={entry.answering || formMissingRequired}
+                                {...guardedButtonProps("accept", submitFormAccept)}
+                              >
+                                <Send aria-hidden="true" />
+                              </IconButton>
+                            )}
+                          </div>
+                          {inlineAnswer && field.type === "multi" && formAccept}
+                        </div>
                       )}
                     </div>
+                  ) : field.type === "bool" && formLayout && typeof presentation?.formPrompt?.initialValues?.[field.id] === "boolean" ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      role="switch"
+                      aria-checked={value === true}
+                      aria-label={field.label}
+                      disabled={entry.answering}
+                      className="lens-composer-auxbar-field-switch"
+                      onClick={() => updateFormValues((previous) => ({ ...previous, [field.id]: !previous[field.id] }))}
+                    />
                   ) : field.type === "bool" ? (
                     <div
                       className="lens-composer-auxbar-field-chips"
+                      data-layout="segments"
                       role="radiogroup"
                       aria-label={field.label}
                     >
@@ -1734,15 +1718,7 @@ function ControlRequestRow({
                               updateFormValues((prev) => ({ ...prev, [field.id]: choice.val }))
                             }
                           >
-                            <span className="lens-composer-auxbar-chip-main">
-                              {checked && (
-                                <Check
-                                  className="lens-composer-auxbar-chip-check"
-                                  aria-hidden="true"
-                                />
-                              )}
-                              <span className="lens-composer-auxbar-chip-label">{choice.label}</span>
-                            </span>
+                            <span className="lens-composer-auxbar-chip-label">{choice.label}</span>
                           </button>
                         );
                       })}
@@ -1755,7 +1731,7 @@ function ControlRequestRow({
                       aria-label={field.label}
                       disabled={entry.answering}
                       placeholder={field.writeIn ? WRITE_IN_PROMPT : (field.description ?? field.label)}
-                      className="lens-composer-auxbar-field-input"
+                      className={cn("lens-composer-auxbar-field-input", field.writeIn && "lens-composer-auxbar-standalone-write-in")}
                       value={value === undefined || value === null ? "" : String(value)}
                       onChange={(event) => {
                         const raw = event.target.value;
@@ -1787,31 +1763,19 @@ function ControlRequestRow({
               );
             })}
           </div>
-          <div className="lens-composer-auxbar-perm-actions u-row">
-            <span className="lens-composer-auxbar-perm-spacer" />
-            <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
-              {userMayAnswer ? (
-                <>
-                  {entry.allowedActions.includes("accept") &&
-                    renderActionButton("accept", {
-                      onConfirm: submitFormAccept,
-                      disabled: formMissingRequired,
-                      defaultTone: "primary",
-                      label: renderedSubmitLabel,
-                      icon: submitLabel && <SubmitIcon aria-hidden="true" />,
-                    })}
-                  {entry.allowedActions.includes("decline") &&
-                    renderActionButton("decline", {
-                      defaultTone: "danger",
-                      icon: submitLabel === "Submit" ? <X aria-hidden="true" /> : undefined,
-                    })}
-                </>
-              ) : (
-                <span className="lens-composer-auxbar-meta u-shrink-0">
-                  Agent will answer
-                </span>
-              )}
-            </div>
+          <div className="lens-composer-auxbar-perm-actions lens-composer-auxbar-answer-actions">
+            {userMayAnswer ? (
+              <>
+                {!inlineAnswer && formAccept}
+                <span className="lens-composer-auxbar-perm-spacer" />
+                {entry.allowedActions.includes("decline") &&
+                  renderActionButton("decline", { defaultTone: "danger", icon: <X aria-hidden="true" /> })}
+              </>
+            ) : (
+              <span className="lens-composer-auxbar-meta u-shrink-0">
+                Agent will answer
+              </span>
+            )}
           </div>
         </>
       ) : (
@@ -1837,7 +1801,7 @@ function ControlRequestRow({
           ) : (
             <span className="lens-composer-auxbar-perm-spacer" />
           )}
-          <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+          <div className={cn("lens-composer-auxbar-control-actions u-row u-shrink-0", waitingView && "lens-composer-auxbar-answer-actions")}>
             {approvedRowActions ? (
               <>
                 {renderActionButtons([approvedRowActions.allow])}

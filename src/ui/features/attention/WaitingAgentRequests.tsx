@@ -38,8 +38,12 @@ const KIND_MARKS = {
   permission: { icon: Shield, label: "Permission request" },
 };
 
-function KindMark({ kind }: Pick<WaitingAgentRequest, "kind">) {
-  const { icon: Icon, label } = KIND_MARKS[kind];
+function KindMark({ request }: { request: WaitingAgentRequest }) {
+  const { kind, control } = request;
+  const { icon: Icon, label: kindLabel } = KIND_MARKS[kind];
+  const pickAny = kind === "question"
+    && control.presentation?.formPrompt?.fields.some((field) => field.type === "multi");
+  const label = pickAny ? "Question, pick any" : kindLabel;
   return (
     <span className="lens-waiting-kind" data-kind={kind} role="img" aria-label={label} title={label}>
       <Icon aria-hidden="true" />
@@ -135,20 +139,21 @@ function ContextPeek({ request }: { request: WaitingAgentRequest }) {
         type="button"
         className="lens-waiting-peek-toggle"
         aria-expanded={expanded}
-        aria-controls={panelId}
+        aria-controls={expanded ? panelId : undefined}
         aria-label={label}
         title={label}
         onClick={() => setExpanded(!expanded)}
       >
         <ChevronRight aria-hidden="true" />
-        {!expanded && <span>{last ?? "Context"}</span>}
+        {!expanded && <span className="lens-waiting-peek-last">{last ?? "Context"}</span>}
       </button>
       {expanded && (
         <ul id={panelId} className="lens-waiting-peek-steps">
           {steps.map(({ kind, text }, index) => {
             const Icon = STEP_ICON[kind];
+            const description = kind === "user" ? "You said" : `${request.agent.name} ${kind === "agent" ? "said" : "ran"}`;
             return (
-              <li key={index} data-kind={kind}>
+              <li key={index} data-kind={kind} title={description}>
                 <Icon aria-hidden="true" />
                 <span>{text}</span>
               </li>
@@ -233,7 +238,7 @@ export function WaitingAgentToast({
               title={`${agent.name} · ${title}`}
               onClick={() => select(key)}
             >
-              <AgentAvatar agent={agent} />
+              <span className="lens-waiting-switcher-ring"><AgentAvatar agent={agent} /></span>
             </Button>
           ))}
         </div>
@@ -260,7 +265,7 @@ export function WaitingAgentToast({
         </IconButton>
       </div>
       <div className="lens-waiting-toast-header">
-        <KindMark kind={request.kind} />
+        <KindMark request={request} />
         <span className="lens-waiting-agent-name" title={request.agent.name}>{request.agent.name}</span>
         {request.agent.parent && <ParentChip name={request.agent.parent.name} />}
         <HarnessMark agent={request.agent} />
@@ -286,7 +291,7 @@ export function WaitingAgentToast({
             </IconButton>
           </>
         ) : (
-          <Button variant="primary" size="xs" onClick={() => onOpenRequest(request.key)}>
+          <Button className="lens-waiting-toast-answer" variant="primary" size="xs" onClick={() => onOpenRequest(request.key)}>
             <ArrowRight aria-hidden="true" />
             Answer
           </Button>
@@ -311,7 +316,7 @@ function ParentChip({ name }: { name: string }) {
   return (
     <span className="lens-waiting-parent-chip" title={`A helper started by ${name}`}>
       <CornerDownRight aria-hidden="true" />
-      {name}
+      <span>{name}</span>
     </span>
   );
 }
@@ -322,6 +327,7 @@ function AlwaysAllow({ request }: { request: WaitingAgentRequest }) {
   const label = offer.commandLabel ?? request.title;
   return (
     <Button
+      className="lens-waiting-always"
       variant="outline"
       size="xs"
       disabled={request.control.answering}
@@ -388,15 +394,15 @@ function WaitingAgentRow({
           onClick={onToggle}
         >
           <ChevronRight className="lens-waiting-row-chevron" aria-hidden="true" />
-          <KindMark kind={request.kind} />
+          <KindMark request={request} />
           <span className="lens-waiting-row-agent">
-            {agent.parent && (
+            {agent.parent ? (
               <span className="lens-waiting-parent-avatar">
                 <AgentAvatar agent={agent.parent} />
                 <CornerDownRight aria-hidden="true" />
+                <AgentAvatar agent={agent} />
               </span>
-            )}
-            <AgentAvatar agent={agent} />
+            ) : <AgentAvatar agent={agent} />}
             <HarnessMark agent={agent} />
           </span>
           <RequestTitle request={request} />
@@ -405,6 +411,7 @@ function WaitingAgentRow({
         </button>
         {request.openLane && (
           <IconButton
+            className="lens-waiting-row-side"
             size="icon-xs"
             variant="ghost"
             aria-label="Open in the side panel"

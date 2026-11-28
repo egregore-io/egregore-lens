@@ -83,14 +83,24 @@ describe("NexusRailSection launch affordance", () => {
 
     const member = snapshot.members[0];
     const stale = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, { ...member, sessionId: "old" })!, "waiting");
-    let settle!: () => void;
+    const row = screen.getByRole("button", { name: /dexter/i });
+    let settle: ReturnType<typeof reportLaneAttention> | undefined;
     try {
       expect(screen.queryByRole("img", { name: "waiting on you" })).toBeNull();
-      act(() => { settle = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, member)!, "waiting"); });
-      expect(screen.getByRole("img", { name: "waiting on you" })).toBeTruthy();
+      act(() => { settle = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, member)!, "waiting", 2); });
+      const mark = screen.getByRole("img", { name: "waiting on you (2)" });
+      expect(row.querySelector(".nx-agent-ident-wrap > .nx-agent-waiting-dot")).toBeTruthy();
+      expect(row.lastElementChild).toBe(mark);
+      expect(mark.textContent).toBe("2");
+      expect(screen.getByLabelText("2 waiting requests").textContent).toBe("2");
+      act(() => settle?.updateCount(1));
+      expect(mark.textContent).toBe("");
+      expect(screen.getByLabelText("1 waiting request").textContent).toBe("1");
       expect(openAgentSession).not.toHaveBeenCalled();
-      act(settle);
+      act(() => settle?.());
       expect(screen.queryByRole("img", { name: "waiting on you" })).toBeNull();
+      expect(row.querySelector(".nx-agent-waiting-dot")).toBeNull();
+      expect(screen.queryByLabelText(/waiting requests?/)).toBeNull();
     } finally {
       act(() => { stale(); settle?.(); });
     }

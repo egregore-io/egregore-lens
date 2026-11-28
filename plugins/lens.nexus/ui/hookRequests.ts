@@ -59,7 +59,7 @@ type Watch = {
   seq: number;
   generation: number;
   rows: readonly LaneHookRequest[];
-  releaseAttention?: () => void;
+  releaseAttention?: ReturnType<typeof reportLaneAttention>;
   started: boolean;
   ready: boolean;
   startPromise?: Promise<void>;
@@ -267,8 +267,10 @@ export class HookRequestStore {
     if (pending.length !== this.pending.length || pending.some((row, i) => row !== this.pending[i])) {
       this.pending = pending.length ? pending : EMPTY;
     }
-    if (rows.some((row) => row.state === "pending")) {
-      watch.releaseAttention ??= reportLaneAttention(keyOf(watch.lane), "waiting");
+    const waitingCount = rows.filter((row) => row.state === "pending").length;
+    if (waitingCount) {
+      if (watch.releaseAttention) watch.releaseAttention.updateCount(waitingCount);
+      else watch.releaseAttention = reportLaneAttention(keyOf(watch.lane), "waiting", waitingCount);
     } else {
       watch.releaseAttention?.();
       watch.releaseAttention = undefined;

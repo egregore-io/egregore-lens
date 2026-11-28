@@ -877,6 +877,11 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   // Single-select chip and _other are mutually exclusive: typing _other clears chip, clicking chip clears _other.
   const pgRadio = screen.getByRole("radio", { name: "PostgreSQL" });
   const dbOther = screen.getByLabelText("Database (Other)") as HTMLInputElement;
+  expect(pgRadio.closest('[data-layout="cards"]')).toBeTruthy();
+  expect(pgRadio.querySelector(".lens-composer-auxbar-choice-mark")?.textContent).toBe("a");
+  expect(pgRadio.querySelector(".lens-composer-auxbar-chip-desc")?.textContent).toBe("ACID relational store");
+  expect(dbOther.closest(".lens-composer-auxbar-write-in")).toBeTruthy();
+  expect(dbOther.placeholder).toBe("Type your own answer...");
   fireEvent.click(pgRadio);
   expect(pgRadio.getAttribute("aria-checked")).toBe("true");
   fireEvent.change(dbOther, { target: { value: "DuckDB" } });
@@ -887,7 +892,10 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   expect(dbOther.value).toBe("");
 
   // Multi-select allows chips AND _other simultaneously.
-  fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
+  const auth = screen.getByRole("checkbox", { name: "Auth" });
+  expect(auth.querySelector(".lens-composer-auxbar-choice-mark > svg")).toBeTruthy();
+  fireEvent.click(auth);
+  expect(auth.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
   fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
 

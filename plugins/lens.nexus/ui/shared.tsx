@@ -17,13 +17,15 @@ export function Presence({ on }: { on: boolean }) {
   return <span className={`nx-presence ${on ? "nx-on" : "nx-off"}`} />;
 }
 
-export function AgentWaitingMark() {
+export function AgentWaitingMark({ count }: { count: number }) {
+  const label = count > 1 ? `Waiting on you (${count})` : "Waiting on you";
   return (
-    <span className="nx-agent-waiting-mark" role="img" aria-label="waiting on you" title="Waiting on you">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+    <span className="nx-agent-waiting-mark" role="img" aria-label={label.toLowerCase()} title={label}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
         strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M4 4h16v13H9l-5 4zM12 7v4m0 2.6v.1" />
       </svg>
+      {count > 1 && <span aria-hidden="true">{count}</span>}
     </span>
   );
 }

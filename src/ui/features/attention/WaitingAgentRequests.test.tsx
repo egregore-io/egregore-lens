@@ -66,7 +66,9 @@ describe("WaitingAgentToast", () => {
     });
     render(<WaitingAgentToast requests={[newest, old, middle]} onOpenRequest={vi.fn()} />);
     expect(screen.getByText("3/3")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "ray · Another request" }).getAttribute("aria-pressed")).toBe("true");
+    const toast = screen.getByRole("status");
+    expect(toast.querySelectorAll(".lens-waiting-switcher-ring > .lens-waiting-avatar")).toHaveLength(3);
+    expect(within(toast).getByRole("button", { name: "ray · Another request" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Previous" }));
     expect(screen.getByText("2/3")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
@@ -153,21 +155,30 @@ describe("WaitingAgentGroup", () => {
     const row = screen.getByRole("button", { name: /Wants to edit a file.*Request ada/ });
     expect(row.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(row);
+    expect(within(row).getByRole("img", { name: "Wants to edit a file" })).toHaveProperty("className", "lens-waiting-kind");
     expect(within(row).getAllByRole("img").map((mark) => mark.getAttribute("aria-label"))).toEqual([
       "Wants to edit a file", "cora", "ada", "Antigravity",
     ]);
-    expect(screen.getByText("I found the path.")).toBeTruthy();
+    expect(screen.getByText("I found the path.")).toHaveProperty("className", "lens-waiting-peek-last");
     expect(screen.queryByText("Read notes.md")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "What ada was doing before asking" }));
-    expect(screen.getByText("Read notes.md")).toBeTruthy();
+    expect(screen.getByText("Read notes.md").closest("li")?.dataset.kind).toBe("tool");
   });
 
   it("submits a single question choice through the original responder", async () => {
     const request = waiting("ada", "question");
     request.control.presentation!.formPrompt = {
-      fields: [{ id: "question_0", label: "What format?", type: "single", options: [{ label: "EPUB", value: "epub" }] }],
+      fields: [{
+        id: "question_0",
+        label: "What format?",
+        type: "single",
+        options: [{ label: "EPUB", value: "epub" }],
+        otherField: { id: "question_0_other", label: "Other" },
+      }],
     };
     render(<WaitingAgentGroup requests={[request]} focusRequest={{ key: request.key }} />);
+    const writeIn = screen.getByPlaceholderText("Type your own answer...").closest(".lens-composer-auxbar-write-in");
+    expect(writeIn?.querySelector("button[aria-label=Send]")).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: "EPUB" }));
     await waitFor(() => expect(request.control.respond).toHaveBeenCalledWith("accept", { question_0: "epub" }));
   });

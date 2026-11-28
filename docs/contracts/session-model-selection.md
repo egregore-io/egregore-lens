@@ -82,6 +82,10 @@ current owner and clears on recovery. Loading and an absent model report
 do not by themselves produce warnings. Providers omitting `presentation`
 retain their existing chip and picker behavior.
 
+A native catalog marked `native_model_configuration_unverified` offers no
+switch choices even when selectors are advertised. Its read-only chip explains
+on hover that model switching is disabled until verified for that agent.
+
 If a catalog fetch fails transiently, the chip stays read-only with a
 warning until another catalog fetch succeeds. Pending native changes show
 “Switching to …”; an uncertain change shows “Model change unconfirmed” with

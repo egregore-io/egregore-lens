@@ -172,6 +172,16 @@ describe("exact-session ACP model projection", () => {
     expect(profile.presentation?.catalogWarning).toBeUndefined();
   });
 
+  it("explains unverified model switching without offering advertised selectors", async () => {
+    const { snapshot } = read({ ...fixture, availability: "unavailable", reason: "native_model_configuration_unverified" });
+    const profile = createNexusSessionModelProfile({ snapshot, refreshCatalog: async () => snapshot,
+      readSnapshot: () => snapshot, setDesired: vi.fn(), configureNative: vi.fn() });
+    expect(profile.presentation).toMatchObject({ readOnly: true,
+      title: expect.stringContaining("Model switching is disabled until it is verified for this agent.") });
+    expect(await profile.listModelGroups?.()).toEqual([]);
+    expect(snapshot.catalogError).toBeUndefined();
+  });
+
   it.each([
     {}, "model", [],
     { kind: "requested", modelId: "m/a", source: "native", observedAt: 42 },

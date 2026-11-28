@@ -165,6 +165,8 @@ export function parseAcpModelCatalog(
     ...(typeof headed?.note === "string" ? { note: headed.note } : {}),
     current: displayed(currentId, displayModels), displayModels,
     effort: displayed(effort?.currentValue, values(effort ?? null)), choices: uniqueChoices,
-    readOnlyReason: uniqueChoices.length ? null : "Switching models from Lens is not wired for this agent yet",
+    readOnlyReason: uniqueChoices.length ? null : payload.reason === "native_model_configuration_unverified"
+      ? "Model switching is disabled until it is verified for this agent."
+      : "Switching models from Lens is not wired for this agent yet",
   };
 }

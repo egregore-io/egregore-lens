@@ -23,6 +23,7 @@ import {
   rowIdentity,
   sameCompactionKey,
   type NexusCompactionEpisode,
+  type NexusCompactionKey,
   type NexusCompactionObservation,
   type NexusQueueCommand,
   type NexusQueueDismissal,
@@ -247,6 +248,8 @@ type ComposerCompactEntry = {
   request: ComposerCompactRequest;
   sessionId: string;
   viaPrompt: boolean;
+  // Live episode evidence is provisional until the bare RPC succeeds.
+  pendingBareReply?: { episode?: NexusCompactionKey; terminal?: CompactRequestOutcome };
   dispatchSequence?: number;
   wake?: () => void;
 };
@@ -3745,17 +3748,20 @@ export class NexusUi {
   private observeComposerCompact(laneKey: string, observation: NexusCompactionObservation): void {
     const entry = this.composerCompactRequests.get(laneKey);
     if (!entry) return;
-    const { request } = entry;
-    if (request.outcome.kind === "failed" || request.settled || request.dispatchRevision === null) return;
+    const { request, pendingBareReply } = entry;
+    if (request.outcome.kind === "failed" || request.settled || request.dispatchRevision === null ||
+        pendingBareReply?.terminal) return;
     const { episode } = observation;
-    if (request.episode) {
-      if (observation.kind === "started" || !sameCompactionKey(request.episode, episode)) return;
+    const knownEpisode = pendingBareReply?.episode ?? request.episode;
+    if (knownEpisode) {
+      if (observation.kind === "started" || !sameCompactionKey(knownEpisode, episode)) return;
       const reason = observation.kind === "cleared" ? observation.detail : "";
-      entry.request = {
-        ...request,
-        settled: true,
-        outcome: reason ? { kind: "failed", reason } : request.outcome,
-      };
+      const outcome: CompactRequestOutcome = reason ? { kind: "failed", reason } : request.outcome;
+      if (pendingBareReply) {
+        pendingBareReply.terminal = outcome;
+        return;
+      }
+      entry.request = { ...request, settled: true, outcome };
     } else {
       if (observation.kind !== "started" || observation.episode.trigger !== "manual" ||
           observation.revision <= request.dispatchRevision ||
@@ -3768,7 +3774,12 @@ export class NexusUi {
             command.clientMessageId === request.id && command.sessionId === entry.sessionId &&
             command.correlationOwned === true && (command.sequence ?? 0) > 0 &&
             ["queued", "claimed", "started", "completed"].includes(command.state))) return;
-      entry.request = { ...request, episode: { operationId: episode.operationId, source: episode.source } };
+      const key = { operationId: episode.operationId, source: episode.source };
+      if (pendingBareReply) {
+        pendingBareReply.episode = key;
+        return;
+      }
+      entry.request = { ...request, episode: key };
     }
     this.notifyComposerCompact();
   }
@@ -3798,6 +3809,7 @@ export class NexusUi {
       request: { ...draft, id, dispatchRevision: null, outcome: { kind: "requested" } },
       sessionId: bound.sessionId,
       viaPrompt: Boolean(command.note),
+      pendingBareReply: command.note ? undefined : {},
     };
     // Reserve the exact lane synchronously, including across pane remounts.
     this.composerCompactRequests.set(key, entry);
@@ -3850,16 +3862,7 @@ export class NexusUi {
       });
     };
     return requestCompact(command, support, {
-      compact: () => deliver(async (bound, dispatched) => {
-        await compactLane(this, target, bound, bound.gatewayUrl, dispatched);
-        if (support === "no-note" && !entry.request.episode && this.composerCompactRequests.get(key) === entry) {
-          // Codex does not identify whether a native episode was manual.
-          // Its correlated command reply releases the request, while native
-          // episodes continue to drive the strip and the transcript.
-          entry.request = { ...entry.request, settled: true };
-          this.notifyComposerCompact();
-        }
-      }),
+      compact: () => deliver((bound, dispatched) => compactLane(this, target, bound, bound.gatewayUrl, dispatched)),
       sendPrompt: (text) => deliver((bound, dispatched) => this.send("session", target, text, {
         sessionAuthority: bound,
         clientMessageId: id,
@@ -3867,6 +3870,26 @@ export class NexusUi {
         onCompactDispatch: dispatched,
       })),
     }).then((outcome) => {
+      const pendingBareReply = entry.pendingBareReply;
+      if (pendingBareReply) {
+        if (this.composerCompactRequests.get(key) !== entry) return outcome;
+        entry.pendingBareReply = undefined;
+        if (outcome.kind === "failed") {
+          entry.request = { ...entry.request, outcome };
+        } else {
+          const { episode, terminal } = pendingBareReply;
+          // Codex's triggerless native episodes drive the lane display. Its
+          // correlated command reply releases the composer reservation.
+          entry.request = {
+            ...entry.request,
+            episode,
+            settled: terminal !== undefined || (support === "no-note" && !episode),
+            outcome: terminal ?? outcome,
+          };
+        }
+        this.notifyComposerCompact();
+        return entry.request.outcome;
+      }
       if (outcome.kind === "failed") {
         this.failUnobservedComposerCompact(key, id, outcome.reason);
         if (entry.request.episode) return entry.request.outcome;

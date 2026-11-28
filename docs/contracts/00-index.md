@@ -2362,8 +2362,10 @@ record-free transcript policy.
   another submit. C32 accepts inline and expanded Gateway hook compaction
   documents. Saved replay treats a keyed `cleared` as terminal.
 
-- 2026-11-28 — T-395/C13 and C32: bare composer compaction can settle before
-  its IPC reply using live receive order after exact-lane dispatch. A known
+- 2026-11-28 — T-395/C13 and C32: bare composer compaction stays reserved
+  until its own IPC reply. Live observations after exact-lane dispatch stay
+  provisional until success. An IPC rejection takes precedence and restores
+  the draft with a resend control. A known
   episode's keyed terminal can settle its request as the first event after
   observer recovery. Dedicated inline and expanded Gateway compaction records
   require the native `operationId` and `phase`.

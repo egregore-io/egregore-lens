@@ -19,6 +19,30 @@ const note = "/compact keep the release plan";
 const manualEpisode = { operationId: "cmp_one", source: "claude-hook", trigger: "manual" } as const;
 const disposers: Array<() => void> = [];
 
+it.each(["refusal", "duplicate"] as const)("review: early manual episode is provisional pending own bare RPC (%s)", async (scenario) => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((done) => { release = done; });
+  const reason = "unauthorized: command rejected before execution";
+  const { apply, send, calls, input } = await mountLane({
+    compactAck, compactError: scenario === "refusal" ? reason : undefined,
+  });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+  if (scenario === "duplicate") {
+    send("/compact");
+    await act(async () => {});
+    const beforeReply = calls("compact").length;
+    await act(async () => { release(); await compactAck; });
+    expect(beforeReply).toBe(1);
+  } else {
+    await act(async () => { release(); await compactAck; });
+    expect(screen.queryByText("Could not compact")?.closest("[title]")?.getAttribute("title")).toBe(reason);
+    expect(input.value).toBe("/compact");
+  }
+});
+
 it("review: completed bare compact before its successful RPC reply does not lock the lane", async () => {
   let release!: () => void;
   const compactAck = new Promise<void>((done) => { release = done; });
@@ -30,6 +54,26 @@ it("review: completed bare compact before its successful RPC reply does not lock
   await act(async () => { release(); await compactAck; });
   send("/compact");
   await waitFor(() => expect(calls("compact")).toHaveLength(2), {timeout: 300});
+});
+
+it.each([undefined, "Command rejected before execution"])("settles an early bare episode refusal after the RPC reply (%s)", async (compactError) => {
+  let release!: () => void;
+  const compactAck = new Promise<void>((done) => { release = done; });
+  const detail = "Not enough messages to compact.";
+  const { apply, send, calls, input } = await mountLane({ compactAck, compactError });
+  send("/compact");
+  await waitFor(() => expect(calls("compact")).toHaveLength(1));
+  apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+  apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail,
+    compaction: { ...manualEpisode, phase: "cleared" } });
+  expect(screen.queryByText("Could not compact")).toBeNull();
+  expect(input.value).toBe("");
+
+  await act(async () => { release(); await compactAck; });
+  expect(screen.getByText("Could not compact").closest("[title]")?.getAttribute("title")).toBe(compactError ?? detail);
+  expect(input.value).toBe("/compact");
+  fireEvent.click(screen.getByRole("button", { name: "Send it again" }));
+  await waitFor(() => expect(calls("compact")).toHaveLength(2));
 });
 
 it("review: a remote clock behind the renderer cannot strand an admitted compact", async () => {

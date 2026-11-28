@@ -246,8 +246,11 @@ proof. Only live idle at a revision newer than the veto can release the hold.
 Observer loss leaves the request held while the binding remains valid. To
 associate a native episode with the request, Lens requires an explicitly manual
 live start received on that lane after dispatch. Bare requests use the guarded
-compact IPC dispatch as their baseline and can settle before its reply. Note
-requests also require caller-bound prompt admission. The observer processes
+compact IPC dispatch as their baseline. Early observations are provisional and
+the lane remains reserved until the request's own reply. A successful reply can
+settle a request using an early completion or refusal. An IPC rejection takes
+precedence, restores the draft, and offers resend with the rejection reason.
+Note requests also require caller-bound prompt admission. The observer processes
 prompt failures and compaction starts in source order within a batch. A failed
 or cancelled prompt before an owned start marks the request failed, including a
 terminal `-32011`. After association, the episode's operation ID and source

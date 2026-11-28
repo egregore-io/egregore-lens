@@ -93,6 +93,55 @@ try {
       }
       await page.waitForTimeout(250);
 
+      const originalFont = await page.evaluate(() =>
+        document.documentElement.style.getPropertyValue("--lens-font-ui-size"),
+      );
+      // Placement is measured against a real app header: the fixture's header row takes the app
+      // header's class (and so its var(--lens-header-height) height) for these checks only.
+      await page.evaluate(() =>
+        document.querySelector('[data-testid="fixture-paul-header"]').classList.add("lens-app-header"),
+      );
+      for (const font of [17, 21]) {
+        await page.evaluate(font => {
+          document.documentElement.style.setProperty("--lens-font-ui-size",font+"px");
+          window.dispatchEvent(new Event("lens:appearance-changed"));
+        },font);
+        await page.waitForTimeout(100);
+        const positions = await page.evaluate(() => {
+          const header = document.querySelector(".lens-app-header");
+          const strip = document.querySelector(".nx-compact-strip");
+          const fade = document.querySelector(".lens-chat-shell-occlusion-top");
+          const label = document.querySelector(".nx-compact-strip-label");
+          const rect = label.getBoundingClientRect();
+          const before = fade.style.pointerEvents;
+          fade.style.pointerEvents = "auto";
+          const stack = document.elementsFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+          fade.style.pointerEvents = before;
+          return {headerBottom:header.getBoundingClientRect().bottom,stripTop:strip.getBoundingClientRect().top,
+            fadeOverLabel:stack.includes(fade) && stack.includes(label) && stack.indexOf(fade)<stack.indexOf(label),
+            fadePaint:getComputedStyle(fade).backgroundImage};
+        });
+        console.log(JSON.stringify({width,font,...positions}));
+        check(at+" UI"+font+" header clears strip", () => assert.ok(positions.stripTop + 1 >= positions.headerBottom, "strip overlaps header"));
+        check(at+" UI"+font+" fade is behind strip", () => assert.ok(!positions.fadeOverLabel, "fade covers label"));
+        // Opt-in evidence only: set LENS_T470_SHOTS to a directory to keep the screenshots.
+        if (width === 1200 && process.env.LENS_T470_SHOTS) {
+          await page.locator('[data-testid="fixture-paul-lane"]').screenshot({
+            path: join(process.env.LENS_T470_SHOTS, "strip-ui" + font + ".png"),
+          });
+        }
+      }
+      // Back to the plain fixture header and default UI size for the original width checks below.
+      await page.evaluate(() =>
+        document.querySelector('[data-testid="fixture-paul-header"]').classList.remove("lens-app-header"),
+      );
+      await page.evaluate((previous) => {
+        if (previous) document.documentElement.style.setProperty("--lens-font-ui-size", previous);
+        else document.documentElement.style.removeProperty("--lens-font-ui-size");
+        window.dispatchEvent(new Event("lens:appearance-changed"));
+      }, originalFont);
+      await page.waitForTimeout(100);
+
       const seen = await page.evaluate(() => {
         const box = (el) => {
           if (!el) return null;

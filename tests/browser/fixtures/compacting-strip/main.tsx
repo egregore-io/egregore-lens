@@ -243,6 +243,7 @@ function Fixture() {
           data-testid="fixture-paul-lane"
           style={{
             width: laneWidth,
+            position: "relative",
             maxWidth: "100%",
             height: 560,
             display: "flex",
@@ -262,8 +263,8 @@ function Fixture() {
             />
           </div>
           <div className="nx-main" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-            <CompactingStrip compaction={activeCompaction} waitingCount={2} />
             <ChatPanel
+              header={<CompactingStrip compaction={activeCompaction} waitingCount={2} />}
               contract={contract}
               surfaceId="compacting-strip-fixture"
               className="nx-chat-plane"

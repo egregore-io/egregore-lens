@@ -146,8 +146,7 @@ export function ChatPanel({
 
   useLayoutEffect(() => {
     const update = () => {
-      const styles = getComputedStyle(document.documentElement);
-      const next = readCssPx(styles, LENS_HEADER_HEIGHT_VAR, 48);
+      const next = resolveCssLengthPx(LENS_HEADER_HEIGHT_VAR, 48);
       setChromeTopPx((previous) => {
         if (Math.abs(previous - next) < 1) return previous;
         recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
@@ -305,6 +304,24 @@ function readCssPx(
   const raw = styles.getPropertyValue(variable);
   const parsed = Number.parseFloat(raw);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * A CSS length custom property resolved to pixels. The header height is a `clamp()` expression,
+ * which parseFloat cannot read (T-470: it always fell back to 48px and the panel header slot
+ * overlapped the app header at larger UI sizes). A hidden probe lets the browser compute it.
+ */
+function resolveCssLengthPx(variable: string, fallback: number): number {
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText =
+    "position:absolute;visibility:hidden;pointer-events:none;inset-inline-start:0;inset-block-start:0;" +
+    `inline-size:0;block-size:var(${variable})`;
+  document.body.appendChild(probe);
+  const measured = probe.getBoundingClientRect().height;
+  probe.remove();
+  if (Number.isFinite(measured) && measured > 0) return Math.ceil(measured);
+  return readCssPx(getComputedStyle(document.documentElement), variable, fallback);
 }
 
 type CSSDeclarationLike = { getPropertyValue(name: string): string };

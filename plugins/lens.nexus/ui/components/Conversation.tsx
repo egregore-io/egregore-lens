@@ -1600,12 +1600,6 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
     // overlay, so it scrolls away with history exactly like the wire.
     return (
       <div className="nx-main" data-testid="nexus-conversation" ref={mainRef}>
-        {mode === "session" && !linkedSourceBlocked ? (
-          <CompactingStrip
-            compaction={streamSnapshot.compaction}
-            waitingCount={waitingMessagesCount}
-          />
-        ) : null}
         {signInOpen ? (
           <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
         ) : null}
@@ -1713,6 +1707,15 @@ function makeLiveConversation(ui: NexusUi, surfaceRole: NexusSurfaceRole) {
               contract={contract}
               surfaceId={conversationIdentity.surfaceId}
               className="nx-chat-plane"
+              // T-470: the compacting strip sits in ChatPanel's header slot, pinned directly under
+              // the app's floating header; its measured height joins the transcript's top
+              // occlusion. As the first row of .nx-main it rendered under the header, unseen.
+              header={mode === "session" && !linkedSourceBlocked ? (
+                <CompactingStrip
+                  compaction={streamSnapshot.compaction}
+                  waitingCount={waitingMessagesCount}
+                />
+              ) : undefined}
               overlays={mode === "session" ? (
                 <LaneInbox
                   owner={displayTarget}

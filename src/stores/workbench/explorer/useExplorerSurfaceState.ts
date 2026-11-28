@@ -18,6 +18,11 @@ import type {
   ContextScopeSnapshot,
 } from "@/ui/workbench/protocol/contextScopeBinding";
 import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
+import {
+  addsTransportTruncation,
+  countTransportTruncationMarkers,
+  isShortenedText,
+} from "@/lib/transportTruncation";
 import { runUserAction, surfaceUserActionError } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
 import {
@@ -538,6 +543,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   }, []);
 
   const retired = () => new Error("This file is no longer the one shown. Press Edit again.");
+  // A shortened preview (it carries the bridge's truncation note) is never an
+  // editable buffer, nor saved over the file: it would cut its tail (T-517).
+  const shortenedPreview = () =>
+    new Error("Lens holds only a shortened preview of this file, so it cannot be edited here.");
   const openWorkspaceFileEdit = useCallback<OpenFileEdit>(
     async (file) => {
       assertLiveSelection(file);
@@ -603,6 +612,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       }
       if (fileVisitRef.current !== visit) throw retired();
       if (native === "bound") {
+        // The session writer edits the preview text itself, unverified by any
+        // door: a preview that carries a truncation note is not the file.
+        if (countTransportTruncationMarkers(file.contents) > 0) throw shortenedPreview();
         return {
           writer: "session",
           path: file.path,
@@ -634,6 +646,18 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       if (bindingOwner && bindingOwner !== paneVisitId) {
         throw new Error(
           "This edit belongs to an earlier visit of this file (another chat or pane). Your text is still here.",
+        );
+      }
+      // Defence in depth (T-517): never send a shortened buffer to any writer.
+      // The workspace baseline was proven whole at Edit; the session baseline
+      // is the preview, so a truncation note anywhere in it refuses too.
+      if (
+        binding.writer === "session"
+          ? isShortenedText(binding.baseContents, contents)
+          : addsTransportTruncation(binding.baseContents, contents)
+      ) {
+        throw new Error(
+          "This text is a shortened preview, not the whole file, so it was not saved. Your text is still here.",
         );
       }
       if (binding.writer === "session") {

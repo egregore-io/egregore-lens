@@ -843,6 +843,42 @@ describe("useExplorerSurfaceState", () => {
     expect(mockFileManagerInvoke).not.toHaveBeenCalled();
   });
 
+  // T-517: Bob's 676,908-byte file saved as the bridge's 500,000-character preview plus its note.
+  it("never sends a buffer carrying the transport truncation note to the workspace door", async () => {
+    const { result } = renderExplorerHook();
+    await show(() => result.current, "/notes/large.ts");
+    const binding = await result.current.openFileEdit(fileResult("/notes/large.ts"));
+    expect(binding.writer).toBe("workspace");
+    const shortened =
+      "x".repeat(32) +
+      "\n...[truncated 176,908 chars for Electron UI transport; backend data unchanged]" +
+      "// new large tail marker";
+    await expect(
+      result.current.saveFile(binding, shortened, "action-shortened"),
+    ).rejects.toThrow(/shortened preview, not the whole file.*Your text is still here/);
+    expect(mockSaveWorkspaceFileEdit).not.toHaveBeenCalled();
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
+  it("refuses Edit on a session preview that carries the transport truncation note", async () => {
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
+    await show(() => result.current, "/repo/large.ts");
+    const preview = {
+      ...fileResult("/repo/large.ts"),
+      contents:
+        "y".repeat(32) +
+        "\n...[truncated 9 chars for Electron UI transport; backend data unchanged]",
+    };
+    await expect(result.current.openFileEdit(preview)).rejects.toThrow(/shortened preview/);
+    expect(mockFileManagerInvoke).not.toHaveBeenCalled();
+  });
+
   it("declines to open an edit the door cannot keep byte-exact, with its reason", async () => {
     mockBeginWorkspaceFileEdit.mockResolvedValueOnce({
       path: "/notes/mixed.txt",

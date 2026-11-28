@@ -226,6 +226,30 @@ its exact bytes already on disk). The same request again (same grant, path
 and text) returns that receipt, marked `replayed`. Any other request with the
 same `action_id` is refused (`action_reused`).
 
+### Whole text across the transport (T-517)
+
+The Files preview and the edit baseline share the 2 MiB ceiling, and both
+cross the Electron bridge whole up to it, never shortened to the bridge's
+500,000-character display cap. The result types declare it
+(`lens_transport`): a workspace file read is sent whole or, when it cannot
+be, shortened with `truncated: true` and no `content_hash` (Files then shows
+its read-only truncated hint and disables Edit); a Begin result, and a
+project document (`ProjectDoc`, which Coding Mode edits and saves back), is
+sent whole or replaced by an error, so nothing opens for editing. Only
+results that declare the policy are marked; another payload's `truncated`
+keeps its own meaning. The renderer accepts a Begin baseline only when its
+UTF-8 bytes (with the BOM) match the size and the SHA-256 the door measured;
+if the digest cannot be computed, Edit is refused. Defence in depth: the
+renderer refuses to send, and the door refuses (`incomplete`) to save, a text
+that carries more Electron transport truncation notes than the opened file
+did. The session writer and Coding Mode (plan and file tabs, whose baselines
+no door verifies) refuse any buffer whose baseline carries a note. Behind
+them, `projects.project_doc_write` refuses a text carrying more notes than
+the document on disk, and a UI `file_manager` write refuses a text carrying
+any note. That check reads the text only, never a path, and runs only once
+the session's filesystem seam has admitted the action for execution, so a
+committed replay returns its receipt unchecked.
+
 ### Lifecycle and fencing
 
 Entering edit mode emits `file.edit` intent. Typing remains local. Cancelling

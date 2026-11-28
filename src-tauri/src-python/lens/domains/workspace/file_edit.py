@@ -38,6 +38,11 @@ only if a new file and folder sync succeeds, never by a matching read alone,
 and never renames again. The rename is not compare-and-set: a write by another
 program between the final check and the rename is replaced (stated in C30).
 
+Whole text (T-517). The opened text crosses the Electron bridge whole or not
+at all; a save whose text carries more of the bridge's truncation notes than
+the opened file did is a shortened preview coming back, and is refused
+(``incomplete``) before anything is staged.
+
 Receipts. Each action id keeps the receipt of the request that published (or
 found its bytes already on disk). The same request again returns that
 receipt; any other request with the same id is refused.
@@ -59,6 +64,7 @@ from dataclasses import dataclass, field
 from contextlib import closing
 from pathlib import Path
 
+from lens.json_safety import count_transport_truncation_markers
 from lens.schemas import (
     WorkspaceFileEditBeginResult,
     WorkspaceFileEditSaveResult,
@@ -98,6 +104,9 @@ class _Grant:
     visit_id: str | None
     # The host admitted this file before Begin; admission is re-checked at publication.
     admitted: bool = False
+    # Electron transport truncation notes the opened text itself carries: a
+    # save that adds one is a shortened preview coming back, never the file.
+    transport_markers: int = 0
     # The identity and bytes this grant published, once it has.
     published: tuple[int, int, str] | None = None
 
@@ -458,6 +467,7 @@ def begin_file_edit(
         line_ending=line_ending,
         visit_id=visit_id,
         admitted=admitted,
+        transport_markers=count_transport_truncation_markers(text),
     )
     with _lock:
         _state.grants[grant.grant_id] = grant
@@ -705,6 +715,15 @@ def save_file_edit(
             return _refused(requested, "retired", f"This edit is no longer linked to {name}. {_KEEP} Copy it, then edit the file again.")
         if grant.visit_id is not None and visit_id != grant.visit_id:
             return _refused(requested, "retired", f"This edit belongs to an earlier visit of {name}. {_KEEP} Copy it, then edit the file again.")
+        if count_transport_truncation_markers(content) > grant.transport_markers:
+            # Defence in depth (T-517): the baseline crosses to the editor whole
+            # or not at all, but a text carrying the bridge's truncation note is
+            # a shortened copy, and saving it would cut the file's tail.
+            return _refused(
+                grant.path, "incomplete",
+                f"This text is a shortened preview of {name}, not the whole file, so it was not saved. "
+                f"{_unchanged(name)}",
+            )
         policy = _text_policy_reason(grant, content)
         if policy:
             return _refused(grant.path, "text_policy", f"{policy} {_unchanged(name)}")
